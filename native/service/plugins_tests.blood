@@ -203,3 +203,29 @@ test "write_pi_turn_messages and parse_context_hook_messages preserve toolCall, 
     assert rt[1].calls.len() == 1 && rt[1].calls[0].id == "tc-99" && rt[1].calls[0].name == "read"
     assert rt[2].role == "tool" && rt[2].call_id == "tc-99" && rt[2].tool_name == "read" && rt[2].is_error
 }
+
+test "OAuth result parsing, refresh merging, and wire serialization preserve refresh_token and extra_json" {
+    let initial_res = "{\"apiKey\":\"sk-derived-1\",\"credentials\":{\"access\":\"acc-1\",\"refresh\":\"ref-keep-1\",\"expires\":1700000000000,\"extra\":{\"scope\":\"openid\",\"accountId\":\"acct-7\",\"projectId\":\"proj-9\",\"enterpriseUrl\":\"https://ent.example.com\"}}}"
+    let .Ok(prev) = parse_oauth_result_cred(initial_res) else { assert false; return }
+    assert prev.access_token == "acc-1" && prev.refresh_token == "ref-keep-1"
+    assert prev.api_key == "sk-derived-1" && prev.account_id == "acct-7" && prev.scope == "openid"
+    assert prev.extra_json.contains("proj-9") && prev.extra_json.contains("enterpriseUrl")
+
+    // Refresh response omits `refresh` and `extra` (common for non-rotating OAuth servers):
+    // merge_refreshed_oauth MUST preserve refresh_token, extra_json, account_id, scope, and api_key!
+    let refresh_res = "{\"credentials\":{\"access\":\"acc-2\",\"expires\":1900000000000}}"
+    let .Ok(raw_next) = parse_oauth_result_cred(refresh_res) else { assert false; return }
+    let merged = merge_refreshed_oauth(prev, raw_next)
+    assert merged.access_token == "acc-2" && merged.expires_at_ms == 1_900_000_000_000
+    assert merged.refresh_token == "ref-keep-1" && merged.account_id == "acct-7" && merged.scope == "openid"
+    assert merged.api_key == "sk-derived-1" && merged.extra_json.contains("proj-9")
+
+    // Wire serialization emits extra object cleanly back to plugin
+    let w = std.json.Writer.new()
+    w.begin_object()
+    write_oauth_wire_object(mut w, merged)
+    w.end_object()
+    let wire_json = std.json.Writer.finish(move w)
+    assert wire_json.contains("\"access\":\"acc-2\"") && wire_json.contains("\"refresh\":\"ref-keep-1\"")
+    assert wire_json.contains("\"projectId\":\"proj-9\"")
+}

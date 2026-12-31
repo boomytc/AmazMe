@@ -566,6 +566,24 @@ export default function (pi) {
 			pi.appendEntry("pi_unrelated_confirm_result", { ok });
 		},
 	});
+
+	// 8. P1 #12: Inspect live ctx.sessionManager.getEntries() across multi-turn conversations on a warm session!
+	pi.registerCommand("pi-check-snapshot", {
+		description: "Record all user message texts currently visible in ctx.sessionManager",
+		async handler(_args, ctx) {
+			const entries = ctx.sessionManager.getEntries();
+			const userTexts = [];
+			for (const e of entries) {
+				if (e.type === "message" && e.message?.role === "user") {
+					const content = Array.isArray(e.message.content) ? e.message.content : [];
+					for (const b of content) {
+						if (b?.type === "text" && typeof b.text === "string") userTexts.push(b.text);
+					}
+				}
+			}
+			pi.appendEntry("pi_sm_snapshot_check", { count: entries.length, userTexts });
+		},
+	});
 }
 """
     )
@@ -1097,6 +1115,21 @@ def run_e2e(bindir: Path):
             assert any("rewritten-ok-count=1" in m["text"] for m in sh_rw["messages"]), sh_rw["messages"]
             print("[e2e] 5d. Real picompat tool_call input rewrite + explicit allow: true (single fire verified!) passed")
 
+            # 5d1. P1 #12: Real `amazme.pi-compat` warm session `ctx.sessionManager.getEntries()` MUST reflect multi-turn messages!
+            assert client.agent("plugin_command_run", id="pcmd-sm-snap", session=s2, text=json.dumps({"name": "pi-check-snapshot", "args": ""}))["status"] == "ok"
+            sm_snap = until(
+                lambda: next(
+                    (
+                        e for e in json.loads(client.agent("session_custom_entries", session=s2)["content"])
+                        if e["custom_type"] == "pi_sm_snapshot_check"
+                    ),
+                    None,
+                ),
+                "real picompat ctx.sessionManager multi-turn snapshot check",
+            )
+            assert "USE_CUSTOM_TOOL" in sm_snap["data"] and "USE_REWRITTEN_BASH" in sm_snap["data"], f"picompat ctx.sessionManager went stale across turns: {sm_snap}"
+            print("[e2e] 5d1. Real picompat ctx.sessionManager multi-turn snapshot freshness passed")
+
             # 5d2. P0 #7: Concurrent 2-stream multiplexing on SAME service process:
             # cancel slow stream A mid-flight while 5200-chunk stream B completes cleanly without killing picompat!
             s_cancel = "e2e-pi-cancel-stream"
@@ -1486,6 +1519,44 @@ def run_idle_reap_e2e(bindir: Path):
             }),
             encoding="utf-8",
         )
+        # Second plugin that mounts a UI view and then crashes while service is completely idle (zero client RPCs)
+        crash_dir = root / "crash-probe-plugin"
+        crash_dir.mkdir()
+        crash_script = crash_dir / "plugin.py"
+        crash_script.write_text(
+            "import json, os, sys, threading, time\n"
+            "def send(o): sys.stdout.write(json.dumps(o)+'\\n'); sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    f = json.loads(line); m = f.get('method'); rid = f.get('id')\n"
+            "    if m == 'plugin.init':\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{'protocolVersion':'1.0','id':'crash.probe','version':'1.0.0','engines':{'amazme':'>=0.1.0'},'data_owner':'crash.probe','facet':'service'}})\n"
+            "        send({'jsonrpc':'2.0','method':'ui.view_update','params':{'slot':'composer.footer','viewId':'crash-view','node':{'kind':'badge','id':'cb1','text':'ALIVE_BEFORE_CRASH'}}})\n"
+            "        def die_later():\n"
+            "            time.sleep(0.45)\n"
+            "            os._exit(1)\n"
+            "        threading.Thread(target=die_later, daemon=True).start()\n"
+            "    elif m == 'provider.list':\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{'providers':[]}})\n"
+            "    elif m == 'plugin.shutdown':\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{'ok':True}})\n"
+            "        break\n",
+            encoding="utf-8",
+        )
+        (crash_dir / "amazme-plugin.json").write_text(
+            json.dumps({
+                "schemaVersion": 1,
+                "id": "crash.probe",
+                "title": "Crash Probe",
+                "version": "1.0.0",
+                "engines": {"amazme": ">=0.1.0"},
+                "data_owner": "crash.probe",
+                "capabilities": ["ui:views"],
+                "facets": {
+                    "service": {"command": sys.executable, "args": ["-u", str(crash_script)]},
+                },
+            }),
+            encoding="utf-8",
+        )
         env = {
             "AMAZME_NATIVE_HOME": str(home),
             "AMAZME_PLUGIN_IDLE_MS": "500",
@@ -1504,11 +1575,20 @@ def run_idle_reap_e2e(bindir: Path):
         client = ServiceClient(home)
         try:
             assert client.agent("packages_install", id="inst-idle", text=json.dumps({"source": str(plug_dir), "confirm": True}))["status"] == "ok"
+            assert client.agent("packages_install", id="inst-crash", text=json.dumps({"source": str(crash_dir), "confirm": True}))["status"] == "ok"
+            # Confirm crash.probe mounted its view initially before crashing
+            until(
+                lambda: any(v["view_id"] == "crash-view" for v in json.loads(client.agent("plugin_views_list")["content"])["views"]),
+                "crash.probe initial view mount",
+            )
             assert client.agent("create", id="cr-idle", session="s-idle", folder=str(ws), title="Idle")["status"] == "ok"
             assert client.agent("plugin_command_run", id="cmd-idle", session="s-idle", text=json.dumps({"name": "idle-ping", "args": ""}))["status"] == "ok"
-            # Do NOT send ANY client RPCs while waiting — service loop MUST wake and reap the idle session!
+            # Do NOT send ANY client RPCs while waiting — service loop MUST wake, reap idle session, AND detect crash.probe exit!
             until(lambda: sentinel.is_file() and sentinel.read_text(encoding="utf-8").strip() == "idle", "idle session reap with zero client RPCs", seconds=8.0)
-            print("[e2e] 6d2. P1 #8 idle session process reaped with ZERO client RPC activity passed")
+            # After crash.probe exited while service was idle, its UI view MUST have been cleared automatically!
+            views_after_crash = json.loads(client.agent("plugin_views_list")["content"])["views"]
+            assert not any(v["view_id"] == "crash-view" for v in views_after_crash), f"crashed plugin UI view leaked: {views_after_crash}"
+            print("[e2e] 6d2. P1 #8 idle session reap + idle crash detection & UI cleanup with ZERO client RPCs passed")
         finally:
             client.shutdown()
             terminate(proc)

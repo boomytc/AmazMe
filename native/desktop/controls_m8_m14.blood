@@ -720,6 +720,15 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         if req.op == "prefs" && req.text == "extensions" { s.controls.ext_prefs_loaded = true; s.controls.ext_prefs_pending = false }
         if req.op == "prefs" && req.text.is_empty() { s.controls.model_prefs_loaded = true; s.controls.model_prefs_pending = false }
         if req.op == "providers_status" { s.controls.providers_status_loaded = true; s.controls.providers_status_pending = false }
+        if req.op == "provider_models_json" {
+            let act = (try std.json.Cursor.new(req.text).str_or("action", "get")).ok() ?? "get"
+            if act == "catalog" {
+                s.controls.provider_catalog_loaded = true
+                s.controls.provider_catalog_pending = false
+            } else if act == "get" {
+                s.controls.models_json_loaded = true
+            }
+        }
         if !reply.message.is_empty() { s.controls.status_line = reply.message.clone() }
         if !s.book.session.is_empty() {
             if req.op == "set_policy" || req.op == "revoke_policy" {
@@ -1188,7 +1197,8 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             }
         }
         "provider_models_json" => {
-            if req.text.contains("\"catalog\"") {
+            let act = (try std.json.Cursor.new(req.text).str_or("action", "get")).ok() ?? "get"
+            if act == "catalog" {
                 s.controls.provider_catalog_loaded = true
                 s.controls.provider_catalog_pending = false
                 if decode_opt<ProviderCatalogPayload>(reply.content) is .Some(cat) {
@@ -1199,8 +1209,9 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                     }
                     s.controls.models_json_errors = cat.models_json_errors.clone()
                     s.controls.models_json_ok = cat.models_json_errors.is_empty()
+                    resolve_draft_model(mut s)
                 }
-            } else if req.text.contains("\"validate\"") {
+            } else if act == "validate" {
                 if decode_opt<ModelsJsonSetPayload>(reply.content) is .Some(res) {
                     if !res.path.is_empty() { s.controls.models_json_path = res.path.clone() }
                     s.controls.models_json_ok = res.ok
@@ -1212,7 +1223,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                         "models.json 校验失败：${res.errors[0]}"
                     } else { "models.json 校验失败" }
                 }
-            } else if req.text.contains("\"set\"") {
+            } else if act == "set" {
                 if decode_opt<ModelsJsonSetPayload>(reply.content) is .Some(res) {
                     if !res.path.is_empty() { s.controls.models_json_path = res.path.clone() }
                     s.controls.models_json_ok = res.ok

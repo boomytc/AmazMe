@@ -1169,6 +1169,40 @@ pub fn PluginSupervisor.publish_state(mut rt: PluginSupervisor, topic: str, valu
     }
 }
 
+/// Pushes a targeted `state.changed` notification ONLY to running `session` facet processes
+/// belonging to `session_id` that subscribed to `topic` (e.g. fresh `session.active` snapshot
+/// pushed across multi-turn conversations so `amazme.pi-compat`'s `ctx.sessionManager` stays live).
+pub fn PluginSupervisor.publish_session_state(
+    mut rt: PluginSupervisor,
+    session_id: str,
+    topic: str,
+    value_json: str,
+) needs { std.sys.Clock } {
+    if session_id.is_empty() || !valid_state_topic(topic) { return }
+    let rev = rt.host.set_state(topic, value_json)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("topic", topic)
+    w.field_u64("revision", rev)
+    let clean = value_json.replace("\r", "").replace("\n", "")
+    let _ = w.field_raw("value", if clean.is_empty() { "null" } else { clean }) catch {
+        std.json.Bad { .. } => return
+    }
+    w.end_object()
+    let params = std.json.Writer.finish(move w)
+    let .Some(frame) = (try encode_notification("state.changed", params)).ok() else { return }
+    let count = rt.processes.len_linear()
+    for i in 0..count {
+        let pv = rt.processes.view_linear()[i]
+        if pv.facet != "session" || pv.session_id != session_id { continue }
+        let key = pv.key.clone()
+        let subs = rt.host.subscriptions.lookup(key) ?? []
+        if subs.contains(topic) {
+            let _sent = (try write_frame_to_child(mut rt.processes[i].child, frame, 2_000_000_000)).is_ok()
+        }
+    }
+}
+
 priv fn extract_json_str_field(json: str, field: str) -> str {
     let doc = std.json.Cursor.new(json)
     (try doc.str_or(field, "")).ok() ?? ""
@@ -1588,10 +1622,10 @@ priv fn PluginSupervisor.isolate_crash(mut rt: PluginSupervisor, key: str, reaso
     let _ = rt.host.subscriptions.remove(key)
     if !plugin_id.is_empty() {
         if facet == "service" {
-            let _ = rt.host.slots.clear_plugin(plugin_id)
+            if rt.host.slots.clear_plugin(plugin_id) > 0 { rt.host.ui_dirty = true }
             rt.host.contracts.unregister_plugin(plugin_id)
         } else if !session_id.is_empty() {
-            let _ = rt.host.slots.clear_plugin_session(plugin_id, session_id)
+            if rt.host.slots.clear_plugin_session(plugin_id, session_id) > 0 { rt.host.ui_dirty = true }
         }
         rt.record_status(PluginStatus {
             key: key.clone()
@@ -1624,10 +1658,10 @@ pub fn PluginSupervisor.stop_plugin(mut rt: PluginSupervisor, key: str, reason: 
     if stopped {
         let _ = rt.host.subscriptions.remove(key)
         if facet == "service" {
-            let _ = rt.host.slots.clear_plugin(plugin_id)
+            if rt.host.slots.clear_plugin(plugin_id) > 0 { rt.host.ui_dirty = true }
             rt.host.contracts.unregister_plugin(plugin_id)
         } else if !session_id.is_empty() {
-            let _ = rt.host.slots.clear_plugin_session(plugin_id, session_id)
+            if rt.host.slots.clear_plugin_session(plugin_id, session_id) > 0 { rt.host.ui_dirty = true }
         }
         rt.record_status(PluginStatus {
             key: key.clone()
@@ -1670,17 +1704,24 @@ pub fn PluginSupervisor.reap_idle_sessions(mut rt: PluginSupervisor, now_ns: u64
 /// Non-blockingly pumps available stdout frames from all running plugin processes
 /// so background notifications (`ui.view_update`, `ui.status`, `ui.notify`) and
 /// unexpected stdout EOFs are processed even when zero RPCs are in flight.
-pub fn PluginSupervisor.pump_all_idle(mut rt: PluginSupervisor, now_ms: u64) -> u64
+/// Returns `(frames_pumped, crashed_keys)`.
+pub fn PluginSupervisor.pump_all_idle(mut rt: PluginSupervisor, now_ms: u64) -> (u64, Vec<str>)
     needs { std.sys.Process, std.sys.Clock }
 {
     let keys = rt.list_running_keys()
     let total = 0u64
+    let crashed = Vec.new<str>()
     for key in keys {
-        if (try rt.pump_process(key, now_ms, 0, true, "", 128)) is .Ok(n) {
-            total += n
+        match (try rt.pump_process(key, now_ms, 0, true, "", 128)) {
+            .Ok(n) => total += n
+            .Err(_) => {
+                if !rt.is_running(key) {
+                    crashed.push(key.clone())
+                }
+            }
         }
     }
-    total
+    (total, move crashed)
 }
 
 /// Polls all running processes via `try_wait()` and isolates any that exited unexpectedly.

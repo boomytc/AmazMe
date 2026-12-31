@@ -903,9 +903,13 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
                 reload_plugin_facets(mut a, pid, pid == "amazme.pi-compat")?
             }
             let next_pi_fp = pi_exts_fingerprint(collect_enabled_pi_extensions(mut a, "")?)
-            if next_pi_fp != a.plugins.service_pi_exts_fp || !providers.is_extension_enabled(ext_prefs, "amazme.pi-compat") {
+            let has_pi_sessions = !a.plugins.session_pi_exts_fp.is_empty()
+            if next_pi_fp != a.plugins.service_pi_exts_fp || has_pi_sessions ||
+                !providers.is_extension_enabled(ext_prefs, "amazme.pi-compat")
+            {
                 reload_plugin_facets(mut a, "", true)?
             }
+            ensure_enabled_service_plugins(mut a)?
             a.providers_status_cache_ns = 0
         }
     }

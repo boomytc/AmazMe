@@ -409,6 +409,9 @@ pub fn required_capability_for_callback(method: str) -> Option<str> {
 /// `providers.canonical_capability` so manifest validation and runtime enforcement agree.
 pub fn normalize_capability(cap: str) -> str {
     let c = cap.trim()
+    if c.starts_with("network:hosts:") && c.len() > 14 {
+        return "network:${c[14..c.len()]}"
+    }
     match c {
         "ui:dialog" => "ui:dialogs"
         "ui:slots" => "ui:views"

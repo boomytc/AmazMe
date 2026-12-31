@@ -145,7 +145,12 @@ priv fn encode_ansi_key(key: ui.KeyIn, mods: ui.Mods) -> str {
         .End => "\x1b[F"
         .PageUp => "\x1b[5~"
         .PageDown => "\x1b[6~"
-        .Space => if mods.ctrl { "\x00" } else if mods.opt { "\x1b " } else { "" }
+        .Space => {
+            if mods.cmd { "" }
+            else if mods.ctrl { "\x00" }
+            else if mods.opt { "\x1b " }
+            else { " " }
+        }
         .Char { ch } => {
             if mods.cmd { return "" }
             if mods.ctrl {
@@ -206,7 +211,11 @@ priv fn ansi_panel_input(target: AnsiPanelTarget, ev: ui.InputEvent) -> ui.Reply
             }
         }
         .Key { key: k, .. } => {
-            if (k is .Char { .. } || k is .Space) && !ev.mods.ctrl && !ev.mods.opt {
+            // In BloodlineUI's macOS host (`shell_mac.m`), unmodified printable chars arrive via `.Text`
+            // (so unmodified `.Key(.Char)` must pass to avoid double-firing), whereas Space is a named key
+            // (`named_key_code(49) == 32`) delivered solely via `.Key(.Space)` when IME is inactive
+            // (matching `editor.blood:116`, `file_view.blood:59`, and `ui.TextField.key`).
+            if (k is .Char { .. }) && !ev.mods.ctrl && !ev.mods.opt {
                 return .Pass
             }
             let encoded = encode_ansi_key(k, ev.mods)

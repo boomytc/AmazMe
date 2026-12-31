@@ -327,7 +327,8 @@ priv fn resolve_provider_auth_live(
                 rw.end_object()
                 if (try a.plugins.sup.call_service(owner, "provider.oauth_refresh", std.json.Writer.finish(move rw), 25_000_000_000)) is .Ok(raw_res) {
                     flush_plugin_host_mutations(mut a)?
-                    if parse_oauth_result_cred(raw_res) is .Ok(refreshed) {
+                    if parse_oauth_result_cred(raw_res) is .Ok(raw_refreshed) {
+                        let refreshed = merge_refreshed_oauth(oc, raw_refreshed)
                         if vault.save_oauth(pid, refreshed) {
                             a.providers_status_cache_ns = 0
                             let tok = if !refreshed.api_key.is_empty() { refreshed.api_key.clone() } else { refreshed.access_token.clone() }
@@ -774,13 +775,27 @@ priv fn parse_oauth_result_cred(result_json: str) -> Result<vault.OAuthCredentia
     })
 }
 
-priv fn save_oauth_result_to_keychain(prov: str, result_json: str) -> (bool, u64, str)
+priv fn merge_refreshed_oauth(prev: vault.OAuthCredential, next: vault.OAuthCredential) -> vault.OAuthCredential {
+    vault.OAuthCredential {
+        access_token: next.access_token.clone()
+        refresh_token: if !next.refresh_token.is_empty() { next.refresh_token.clone() } else { prev.refresh_token.clone() }
+        expires_at_ms: if next.expires_at_ms > 0 { next.expires_at_ms } else { prev.expires_at_ms }
+        token_type: if !next.token_type.is_empty() { next.token_type.clone() } else { prev.token_type.clone() }
+        scope: if !next.scope.is_empty() { next.scope.clone() } else { prev.scope.clone() }
+        account_id: if !next.account_id.is_empty() { next.account_id.clone() } else { prev.account_id.clone() }
+        api_key: if !next.api_key.is_empty() { next.api_key.clone() } else { prev.api_key.clone() }
+        extra_json: if !next.extra_json.is_empty() { next.extra_json.clone() } else { prev.extra_json.clone() }
+    }
+}
+
+priv fn save_oauth_result_to_keychain(prov: str, result_json: str, prev: Option<vault.OAuthCredential> = .None) -> (bool, u64, str)
     needs { std.sys.Process }
 {
-    let cred = match parse_oauth_result_cred(result_json) {
+    let parsed = match parse_oauth_result_cred(result_json) {
         .Ok(c) => move c
         .Err(msg) => return (false, 0, move msg)
     }
+    let cred = if prev is .Some(old) { merge_refreshed_oauth(old, parsed) } else { move parsed }
     let expires = cred.expires_at_ms
     if !vault.save_oauth(prov, cred) {
         return (false, expires, "无法将 OAuth 凭据写入系统钥匙串。")
@@ -792,6 +807,7 @@ priv fn cancel_active_oauth_flow(mut a: Assistant) needs { std.sys.Process, std.
     if a.plugins.active_oauth.take() is .Some(f) {
         if f.rpc.take() is .Some(r) {
             a.plugins.sup.cancel_call(mut r)
+            a.plugins.sup.host.ui_dirty = true
         }
     }
 }
@@ -894,6 +910,7 @@ priv fn handle_provider_oauth_login(mut a: Assistant, req: agent.Request) -> age
     }
     if flow.status == "completed" || flow.status == "error" {
         a.plugins.active_oauth = .None
+        a.plugins.last_oauth_outcome = .Some(resp.clone())
     } else {
         a.plugins.active_oauth = .Some(move flow)
     }
@@ -942,7 +959,7 @@ priv fn handle_provider_oauth_refresh(mut a: Assistant, req: agent.Request) -> a
         }
     }
     flush_plugin_host_mutations(mut a)?
-    let (saved, expires, err) = save_oauth_result_to_keychain(prov, raw_res)
+    let (saved, expires, err) = save_oauth_result_to_keychain(prov, raw_res, .Some(existing))
     if saved { a.providers_status_cache_ns = 0 }
     agent.Reply {
         status: "ok"

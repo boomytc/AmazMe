@@ -985,7 +985,7 @@ export class SessionHost {
 						? value.sessionId
 						: (typeof value.session_id === "string" && value.session_id.length > 0 ? value.session_id : undefined);
 					const sameSession = !this.sessionId || !sid || sid === this.sessionId;
-					if (Array.isArray(value.entries)) {
+					if (sameSession && Array.isArray(value.entries)) {
 						this.sessionManager?.applySnapshot(value);
 						if (sid) this.sessionId = sid;
 						const cwd = typeof value.cwd === "string" && value.cwd.length > 0

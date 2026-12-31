@@ -51,7 +51,12 @@ nm_override = sys.argv[3].strip()
 
 SKIP_NAMES = {".DS_Store", ".gitignore", ".bin", ".package-lock.json"}
 SKIP_SUFFIXES = (".log", ".bak", ".node")
-MACHO_MAGICS = (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
+MACHO_MAGICS = (
+    b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
+    b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce",
+    b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+    b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca",
+)
 
 def is_macho(path: Path) -> bool:
     try:
@@ -132,7 +137,12 @@ from pathlib import Path
 import sys
 
 root = Path(sys.argv[1]).resolve()
-MACHO_MAGICS = (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
+MACHO_MAGICS = (
+    b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
+    b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce",
+    b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+    b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca",
+)
 for entry in root.rglob("*"):
     if entry.is_symlink():
         raise SystemExit(f"Unexpected symlink in picompat resources: {entry}")

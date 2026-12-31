@@ -670,6 +670,8 @@ test "capability aliases normalize identically in runtime enforcement" {
     assert has_capability(["process:exec"], "host:exec")
     assert has_capability(["contracts:import"], "contracts:call")
     assert has_capability(["network:*"], "network:api.example.com")
+    assert has_capability(["network:hosts:api.example.com"], "network:api.example.com")
+    assert has_capability(["network:api.example.com"], "network:hosts:api.example.com")
     assert has_capability(["state:read"], "state:read:theme")
     assert !has_capability(["storage:read"], "storage:rw")
     assert !has_capability(["ui:notify"], "ui:dialogs")

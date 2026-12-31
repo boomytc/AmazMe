@@ -1231,9 +1231,14 @@ priv fn models_json_management_card(s: State, mut v: ui.View<Msg>, t: bloodlineu
                 bloodlineui.Action { kind: .Ghost, height: 26.0, selected: s.controls.models_json_editing },
                 control(.ToggleEditModelsJson))
             if !s.controls.models_json_path.is_empty() {
+                let reveal_target = if s.controls.models_json_exists {
+                    s.controls.models_json_path.clone()
+                } else {
+                    (try std.path.parent(s.controls.models_json_path)).ok() ?? s.controls.models_json_path.clone()
+                }
                 icon_button(mut v, "reveal", .Folder, "在 Finder 中显示 models.json", t,
                     bloodlineui.Action { kind: .Ghost, height: 26.0 },
-                    control(.RevealPath { path: s.controls.models_json_path.clone() }))
+                    control(.RevealPath { path: move reveal_target }))
             }
         }
         if !s.controls.models_json_errors.is_empty() {

@@ -580,7 +580,12 @@ pub fn build_package_tool_env(tool_bin: str, is_git: bool) -> Vec<str> needs { s
     let extra_dir = if tool_bin.starts_with("/") {
         (try std.path.parent(tool_bin)).ok() ?? ""
     } else { "" }
-    let eff_path = if !extra_dir.is_empty() && !base_path.contains(extra_dir) {
+    let has_extra = if extra_dir.is_empty() { true } else {
+        for seg in base_path.split(":") {
+            if seg == extra_dir { break true }
+        } else { false }
+    }
+    let eff_path = if !has_extra {
         "$extra_dir:$base_path"
     } else {
         base_path

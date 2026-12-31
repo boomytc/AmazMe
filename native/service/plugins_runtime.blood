@@ -247,8 +247,10 @@ priv fn flush_plugin_host_mutations(mut a: Assistant)
     let dirty_names = std.mem.take(mut a.plugins.sup.host.dirty_names)
     for n in dirty_names {
         if !n.session_id.is_empty() && !n.name.trim().is_empty() {
+            let seq = a.plugins.next_msg_seq
+            a.plugins.next_msg_seq += 1
             let _ = agentdb.request(mut a.db, agent.Request {
-                op: "rename", id: "plugin-name-${now}", session: n.session_id.clone(), title: n.name.clone()
+                op: "rename", id: "plugin-name-$now-$seq", session: n.session_id.clone(), title: n.name.clone()
             }, now)?
             if !touched_sessions.contains(n.session_id) { touched_sessions.push(n.session_id.clone()) }
             a.notices.push(wire.Notice { kind: "agent", list: true, session: n.session_id.clone() })
@@ -452,6 +454,9 @@ priv fn flush_plugin_host_mutations(mut a: Assistant)
     }
     let dirty_provs = std.mem.take(mut a.plugins.sup.host.dirty_dynamic_providers)
     a.plugins.sup.host.dynamic_providers.clear()
+    if !unreg.is_empty() || !dirty_provs.is_empty() {
+        a.providers_status_cache_ns = 0
+    }
     for dp in dirty_provs {
         let wrapped = "{\"providers\":[${dp.raw_json}],\"unregistered\":[]}"
         let parsed_opt: Option<plugins.ProviderListResult> = try plugins.parse_provider_list_result(wrapped)
@@ -478,9 +483,11 @@ priv fn flush_plugin_host_mutations(mut a: Assistant)
     }
 }
 
-/// Projects SQLite agentdb session state into Pi `SessionSnapshot` JSON (`header`, `entries`, `leafId`, `labels`).
+/// Projects SQLite agentdb session state into Pi `SessionSnapshot` JSON (`header`, `entries`, `leafId`, `labels`),
+/// updates the host snapshot cache, AND pushes targeted `state.changed` (`session.active`) to running session plugins
+/// so warm `amazme.pi-compat` processes keep `ctx.sessionManager` fresh across multi-turn conversations!
 priv fn project_session_snapshot_json(mut a: Assistant, sid: str) -> str
-    needs { std.sys.Fs } fails { bsqlite.Error }
+    needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error }
 {
     let .Some(snap) = agentdb.session_snapshot_data(mut a.db, sid)? else {
         return "{\"sessionId\":${std.json.encode(sid)},\"entries\":[],\"leafId\":null,\"labels\":{}}"
@@ -569,6 +576,7 @@ priv fn project_session_snapshot_json(mut a: Assistant, sid: str) -> str
     w.end_object()
     let json = std.json.Writer.finish(move w)
     a.plugins.sup.set_session_snapshot_json(sid, json)
+    a.plugins.sup.publish_session_state(sid, "session.active", json)
     move json
 }
 
@@ -2260,8 +2268,11 @@ priv fn poll_plugins(mut a: Assistant)
     // 6. Pump idle plugin stdout frames (background setInterval ui.view_update / ui.status / EOF),
     //    plus periodic idle session reap & crash health check (only when processes exist).
     if a.plugins.sup.active_process_count() > 0 {
-        let pumped = a.plugins.sup.pump_all_idle(now_ms)
-        if pumped > 0 || a.plugins.sup.host.ui_dirty {
+        let (pumped, crashed_eof) = a.plugins.sup.pump_all_idle(now_ms)
+        if !crashed_eof.is_empty() {
+            a.notices.push(wire.Notice { kind: "agent", list: true })
+        }
+        if pumped > 0 || !crashed_eof.is_empty() || a.plugins.sup.host.ui_dirty {
             flush_plugin_host_mutations(mut a)?
         }
         let health_interval = std.num.min(1_000_000_000u64, a.plugins.sup.idle_timeout_ns)
@@ -2270,6 +2281,7 @@ priv fn poll_plugins(mut a: Assistant)
             let crashed = a.plugins.sup.check_health()
             if !crashed.is_empty() {
                 a.notices.push(wire.Notice { kind: "agent", list: true })
+                if a.plugins.sup.host.ui_dirty { flush_plugin_host_mutations(mut a)? }
             }
         }
         let reap_interval = std.num.min(IDLE_REAP_INTERVAL_NS, a.plugins.sup.idle_timeout_ns)
@@ -2278,6 +2290,7 @@ priv fn poll_plugins(mut a: Assistant)
             let reaped = a.plugins.sup.reap_idle_sessions(now_ns)
             if !reaped.is_empty() {
                 a.notices.push(wire.Notice { kind: "agent", list: true })
+                if a.plugins.sup.host.ui_dirty { flush_plugin_host_mutations(mut a)? }
             }
         }
     }
