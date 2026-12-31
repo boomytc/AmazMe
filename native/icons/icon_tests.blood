@@ -38,12 +38,26 @@ test "all glyphs fit the viewBox, have real geometry and survive the native canv
         let b = svg.path_bbox(geometry)
         let r = tenths(symbol).to_f64() / 20.0
         assert b.valid && b.min_x >= r && b.min_y >= r && b.max_x <= 24.0 - r && b.max_y <= 24.0 - r
-        for size in [5.0f32, 7.0f32, 14.0f32, 16.0f32, 18.0f32, 24.0f32, 56.0f32] {
+        for size in [5.0f32, 7.0f32, 12.0f32, 14.0f32, 16.0f32, 18.0f32, 20.0f32, 24.0f32, 56.0f32] {
             let canvas = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, size, size), 0)
             paint(mut canvas, symbol, size, 0x223344)
             assert canvas.len() > 0 && canvas.dropped() == 0
         }
     }
+}
+
+test "navigation marks retain a centered silhouette at their smallest desktop sizes" {
+    for symbol in [Symbol.ChevronDown, .ChevronUp, .ChevronLeft, .ChevronRight, .Sidebar, .RightSidebar, .PlusSmall] {
+        let b = svg.path_bbox(parse(symbol))
+        assert (b.min_x + b.max_x - 24.0).abs() < 0.01 && (b.min_y + b.max_y - 24.0).abs() < 0.01
+        if symbol is .ChevronDown | .ChevronUp | .ChevronLeft | .ChevronRight {
+            assert tenths(symbol).to_f64() / 10.0 * 12.0 / 24.0 >= 1.0
+        }
+    }
+    let small = svg.path_bbox(parse(.PlusSmall))
+    let large = svg.path_bbox(parse(.Plus))
+    let span = small.max_x - small.min_x + tenths(.PlusSmall).to_f64() / 10.0
+    assert span * 14.0 / 24.0 >= 8.0 && span < large.max_x - large.min_x + tenths(.Plus).to_f64() / 10.0
 }
 
 priv fn sample(size: f32, mut v: ui.View<u8>) {
