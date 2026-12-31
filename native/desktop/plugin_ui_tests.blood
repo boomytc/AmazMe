@@ -340,7 +340,7 @@ test "ANSI panel parses 16/256/RGB colors and attributes, forwards keys, resize,
     let s = plugin_demo_state()
     s.plugin_ui.views.push(slot_entry("composer.below", "tui-1", "交互终端", plugins.ViewNode {
         kind: "ansi_panel", id: "term", title: "Pi Custom UI", cols: 60, rows: 4, interactive: true
-        cursorRow: 0, cursorCol: 2
+        cursorRow: .Some(0), cursorCol: .Some(2)
         lines: ["\x1b[1;34m> 选择模型\x1b[0m", "  deepseek-flash", "  claude-sonnet"]
     }))
     let sh = ui.FakeShell {}

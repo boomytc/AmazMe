@@ -934,6 +934,8 @@ def side_panels(bindir):
             until(lambda: ui.info().get("focused", {}).get("title") == "交互式 ANSI 面板", "ANSI keyboard focus")
             ui.act("type", "k")
             until(key_arrived, "ANSI key reached the external plugin")
+            ui.visible("KEY OK", "Key=k")
+            ui.evidence("ansi-key")
             ui.act("press", "关闭当前标签页")
             ui.visible("文件")
             assert "Reference TUI" not in ui.labels()

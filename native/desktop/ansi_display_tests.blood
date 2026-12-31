@@ -1,0 +1,59 @@
+namespace desktop
+
+test "an absent terminal cursor differs from an explicit top-left cell through the slot payload" {
+    for visible in [false, true] {
+        let raw = if visible { "{\"kind\":\"ansi_panel\",\"lines\":[\"PANEL\"],\"cursorRow\":0,\"cursorCol\":0}" }
+            else { "{\"kind\":\"ansi_panel\",\"lines\":[\"PANEL\"]}" }
+        let node = std.json.decode<plugins.ViewNode>(std.json.encode(plugins.parse_view_node_json(raw)?))?
+        assert node.cursorRow.is_some() == visible && node.cursorCol.is_some() == visible
+        let grid = plugins.parse_ansi_lines(node.lines, 5, 1)
+        let cells = ansi_row_spans(grid, 0, true, node.cursorRow ?? grid.rows, node.cursorCol ?? grid.cols)
+        assert cells[0].cursor == visible && cells[0].text.starts_with("P")
+    }
+}
+
+test "Pi terminal columns preserve Chinese, emoji and combining graphemes and clip only whole cells" {
+    let lines: Vec<str> = ["中文V", "问👩‍💻V", "éV", "ABCD问"]
+    let grid = plugins.parse_ansi_lines(lines, 5, 4)
+    for i in 0..3 {
+        let col = if i == 2 { 1u64 } else { 4u64 }
+        assert grid.row_text(i).trim() == lines[i]
+        assert grid.cell_at(i, col) is .Some(cell) && cell.ch == "V"
+        let spans = ansi_row_spans(grid, i, true, i, col)
+        assert spans.len() == 2 && spans[1].cursor && spans[1].text == "V"
+    }
+    assert grid.row_text(3) == "ABCD "
+}
+
+test "inverse and cursor spans mount a visible background behind their glyphs" {
+    let s = plugin_demo_state()
+    let entry = slot_entry("composer.below", "cursor", "", plugins.ViewNode {
+        kind: "ansi_panel", id: "terminal", cols: 16, rows: 2, interactive: true
+        cursorRow: .Some(0), cursorCol: .Some(0), lines: ["PANEL", "\x1b[7m反白\x1b[0m"]
+    })
+    s.plugin_ui.views = [entry]
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let panel = ui.key("root").child("body").child("slot:composer.below").child("v:amazme.ref:cursor:0")
+    click(mut scene, mut s, panel)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    for i in 0..2 {
+        let cell = panel.child("ansi-grid").child("r:$i").child("bg:0")
+        let bg = box(scene, cell)
+        let glyph = box(scene, cell.child("s:0"))
+        assert bg.w > 0.0 && bg.h == ANSI_ROW_H && bg.w >= glyph.w
+    }
+}
+
+test "a cursor aimed at a continuation cell highlights its whole grapheme" {
+    let grid = plugins.parse_ansi_lines(["A中B", "A👩‍💻B"], 5, 2)
+    for r in 0..2 {
+        let spans = ansi_row_spans(grid, r, true, r, 2)
+        assert spans.len() == 3 && spans[0].text == "A" && spans[2].text == "B"
+        assert spans[1].cursor && spans[1].text == (if r == 0 { "中" } else { "👩‍💻" })
+        assert ansi_row_spans(grid, r, true, r, grid.cols).len() == 1
+    }
+}

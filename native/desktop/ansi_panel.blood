@@ -84,12 +84,18 @@ priv fn ansi_cell_colors(style: plugins.AnsiStyle, cursor: bool, t: bloodlineui.
 priv fn ansi_row_spans(grid: plugins.AnsiGrid, row: u64, show_cursor: bool, cursor_row: u64, cursor_col: u64) -> Vec<AnsiSpan> {
     let out = Vec.new<AnsiSpan>()
     if row >= grid.rows || grid.cols == 0 { return move out }
+    // A terminal may place the cursor over the second half of a wide glyph.
+    // Give it to the visible cell while keeping subsequent columns unchanged.
+    let cursor = cursor_col
+    if show_cursor && row == cursor_row && cursor < grid.cols {
+        while cursor > 0 && grid.cells[row * grid.cols + cursor].ch.is_empty() { cursor -= 1 }
+    }
     // Trim trailing default-style spaces unless cursor sits past them.
     let last_col = 0u64
     let has_content = false
     for c in 0..grid.cols {
         if grid.cells.get_view(row * grid.cols + c) is .Some(cell) {
-            let is_cur = show_cursor && row == cursor_row && c == cursor_col
+            let is_cur = show_cursor && row == cursor_row && c == cursor
             if cell.ch != " " || !(cell.style.bg is .Default) || cell.style.inverse || cell.style.underline || is_cur {
                 last_col = c
                 has_content = true
@@ -106,7 +112,8 @@ priv fn ansi_row_spans(grid: plugins.AnsiGrid, row: u64, show_cursor: bool, curs
     let started = false
     for c in 0..last_col + 1 {
         let cell = grid.cells.get_cloned(row * grid.cols + c) ?? plugins.AnsiCell {}
-        let is_cur = show_cursor && row == cursor_row && c == cursor_col
+        if cell.ch.is_empty() { continue }
+        let is_cur = show_cursor && row == cursor_row && c == cursor
         if !started {
             cur_style = cell.style
             cur_cursor = is_cur
@@ -232,6 +239,32 @@ priv fn ansi_panel_input(target: AnsiPanelTarget, ev: ui.InputEvent) -> ui.Reply
     }
 }
 
+priv fn ansi_grid_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, r: u64, spans: [AnsiSpan]) {
+    v.row("r:$r", ui.Box { h: .Fixed { pt: ANSI_ROW_H }, gap: 0.0, align: .Center }) { mut v =>
+        for si in 0..spans.len {
+            let sp = spans[si]
+            let (fg, bg) = ansi_cell_colors(sp.style, sp.cursor, t)
+            let font = ui.Font {
+                size_pt: 12.0
+                face: ui.FACE_MONO
+            }
+            let st = v.style(ui.Style {
+                font, color: .Some(fg)
+                border_w: if sp.style.underline { 0.75 } else { 0.0 }
+                border: if sp.style.underline { .Some(fg) } else { .None }
+            })
+            // Text nodes draw glyphs only. A cursor or inverse span needs a
+            // real cell background or its foreground disappears on the page.
+            if bg.is_some() {
+                v.row("bg:$si", ui.Box { w: .Hug, h: .Fill, align: .Center, style: v.style(ui.Style { bg }) }) { mut v =>
+                    v.text_box("s:$si", sp.text, .Hug, .Hug, st)
+                }
+            } else { v.text_box("s:$si", sp.text, .Hug, .Hug, st) }
+        }
+        v.spacer("eol", .Fill, .Fixed { pt: 1.0 })
+    }
+}
+
 /// Native BloodlineUI monospace ANSI panel rendering `plugins.AnsiGrid` with
 /// 16/256/RGB fg/bg colors, SGR attributes, keyboard focus, keystroke forwarding, resize & close.
 priv fn ansi_panel_view(s: State, entry: PluginSlotEntry, node: plugins.ViewNode, key: str,
@@ -252,12 +285,10 @@ priv fn ansi_panel_view(s: State, entry: PluginSlotEntry, node: plugins.ViewNode
     let eff_rows = std.num.min(rows, 28u64)
     let grid = plugins.parse_ansi_lines(node.lines, cols, eff_rows)
     let owner = v.scope_id().child(key)
-    let border_col = if focused { glass_accent_border(t) } else { glass_hairline(t) }
     let panel_st = v.style(ui.Style {
         radius: row_radius(s), squircle: true, corners: .Squircle
         bg: .Some(bloodlineui.color(t.page))
-        border_w: if focused { 1.25 } else { 0.85 }
-        border: .Some(border_col)
+        border_w: 0.85, border: .Some(glass_hairline(t))
         focus_for: owner
     })
     let show_header = !node.title.is_empty() || node.interactive
@@ -296,31 +327,15 @@ priv fn ansi_panel_view(s: State, entry: PluginSlotEntry, node: plugins.ViewNode
         let body_h = std.f32.min(eff_rows.to_f32() * ANSI_ROW_H + 4.0, 260.0)
         v.scroll("ansi-grid", ui.Box { h: .Fixed { pt: body_h }, gap: 0.0 }) { mut v =>
             for r in 0..grid.rows {
-                let spans = ansi_row_spans(grid, r, node.interactive && focused, node.cursorRow, node.cursorCol)
-                v.row("r:$r", ui.Box { h: .Fixed { pt: ANSI_ROW_H }, gap: 0.0, align: .Center }) { mut v =>
-                    for si in 0..spans.len() {
-                        let sp = spans[si]
-                        let (fg, bg) = ansi_cell_colors(sp.style, sp.cursor, t)
-                        let font = ui.Font {
-                            size_pt: 12.0
-                            face: ui.FACE_MONO
-                        }
-                        let st = v.style(ui.Style {
-                            font, color: .Some(fg), bg
-                            border_w: if sp.style.underline { 0.75 } else { 0.0 }
-                            border: if sp.style.underline { .Some(fg) } else { .None }
-                        })
-                        v.text_box("s:$si", sp.text, .Hug, .Hug, st)
-                    }
-                    v.spacer("eol", .Fill, .Fixed { pt: 1.0 })
-                }
+                let spans = ansi_row_spans(grid, r, node.interactive && focused, node.cursorRow ?? grid.rows, node.cursorCol ?? grid.cols)
+                ansi_grid_row(mut v, t, r, spans.view_of())
             }
         }
         if node.interactive {
-            let hint_txt = if focused { "键盘已聚焦 · Esc 或点击关闭退出" } else { "点击聚焦键盘输入" }
+            let hint_txt = if focused { "按键将发送给扩展" } else { "点按面板以输入" }
             v.text_box("ansi-hint", hint_txt, .Fill, .Hug, v.style(ui.Style {
                 font: theme_font(s, 10.5, false)
-                color: .Some(bloodlineui.color(if focused { t.accent } else { t.muted })), text_trim: .Cap
+                color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
             }))
         }
     }

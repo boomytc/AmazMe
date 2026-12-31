@@ -97,8 +97,8 @@ pub struct ViewNode {
     pub rows: u64 = 24
     pub lines: Vec<str> = []
     pub interactive: bool = false
-    pub cursorRow: u64 = 0
-    pub cursorCol: u64 = 0
+    @std.Json(omit_empty) pub cursorRow: Option<u64> = .None
+    @std.Json(omit_empty) pub cursorCol: Option<u64> = .None
 }
 
 @derive(Eq)
@@ -173,8 +173,8 @@ priv fn parse_node_cursor(c: std.json.Cursor, depth: u64) -> ViewNode fails { Vi
     if c.get_field("cols")? is .Some(v) { node.cols = std.num.min(v.as_u64()?, MAX_ANSI_COLS) }
     if c.get_field("rows")? is .Some(v) { node.rows = std.num.min(v.as_u64()?, MAX_ANSI_ROWS) }
     node.interactive = c.bool_or("interactive", false)?
-    if c.get_field("cursorRow")? is .Some(v) { node.cursorRow = v.as_u64()? }
-    if c.get_field("cursorCol")? is .Some(v) { node.cursorCol = v.as_u64()? }
+    node.cursorRow = c.opt_u64("cursorRow")?
+    node.cursorCol = c.opt_u64("cursorCol")?
 
     if c.get_field("lines")? is .Some(ls) {
         let iter = ls
@@ -357,6 +357,7 @@ pub struct AnsiStyle {
 
 @derive(Eq)
 pub struct AnsiCell {
+    // A wide grapheme owns its first cell. The second cell is a continuation.
     pub ch: str = " "
     pub style: AnsiStyle = AnsiStyle {}
 }
@@ -531,12 +532,19 @@ pub fn parse_ansi_lines(lines: Vec<str>, cols: u64, rows: u64) -> AnsiGrid {
                 pos += 1
                 continue
             }
-            let decoded = std.text.decode_char(line, pos)
-            let next_pos = pos + decoded.len
+            // Pi reports cursor columns in terminal cells, not Unicode scalars.
+            // Never split a combining sequence or draw half of a wide glyph.
+            let next_pos = std.text.next_grapheme_bytes(bytes, pos)
+            if next_pos <= pos { break }
             if col < eff_cols {
                 let glyph = line[pos..next_pos].clone()
-                cells[r * eff_cols + col] = AnsiCell { ch: move glyph, style }
-                col += 1
+                let width = std.num.max(1u64, std.text.str_width(glyph))
+                if width <= eff_cols - col {
+                    let start = r * eff_cols + col
+                    cells[start] = AnsiCell { ch: move glyph, style }
+                    for i in 1..width { cells[start + i] = AnsiCell { ch: "", style } }
+                }
+                col += width
             }
             pos = next_pos
         }
