@@ -1,0 +1,32 @@
+{
+  "name": "@amazme/pi-compat",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AmazMe Pi 1.12.0 compatibility host (service + session JSON-RPC 2.0 stdio bridge)",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "bin": {
+    "amazme-pi-compat": "./src/cli.mjs"
+  },
+  "scripts": {
+    "start:service": "node ./src/cli.mjs --mode=service",
+    "start:session": "node ./src/cli.mjs --mode=session",
+    "test": "node --test test/*.test.mjs",
+    "test:compat": "node --test test/compat_gate.test.mjs"
+  },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-coding-agent": "1.12.0",
+    "@earendil-works/pi-tui": "1.12.0",
+    "typebox": "1.3.27"
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "0.52.0",
+    "@earendil-works/gondolin": "0.14.0",
+    "ms": "2.1.3"
+  }
+}
