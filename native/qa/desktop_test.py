@@ -1405,6 +1405,41 @@ def interactive_controls(bindir):
     print("ok • message-scoped file restore, foreground service controls and gateway lifecycle")
 
 
+def palette_persistence(bindir):
+    with Lab(bindir) as lab:
+        ui = Workbench(lab)
+
+        def selected(*labels):
+            active = {row.get("title") for row in ui.info()["ax"] if row.get("selected") == "yes"}
+            return set(labels) <= active
+
+        def stored(palette, shape, font):
+            reply = lab.ask("agent", flow={"op": "prefs", "text": "ui_prefs"})["flow"]
+            assert reply["status"] == "ok"
+            prefs = json.loads(reply.get("content") or "{}")
+            return (prefs.get("palette"), prefs.get("shape"), prefs.get("font")) == (palette, shape, font)
+
+        for first in (True, False):
+            with ui.open("--width", "824", "--height", "620", isolated=True):
+                for label in ("设置", "外观"):
+                    ui.visible(label)
+                    ui.act("press", label)
+                ui.visible("海蓝配色", "柔和", "等宽代码")
+                if first:
+                    for label in ("暖纸配色", "烟紫配色", "海蓝配色", "柔和", "等宽代码"):
+                        ui.act("press", label)
+                    until(lambda: stored("ocean", "relaxed", "mono"), "latest joined appearance preferences")
+                until(lambda: selected("海蓝配色", "柔和", "等宽代码"), "selected palette, corners and font")
+                if first:
+                    ui.evidence("theme-customized")
+                else:
+                    ui.act("press", "恢复默认")
+                    until(lambda: selected("原生配色", "标准", "系统默认"), "restored appearance")
+                    until(lambda: stored("native", "standard", "system"), "stored native defaults")
+                    ui.evidence("theme-restored")
+    print("ok • palette, corners and font saved together, reopened and reset")
+
+
 def icon_appearance(bindir):
     with Lab(bindir) as lab:
         ui = Workbench(lab)
@@ -1446,6 +1481,7 @@ if __name__ == "__main__":
     side_panels(Path(sys.argv[1]))
     plugin_controls(Path(sys.argv[1]))
     plugin_terminal(Path(sys.argv[1]))
+    palette_persistence(Path(sys.argv[1]))
     icon_appearance(Path(sys.argv[1]))
     main(Path(sys.argv[1]))
     picker_panels(Path(sys.argv[1]))

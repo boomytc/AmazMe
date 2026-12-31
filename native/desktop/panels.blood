@@ -703,9 +703,10 @@ priv fn settings_appearance_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.T
     v.row("app-icon", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 8.0),
         style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
         icon_tile(mut v, "icon", icon_tone(s.book.icon.colors, s.book.dark), s.book.dark, s.book.icon.pen, 40.0)
-        line(mut v, "name", "应用图标", t.text, 13.0, true)
-        line(mut v, "caption", "深浅配色、连笔风格与菜单栏", t.muted, 12.0, false)
-        v.spacer("fill", .Fill, .Hug)
+        v.col("description", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+            line(mut v, "name", "应用图标", t.text, 13.0, true)
+            line(mut v, "caption", "深浅配色、连笔风格与菜单栏", t.muted, 12.0, false)
+        }
         icon_action(mut v, "edit", "自定义图标", t, .Editor { show: true })
     }
     settings_group_label(mut v, "grp-mode", "外观模式", t)

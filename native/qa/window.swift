@@ -83,6 +83,9 @@ private func summary(_ item: AXUIElement) -> [String: String] {
     for (name, key) in [("title", kAXTitleAttribute), ("description", kAXDescriptionAttribute), ("value", kAXValueAttribute)] {
         if let s = attribute(item, key) as? String, !s.isEmpty { row[name] = String(s.prefix(180)) }
     }
+    if role == kAXButtonRole, let selected = attribute(item, kAXSelectedAttribute) as? Bool {
+        row["selected"] = selected ? "yes" : "no"
+    }
     if action == "geometry", role == kAXButtonRole,
        let pos = attribute(item, kAXPositionAttribute), let size = attribute(item, kAXSizeAttribute),
        CFGetTypeID(pos) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() {

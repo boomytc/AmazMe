@@ -204,8 +204,8 @@ priv fn palette(dark: bool) -> bloodlineui.Theme {
     let base = bloodlineui.theme(dark)
     if !dark {
         return bloodlineui.Theme {
-            page: 0xf6f6f8, panel: 0xffffff, raised: 0xebebf0, border: 0xe2e2e8
-            text: 0x18181b, muted: 0x6c6c75, accent: 0x2563eb, accent_soft: 0xe8effd
+            page: 0xf6f6f8, panel: 0xffffff, raised: 0xefeff4, border: 0xe2e2e8
+            text: 0x18181b, muted: 0x6c6c75, accent: 0x2563eb, accent_soft: 0xeef3ff
             success: 0x15803d, warning: 0xc2610c, danger: 0xdc2626
             ..base
         }
@@ -503,49 +503,87 @@ priv fn glass_inner_card_style(s: State, t: bloodlineui.Theme, overlay: bool = f
 }
 
 priv fn theme_for(s: State) -> bloodlineui.Theme {
-    let base = palette(s.book.dark)
-    let p = s.theme_studio.palette
-    if p == "native" || p.is_empty() { return base }
-    let dark = s.book.dark
-    match p {
-        "ocean" => bloodlineui.Theme {
-            accent: if dark { 0x38bdf8 } else { 0x0284c7 }
-            accent_soft: if dark { 0x132b3a } else { 0xe0f2fe }
-            ..base
-        }
+    theme_variant(s.theme_studio, s.theme_studio.palette, s.book.dark)
+}
+
+// Previews and the workbench resolve the very same colors, independently of
+// which appearance happens to be active when the two samples are drawn.
+priv fn theme_variant(studio: ThemeStudioState, name: str, dark: bool) -> bloodlineui.Theme {
+    let base = palette(dark)
+    if name == "native" || name.is_empty() { return base }
+    let muted = if dark { base.muted } else { 0x66666eu32 }
+    match name {
         "slate" => bloodlineui.Theme {
-            accent: if dark { 0xa1a1aa } else { 0x3f3f46 }
-            accent_soft: if dark { 0x27272a } else { 0xe4e4e7 }
-            ..base
+            page: if dark { 0x1a1d21 } else { 0xf4f5f7 }
+            panel: if dark { 0x111417 } else { 0xfdfefe }
+            raised: if dark { 0x242931 } else { 0xe8ebee }
+            accent_soft: if dark { 0x29313c } else { 0xe5e8ec }
+            accent: if dark { 0xb1bbc9 } else { 0x424a57 }
+            muted, ..base
         }
         "forest" => bloodlineui.Theme {
-            accent: if dark { 0x4ade80 } else { 0x15803d }
-            accent_soft: if dark { 0x142e1f } else { 0xdcfce7 }
-            ..base
+            page: if dark { 0x15201b } else { 0xf2f7f4 }
+            panel: if dark { 0x101814 } else { 0xfcfffd }
+            raised: if dark { 0x1f2d26 } else { 0xe5eee8 }
+            accent_soft: if dark { 0x183127 } else { 0xddf2e7 }
+            accent: if dark { 0x59d594 } else { 0x126e42 }
+            muted, ..base
         }
         "amber" => bloodlineui.Theme {
             page: if dark { 0x1c1917 } else { 0xf9f6f0 }
             panel: if dark { 0x141210 } else { 0xfffdf9 }
-            accent: if dark { 0xfbbf24 } else { 0xb45309 }
-            accent_soft: if dark { 0x332712 } else { 0xfef3c7 }
-            ..base
+            raised: if dark { 0x2b2721 } else { 0xf1ece3 }
+            accent_soft: if dark { 0x332712 } else { 0xf9eddb }
+            accent: if dark { 0xfbbf24 } else { 0xa14b08 }
+            muted, ..base
         }
         "violet" => bloodlineui.Theme {
-            accent: if dark { 0xa78bfa } else { 0x6d28d9 }
-            accent_soft: if dark { 0x251d3d } else { 0xede9fe }
-            ..base
+            page: if dark { 0x1d1923 } else { 0xf7f5fc }
+            panel: if dark { 0x141118 } else { 0xfefdff }
+            raised: if dark { 0x2a2532 } else { 0xeeeaf7 }
+            accent_soft: if dark { 0x2c2342 } else { 0xede9fe }
+            accent: if dark { 0xb59afa } else { 0x6d36c9 }
+            muted, ..base
+        }
+        "ocean" => bloodlineui.Theme {
+            page: if dark { 0x151e25 } else { 0xf2f7fb }
+            panel: if dark { 0x10161c } else { 0xfbfeff }
+            raised: if dark { 0x202b34 } else { 0xe5eef5 }
+            accent_soft: if dark { 0x152e40 } else { 0xdceefa }
+            accent: if dark { 0x53bff3 } else { 0x036898 }
+            muted, ..base
         }
         _ => {
-            for cp in s.theme_studio.custom_palettes {
-                if cp.name == p {
-                    return bloodlineui.Theme {
-                        accent: cp.accent, page: if dark { cp.dark_page } else { cp.light_page }, ..base
-                    }
-                }
+            for custom in studio.custom_palettes {
+                if custom.name == name { return custom_variant(base, custom) }
             }
             base
         }
     }
+}
+
+// An existing custom preference may have one accent for both modes. Keep its
+// saved RGB values intact and adjust only an illegible rendered variant.
+priv fn custom_variant(base: bloodlineui.Theme, custom: CustomPalette) -> bloodlineui.Theme {
+    let t = base
+    let page = if t.dark { custom.dark_page } else { custom.light_page }
+    if page <= 0xffffff && icon_contrast(t.text, page) >= 4.5 && icon_contrast(t.muted, page) >= 4.5 {
+        t.page = page
+    }
+    if custom.accent > 0xffffff { return base }
+    for n in 0..17u64 {
+        let amount = n.to_f64() / 16.0
+        let accent = icon_transform(custom.accent, 1.0 - amount, if t.dark { amount } else { 0.0 })
+        if icon_contrast(accent, t.page) < 4.5 || icon_contrast(accent, t.panel) < 4.5 ||
+            icon_contrast(accent, t.raised) < 4.5 { continue }
+        let soft = if t.dark { icon_transform(accent, 0.11, 0.08) } else { icon_transform(accent, 0.06, 0.94) }
+        if icon_contrast(accent, soft) < 4.5 || icon_contrast(t.muted, soft) < 4.5 { continue }
+        t.accent = accent
+        t.accent_soft = soft
+        if icon_contrast(t.on_accent, accent) < 4.5 { t.on_accent = if t.dark { 0 } else { 0xffffff } }
+        return t
+    }
+    base
 }
 
 // Dense menus and logs need an opaque surface over the conversation.

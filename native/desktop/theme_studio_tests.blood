@@ -1,0 +1,200 @@
+namespace desktop
+
+priv fn readable_theme(t: bloodlineui.Theme) -> bool {
+    if icon_contrast(t.accent, t.on_accent) < 4.5 { return false }
+    for surface in [t.panel, t.page, t.raised, t.accent_soft] {
+        if icon_contrast(t.text, surface) < 4.5 || icon_contrast(t.muted, surface) < 4.5 ||
+            icon_contrast(t.accent, surface) < 4.5 { return false }
+    }
+    true
+}
+
+priv fn appearance_demo(width: f32, dark: bool) -> State {
+    let s = chat_demo()
+    s.conversation.viewport = width
+    s.conversation.viewport_h = 520.0
+    s.book.dark = dark
+    s.host_reduced_transparency = true
+    act(mut s, chat(.Panel { name: "settings" }))
+    act(mut s, control(.SelectSettingsTab { tab: "appearance" }))
+    move s
+}
+
+test "theme studio shares every paired swatch with the workbench and keeps type and selections legible" {
+    let s = chat_demo()
+    for p in BUILTIN_PALETTES {
+        assert select_theme_axis(mut s.theme_studio, p, "compact", "humanist")
+        let before = ui_prefs_from(s)
+        let light = theme_variant(s.theme_studio, p, false)
+        let dark = theme_variant(s.theme_studio, p, true)
+        assert !light.dark && dark.dark && light.accent != dark.accent
+        for sample in [light, dark] {
+            s.book.dark = sample.dark
+            let t = theme_for(s)
+            assert t.accent == sample.accent && t.panel == sample.panel && t.page == sample.page && readable_theme(t)
+            assert card_radius(s) == 8.0 && theme_font(s, 14.0).letter_spacing > 0.0
+        }
+        assert ui_prefs_from(s) == before
+    }
+    for accent in [0u32, 0xffffffu32, 0x808080u32, 0xffb300u32, 0x2563ebu32] {
+        let saved = CustomPalette { name: "saved", accent, light_page: 0x080808, dark_page: 0xffffff }
+        s.theme_studio.custom_palettes = [saved.clone()]
+        assert select_theme_axis(mut s.theme_studio, "saved", "", "")
+        for dark in [false, true] { s.book.dark = dark; assert readable_theme(theme_for(s)) }
+        assert s.theme_studio.custom_palettes[0] == saved
+    }
+}
+
+test "theme studio fits all six paired choices and its live sample at each settings breakpoint" {
+    provide { ui.WindowHost } {
+        for width in [600.0f32, 824.0f32, 1120.0f32] {
+            for dark in [false, true] {
+                let w = ui.Window.open(width, 520.0, "Theme", if dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
+                defer w.close()
+                let s = appearance_demo(width, dark)
+                let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+                defer scene.close()
+                scene.prefer(.Instant)
+                let _ = scene.step_host(s, mut w)
+                let page = ui.key("root").child("body").child("settings")
+                let area = box(scene, page)
+                let studio = page.child("theme-studio")
+                let icon_text = box(scene, page.child("app-icon").child("description").child("caption"))
+                assert icon_text.w >= 200.0
+                let shape = studio.child("shape-font-row")
+                let last_shape = box(scene, shape.child("shape:relaxed"))
+                let font = box(scene, shape.child("lbl-font"))
+                let end = box(scene, shape.child("font:humanist"))
+                assert last_shape.x + last_shape.w + 24.0 <= font.x && end.x + end.w <= area.x + area.w
+                let row = studio.child("palette-row")
+                let right = area.x
+                for p in BUILTIN_PALETTES {
+                    let button = row.child("pal:$p")
+                    let rect = box(scene, button)
+                    let light = box(scene, button.child("pair").child("light"))
+                    let night = box(scene, button.child("pair").child("dark"))
+                    assert rect.x >= right && rect.w >= 60.0 && rect.h >= 44.0
+                    assert light.x + light.w <= night.x + 0.5 && night.x + night.w <= rect.x + rect.w
+                    let .Some(item) = scene.a11y.node(button) else { assert false; return }
+                    assert item.role == .Button && item.flags & ui.SELECTABLE != 0u8
+                    assert (item.flags & ui.SELECTED != 0u8) == (p == "native")
+                    right = rect.x + rect.w
+                }
+                assert right <= area.x + area.w
+                let preview = box(scene, studio.child("preview-strip"))
+                assert preview.y + preview.h <= area.y + area.h
+                click(mut scene, mut s, row.child("pal:ocean"))
+                assert s.theme_studio.palette == "ocean" && s.book.dark == dark
+                let saves = s.controls.pending_rpc.clone()
+                for req in saves {
+                    if req.op == "set_prefs" { control_rpc_received(mut s, req, agent.Reply { status: "ok" }) }
+                }
+                scene.invalidate()
+                let _ = scene.step_host(s, mut w)
+                assert box(scene, studio.child("preview-strip")).y == preview.y && s.controls.status_line.is_empty()
+                assert scene.a11y.node(row.child("pal:ocean")) is .Some(active) && active.flags & ui.SELECTED != 0u8
+                let mode = page.child("theme-modes")
+                click(mut scene, mut s, mode.child(if dark { "mode-light" } else { "mode-dark" }))
+                assert s.book.dark != dark && s.theme_studio.palette == "ocean"
+                let live = theme_variant(s.theme_studio, "ocean", !dark)
+                assert theme_for(s).accent == live.accent && theme_for(s).page == live.page
+            }
+        }
+    }
+}
+
+test "theme studio keeps exact custom keys, handles display-name collisions and restores without erasing records" {
+    let s = appearance_demo(824.0, false)
+    let custom: Vec<CustomPalette> = [
+        CustomPalette { name: "ocean", accent: 0xa01232 },
+        CustomPalette { name: "海蓝", accent: 0x172e5d },
+        CustomPalette { name: "海蓝", accent: 0x670912 },
+        CustomPalette { name: "晨色", accent: 0x236143 },
+        CustomPalette { name: "" }
+    ]
+    apply_ui_prefs(mut s, UiPrefs { palette: "海蓝", shape: "relaxed", font: "mono", custom_palettes: custom.clone() })
+    let names = saved_palette_names(s.theme_studio)
+    assert names.len() == 2 && names[0] == "海蓝" && names[1] == "晨色"
+    assert theme_for(s).accent == custom[1].accent
+    let scene = ui.Scene.open<Msg>(4096, 824.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let studio = ui.key("root").child("body").child("settings").child("theme-studio")
+    let head = studio.child("head")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert sidebar_button(scene, head.child("saved"), "自定义 · 海蓝")
+    let saved = box(scene, head.child("saved"))
+    assert saved.x + saved.w <= box(scene, head.child("previous")).x
+    click(mut scene, mut s, head.child("next"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.theme_studio.palette == "晨色" && theme_for(s).accent == custom[3].accent
+    click(mut scene, mut s, studio.child("palette-row").child("pal:ocean"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.theme_studio.palette == "ocean" && theme_for(s).accent != custom[0].accent
+    click(mut scene, mut s, head.child("saved"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.theme_studio.palette == "晨色" && s.theme_studio.font == "mono" && s.theme_studio.shape == "relaxed"
+    click(mut scene, mut s, head.child("previous"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.theme_studio.palette == "海蓝" && theme_for(s).accent == custom[1].accent
+    click(mut scene, mut s, head.child("restore"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert default_theme_axes(s.theme_studio) && s.theme_studio.custom_palettes == custom
+    assert scene.a11y.node(head.child("restore").child("disabled")) is .Some(disabled) && disabled.flags & ui.DISABLED != 0u8
+    click(mut scene, mut s, head.child("saved"))
+    assert s.theme_studio.palette == "海蓝" && s.theme_studio.font == "system" && s.theme_studio.shape == "standard"
+    let encoded = std.json.encode(ui_prefs_from(s))
+    assert !encoded.contains("last_custom") && std.json.decode<UiPrefs>(encoded)?.custom_palettes == custom
+}
+
+test "theme studio avoids redundant writes and permits an explicit retry after a failed preference save" {
+    let s = appearance_demo(824.0, false)
+    let before = ui_prefs_from(s)
+    assert !select_theme_axis(mut s.theme_studio, "ocean", "relaxed", "unknown")
+    assert before == ui_prefs_from(s)
+    s.controls.pending_rpc.clear()
+    act(mut s, control(.SelectThemeAxis { palette: "native", shape: "standard", font: "system" }))
+    assert s.controls.pending_rpc.is_empty()
+    act(mut s, control(.SelectThemeAxis { palette: "amber", shape: "", font: "" }))
+    let req = s.controls.pending_rpc[0].clone()
+    assert req.op == "set_prefs" && req.expected == "ui_prefs"
+    control_rpc_received(mut s, req, agent.Reply { status: "error" })
+    assert !s.controls.status_line.is_empty()
+    act(mut s, control(.SelectThemeAxis { palette: "amber", shape: "", font: "" }))
+    let again = s.controls.pending_rpc[0].clone()
+    assert again.id != req.id && again.text == req.text
+    control_rpc_received(mut s, again, agent.Reply { status: "ok" })
+    assert s.controls.status_line.is_empty()
+    act(mut s, control(.SelectSettingsTab { tab: "general" }))
+    control_rpc_received(mut s, req, agent.Reply { status: "ok" })
+    assert s.controls.status_line.is_empty()
+    save_ui_prefs(mut s)
+    control_rpc_received(mut s, s.controls.pending_rpc[0].clone(), agent.Reply { status: "ok" })
+    assert !s.controls.status_line.is_empty()
+}
+
+test "rapid palette choices save only the latest preference even across an older reply or a queue refusal" {
+    let s = appearance_demo(824.0, false)
+    s.controls.pending_rpc.clear()
+    act(mut s, control(.SelectThemeAxis { palette: "slate", shape: "", font: "" }))
+    let earlier = s.controls.pending_rpc[0].clone()
+    for i in 0..23u64 {
+        let palette = if i % 2 == 0 { "amber" } else { "ocean" }
+        act(mut s, control(.SelectThemeAxis { palette, shape: "", font: "" }))
+    }
+    assert s.controls.pending_rpc.len() == 1
+    let fresh = s.controls.pending_rpc[0].clone()
+    assert std.json.decode<UiPrefs>(fresh.text)?.palette == "amber"
+    control_rpc_received(mut s, earlier, agent.Reply { status: "error", message: "旧请求" })
+    assert s.controls.pending_rpc.len() == 1 && s.controls.status_line.is_empty()
+    control_rpc_received(mut s, fresh, agent.Reply { status: "ok" })
+    assert s.controls.pending_rpc.is_empty()
+    for i in 0..CONTROL_QUEUE_LIMIT { enqueue_control_rpc(mut s, agent.Request { op: "test_provider", model: "provider-$i" }) }
+    act(mut s, control(.RestoreNativeTheme))
+    assert default_theme_axes(s.theme_studio) && !s.controls.status_line.is_empty()
+    s.controls.pending_rpc.clear()
+    act(mut s, control(.SelectSettingsTab { tab: "appearance" }))
+    act(mut s, control(.RestoreNativeTheme))
+    assert s.controls.pending_rpc.len() == 1 && std.json.decode<UiPrefs>(s.controls.pending_rpc[0].text)?.palette == "native"
+}

@@ -16,25 +16,27 @@ priv struct ThemeStudioState {
     shape: str = "standard"
     font: str = "system"
     custom_palettes: Vec<CustomPalette> = []
+    last_custom: str = ""
 }
 
 priv const BUILTIN_PALETTES: [str; 6] = ["native", "slate", "forest", "amber", "violet", "ocean"]
 
+priv fn default_theme_axes(ts: ThemeStudioState) -> bool {
+    ts.palette == "native" && ts.shape == "standard" && ts.font == "system"
+}
+
 priv fn select_theme_axis(mut ts: ThemeStudioState, palette: str, shape: str, font: str) -> bool {
+    if !shape.is_empty() && shape != "compact" && shape != "standard" && shape != "relaxed" { return false }
+    if !font.is_empty() && font != "system" && font != "mono" && font != "humanist" { return false }
     if !palette.is_empty() {
         let ok = for b in BUILTIN_PALETTES { if b == palette { break true } } else { false }
         let custom_ok = for c in ts.custom_palettes { if c.name == palette { break true } } else { false }
         if !ok && !custom_ok { return false }
+        if !ok { ts.last_custom = palette.clone() }
         ts.palette = palette.clone()
     }
-    if !shape.is_empty() {
-        if shape != "compact" && shape != "standard" && shape != "relaxed" { return false }
-        ts.shape = shape.clone()
-    }
-    if !font.is_empty() {
-        if font != "system" && font != "mono" && font != "humanist" { return false }
-        ts.font = font.clone()
-    }
+    if !shape.is_empty() { ts.shape = shape.clone() }
+    if !font.is_empty() { ts.font = font.clone() }
     true
 }
 
@@ -56,17 +58,6 @@ priv fn palette_label(name: str) -> str {
     }
 }
 
-priv fn palette_swatch(name: str, dark: bool) -> u32 {
-    match name {
-        "ocean" => if dark { 0x38bdf8 } else { 0x0284c7 }
-        "slate" => if dark { 0xa1a1aa } else { 0x3f3f46 }
-        "forest" => if dark { 0x4ade80 } else { 0x15803d }
-        "amber" => if dark { 0xfbbf24 } else { 0xb45309 }
-        "violet" => if dark { 0xa78bfa } else { 0x6d28d9 }
-        _ => if dark { 0x60a5fa } else { 0x2563eb }
-    }
-}
-
 priv fn shape_label(shape: str) -> str {
     match shape {
         "compact" => "紧凑"
@@ -83,164 +74,213 @@ priv fn font_label(font: str) -> str {
     }
 }
 
+priv fn appearance_option(mut v: ui.View<Msg>, label: str, selected: bool, move action: Msg) {
+    v.on_click(move action)
+    v.describe_label(label)
+    v.describe(ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }), "")
+}
+
+priv fn theme_choice_style(s: State, v: ui.View<Msg>, t: bloodlineui.Theme, key: str, selected: bool) -> ui.Style {
+    ui.Style {
+        focus_for: v.scope_id().child(key)
+        bg: .Some(if selected { bloodlineui.color(t.accent_soft) } else { ui.Color.clear() })
+        hover_bg: .Some(if selected { bloodlineui.color(t.accent_soft) } else { glass_hover_bg(t) })
+        ..glass_segmented_item_style(s, t, selected)
+    }
+}
+
 priv fn theme_mode_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, label: str, desc: str,
     preview_dark: bool, selected: bool)
 {
-    let bg_hex = if preview_dark { 0x141418 } else { 0xf7f7fa }
-    let side_hex = if preview_dark { 0x1d1d22 } else { 0xebebf0 }
-    let line_hex = if preview_dark { 0x3a3a44 } else { 0xd4d4dc }
-    let card_st = v.style(ui.Style {
-        radius: card_radius(s), squircle: true, corners: .Squircle
-        bg: .Some(if selected { glass_accent_fill(t) } else { bloodlineui.color(t.page) })
-        hover_bg: .Some(if selected { glass_accent_fill(t) } else { glass_hover_bg(t) })
-        border_w: if selected { 1.25 } else { 0.75 }
-        border: .Some(if selected { glass_accent_border(t) } else { glass_hairline(t) })
-    })
-    v.col(key, ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.all(12.0), style: card_st }) { mut v =>
-        // Miniature macOS window thumbnail preview
-        v.row("preview", ui.Box {
-            h: .Fixed { pt: 64.0 }, gap: 0.0
-            style: v.style(ui.Style {
-                radius: 8.0, squircle: true, corners: .Squircle
-                bg: .Some(bloodlineui.color(bg_hex))
-                border_w: 0.75, border: .Some(bloodlineui.color(line_hex))
-            })
-        }) { mut v =>
-            v.col("mini-side", ui.Box {
-                w: .Fixed { pt: 36.0 }, h: .Fill, gap: 4.0, pad: ui.Insets.all(5.0)
-                style: v.style(ui.Style { bg: .Some(bloodlineui.color(side_hex)) })
-            }) { mut v =>
-                v.row("dots", ui.Box { gap: 3.0 }) { mut v =>
-                    icons.icon(mut v, "d0", .FilledDot, 5.0, 0xff5f57)
-                    icons.icon(mut v, "d1", .FilledDot, 5.0, 0xfebc2e)
-                    icons.icon(mut v, "d2", .FilledDot, 5.0, 0x28c840)
-                }
-                v.row("bar1", ui.Box { h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { radius: 2.5, bg: .Some(bloodlineui.color(line_hex)) }) }) { _ => }
-                v.row("bar2", ui.Box { h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { radius: 2.5, bg: .Some(bloodlineui.color(line_hex)) }) }) { _ => }
-            }
-            v.col("mini-main", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets.all(8.0) }) { mut v =>
-                v.row("pill", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { radius: 4.0, bg: .Some(bloodlineui.color(t.accent)) }) }) { _ => }
-                v.row("ln1", ui.Box { h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { radius: 2.5, bg: .Some(bloodlineui.color(line_hex)) }) }) { _ => }
-                v.row("ln2", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { radius: 2.5, bg: .Some(bloodlineui.color(line_hex)) }) }) { _ => }
-            }
-        }
-        v.row("meta", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            icons.icon(mut v, "ic", if preview_dark { .Moon } else { .Sun }, 14.0, if selected { t.accent } else { t.muted })
-            line(mut v, "lbl", label, if selected { t.accent } else { t.text }, 13.5, true)
-            if selected { icons.icon(mut v, "ok", .Check, 13.0, t.accent) }
-        }
+    let colors = theme_variant(s.theme_studio, s.theme_studio.palette, preview_dark)
+    let style = ui.Style {
+        radius: card_radius(s)
+        bg: .Some(bloodlineui.color(if selected { t.accent_soft } else { t.page }))
+        border_w: if selected { 1.0 } else { 0.75 }
+        border: .Some(bloodlineui.color(if selected { t.accent } else { t.border }))
+        ..theme_choice_style(s, v, t, key, selected)
     }
-    v.on_click(control(.SetThemeMode { dark: preview_dark }))
-    v.describe_label(label)
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, gap: 10.0, align: .Center,
+        pad: ui.Insets.xy(12.0, 0.0), style: v.style(style) }) { mut v =>
+        v.row("preview", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center,
+            style: v.style(ui.Style {
+                radius: row_radius(s), squircle: true, corners: .Squircle
+                bg: .Some(bloodlineui.color(colors.panel)), border_w: 0.75, border: .Some(bloodlineui.color(colors.border))
+            }) }) { mut v =>
+            icons.icon(mut v, "ic", if preview_dark { .Moon } else { .Sun }, 17.0, colors.accent)
+        }
+        line(mut v, "lbl", label, t.text, 13.0, false)
+        if selected { icons.icon(mut v, "ok", .Check, 14.0, t.accent) }
+        v.decorative()
+    }
+    appearance_option(mut v, label, selected, control(.SetThemeMode { dark: preview_dark }))
     hint_for(mut v, desc, t, key)
 }
 
 priv fn appearance_mode_cards(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     v.row("theme-modes", ui.Box { gap: 10.0 }) { mut v =>
-        theme_mode_card(s, mut v, t, "mode-light", "浅色外观", "通透明亮的纸面阅读对比度", false, !s.book.dark)
-        theme_mode_card(s, mut v, t, "mode-dark", "深色外观", "低眩光深空玻璃与代码聚焦", true, s.book.dark)
+        theme_mode_card(s, mut v, t, "mode-light", "浅色外观", "使用浅色外观", false, !s.book.dark)
+        theme_mode_card(s, mut v, t, "mode-dark", "深色外观", "使用深色外观", true, s.book.dark)
+    }
+}
+
+priv fn theme_swatch(mut v: ui.View<Msg>, colors: bloodlineui.Theme, selected: bool) {
+    let radii = if colors.dark { ui.CornerRadii.new(0.0, 11.0, 11.0, 0.0) }
+        else { ui.CornerRadii.new(11.0, 0.0, 0.0, 11.0) }
+    v.row(if colors.dark { "dark" } else { "light" }, ui.Box {
+        w: .Fixed { pt: 23.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center
+        style: v.style(ui.Style { radii: .Some(radii), bg: .Some(bloodlineui.color(colors.accent)) })
+    }) { mut v =>
+        if selected { icons.icon(mut v, "check", .Check, 13.0, colors.on_accent) }
+    }
+}
+
+priv fn theme_pair(s: State, mut v: ui.View<Msg>, name: str, active: bool) {
+    v.row("pair", ui.Box { w: .Hug, gap: 0.0, align: .Center }) { mut v =>
+        theme_swatch(mut v, theme_variant(s.theme_studio, name, false), active && !s.book.dark)
+        theme_swatch(mut v, theme_variant(s.theme_studio, name, true), active && s.book.dark)
+    }
+}
+
+priv fn palette_choice(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, name: str) {
+    let key = "pal:$name"
+    let active = s.theme_studio.palette == name
+    let label = palette_label(name)
+    let style = theme_choice_style(s, v, t, key, active)
+    v.col(key, ui.Box { w: .Fixed { pt: 72.0 }, h: .Fixed { pt: 60.0 }, align: .Center, justify: .Center,
+        gap: 7.0, style: v.style(style) }) { mut v =>
+        theme_pair(s, mut v, name, active)
+        v.text_box("name", label, .Hug, .Hug, v.style(ui.Style {
+            font: ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM }
+            color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
+        }))
+        v.decorative()
+    }
+    appearance_option(mut v, "${label}配色", active, control(.SelectThemeAxis { palette: name.clone(), shape: "", font: "" }))
+    hint_for(mut v, "$label · 左侧为浅色，右侧为深色", t, key)
+}
+
+// Preferences identify a palette by name. Match theme_variant's precedence
+// without rewriting or dropping colliding custom records.
+priv fn saved_palette_names(ts: ThemeStudioState) -> Vec<str> {
+    let names = Vec.new<str>()
+    if ts.custom_palettes.is_empty() { return names }
+    let seen = Set.new<str>()
+    for p in BUILTIN_PALETTES { let _ = seen.insert(p.clone()) }
+    for c in ts.custom_palettes {
+        if c.name.trim().is_empty() || !seen.insert(c.name.clone()) { continue }
+        names.push(c.name.clone())
+    }
+    move names
+}
+
+priv fn saved_palette_choice(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, names: [str]) {
+    let ts = s.theme_studio
+    let at = for i in 0..names.len { if names[i] == ts.last_custom { break i } } else { 0u64 }
+    let name = names[at]
+    let active = ts.palette == name
+    let label = "自定义 · ${visible_name(name)}"
+    let style = theme_choice_style(s, v, t, "saved", active)
+    v.row("saved", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, gap: 8.0,
+        pad: ui.Insets.xy(8.0, 0.0), style: v.style(style) }) { mut v =>
+        theme_pair(s, mut v, name, active)
+        line(mut v, "name", label, if active { t.accent } else { t.text }, 12.5, false)
+        v.decorative()
+    }
+    appearance_option(mut v, label, active, control(.SelectThemeAxis { palette: name.clone(), shape: "", font: "" }))
+    hint_for(mut v, label, t, "saved")
+    if names.len <= 1 { return }
+    let button = bloodlineui.Action { kind: .Ghost, height: 24.0 }
+    icon_button(mut v, "previous", .ChevronLeft, "使用上一套自定义配色", t, button,
+        control(.SelectThemeAxis { palette: names[(at + names.len - 1) % names.len].clone(), shape: "", font: "" }))
+    icon_button(mut v, "next", .ChevronRight, "使用下一套自定义配色", t, button,
+        control(.SelectThemeAxis { palette: names[(at + 1) % names.len].clone(), shape: "", font: "" }))
+}
+
+priv fn theme_segment(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, label: str,
+    active: bool, move action: Msg)
+{
+    let style = theme_choice_style(s, v, t, key, active)
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center,
+        pad: ui.Insets.xy(9.0, 0.0), style: v.style(style) }) { mut v =>
+        v.text_box("t", label, .Hug, .Hug, v.style(ui.Style {
+            font: ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM }
+            color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
+        }))
+        v.decorative()
+    }
+    appearance_option(mut v, label, active, move action)
+}
+
+priv fn theme_preview(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    v.row("preview-strip", ui.Box { h: .Fixed { pt: 62.0 }, gap: 12.0, align: .Center,
+        pad: ui.Insets.xy(12.0, 0.0), style: v.style(ui.Style {
+            radius: card_radius(s), squircle: true, corners: .Squircle
+            bg: .Some(bloodlineui.color(t.panel)), border_w: 0.75, border: .Some(bloodlineui.color(t.border))
+        }) }) { mut v =>
+        v.row("sample", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center,
+            style: v.style(ui.Style {
+                radius: row_radius(s), squircle: true, corners: .Squircle, bg: .Some(bloodlineui.color(t.accent))
+            }) }) { mut v =>
+            v.text_box("letters", "Aa", .Hug, .Hug, v.style(ui.Style {
+                font: theme_font(s, 17.0, true), color: .Some(bloodlineui.color(t.on_accent)), text_trim: .Cap
+            }))
+        }
+        v.col("specimen", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            v.text_box("title", "AmazMe 工作台", .Fill, .Hug, v.style(ui.Style {
+                font: theme_font(s, 13.5, true), color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+            }))
+            v.text_box("caption", "预览 README.md  ·  第 12 行", .Fill, .Hug, v.style(ui.Style {
+                font: theme_font(s, 12.5), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+            }))
+        }
     }
 }
 
 priv fn theme_studio_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, embedded: bool = false) {
     let ts = s.theme_studio
     if !embedded && !ts.open { return }
-    v.col("theme-studio", ui.Box {
-        gap: 12.0, pad: ui.Insets.all(16.0)
-        style: v.style(glass_inner_card_style(s, t, false))
-    }) { mut v =>
+    let names = saved_palette_names(ts)
+    v.col("theme-studio", ui.Box { gap: 10.0, pad: ui.Insets.all(14.0),
+        style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
         v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.text_box("meta", "${palette_label(ts.palette)} · ${shape_label(ts.shape)} · ${font_label(ts.font)}", .Fill, .Hug, v.style(ui.Style {
-                font: theme_font(s, 13.0, true), color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+            v.text_box("meta", "配色", .Hug, .Hug, v.style(ui.Style {
+                font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD }
+                color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
             }))
-            icon_button(mut v, "restore", .Undo, "恢复原生默认主题", t,
-                bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.RestoreNativeTheme))
+            if names.is_empty() { v.spacer("space", .Fill, .Hug) }
+            else { saved_palette_choice(s, mut v, t, names.view_of()) }
+            icon_pill(mut v, "restore", .Undo, "恢复默认", t,
+                bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: default_theme_axes(ts) && !s.controls.ui_save_failed }, control(.RestoreNativeTheme),
+                "恢复原生配色、标准圆角和系统字体")
         }
-        bloodlineui.divider(mut v, "ts-div-1", t, false)
-        v.row("palette-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            v.text_box("lbl", "强调色", .Hug, .Hug, v.style(ui.Style {
-                font: theme_font(s, 12.5, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-            }))
+        v.row("palette-row", ui.Box { gap: 0.0, align: .Center }) { mut v =>
             for p in BUILTIN_PALETTES {
-                let active = ts.palette == p
-                let swatch = palette_swatch(p, t.dark)
-                v.row("pal:$p", ui.Box {
-                    w: .Hug, h: .Fixed { pt: 28.0 }, gap: 5.0, align: .Center, justify: .Center, pad: ui.Insets.xy(8.0, 0.0)
-                    style: v.style(ui.Style {
-                        radius: row_radius(s), squircle: true, corners: .Squircle
-                        bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
-                        hover_bg: .Some(if active { glass_accent_fill(t) } else { glass_hover_bg(t) })
-                        border_w: if active { 0.75 } else { 0.0 }
-                        border: .Some(if active { glass_accent_border(t) } else { ui.Color.clear() })
-                    })
-                }) { mut v =>
-                    dot(mut v, swatch)
-                    // Keep constant font weight across active/inactive swatches to avoid horizontal jitter.
-                    v.text_box("name", palette_label(p), .Hug, .Hug, v.style(ui.Style {
-                        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
-                        color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
-                    }))
-                }
-                v.on_click(control(.SelectThemeAxis { palette: p.clone(), shape: "", font: "" }))
+                if p != "native" { v.spacer("before:$p", .Fill, .Hug) }
+                palette_choice(s, mut v, t, p)
             }
         }
         v.row("shape-font-row", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-            v.text_box("lbl-shape", "圆角密度", .Hug, .Hug, v.style(ui.Style {
-                font: theme_font(s, 12.5, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+            v.text_box("lbl-shape", "圆角", .Hug, .Hug, v.style(ui.Style {
+                font: ui.Font { size_pt: 12.5 }, color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
             }))
             for sh in ["compact", "standard", "relaxed"] {
-                let active = ts.shape == sh
-                let item_st = glass_segmented_item_style(s, t, active)
-                v.row("shape:$sh", ui.Box {
-                    w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0)
-                    style: v.style(item_st)
-                }) { mut v =>
-                    v.text_box("t", shape_label(sh), .Hug, .Hug, v.style(ui.Style {
-                        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
-                        color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
-                    }))
-                }
-                v.on_click(control(.SelectThemeAxis { palette: "", shape: sh.clone(), font: "" }))
-                v.describe_label(shape_label(sh))
+                theme_segment(s, mut v, t, "shape:$sh", shape_label(sh), ts.shape == sh,
+                    control(.SelectThemeAxis { palette: "", shape: sh.clone(), font: "" }))
             }
-            v.spacer("sep", .Fill, .Fixed { pt: 1.0 })
+            v.spacer("sep", .Fill, .Hug)
             v.text_box("lbl-font", "字体", .Hug, .Hug, v.style(ui.Style {
-                font: theme_font(s, 12.5, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                font: ui.Font { size_pt: 12.5 }, color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
             }))
-            for fn_name in ["system", "mono", "humanist"] {
-                let active = ts.font == fn_name
-                let item_st = glass_segmented_item_style(s, t, active)
-                v.row("font:$fn_name", ui.Box {
-                    w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0)
-                    style: v.style(item_st)
-                }) { mut v =>
-                    v.text_box("t", font_label(fn_name), .Hug, .Hug, v.style(ui.Style {
-                        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
-                        color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
-                    }))
-                }
-                v.on_click(control(.SelectThemeAxis { palette: "", shape: "", font: fn_name.clone() }))
-                v.describe_label(font_label(fn_name))
+            for f in ["system", "mono", "humanist"] {
+                theme_segment(s, mut v, t, "font:$f", font_label(f), ts.font == f,
+                    control(.SelectThemeAxis { palette: "", shape: "", font: f.clone() }))
             }
         }
-        // Live typography & surface preview strip (borderless recessed band inside card)
-        v.row("preview-strip", ui.Box {
-            gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 10.0)
-            style: v.style(ui.Style {
-                radius: row_radius(s), squircle: true, corners: .Squircle
-                bg: .Some(bloodlineui.color(t.page))
-            })
-        }) { mut v =>
-            dot(mut v, t.accent)
-            v.text_box("sample", "实时预览：AmazMe 工作台  0123456789  fn main() -> u8", .Fill, .Hug, v.style(ui.Style {
-                font: theme_font(s, 13.0, false), color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
-            }))
-            v.text_box("radius-tag", "r=${card_radius(s).to_u64()}pt", .Hug, .Hug, v.style(ui.Style {
-                font: tabular_font(11.5, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-            }))
-        }
-        if !ts.custom_palettes.is_empty() {
-            line(mut v, "palettes", "已保存 ${ts.custom_palettes.len()} 套自定义配色（恢复原生时完整保留）", t.muted, 11.5, false)
+        theme_preview(s, mut v, t)
+        if ts.custom_palettes.len() > names.len() {
+            let count = ts.custom_palettes.len() - names.len()
+            line(mut v, "palettes", "另有 $count 套重名或未命名配色，已保留原记录。", t.muted, 11.5, false)
         }
     }
 }

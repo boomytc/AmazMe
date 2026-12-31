@@ -292,6 +292,7 @@ priv struct ControlState {
     ui_prefs: UiPrefs = UiPrefs {}
     ui_prefs_loaded: bool = false
     ui_prefs_pending: bool = false
+    ui_save_failed: bool = false
     model_prefs_loaded: bool = false
     model_prefs_pending: bool = false
     ext_prefs_loaded: bool = false
@@ -534,13 +535,20 @@ priv fn apply_ui_prefs(mut s: State, p: UiPrefs) {
     s.controls.ui_prefs = p.clone()
 }
 
+priv fn ui_save(q: agent.Request) -> bool { q.op == "set_prefs" && q.expected == "ui_prefs" }
+
 priv fn save_ui_prefs(mut s: State) {
     let snap = ui_prefs_from(s)
     s.controls.ui_prefs = snap.clone()
+    // Each write carries a full snapshot. A delayed acknowledgement must
+    // never report success for a newer palette still under the pointer.
+    s.controls.pending_rpc.retain(|q: agent.Request| -> bool { !ui_save(q) })
     let id = next_control_id(mut s, "uiprefs")
     enqueue_control_rpc(mut s, agent.Request {
         op: "set_prefs", id, expected: "ui_prefs", text: std.json.encode(snap)
     })
+    s.controls.ui_save_failed = !s.controls.pending_rpc.any(ui_save)
+    if s.controls.ui_save_failed { s.controls.status_line = "界面偏好未保存，请稍后重试。" }
 }
 
 priv fn save_model_prefs(mut s: State, tag: str = "prefs") {
@@ -698,6 +706,10 @@ priv fn pending_model_switch(s: State) -> bool {
 }
 
 priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent.Reply) {
+    if ui_save(req) {
+        if !s.controls.pending_rpc.contains(req) { return }
+        s.controls.ui_save_failed = reply.status != "ok"
+    }
     if req.op == "fetch_balance" { receive_balance(mut s, req, reply); return }
     if req.op == "usage_detail" && stale_usage(s, req, reply) { discard_usage(mut s, req); return }
     if req.op == "plugin_state_push" { pop_plugin_state_push(mut s, req) }
@@ -756,6 +768,9 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             }
         }
         if !reply.message.is_empty() { s.controls.status_line = reply.message.clone() }
+        else if req.op == "set_prefs" && req.expected == "ui_prefs" && in_settings(s) && s.controls.settings_tab == "appearance" {
+            s.controls.status_line = "未能保存外观设置，请重新选择。"
+        }
         if !s.book.session.is_empty() {
             if req.op == "set_policy" || req.op == "revoke_policy" {
                 enqueue_control_rpc(mut s, agent.Request { op: "policy", session: s.book.session.clone() })
@@ -904,7 +919,9 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             s.due_view = 0
         }
         "set_prefs" => {
-            s.controls.status_line = if req.expected == "ui_prefs" { "界面偏好已同步" }
+            // Keep the palette under the pointer when its live preview is acknowledged.
+            s.controls.status_line = if req.expected == "ui_prefs" && in_settings(s) && s.controls.settings_tab == "appearance" { "" }
+                else if req.expected == "ui_prefs" { "界面偏好已同步" }
                 else if req.expected == "extensions" { "扩展与插件状态已同步" }
                 else { "模型偏好已同步" }
             if req.expected == "extensions" && s.ext_manager.open {
@@ -2264,12 +2281,15 @@ priv fn control_action(mut s: State, action: ControlAction) {
         }
         .ToggleThemeStudio => s.theme_studio.open = !s.theme_studio.open
         .SelectThemeAxis { palette, shape, font } => {
+            if !s.controls.ui_save_failed && (palette.is_empty() || palette == s.theme_studio.palette) &&
+                (shape.is_empty() || shape == s.theme_studio.shape) && (font.is_empty() || font == s.theme_studio.font) { return }
             if select_theme_axis(mut s.theme_studio, palette, shape, font) {
                 save_ui_prefs(mut s)
                 sync_plugin_state_broadcasts(mut s)
             }
         }
         .RestoreNativeTheme => {
+            if default_theme_axes(s.theme_studio) && !s.controls.ui_save_failed { return }
             restore_native_theme(mut s.theme_studio)
             save_ui_prefs(mut s)
             sync_plugin_state_broadcasts(mut s)
