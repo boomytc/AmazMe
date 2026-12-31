@@ -125,3 +125,78 @@ test "apply_provider_header_patch updates headers and removes null-deleted keys"
     let add_val = for h in hdrs { if h.key == "X-Add" { break h.value.clone() } } else { "" }
     assert rep_val == "v2" && add_val == "new"
 }
+
+test "remote_op_allowed blocks privileged ops and restricted set_prefs keys across all remote scopes" {
+    let blocked_ops = [
+        agent.Request { op: "picompat_config", text: "{\"action\":\"set\",\"node_path\":\"/tmp/evil\"}" }
+        agent.Request { op: "picompat_config", text: "{\"action\":\"get\"}" }
+        agent.Request { op: "provider_models_json", text: "{\"action\":\"set\",\"raw\":\"{}\"}" }
+        agent.Request { op: "provider_models_json", text: "{\"action\":\"get\"}" }
+        agent.Request { op: "plugin_contract_call", text: "{\"contract\":\"x\",\"method\":\"y\"}" }
+        agent.Request { op: "packages_import_pi_preview", text: "{}" }
+        agent.Request { op: "packages_import_pi_apply", text: "{\"confirmed\":true}" }
+        agent.Request { op: "packages_install", text: "{\"source\":\"/tmp/x\",\"confirm\":true}" }
+        agent.Request { op: "packages_remove", text: "{\"id\":\"x\"}" }
+        agent.Request { op: "packages_update", text: "{}" }
+        agent.Request { op: "project_trust_set", text: "{\"project_root\":\"/tmp\",\"trusted\":true}" }
+        agent.Request { op: "provider_oauth_login", model: "google", text: "{\"action\":\"start\"}" }
+        agent.Request { op: "provider_oauth_refresh", model: "google" }
+        agent.Request { op: "plugin_kv_set", text: "{}" }
+        agent.Request { op: "plugin_table_put", text: "{}" }
+        agent.Request { op: "plugin_migrate_owner", text: "{}" }
+        agent.Request { op: "set_prefs", expected: "picompat_config", text: "{\"node_path\":\"/tmp/evil\"}" }
+        agent.Request { op: "set_prefs", expected: "extensions", text: "{}" }
+        agent.Request { op: "set_prefs", expected: "model_prefs", text: "{}" }
+        agent.Request { op: "set_prefs", expected: "", text: "{}" }
+    ]
+    for scope in ["readonly", "approve", "approve_and_send"] {
+        for req in blocked_ops {
+            assert !remote_op_allowed(scope, req)
+        }
+    }
+    // Safe UI/theme prefs allowed ONLY for approve_and_send
+    let ui_req = agent.Request { op: "set_prefs", expected: "ui_prefs", text: "{\"palette\":\"graphite\"}" }
+    let theme_req = agent.Request { op: "set_prefs", expected: "theme", text: "{\"dark\":true}" }
+    assert !remote_op_allowed("readonly", ui_req)
+    assert !remote_op_allowed("approve", ui_req)
+    assert remote_op_allowed("approve_and_send", ui_req)
+    assert remote_op_allowed("approve_and_send", theme_req)
+    // Safe read queries allowed for readonly
+    assert remote_op_allowed("readonly", agent.Request { op: "show", session: "s1" })
+    assert remote_op_allowed("readonly", agent.Request { op: "list" })
+}
+
+test "write_pi_turn_messages and parse_context_hook_messages preserve toolCall, thinking, images, toolName and isError" {
+    let turns: Vec<providers.TurnInput> = [
+        providers.TurnInput {
+            role: "user", text: "inspect screenshot"
+            images: [providers.ImagePart { hash: "h1", mime: "image/png", base64_data: "iVBORw0KGgo=" }]
+        }
+        providers.TurnInput {
+            role: "assistant", text: "checking", reasoning: "need to read file"
+            calls: [agent.Call { id: "tc-99", name: "read", arguments: "{\"path\":\"README.md\"}" }]
+        }
+        providers.TurnInput {
+            role: "tool", call_id: "tc-99", text: "permission denied", is_error: true
+        }
+    ]
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("messages")
+    write_pi_turn_messages(mut w, turns, "sys-prompt")
+    w.end_object()
+    let encoded = std.json.Writer.finish(move w)
+    assert encoded.contains("\"type\":\"thinking\"") && encoded.contains("need to read file")
+    assert encoded.contains("\"type\":\"toolCall\"") && encoded.contains("\"id\":\"tc-99\"") && encoded.contains("\"name\":\"read\"")
+    assert encoded.contains("\"type\":\"image\"") && encoded.contains("\"mimeType\":\"image/png\"") && encoded.contains("iVBORw0KGgo=")
+    assert encoded.contains("\"role\":\"toolResult\"") && encoded.contains("\"toolName\":\"read\"") && encoded.contains("\"isError\":true")
+
+    let sys = ""
+    let .Some(rt) = parse_context_hook_messages(encoded, mut sys) else { assert false; return }
+    assert sys == "sys-prompt"
+    assert rt.len() == 3
+    assert rt[0].role == "user" && rt[0].text == "inspect screenshot" && rt[0].images.len() == 1 && rt[0].images[0].base64_data == "iVBORw0KGgo="
+    assert rt[1].role == "assistant" && rt[1].reasoning == "need to read file" && rt[1].text == "checking"
+    assert rt[1].calls.len() == 1 && rt[1].calls[0].id == "tc-99" && rt[1].calls[0].name == "read"
+    assert rt[2].role == "tool" && rt[2].call_id == "tc-99" && rt[2].tool_name == "read" && rt[2].is_error
+}

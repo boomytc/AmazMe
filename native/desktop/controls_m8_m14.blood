@@ -1621,7 +1621,16 @@ priv fn control_action(mut s: State, action: ControlAction) {
             let .Some(pv) = s.ext_manager.install_preview.clone() else { return }
             s.ext_manager.package_busy = true
             let id = next_control_id(mut s, "pkginst")
-            let body = "{\"source\":${std.json.encode(pv.source)},\"confirm\":true,\"kind\":${std.json.encode(pv.kind)}}"
+            let pkg_kind = if pv.package_kind == "plugin" || pv.package_kind == "pi_package" {
+                pv.package_kind.clone()
+            } else if pv.kind == "plugin" || pv.kind == "pi_package" {
+                pv.kind.clone()
+            } else { "" }
+            let body = if pkg_kind.is_empty() {
+                "{\"source\":${std.json.encode(pv.source)},\"confirm\":true}"
+            } else {
+                "{\"source\":${std.json.encode(pv.source)},\"confirm\":true,\"kind\":${std.json.encode(pkg_kind)}}"
+            }
             enqueue_control_rpc(mut s, agent.Request { op: "packages_install", id, text: move body })
         }
         .CancelPackageInstall => {

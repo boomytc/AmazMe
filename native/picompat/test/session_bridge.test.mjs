@@ -513,4 +513,131 @@ export default function (pi: ExtensionAPI) {
 			assert.equal(exit.code, 0);
 		}
 	});
+
+	it("handles state.changed for all 5 topics without wiping HostSessionManager entries", async () => {
+		const tmpDir = makeTempDir("amazme-picompat-state-");
+		const extPath = path.join(tmpDir, "state_probe.mjs");
+		fs.writeFileSync(
+			extPath,
+			`
+export default function (pi) {
+	pi.registerCommand("probe-state", {
+		description: "Inspect mirrored state from state.changed",
+		async handler(_args, ctx) {
+			const usage = ctx.getContextUsage();
+			const entries = ctx.sessionManager.getEntries();
+			ctx.ui.notify(JSON.stringify({
+				entriesCount: entries.length,
+				firstEntryId: entries[0]?.id ?? null,
+				sessionId: ctx.sessionManager.getSessionId(),
+				sessionName: ctx.sessionManager.getSessionName(),
+				cwd: ctx.sessionManager.getCwd(),
+				modelProvider: ctx.model?.provider ?? null,
+				modelId: ctx.model?.id ?? null,
+				thinkingLevel: pi.getThinkingLevel(),
+				isIdle: ctx.isIdle(),
+				hasPending: ctx.hasPendingMessages(),
+				usageTokens: usage?.tokens ?? null,
+				usageWindow: usage?.contextWindow ?? null,
+				usagePercent: usage?.percent ?? null,
+				themeName: ctx.ui.theme?.name ?? null,
+			}), "info");
+		},
+	});
+}
+`,
+		);
+
+		const client = HostRpcClient.spawn({
+			mode: "session",
+			env: { HOME: tmpDir, PI_CODING_AGENT_DIR: path.join(tmpDir, "agent") },
+		});
+		client.onHostCallback("state.subscribe", async () => ({ subscribed: [], snapshots: {} }));
+
+		try {
+			await client.call("plugin.init", {
+				protocolVersion: "1.0",
+				hostVersion: "0.1.0",
+				facet: "session",
+				pluginId: "amazme.pi-compat",
+				instanceHome: tmpDir,
+				dataOwner: "amazme.pi-compat",
+				grantedCapabilities: ["ui:notify", "state:read", "session:read"],
+				config: { cwd: tmpDir, extensions: [extPath] },
+			});
+			await client.call("session.init", {
+				sessionId: "sess-state-1",
+				cwd: tmpDir,
+				projectTrusted: true,
+				model: { provider: "deepseek", id: "deepseek-chat" },
+				thinkingLevel: "off",
+				activeTools: ["read"],
+				hasUI: true,
+				mode: "tui",
+				sessionSnapshot: {
+					sessionId: "sess-state-1",
+					sessionName: "Initial Name",
+					cwd: tmpDir,
+					entries: [
+						{ id: "e1", parentId: null, type: "message", timestamp: new Date().toISOString(), message: { role: "user", content: "hello", timestamp: 1 } },
+						{ id: "e2", parentId: "e1", type: "custom", customType: "note", data: { k: 1 }, timestamp: new Date().toISOString() },
+					],
+					leafId: "e2",
+					labels: { e1: "start" },
+				},
+			});
+
+			// Send AmazMe-shaped incremental state.changed notifications across all 5 topics
+			client.notify("state.changed", {
+				topic: "session.active",
+				revision: 2,
+				value: { session_id: "sess-state-1", folder: "/updated/cwd", title: "Renamed Title", phase: "done" },
+			});
+			client.notify("state.changed", {
+				topic: "model.selection",
+				revision: 3,
+				value: { provider: "anthropic", model: "claude-sonnet-4-5", thinking: "high" },
+			});
+			client.notify("state.changed", {
+				topic: "run.status",
+				revision: 4,
+				value: { active: true, phase: "running", hasPendingMessages: true },
+			});
+			client.notify("state.changed", {
+				topic: "usage.context",
+				revision: 5,
+				value: { tokens: 1200, context_window: 65536, fill_bps: 183 },
+			});
+			client.notify("state.changed", {
+				topic: "theme",
+				revision: 6,
+				value: { dark: false, palette: "graphite" },
+			});
+
+			await client.call("command.execute", { sessionId: "sess-state-1", name: "probe-state", args: "", cwd: tmpDir });
+			const probeCb = await client.waitForCallback((c) => c.method === "ui.notify" && c.params.message.startsWith("{"));
+			const snap = JSON.parse(probeCb.params.message);
+			// session.active metadata update MUST preserve entries!
+			assert.equal(snap.entriesCount, 2);
+			assert.equal(snap.firstEntryId, "e1");
+			assert.equal(snap.sessionName, "Renamed Title");
+			assert.equal(snap.cwd, "/updated/cwd");
+			// model.selection maps model -> id and syncs thinkingLevel
+			assert.equal(snap.modelProvider, "anthropic");
+			assert.equal(snap.modelId, "claude-sonnet-4-5");
+			assert.equal(snap.thinkingLevel, "high");
+			// run.status maps active -> !isIdle and hasPendingMessages
+			assert.equal(snap.isIdle, false);
+			assert.equal(snap.hasPending, true);
+			// usage.context maps context_window -> contextWindow and fill_bps -> percent
+			assert.equal(snap.usageTokens, 1200);
+			assert.equal(snap.usageWindow, 65536);
+			assert.equal(snap.usagePercent, 1.83);
+			// theme maps dark: false -> light
+			assert.equal(snap.themeName, "light");
+		} finally {
+			const exit = await client.shutdown("quit");
+			assert.equal(exit.code, 0);
+		}
+	});
 });

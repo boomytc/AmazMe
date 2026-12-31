@@ -126,6 +126,47 @@ export class HostSessionManager {
 	}
 
 	/**
+	 * Incremental metadata update (e.g. from `state.changed` `session.active`).
+	 * NEVER clears `_entries`, `_byId`, `_labelsById`, or `_leafId`.
+	 */
+	updateMetadata(meta) {
+		if (!meta || typeof meta !== "object") return;
+
+		const sid = typeof meta.sessionId === "string" && meta.sessionId.length > 0
+			? meta.sessionId
+			: (typeof meta.session_id === "string" && meta.session_id.length > 0 ? meta.session_id : undefined);
+		if (sid) {
+			this._sessionId = sid;
+			if (this._header && typeof this._header === "object") {
+				this._header = { ...this._header, id: sid };
+			}
+		}
+
+		const cwd = typeof meta.cwd === "string" && meta.cwd.length > 0
+			? meta.cwd
+			: (typeof meta.folder === "string" && meta.folder.length > 0 ? meta.folder : undefined);
+		if (cwd) {
+			this._cwd = cwd;
+			if (this._header && typeof this._header === "object") {
+				this._header = { ...this._header, cwd };
+			}
+		}
+
+		if (typeof meta.sessionDir === "string") {
+			this._sessionDir = meta.sessionDir;
+		}
+		if (meta.sessionFile !== undefined) {
+			this._sessionFile = meta.sessionFile ?? undefined;
+		}
+
+		const rawName = meta.sessionName !== undefined ? meta.sessionName : meta.title;
+		if (rawName !== undefined) {
+			const trimmed = typeof rawName === "string" ? rawName.trim() : "";
+			this._sessionName = trimmed.length > 0 ? trimmed : undefined;
+		}
+	}
+
+	/**
 	 * Optimistic local append for custom entries so synchronous reads see writes immediately.
 	 */
 	recordLocalCustomEntry(customType, data, explicitId = undefined) {

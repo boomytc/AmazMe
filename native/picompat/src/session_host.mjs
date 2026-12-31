@@ -664,6 +664,8 @@ export class SessionHost {
 				if (decision?.block) out.block = true;
 				if (decision?.reason !== undefined) out.reason = decision.reason;
 				if (decision?.terminate) out.terminate = true;
+				if (decision?.allow === true) out.allow = true;
+				if (decision?.approved === true) out.approved = true;
 				if (!isDeepEqualJson(originalInput, toolCallEvent.input)) {
 					out.input = toolCallEvent.input;
 				}
@@ -951,30 +953,103 @@ export class SessionHost {
 		const { topic, value } = params ?? {};
 		switch (topic) {
 			case "model.selection":
-				this.model = value ?? undefined;
+				if (value && typeof value === "object") {
+					const modelId = typeof value.id === "string" && value.id.length > 0
+						? value.id
+						: (typeof value.model === "string" && value.model.length > 0 ? value.model : this.model?.id);
+					const provider = typeof value.provider === "string" && value.provider.length > 0
+						? value.provider
+						: this.model?.provider;
+					this.model = {
+						...(this.model && typeof this.model === "object" ? this.model : {}),
+						...value,
+						...(provider ? { provider } : {}),
+						...(modelId ? { id: modelId } : {}),
+					};
+					const thinking = typeof value.thinking === "string"
+						? value.thinking
+						: (typeof value.thinkingLevel === "string" ? value.thinkingLevel : undefined);
+					if (thinking !== undefined && thinking.length > 0) {
+						this.thinkingLevel = thinking;
+					}
+				} else if (value === null) {
+					this.model = undefined;
+				}
 				break;
 			case "composer.draft":
 				this.uiBridge?.setMirroredEditorText(typeof value === "string" ? value : (value?.text ?? ""));
 				break;
 			case "session.active":
 				if (value && typeof value === "object") {
-					this.sessionManager?.applySnapshot(value);
+					if (Array.isArray(value.entries)) {
+						this.sessionManager?.applySnapshot(value);
+					} else {
+						this.sessionManager?.updateMetadata(value);
+					}
+					const sid = typeof value.sessionId === "string" && value.sessionId.length > 0
+						? value.sessionId
+						: (typeof value.session_id === "string" && value.session_id.length > 0 ? value.session_id : undefined);
+					if (sid) this.sessionId = sid;
+					const cwd = typeof value.cwd === "string" && value.cwd.length > 0
+						? value.cwd
+						: (typeof value.folder === "string" && value.folder.length > 0 ? value.folder : undefined);
+					if (cwd) this.cwd = cwd;
 				}
 				break;
 			case "run.status":
 				if (value && typeof value === "object") {
-					if (typeof value.isIdle === "boolean") this.isIdle = value.isIdle;
-					if (typeof value.hasPendingMessages === "boolean") this.hasPendingMessages = value.hasPendingMessages;
+					if (typeof value.isIdle === "boolean") {
+						this.isIdle = value.isIdle;
+					} else if (typeof value.active === "boolean") {
+						this.isIdle = !value.active;
+					} else if (typeof value.phase === "string") {
+						this.isIdle = value.phase === "idle" || value.phase === "done" || value.phase === "error" || value.phase === "stopped";
+					}
+					if (typeof value.hasPendingMessages === "boolean") {
+						this.hasPendingMessages = value.hasPendingMessages;
+					}
 				}
 				break;
 			case "usage.context":
-				this.contextUsage = value ?? undefined;
+				if (value && typeof value === "object") {
+					const tokens = typeof value.tokens === "number" ? value.tokens : 0;
+					const contextWindow = typeof value.contextWindow === "number"
+						? value.contextWindow
+						: (typeof value.context_window === "number" ? value.context_window : 0);
+					let percent = typeof value.percent === "number" ? value.percent : undefined;
+					if (percent === undefined) {
+						if (typeof value.fill_bps === "number") {
+							percent = value.fill_bps / 100;
+						} else if (contextWindow > 0) {
+							percent = (tokens * 100) / contextWindow;
+						} else {
+							percent = 0;
+						}
+					}
+					this.contextUsage = {
+						...value,
+						tokens,
+						contextWindow,
+						percent,
+					};
+				} else {
+					this.contextUsage = undefined;
+				}
 				break;
 			case "theme":
 				if (typeof value === "string") {
 					this.uiBridge?.createUIContext().setTheme(value);
-				} else if (typeof value?.name === "string") {
-					this.uiBridge?.createUIContext().setTheme(value.name);
+				} else if (value && typeof value === "object") {
+					if (typeof value.name === "string" && value.name.length > 0) {
+						this.uiBridge?.createUIContext().setTheme(value.name);
+					} else if (typeof value.dark === "boolean") {
+						this.uiBridge?.createUIContext().setTheme(value.dark ? "dark" : "light");
+					} else if (typeof value.palette === "string" && value.palette.length > 0) {
+						const res = this.uiBridge?.createUIContext().setTheme(value.palette);
+						if (!res?.success) {
+							this.uiBridge?.createUIContext().setTheme("dark");
+						}
+					}
 				}
 				break;
 			default:

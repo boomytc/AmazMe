@@ -15,6 +15,8 @@ priv struct PackageInstallReq {
 priv struct PackageInstallResp {
     preview: bool = true
     source: str = ""
+    source_kind: str = ""
+    package_kind: str = ""
     kind: str = ""
     resolved_name: str = ""
     version_or_ref: str = ""
@@ -184,13 +186,37 @@ priv fn default_pi_settings_path() -> str needs { std.sys.Env } {
     std.path.join(home, ".pi/agent/settings.json")
 }
 
+priv fn valid_package_kind(kind: str) -> bool {
+    kind == "plugin" || kind == "pi_package"
+}
+
+priv fn preview_package_kind(source: str, source_kind: str, explicit_kind: str) -> str needs { std.sys.Fs } {
+    if valid_package_kind(explicit_kind) { return explicit_kind.clone() }
+    if source_kind == "local" {
+        let trimmed = source.trim()
+        let dir = if trimmed.starts_with("local:") { trimmed[6..trimmed.len()].trim() } else { trimmed }
+        if !dir.is_empty() {
+            let amazme_path = std.path.join(dir, "amazme-plugin.json")
+            if std.sys.Fs.exists(amazme_path) catch { std.sys.IoError { .. } => false } {
+                let raw_opt: Option<str> = try std.sys.Fs.read_text(amazme_path)
+                if raw_opt is .Some(raw) {
+                    let parsed = providers.parse_amazme_plugin_manifest(raw, dir, providers.AMAZME_ENGINE_VERSION)
+                    if parsed.ok { return "plugin" }
+                }
+            }
+        }
+    }
+    "pi_package"
+}
+
 priv fn installed_pkg_to_db_record(
     pkg: plugins.InstalledPackage,
     explicit_kind: str,
     now_ms: u64,
 ) -> agentdb.InstalledPackageRecord needs { std.sys.Fs } {
     let manifest_json = ""
-    let kind = if !explicit_kind.is_empty() { explicit_kind.clone() } else { "pi_package" }
+    let has_valid_explicit = valid_package_kind(explicit_kind)
+    let kind = if has_valid_explicit { explicit_kind.clone() } else { "pi_package" }
     let id = pkg.id.clone()
     let title = pkg.id.clone()
     let version = if pkg.version.is_empty() { "0.1.0" } else { pkg.version.clone() }
@@ -203,7 +229,7 @@ priv fn installed_pkg_to_db_record(
             manifest_json = raw.clone()
             let parsed = providers.parse_amazme_plugin_manifest(raw, pkg.install_dir, providers.AMAZME_ENGINE_VERSION)
             if parsed.ok {
-                if explicit_kind.is_empty() { kind = "plugin" }
+                if !has_valid_explicit { kind = "plugin" }
                 if !parsed.manifest.id.is_empty() { id = parsed.manifest.id.clone() }
                 if !parsed.manifest.title.is_empty() { title = parsed.manifest.title.clone() }
                 if !parsed.manifest.version.is_empty() { version = parsed.manifest.version.clone() }
@@ -237,10 +263,12 @@ priv fn handle_packages_install(mut a: Assistant, req: agent.Request) -> agent.R
         }
     }
     if !p.confirm {
+        let pkg_kind = preview_package_kind(prev.source, prev.kind, p.kind)
         return agent.Reply {
             status: "ok"
             content: std.json.encode(PackageInstallResp {
-                preview: true, source: prev.source, kind: prev.kind
+                preview: true, source: prev.source, source_kind: prev.kind
+                package_kind: pkg_kind.clone(), kind: pkg_kind
                 resolved_name: prev.resolved_name, version_or_ref: prev.version_or_ref
                 target_dir: prev.target_dir, requires_trust_confirmation: true
             })
@@ -258,7 +286,10 @@ priv fn handle_packages_install(mut a: Assistant, req: agent.Request) -> agent.R
         }
     }
     let rec = installed_pkg_to_db_record(installed, p.kind, now)
-    let _ = agentdb.upsert_installed_package(mut a.db, rec, now)?
+    let persisted = agentdb.upsert_installed_package(mut a.db, rec, now)?
+    if !persisted {
+        return agent.Reply { status: "error", message: "安装包元数据入库失败（无效的包 ID 或包类型：${rec.id}/${rec.kind}）。" }
+    }
     // Reload service & session facets if this was a Pi package so active sessions pick up the new package immediately.
     if rec.kind == "pi_package" {
         if a.plugins.sup.is_running(plugins.service_key("amazme.pi-compat")) {
@@ -272,10 +303,12 @@ priv fn handle_packages_install(mut a: Assistant, req: agent.Request) -> agent.R
     }
     ensure_enabled_service_plugins(mut a)?
     a.notices.push(wire.Notice { kind: "agent", list: true })
+    let out_kind = rec.kind.clone()
     agent.Reply {
         status: "ok"
         content: std.json.encode(PackageInstallResp {
-            preview: false, source: prev.source, kind: prev.kind
+            preview: false, source: prev.source, source_kind: prev.kind
+            package_kind: out_kind.clone(), kind: out_kind
             resolved_name: prev.resolved_name, version_or_ref: prev.version_or_ref
             target_dir: prev.target_dir, requires_trust_confirmation: false
             package: .Some(move rec), extensions: installed.extensions
@@ -344,7 +377,10 @@ priv fn handle_packages_update(mut a: Assistant, req: agent.Request) -> agent.Re
         }
         let rec = installed_pkg_to_db_record(res, item.kind, now)
         rec.enabled = item.enabled
-        let _ = agentdb.upsert_installed_package(mut a.db, rec, now)?
+        if !agentdb.upsert_installed_package(mut a.db, rec, now)? {
+            errors.push("${item.id}: 元数据入库失败")
+            continue
+        }
         updated.push(move rec)
     }
     a.notices.push(wire.Notice { kind: "agent", list: true })
@@ -403,7 +439,10 @@ priv fn handle_packages_import_pi_apply(mut a: Assistant, req: agent.Request) ->
                 continue
             }
             let rec = installed_pkg_to_db_record(inst, "", now)
-            let _ = agentdb.upsert_installed_package(mut a.db, rec, now)?
+            if !agentdb.upsert_installed_package(mut a.db, rec, now)? {
+                errors.push("$src: 元数据入库失败")
+                continue
+            }
             imported.push(move rec)
         }
     } else {
@@ -421,7 +460,10 @@ priv fn handle_packages_import_pi_apply(mut a: Assistant, req: agent.Request) ->
                 continue
             }
             let rec = installed_pkg_to_db_record(inst, "", now)
-            let _ = agentdb.upsert_installed_package(mut a.db, rec, now)?
+            if !agentdb.upsert_installed_package(mut a.db, rec, now)? {
+                errors.push("${c.source}: 元数据入库失败")
+                continue
+            }
             imported.push(move rec)
         }
     }
@@ -654,11 +696,25 @@ priv fn handle_plugin_dialog_pending(a: Assistant, req: agent.Request) -> agent.
             }
         }
     }
+    for ev in a.plugins.active_tool_call_evals {
+        if ev.rpc is .Some(rpc) && rpc.pending_dialog is .Some(dlg) {
+            if req.session.is_empty() || dlg.session_id.is_empty() || dlg.session_id == req.session {
+                dialogs.push(dlg.clone())
+            }
+        }
+    }
+    for pt in a.plugins.active_plugin_tools {
+        if pt.rpc.pending_dialog is .Some(dlg) {
+            if req.session.is_empty() || dlg.session_id.is_empty() || dlg.session_id == req.session {
+                dialogs.push(dlg.clone())
+            }
+        }
+    }
     agent.Reply { status: "ok", content: std.json.encode(PluginDialogPendingResp { dialogs: move dialogs }) }
 }
 
 priv fn handle_plugin_dialog_reply(mut a: Assistant, req: agent.Request) -> agent.Reply
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error }
 {
     let p = std.json.decode<PluginDialogReplyReq>(req.text) catch {
         std.json.Bad { .. } => return agent.Reply { status: "invalid", message: "无效的 plugin_dialog_reply 参数。" }
@@ -711,6 +767,33 @@ priv fn handle_plugin_dialog_reply(mut a: Assistant, req: agent.Request) -> agen
             let matched = if a.plugins.active_streams[i].rpc.pending_dialog is .Some(d) { d.dialog_id == p.dialog_id } else { false }
             if matched {
                 accepted = a.plugins.sup.answer_dialog(mut a.plugins.active_streams[i].rpc, res)
+                break
+            }
+        }
+    }
+
+    // 4. Check active async tool_call hook evaluations
+    if !accepted {
+        for i in 0..a.plugins.active_tool_call_evals.len() {
+            let matched = if a.plugins.active_tool_call_evals[i].rpc is .Some(r) && r.pending_dialog is .Some(d) {
+                d.dialog_id == p.dialog_id
+            } else { false }
+            if matched {
+                if a.plugins.active_tool_call_evals[i].rpc.take() is .Some(r) {
+                    accepted = a.plugins.sup.answer_dialog(mut r, res)
+                    a.plugins.active_tool_call_evals[i].rpc = .Some(move r)
+                }
+                break
+            }
+        }
+    }
+
+    // 5. Check active async plugin tool executions (`tool.execute`)
+    if !accepted {
+        for i in 0..a.plugins.active_plugin_tools.len() {
+            let matched = if a.plugins.active_plugin_tools[i].rpc.pending_dialog is .Some(d) { d.dialog_id == p.dialog_id } else { false }
+            if matched {
+                accepted = a.plugins.sup.answer_dialog(mut a.plugins.active_plugin_tools[i].rpc, res)
                 break
             }
         }
@@ -912,11 +995,51 @@ priv fn handle_plugin_shortcut_trigger(mut a: Assistant, req: agent.Request) -> 
         return agent.Reply { status: "missing", message: "未找到插件快捷键：${p.key}" }
     }
     let params = "{\"sessionId\":${std.json.encode(req.session)},\"key\":${std.json.encode(p.key.trim())}}"
-    let .Ok(raw) = try a.plugins.sup.call_session(plugins.SessionTarget { plugin_id: owner, session_id: req.session.clone() }, "shortcut.trigger", params, 10_000_000_000) else {
+    let .Ok(rpc) = try a.plugins.sup.begin_call(
+        plugins.session_key(owner, req.session),
+        "shortcut.trigger",
+        params,
+        30_000_000_000,
+    ) else {
         return agent.Reply { status: "error", message: "触发插件快捷键失败。" }
     }
+    let rpc_opt: Option<plugins.PendingRpcCall> = Option.Some(move rpc)
+    let deadline = std.sys.Clock.now() + 3_000_000_000
+    while std.sys.Clock.now() < deadline {
+        let .Some(cur_rpc) = rpc_opt.take() else { break }
+        match a.plugins.sup.step_call(mut cur_rpc, wall()) {
+            .Pending => {
+                rpc_opt = .Some(move cur_rpc)
+                std.sys.Clock.sleep(std.time.millis(2))
+            }
+            .WaitingDialog { .. } => {
+                a.plugins.active_rpcs.push(PendingAsyncPluginRpc {
+                    session_id: req.session.clone(), plugin_id: owner.clone(), kind: "shortcut.trigger", rpc: move cur_rpc
+                })
+                flush_plugin_host_mutations(mut a)?
+                return agent.Reply { status: "ok", content: "{\"ok\":true,\"pending_dialog\":true}" }
+            }
+            .Done { result_json } => {
+                flush_plugin_host_mutations(mut a)?
+                return agent.Reply { status: "ok", content: move result_json }
+            }
+            .RpcErr { message, .. } => {
+                flush_plugin_host_mutations(mut a)?
+                return agent.Reply { status: "error", message }
+            }
+            .Failed { .. } => {
+                flush_plugin_host_mutations(mut a)?
+                return agent.Reply { status: "error", message: "触发插件快捷键失败。" }
+            }
+        }
+    }
+    if rpc_opt.take() is .Some(left_rpc) {
+        a.plugins.active_rpcs.push(PendingAsyncPluginRpc {
+            session_id: req.session.clone(), plugin_id: owner.clone(), kind: "shortcut.trigger", rpc: move left_rpc
+        })
+    }
     flush_plugin_host_mutations(mut a)?
-    agent.Reply { status: "ok", content: move raw }
+    agent.Reply { status: "ok", content: "{\"ok\":true,\"pending\":true}" }
 }
 
 priv fn handle_plugin_render_message(mut a: Assistant, req: agent.Request) -> agent.Reply

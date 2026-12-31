@@ -859,7 +859,8 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
                 "{\"type\":\"model_select\",\"model\":{\"provider\":${std.json.encode(v.provider)},\"id\":${std.json.encode(v.model)}}}")?
             let _ = run_session_lifecycle_hook(mut a, v.id, "thinking_level_select",
                 "{\"type\":\"thinking_level_select\",\"level\":${std.json.encode(v.thinking)}}")?
-            let val = "{\"provider\":${std.json.encode(v.provider)},\"model\":${std.json.encode(v.model)},\"thinking\":${std.json.encode(v.thinking)}}"
+            let mod_json = std.json.encode(v.model)
+            let val = "{\"provider\":${std.json.encode(v.provider)},\"id\":$mod_json,\"model\":$mod_json,\"thinking\":${std.json.encode(v.thinking)}}"
             let _pub_ok = (try a.plugins.sup.publish_state("model.selection", val)).is_ok()
         } else if (effective_req.op == "delete" || effective_req.op == "archive") && !effective_req.session.is_empty() {
             let _ = run_session_lifecycle_hook(mut a, effective_req.session, "session_shutdown", "{\"type\":\"session_shutdown\"}")?
@@ -988,7 +989,8 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
         }
     }
     a.wake = false
-    if a.steps.len() + a.bg_waits.len() + a.plugins.active_streams.len() >= MAX_STEPS { return }
+    if a.steps.len() + a.bg_waits.len() + a.plugins.active_streams.len() +
+        a.plugins.active_tool_call_evals.len() + a.plugins.active_plugin_tools.len() >= MAX_STEPS { return }
     let .Some(w) = agentdb.claim(mut a.db, wall(), true)? else { return }
     a.wake = true
     a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })
@@ -1100,37 +1102,46 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
         return
     }
 
-    // 2. Tool / prepare dispatch: run `tool_call` hooks ONCE per tool call (avoid double firing across prepare -> tool!)
-    let plugin_auto_approve = false
-    let plugin_approve_id = ""
+    // 2. Tool / prepare dispatch: run `tool_call` hooks asynchronously ONCE per tool call
+    // (avoiding double firing across prepare -> tool AND allowing ctx.ui.confirm dialogs!)
     let call0 = w.call.clone()
     if (w.kind == "prepare" || w.kind == "tool") && call0 is .Some(c0) {
         let tc_key = "${w.session}:${c0.id}"
         let already_evaluated = w.kind == "tool" && a.plugins.evaluated_tool_calls.remove(tc_key)
         if !already_evaluated {
-            let eval = evaluate_tool_call_hooks(mut a, w, c0)?
-            if w.kind == "prepare" {
-                if a.plugins.evaluated_tool_calls.len() > 512 { a.plugins.evaluated_tool_calls.clear() }
-                let _ = a.plugins.evaluated_tool_calls.insert(tc_key)
-            }
-            if eval.blocked {
-                let _ = a.plugins.evaluated_tool_calls.remove("${w.session}:${c0.id}")
-                let _ = agentdb.complete(mut a.db, w, local_failure("Tool blocked by plugin (${eval.block_plugin}): ${eval.block_reason}"), wall())?
-                a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })
-                a.wake = true
-                a.check = true
+            if begin_tool_call_eval(mut a, w, c0)? {
                 return
             }
-            if eval.rewritten {
-                let updated_call = c0.clone()
-                updated_call.arguments = eval.rewritten_args.clone()
-                w.call = .Some(updated_call)
-                let _ = agentdb.update_active_call_args(mut a.db, w.session, c0.id, eval.rewritten_args)?
-            }
-            if eval.auto_approved && w.kind == "prepare" {
-                plugin_auto_approve = true
-                plugin_approve_id = eval.approve_plugin
-            }
+        }
+        continue_tool_work_after_eval(mut a, w, c0, ToolCallEvaluation {})?
+        return
+    }
+    continue_tool_work_after_eval(mut a, w, agent.Call {}, ToolCallEvaluation {})?
+}
+
+priv fn continue_tool_work_after_eval(mut a: Assistant, move w: agent.Work, c0: agent.Call, eval: ToolCallEvaluation)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error }
+{
+    let plugin_auto_approve = false
+    let plugin_approve_id = ""
+    if (w.kind == "prepare" || w.kind == "tool") && w.call.is_some() {
+        if eval.blocked {
+            let _ = a.plugins.evaluated_tool_calls.remove("${w.session}:${c0.id}")
+            let _ = agentdb.complete(mut a.db, w, local_failure("Tool blocked by plugin (${eval.block_plugin}): ${eval.block_reason}"), wall())?
+            a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })
+            a.wake = true
+            a.check = true
+            return
+        }
+        if eval.rewritten {
+            let updated_call = c0.clone()
+            updated_call.arguments = eval.rewritten_args.clone()
+            w.call = .Some(updated_call)
+            let _ = agentdb.update_active_call_args(mut a.db, w.session, c0.id, eval.rewritten_args)?
+        }
+        if eval.auto_approved && w.kind == "prepare" {
+            plugin_auto_approve = true
+            plugin_approve_id = eval.approve_plugin.clone()
         }
     }
 
@@ -1153,11 +1164,12 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
                 return
             }
             if w.kind == "tool" {
-                let res = execute_plugin_tool(mut a, w, binding, c1)?
-                let _ = agentdb.complete(mut a.db, w, res, wall())?
-                a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })
-                a.wake = true
-                a.check = true
+                if !begin_plugin_tool_exec(mut a, w, binding, c1) {
+                    let _ = agentdb.complete(mut a.db, w, local_failure("插件工具 ${c1.name} 启动执行失败。"), wall())?
+                    a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })
+                    a.wake = true
+                    a.check = true
+                }
                 return
             }
         }

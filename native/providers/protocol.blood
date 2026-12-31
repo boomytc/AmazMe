@@ -13,6 +13,8 @@ pub struct TurnInput {
     pub text: str = ""
     pub reasoning: str = ""
     pub call_id: str = ""
+    pub tool_name: str = ""
+    pub is_error: bool = false
     pub calls: Vec<agent.Call> = []
     pub images: Vec<ImagePart> = []
 }

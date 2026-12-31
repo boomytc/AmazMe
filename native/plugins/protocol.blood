@@ -249,6 +249,7 @@ pub struct ToolCallHookDecision {
     pub block: bool = false
     pub reason: str = ""
     pub terminate: bool = false
+    pub allow: bool = false
     pub has_input_rewrite: bool = false
     pub input_json: str = ""
 }
@@ -433,10 +434,12 @@ pub fn parse_tool_call_decision(result_json: str) -> ToolCallHookDecision fails 
             input_raw = compact_raw(inp)?
         }
     }
+    let allow = doc.bool_or("allow", false)? || doc.bool_or("approved", false)?
     ToolCallHookDecision {
         block: doc.bool_or("block", false)?
         reason: doc.str_or("reason", "")?
         terminate: doc.bool_or("terminate", false)?
+        allow
         has_input_rewrite: has_input
         input_json: move input_raw
     }

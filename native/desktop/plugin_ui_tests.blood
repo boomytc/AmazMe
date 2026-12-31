@@ -303,19 +303,21 @@ test "package manager (preview/confirm/import/trust/node) and 50-provider UI wit
     act(mut s, control(.SelectSettingsTab { tab: "extensions" }))
     s.controls.pending_rpc.clear()
 
-    // 1. Package installer 2-step preview + confirm
-    act(mut s, control(.EditPackageSource { source: "npm:pi-example-ext@1.2.0" }))
+    // 1. Package installer 2-step preview + confirm (source_kind vs package_kind separation)
+    act(mut s, control(.EditPackageSource { source: "/tmp/local-pi-ext" }))
     act(mut s, control(.PreviewPackageInstall))
     assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].op == "packages_install" && s.controls.pending_rpc[0].text.contains("\"confirm\":false")
     control_rpc_received(mut s, s.controls.pending_rpc[0].clone(), agent.Reply {
         status: "ok", content: std.json.encode(PackageInstallPreview {
-            preview: true, source: "npm:pi-example-ext@1.2.0", kind: "pi_package"
-            resolved_name: "pi-example-ext", version_or_ref: "1.2.0", target_dir: "/inst/pi-packages/pi-example-ext"
+            preview: true, source: "/tmp/local-pi-ext", source_kind: "local", package_kind: "pi_package", kind: "local"
+            resolved_name: "local-pi-ext", version_or_ref: "local", target_dir: "/inst/pi-packages/local-pi-ext"
         })
     })
     assert s.ext_manager.install_preview.is_some()
     act(mut s, control(.ConfirmPackageInstall))
     assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].text.contains("\"confirm\":true")
+    assert !s.controls.pending_rpc[0].text.contains("\"kind\":\"local\"")
+    assert s.controls.pending_rpc[0].text.contains("\"kind\":\"pi_package\"")
     s.controls.pending_rpc.clear()
 
     // 2. Explicit user-confirmed Pi import preview -> apply

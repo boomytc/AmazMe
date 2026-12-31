@@ -399,7 +399,13 @@ priv fn handle_picompat_config(mut a: Assistant, req: agent.Request) -> agent.Re
             return agent.Reply { status: "invalid", message: "Node 路径必须为有效的绝对路径。" }
         }
         let rec = PicompatConfigRecord { node_path: next_path.clone() }
-        let _ = agentdb.save_prefs_json(mut a.db, "picompat_config", std.json.encode(rec), wall())?
+        let now_ms = wall()
+        let _ = agentdb.save_prefs_json(mut a.db, "picompat_config", std.json.encode(rec), now_ms)?
+        agentdb.record_policy_audit(mut a.db, policy.AuditRecord {
+            sid: req.session.clone(), run: req.id.clone()
+            action: "op:picompat_config:set", decision: "allow"
+            reason: "更新 Pi 兼容层 Node.js 路径配置", at: now_ms
+        })?
         configured = move next_path
         // Restart pi-compat service facet on next lazy demand if Node path changed.
         if a.plugins.sup.is_running(plugins.service_key("amazme.pi-compat")) {
@@ -464,6 +470,11 @@ priv fn handle_provider_models_json(mut a: Assistant, req: agent.Request) -> age
             }
             if p.raw.trim().is_empty() {
                 let _removed = (try std.sys.Fs.remove(path)).is_ok()
+                agentdb.record_policy_audit(mut a.db, policy.AuditRecord {
+                    sid: req.session.clone(), run: req.id.clone()
+                    action: "op:provider_models_json:set", decision: "allow"
+                    reason: "清空实例 models.json 配置", at: wall()
+                })?
                 a.notices.push(wire.Notice { kind: "agent", list: true })
                 return agent.Reply {
                     status: "ok"
@@ -493,6 +504,11 @@ priv fn handle_provider_models_json(mut a: Assistant, req: agent.Request) -> age
             staged.commit() catch {
                 std.sys.IoError { .. } => return agent.Reply { status: "error", message: "提交 models.json 失败。" }
             }
+            agentdb.record_policy_audit(mut a.db, policy.AuditRecord {
+                sid: req.session.clone(), run: req.id.clone()
+                action: "op:provider_models_json:set", decision: "allow"
+                reason: "更新实例 models.json (${parsed.config.providers.len()} 个供应商)", at: wall()
+            })?
             a.notices.push(wire.Notice { kind: "agent", list: true })
             agent.Reply {
                 status: "ok"

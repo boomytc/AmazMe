@@ -622,7 +622,7 @@ priv fn handle_request(mut c: Conn, req: HttpRequest, mut store: AuthStore, admi
             queue_response(mut c, "401 Unauthorized", "application/json", "{\"error\":\"unauthorized\"}")
             return
         }
-        if agent.mutates(flow.op) {
+        if agent.request_mutates(flow) {
             let csrf = header_value(req, "x-amazme-csrf")
             let verdict = authorize_mutation(store, MutationAuth { token: tok.clone(), csrf, origin, op: flow.op.clone() }, t)
             if verdict != "ok" {
@@ -634,7 +634,7 @@ priv fn handle_request(mut c: Conn, req: HttpRequest, mut store: AuthStore, admi
             queue_response(mut c, "403 Forbidden", "application/json", "{\"error\":\"403_origin\"}")
             return
         }
-        let mutated = agent.mutates(flow.op)
+        let mutated = agent.request_mutates(flow)
         let principal = "web:${dev.device_id}"
         let scope = if dev.scope == "approve_and_send" { "approve_and_send" } else { "readonly" }
         let reply = client.call_as(am.Request { op: "agent", flow: .Some(move flow) }, principal, scope)

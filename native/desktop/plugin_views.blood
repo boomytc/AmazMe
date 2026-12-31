@@ -383,7 +383,9 @@ priv fn build_state_topic_json(s: State, topic: str) -> str {
     match topic {
         "model.selection" => {
             let p = s.model_picker
-            "{\"provider\":${std.json.encode(providers.canonical_provider_id(p.selected_provider))},\"model\":${std.json.encode(p.selected_model)},\"thinking\":${std.json.encode(p.selected_thinking)},\"fast_mode\":${if p.fast_mode { "true" } else { "false" }},\"zdr\":${if p.zdr_required { "true" } else { "false" }}}"
+            let prov_json = std.json.encode(providers.canonical_provider_id(p.selected_provider))
+            let mod_json = std.json.encode(p.selected_model)
+            "{\"provider\":$prov_json,\"id\":$mod_json,\"model\":$mod_json,\"thinking\":${std.json.encode(p.selected_thinking)},\"fast_mode\":${if p.fast_mode { "true" } else { "false" }},\"zdr\":${if p.zdr_required { "true" } else { "false" }}}"
         }
         "composer.draft" => {
             let text = s.note.doc.to_str()
@@ -392,26 +394,35 @@ priv fn build_state_topic_json(s: State, topic: str) -> str {
         "session.active" => {
             let title = if s.conversation.view is .Some(c) { c.title.clone() } else { "" }
             let phase = if s.conversation.view is .Some(c) { c.phase.clone() } else { "idle" }
-            "{\"session_id\":${std.json.encode(s.book.session)},\"folder\":${std.json.encode(s.book.folder)},\"branch\":${std.json.encode(s.book.branch)},\"title\":${std.json.encode(title)},\"phase\":${std.json.encode(phase)}}"
+            let sid_json = std.json.encode(s.book.session)
+            let dir_json = std.json.encode(s.book.folder)
+            let title_json = std.json.encode(title)
+            "{\"sessionId\":$sid_json,\"session_id\":$sid_json,\"cwd\":$dir_json,\"folder\":$dir_json,\"branch\":${std.json.encode(s.book.branch)},\"sessionName\":$title_json,\"title\":$title_json,\"phase\":${std.json.encode(phase)}}"
         }
         "run.status" => {
             let active = running(s)
+            let is_idle = !active
             let phase = if s.conversation.view is .Some(c) { c.phase.clone() } else { "idle" }
             let run_id = if s.conversation.view is .Some(c) { c.run.clone() } else { "" }
             let turn = if s.conversation.view is .Some(c) { c.turn } else { 0 }
             let used = if s.conversation.view is .Some(c) { c.used } else { 0 }
-            "{\"active\":${if active { "true" } else { "false" }},\"phase\":${std.json.encode(phase)},\"run\":${std.json.encode(run_id)},\"turn\":$turn,\"used\":$used}"
+            let pending = if s.conversation.view is .Some(c) { c.queued > 0 } else { false }
+            "{\"isIdle\":${if is_idle { "true" } else { "false" }},\"active\":${if active { "true" } else { "false" }},\"hasPendingMessages\":${if pending { "true" } else { "false" }},\"phase\":${std.json.encode(phase)},\"run\":${std.json.encode(run_id)},\"turn\":$turn,\"used\":$used}"
         }
         "usage.context" => {
             let m = s.context_monitor.metrics
-            "{\"tokens\":${m.context_tokens},\"context_window\":${m.context_window},\"fill_bps\":${m.fill_bps},\"session_cost_micros\":${m.session_cost_micros}}"
+            let pct_whole = m.fill_bps / 100
+            let pct_frac = m.fill_bps % 100
+            let pct_str = if pct_frac < 10 { "$pct_whole.0$pct_frac" } else { "$pct_whole.$pct_frac" }
+            "{\"tokens\":${m.context_tokens},\"contextWindow\":${m.context_window},\"context_window\":${m.context_window},\"percent\":$pct_str,\"fill_bps\":${m.fill_bps},\"session_cost_micros\":${m.session_cost_micros}}"
         }
         "usage.balance" => {
             "{\"balances\":${std.json.encode(s.controls.balances)}}"
         }
         "theme" => {
             let dark = if s.book.dark { "true" } else { "false" }
-            "{\"dark\":$dark,\"palette\":${std.json.encode(s.theme_studio.palette)},\"shape\":${std.json.encode(s.theme_studio.shape)},\"font\":${std.json.encode(s.theme_studio.font)}}"
+            let name = if s.book.dark { "dark" } else { "light" }
+            "{\"name\":${std.json.encode(name)},\"dark\":$dark,\"palette\":${std.json.encode(s.theme_studio.palette)},\"shape\":${std.json.encode(s.theme_studio.shape)},\"font\":${std.json.encode(s.theme_studio.font)}}"
         }
         _ => "{}"
     }

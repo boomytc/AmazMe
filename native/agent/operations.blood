@@ -41,6 +41,20 @@ pub fn mutates(op: str) -> bool {
     }
 }
 
+/// Request-aware mutation check that inspects sub-actions inside `req.text`
+/// (e.g. `provider_models_json` / `picompat_config` `action == "set"`, and `plugin_contract_call`).
+pub fn request_mutates(req: Request) -> bool {
+    if mutates(req.op) { return true }
+    if req.op == "plugin_contract_call" { return true }
+    if req.op == "provider_models_json" || req.op == "picompat_config" {
+        let doc = std.json.Cursor.new(req.text)
+        if (try doc.str_or("action", "")).ok() == .Some("set") {
+            return true
+        }
+    }
+    false
+}
+
 test "read queries never wake workers or require a mutation id" {
     for name in ["show", "list", "queue", "search", "locate", "timeline", "graph", "changes", "preview",
         "artifacts", "artifact", "inspect", "verify_artifact", "status", "config", "reviews", "review", "verify_review",
@@ -63,4 +77,9 @@ test "read queries never wake workers or require a mutation id" {
     assert mutates("packages_install") && mutates("packages_remove") && mutates("packages_update") && mutates("packages_import_pi_apply")
     assert mutates("provider_oauth_login") && mutates("provider_oauth_refresh")
     assert mutates("plugin_ui_event") && mutates("plugin_dialog_reply") && mutates("plugin_state_push")
+    assert request_mutates(Request { op: "provider_models_json", text: "{\"action\":\"set\",\"raw\":\"{}\"}" })
+    assert !request_mutates(Request { op: "provider_models_json", text: "{\"action\":\"get\"}" })
+    assert request_mutates(Request { op: "picompat_config", text: "{\"action\":\"set\",\"node_path\":\"/usr/bin/node\"}" })
+    assert !request_mutates(Request { op: "picompat_config", text: "{\"action\":\"get\"}" })
+    assert request_mutates(Request { op: "plugin_contract_call", text: "{}" })
 }

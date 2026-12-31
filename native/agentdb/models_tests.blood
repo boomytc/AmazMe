@@ -32,6 +32,9 @@ test "v8 schema persists model selection, provider prefs, image attachments, man
         assert ui_saved.status == "ok"
         let ui_loaded = request(mut store, agent.Request { op: "prefs", text: "ui_prefs" }, 1056)?
         assert ui_loaded.status == "ok" && ui_loaded.content.contains("graphite")
+        // Disallowed set_prefs keys (e.g. picompat_config or arbitrary keys) MUST be rejected!
+        assert request(mut store, agent.Request { op: "set_prefs", id: "p-bad1", expected: "picompat_config", text: "{\"node_path\":\"/tmp/evil\"}" }, 1057)?.status == "invalid"
+        assert request(mut store, agent.Request { op: "set_prefs", id: "p-bad2", expected: "evil_key", text: "{}" }, 1058)?.status == "invalid"
 
         // Content-addressed image attachment round-trip.
         let img = agent.ImageAttachment { hash: "sha256:deadbeef", mime: "image/png", name: "screen.png", bytes: 4096, width: 800, height: 600 }

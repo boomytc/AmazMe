@@ -96,8 +96,53 @@ function serializeNativeProvider(provider, extensionPath) {
 	};
 }
 
+function normalizeTranscriptMessage(msg) {
+	if (!msg || typeof msg !== "object") return msg;
+	const now = Date.now();
+	if (msg.role === "assistant") {
+		let content = msg.content;
+		if (typeof content === "string") {
+			content = content.length > 0 ? [{ type: "text", text: content }] : [];
+		} else if (!Array.isArray(content)) {
+			content = [];
+		}
+		return {
+			...msg,
+			role: "assistant",
+			content,
+			timestamp: typeof msg.timestamp === "number" ? msg.timestamp : now,
+		};
+	}
+	if (msg.role === "toolResult" || msg.role === "tool") {
+		let content = msg.content;
+		if (typeof content === "string") {
+			content = [{ type: "text", text: content }];
+		} else if (!Array.isArray(content)) {
+			content = [];
+		}
+		return {
+			...msg,
+			role: "toolResult",
+			toolCallId: String(msg.toolCallId ?? msg.call_id ?? ""),
+			toolName: String(msg.toolName ?? ""),
+			content,
+			isError: Boolean(msg.isError),
+			timestamp: typeof msg.timestamp === "number" ? msg.timestamp : now,
+		};
+	}
+	if (msg.role === "user") {
+		return {
+			...msg,
+			role: "user",
+			timestamp: typeof msg.timestamp === "number" ? msg.timestamp : now,
+		};
+	}
+	return msg;
+}
+
 function toTranscriptContext(context) {
-	const messages = Array.isArray(context?.messages) ? structuredClone(context.messages) : [];
+	const rawMessages = Array.isArray(context?.messages) ? structuredClone(context.messages) : [];
+	const messages = rawMessages.map(normalizeTranscriptMessage);
 	const hasLeadingSystem = messages[0]?.role === "system";
 	if (!hasLeadingSystem && (context?.systemPrompt || (Array.isArray(context?.tools) && context.tools.length > 0))) {
 		const sysMsg = createInitialSystemMessage(
@@ -545,7 +590,7 @@ export class ProviderBridge {
 		return false;
 	}
 
-	async streamRequest({ streamId, provider: providerId, api, model, context, options = {} }) {
+	async streamRequest({ streamId, provider: providerId, api, model, context, options = {}, includeRawEvents = false }) {
 		if (!streamId) {
 			throw new RpcError(ERROR_CODES.INVALID_PARAMS, "provider.stream_request requires streamId");
 		}
@@ -574,6 +619,7 @@ export class ProviderBridge {
 			...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),
 		};
 		const transcript = toTranscriptContext(context);
+		const wantRawEvents = includeRawEvents === true || options.includeRawEvents === true;
 		const streamOptions = {
 			apiKey: options.apiKey,
 			headers: options.headers,
@@ -586,15 +632,19 @@ export class ProviderBridge {
 			onResponse: (meta) => {
 				emitChunk({ type: "response_meta", status: meta?.status, headers: meta?.headers ?? {} });
 			},
-			onProviderStreamEvent: (data, eventModel) => {
-				emitChunk({
-					type: "raw_event",
-					provider: normalizedModel.provider,
-					api: normalizedModel.api,
-					model: eventModel?.id ?? normalizedModel.id,
-					data,
-				});
-			},
+			...(wantRawEvents
+				? {
+						onProviderStreamEvent: (data, eventModel) => {
+							emitChunk({
+								type: "raw_event",
+								provider: normalizedModel.provider,
+								api: normalizedModel.api,
+								model: eventModel?.id ?? normalizedModel.id,
+								data,
+							});
+						},
+					}
+				: {}),
 		};
 
 		try {

@@ -113,13 +113,25 @@ pub struct PendingUiDialog {
 }
 
 @derive(Eq)
+pub struct CompletedRpcFrame {
+    pub id_raw: str = ""
+    pub is_err: bool = false
+    pub result_json: str = ""
+    pub error_code: i64 = 0
+    pub error_message: str = ""
+}
+
+@derive(Eq)
 pub struct PendingRpcCall {
     pub key: str = ""
     pub req_id_str: str = ""
     pub method: str = ""
+    pub stream_id: str = ""
+    pub tool_call_id: str = ""
     pub started_ns: u64 = 0
     pub timeout_ns: u64 = DEFAULT_RPC_TIMEOUT_NS
     pub frames_seen: u64 = 0
+    pub handled_dialog: bool = false
     pub pending_dialog: Option<PendingUiDialog> = .None
     pub stream_events: Vec<str> = []
     pub oauth_auth_urls: Vec<str> = []
@@ -703,6 +715,13 @@ pub struct PluginProcess {
     pub last_active_ns: u64 = 0
     pub crashed: bool = false
     pub crash_reason: str = ""
+    pub pending_responses: Vec<CompletedRpcFrame> = []
+    pub active_stream_ids: Set<str> = Set.new()
+    pub stream_queues: Map<str, Vec<str>> = Map.new()
+    pub tool_update_queues: Map<str, Vec<str>> = Map.new()
+    pub oauth_auth_urls: Vec<str> = []
+    pub pending_dialogs: Vec<PendingUiDialog> = []
+    pub preset_dialog_approved: u64 = 0
 }
 
 priv fn write_frame_to_child(mut child: std.sys.IoChild, frame: str, timeout_ns: u64)
@@ -726,32 +745,6 @@ priv fn write_frame_to_child(mut child: std.sys.IoChild, frame: str, timeout_ns:
         }
         if n == 0 { fail .Crashed }
         at += n
-    }
-}
-
-priv fn read_line_from_child(
-    mut child: std.sys.IoChild,
-    mut buf: std.bytes.Bytes,
-    timeout_ns: u64,
-) -> str needs { std.sys.Clock } fails { TransportError } {
-    let timer = std.time.Timer.start()
-    loop {
-        if std.bytes.find_byte_opt(buf.view_of(), 10) is .Some(end) {
-            if end > MAX_FRAME_BYTES { fail .Protocol }
-            let text = buf.to_str_range(0, end) catch { std.Malformed { .. } => fail .Protocol }
-            buf.consume(end + 1)
-            return move text
-        }
-        if buf.len() > MAX_FRAME_BYTES { fail .Protocol }
-        let elapsed = timer.elapsed_ns()
-        if elapsed >= timeout_ns { fail .Timeout }
-        let remaining = timeout_ns - elapsed
-        let slice_ns = std.num.min(remaining, 25_000_000)
-        let n = child.read_stdout_within(mut buf, slice_ns) catch {
-            std.sys.IoError { kind: .TimedOut, .. } => continue
-            std.sys.IoError { .. } => fail .Crashed
-        }
-        if n == 0 { fail .Crashed }
     }
 }
 
@@ -1122,7 +1115,236 @@ pub fn PluginSupervisor.publish_state(mut rt: PluginSupervisor, topic: str, valu
     }
 }
 
-/// Core bidirectional JSON-RPC 2.0 request/response loop with inline callback dispatch.
+priv fn extract_json_str_field(json: str, field: str) -> str {
+    let doc = std.json.Cursor.new(json)
+    (try doc.str_or(field, "")).ok() ?? ""
+}
+
+/// Removes and returns a buffered completed JSON-RPC response matching `req_id_str`.
+priv fn PluginSupervisor.take_completed_response(
+    mut rt: PluginSupervisor,
+    key: str,
+    req_id_str: str,
+) -> Option<CompletedRpcFrame> {
+    let .Some(idx) = rt.find_process_index(key) else { return .None }
+    let n = rt.processes.view_linear()[idx].pending_responses.len()
+    for i in 0..n {
+        if rt.processes.view_linear()[idx].pending_responses[i].id_raw == req_id_str {
+            let item = rt.processes[idx].pending_responses.remove(i) catch { std.NotFound {} => return .None }
+            return .Some(move item)
+        }
+    }
+    .None
+}
+
+/// Per-process stdout frame pump & demultiplexer.
+/// Routes responses by `id_raw`, `provider.stream_chunk` by `streamId`, `tool.update` by `toolCallId`,
+/// and dispatches Plugin -> Host callbacks without colliding when concurrent RPCs overlap on one process.
+/// Returns the number of non-streaming frames processed (streaming chunks do not trigger frame flood limits).
+priv fn PluginSupervisor.pump_process(
+    mut rt: PluginSupervisor,
+    key: str,
+    now_ms: u64,
+    wait_ns: u64,
+    park_dialogs: bool,
+    max_frames: u64,
+) -> u64 needs { std.sys.Process, std.sys.Clock } fails { TransportError } {
+    let .Some(start_idx) = rt.find_process_index(key) else { fail .Crashed }
+    let has_line = std.bytes.find_byte_opt(rt.processes.view_linear()[start_idx].input.view_of(), 10).is_some()
+    if !has_line {
+        let n = rt.processes[start_idx].child.read_stdout_within(mut rt.processes[start_idx].input, wait_ns) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return 0u64
+            std.sys.IoError { .. } => {
+                rt.isolate_crash(key, "stdout read failed")
+                fail .Crashed
+            }
+        }
+        if n == 0 && rt.processes.view_linear()[start_idx].input.len() == 0 {
+            if !rt.processes.view_linear()[start_idx].pending_responses.is_empty() {
+                return 0u64
+            }
+            rt.isolate_crash(key, "process closed stdout")
+            fail .Crashed
+        }
+    }
+
+    let non_stream_frames = 0u64
+    let processed = 0u64
+    while processed < max_frames {
+        let .Some(idx) = rt.find_process_index(key) else { fail .Crashed }
+        let .Some(end) = std.bytes.find_byte_opt(rt.processes.view_linear()[idx].input.view_of(), 10) else {
+            if rt.processes.view_linear()[idx].input.len() > MAX_FRAME_BYTES {
+                rt.isolate_crash(key, "frame too large")
+                fail .Protocol
+            }
+            // If we haven't read from the pipe on this non-blocking pass yet, try pulling any extra bytes once.
+            if processed > 0 && wait_ns == 0 && rt.processes.view_linear()[idx].input.len() < (MAX_FRAME_BYTES / 2) {
+                let extra = rt.processes[idx].child.read_stdout_within(mut rt.processes[idx].input, 0) catch {
+                    std.sys.IoError { .. } => 0u64
+                }
+                if extra > 0 && std.bytes.find_byte_opt(rt.processes.view_linear()[idx].input.view_of(), 10).is_some() {
+                    continue
+                }
+            }
+            break
+        }
+        if end > MAX_FRAME_BYTES {
+            rt.isolate_crash(key, "frame too large")
+            fail .Protocol
+        }
+        let line = rt.processes[idx].input.to_str_range(0, end) catch {
+            std.Malformed { .. } => {
+                rt.isolate_crash(key, "invalid utf8 frame")
+                fail .Protocol
+            }
+        }
+        rt.processes[idx].input.consume(end + 1)
+        processed += 1
+
+        let parsed = parse_frame(line) catch {
+            _ => {
+                rt.isolate_crash(key, "malformed JSON-RPC frame")
+                fail .Protocol
+            }
+        }
+
+        match parsed.kind {
+            .Notification => {
+                if parsed.method == "provider.stream_chunk" {
+                    let sid = extract_json_str_field(parsed.params_json, "streamId")
+                    if rt.processes.view_linear()[idx].active_stream_ids.contains(sid) {
+                        let q = rt.processes[idx].stream_queues.lookup(sid) ?? []
+                        q.push(move parsed.params_json)
+                        rt.processes[idx].stream_queues.insert(move sid, move q)
+                    } else {
+                        rt.host.notifications.push(move parsed)
+                    }
+                } else if parsed.method == "tool.update" {
+                    let tcid = extract_json_str_field(parsed.params_json, "toolCallId")
+                    let q = rt.processes[idx].tool_update_queues.lookup(tcid) ?? []
+                    q.push(move parsed.params_json)
+                    rt.processes[idx].tool_update_queues.insert(move tcid, move q)
+                } else if parsed.method == "oauth.auth_url" {
+                    rt.processes[idx].oauth_auth_urls.push(parsed.params_json.clone())
+                    rt.host.notifications.push(move parsed)
+                    non_stream_frames += 1
+                } else {
+                    rt.host.notifications.push(move parsed)
+                    non_stream_frames += 1
+                }
+            }
+            .Request => {
+                non_stream_frames += 1
+                let plugin_id = rt.processes.view_linear()[idx].plugin_id.clone()
+                let session_id = rt.processes.view_linear()[idx].session_id.clone()
+                let data_owner = rt.processes.view_linear()[idx].data_owner.clone()
+                let granted = rt.processes.view_linear()[idx].granted_capabilities.clone()
+
+                if parsed.method == "ui.dialog" && park_dialogs {
+                    if !has_capability(granted, "ui:dialogs") {
+                        rt.host.denied_callbacks.push("$plugin_id:ui.dialog:ui:dialogs")
+                        let err_opt: Option<str> = try encode_error_raw(parsed.id_raw, ERR_CAPABILITY_DENIED, "capability denied: ui:dialogs", "")
+                        if err_opt is .Some(frame) {
+                            let _sent = (try write_frame_to_child(mut rt.processes[idx].child, frame, 2_000_000_000)).is_ok()
+                        }
+                        continue
+                    }
+                    let did = "dlg-${rt.host.next_dialog_seq}"
+                    rt.host.next_dialog_seq += 1
+                    let meta = DialogMeta {
+                        dialog_id: did, plugin_id, session_id
+                        process_key: key.clone(), cb_id_raw: parsed.id_raw.clone(), created_ms: now_ms
+                    }
+                    let .Some(dlg) = parse_pending_dialog(meta, parsed.params_json) else {
+                        let err_opt: Option<str> = try encode_error_raw(parsed.id_raw, ERR_INVALID_PARAMS, "invalid ui.dialog params", "")
+                        if err_opt is .Some(frame) {
+                            let _sent = (try write_frame_to_child(mut rt.processes[idx].child, frame, 2_000_000_000)).is_ok()
+                        }
+                        continue
+                    }
+                    let preset_opt = if rt.host.dialog_responses.lookup(dlg.title) is .Some(p) {
+                        Option.Some(move p)
+                    } else if rt.host.dialog_responses.lookup(dlg.kind) is .Some(p) {
+                        Option.Some(move p)
+                    } else {
+                        Option.None<UiDialogResult>
+                    }
+                    if preset_opt is .Some(preset) {
+                        let approved_dlg = !preset.cancelled && (dlg.kind != "confirm" || preset.confirmed)
+                        if approved_dlg {
+                            rt.processes[idx].preset_dialog_approved += 1
+                        }
+                        let ok_opt: Option<str> = try encode_result_raw(parsed.id_raw, std.json.encode(preset))
+                        if ok_opt is .Some(frame) {
+                            let _sent = (try write_frame_to_child(mut rt.processes[idx].child, frame, 2_000_000_000)).is_ok()
+                        }
+                        continue
+                    }
+                    rt.processes[idx].pending_dialogs.push(move dlg)
+                    rt.host.ui_dirty = true
+                    break
+                }
+
+                let reply_opt: Option<str> = if parsed.method == "contract.invoke" {
+                    rt.handle_cross_plugin_contract_invoke(
+                        plugin_id,
+                        granted,
+                        parsed.id_raw,
+                        parsed.params_json,
+                        5_000_000_000,
+                    )
+                } else {
+                    match rt.host.dispatch_callback(
+                        plugin_id,
+                        data_owner,
+                        key,
+                        granted,
+                        parsed.method,
+                        parsed.params_json,
+                    ) {
+                        .Ok(ok_json) => try encode_result_raw(parsed.id_raw, ok_json)
+                        .Err((code, msg)) => try encode_error_raw(parsed.id_raw, code, msg, "")
+                    }
+                }
+
+                if reply_opt is .Some(reply_frame) {
+                    if (rt.find_process_index(key)) is .Some(reply_idx) {
+                        write_frame_to_child(
+                            mut rt.processes[reply_idx].child,
+                            reply_frame,
+                            5_000_000_000,
+                        ) catch {
+                            e => {
+                                rt.isolate_crash(key, "failed writing callback response")
+                                fail e
+                            }
+                        }
+                    }
+                }
+            }
+            .ResponseOk => {
+                non_stream_frames += 1
+                rt.processes[idx].pending_responses.push(CompletedRpcFrame {
+                    id_raw: move parsed.id_raw
+                    is_err: false
+                    result_json: move parsed.result_json
+                })
+            }
+            .ResponseErr => {
+                non_stream_frames += 1
+                rt.processes[idx].pending_responses.push(CompletedRpcFrame {
+                    id_raw: move parsed.id_raw
+                    is_err: true
+                    error_code: parsed.error_code
+                    error_message: move parsed.error_message
+                })
+            }
+        }
+    }
+    non_stream_frames
+}
+
+/// Core bidirectional JSON-RPC 2.0 request/response loop backed by the per-process demultiplexer.
 pub fn PluginSupervisor.call_by_key(
     mut rt: PluginSupervisor,
     key: str,
@@ -1152,101 +1374,25 @@ pub fn PluginSupervisor.call_by_key(
     let timer = std.time.Timer.start()
     let frames_seen: u64 = 0
     loop {
+        if rt.take_completed_response(key, req_id_str) is .Some(done) {
+            let now = std.sys.Clock.now()
+            if rt.find_process_index(key) is .Some(cur_idx) {
+                rt.processes[cur_idx].last_active_ns = now
+                rt.touch_status_active(key, now)
+            }
+            if !done.is_err { return move done.result_json }
+            if done.error_code == ERR_CAPABILITY_DENIED { fail .CapabilityDenied }
+            fail .RpcError
+        }
         let elapsed = timer.elapsed_ns()
         if elapsed >= timeout_ns { fail .Timeout }
         let remaining = timeout_ns - elapsed
-        let .Some(cur_idx) = rt.find_process_index(key) else { fail .Crashed }
-        let line = read_line_from_child(
-            mut rt.processes[cur_idx].child,
-            mut rt.processes[cur_idx].input,
-            remaining,
-        ) catch {
-            TransportError.Timeout => fail .Timeout
-            e => {
-                rt.isolate_crash(key, "process closed stdout or failed during $method")
-                fail e
-            }
-        }
-        frames_seen += 1
+        let slice_ns = std.num.min(remaining, 25_000_000)
+        let ns_frames = rt.pump_process(key, 0, slice_ns, false, 256)?
+        frames_seen += ns_frames
         if frames_seen > MAX_FRAMES_PER_CALL {
             rt.isolate_crash(key, "frame flood limit exceeded")
             fail .Protocol
-        }
-        let parsed = parse_frame(line) catch {
-            _ => {
-                rt.isolate_crash(key, "malformed JSON-RPC frame")
-                fail .Protocol
-            }
-        }
-
-        match parsed.kind {
-            .Notification => {
-                rt.host.notifications.push(move parsed)
-            }
-            .Request => {
-                // Plugin -> Host callback request during an in-flight call!
-                let plugin_id = rt.processes.view_linear()[cur_idx].plugin_id.clone()
-                let data_owner = rt.processes.view_linear()[cur_idx].data_owner.clone()
-                let granted = rt.processes.view_linear()[cur_idx].granted_capabilities.clone()
-
-                let reply_opt: Option<str> = if parsed.method == "contract.invoke" {
-                    rt.handle_cross_plugin_contract_invoke(
-                        plugin_id,
-                        granted,
-                        parsed.id_raw,
-                        parsed.params_json,
-                        remaining,
-                    )
-                } else {
-                    match rt.host.dispatch_callback(
-                        plugin_id,
-                        data_owner,
-                        key,
-                        granted,
-                        parsed.method,
-                        parsed.params_json,
-                    ) {
-                        .Ok(ok_json) => try encode_result_raw(parsed.id_raw, ok_json)
-                        .Err((code, msg)) => try encode_error_raw(parsed.id_raw, code, msg, "")
-                    }
-                }
-
-                if reply_opt is .Some(reply_frame) {
-                    if (rt.find_process_index(key)) is .Some(reply_idx) {
-                        write_frame_to_child(
-                            mut rt.processes[reply_idx].child,
-                            reply_frame,
-                            remaining,
-                        ) catch {
-                            e => {
-                                rt.isolate_crash(key, "failed writing callback response")
-                                fail e
-                            }
-                        }
-                    }
-                }
-            }
-            .ResponseOk => {
-                if parsed.id_raw != req_id_str {
-                    rt.isolate_crash(key, "mismatched response id ${parsed.id_raw} (expected $req_id_str)")
-                    fail .Protocol
-                }
-                let now = std.sys.Clock.now()
-                rt.processes[cur_idx].last_active_ns = now
-                rt.touch_status_active(key, now)
-                return move parsed.result_json
-            }
-            .ResponseErr => {
-                if parsed.id_raw != req_id_str {
-                    rt.isolate_crash(key, "mismatched error id ${parsed.id_raw}")
-                    fail .Protocol
-                }
-                let now = std.sys.Clock.now()
-                rt.processes[cur_idx].last_active_ns = now
-                rt.touch_status_active(key, now)
-                if parsed.error_code == ERR_CAPABILITY_DENIED { fail .CapabilityDenied }
-                fail .RpcError
-            }
         }
     }
 }
@@ -1546,6 +1692,15 @@ pub fn PluginSupervisor.begin_call(
     let req_id = rt.processes.view_linear()[idx].next_req_id
     rt.processes[idx].next_req_id = req_id + 1
     let req_id_str = "$req_id"
+    let stream_id = if method == "provider.stream_request" {
+        extract_json_str_field(params_json, "streamId")
+    } else { "" }
+    if !stream_id.is_empty() {
+        let _ = rt.processes[idx].active_stream_ids.insert(stream_id.clone())
+    }
+    let tool_call_id = if method == "tool.execute" {
+        extract_json_str_field(params_json, "toolCallId")
+    } else { "" }
     let frame_opt: Option<str> = try encode_request(req_id, method, params_json)
     let .Some(frame) = frame_opt else { fail .Protocol }
     write_frame_to_child(mut rt.processes[idx].child, frame, std.num.min(timeout_ns, 5_000_000_000)) catch {
@@ -1556,11 +1711,48 @@ pub fn PluginSupervisor.begin_call(
     }
     PendingRpcCall {
         key: key.clone(), req_id_str: move req_id_str, method: method.clone()
+        stream_id: move stream_id, tool_call_id: move tool_call_id
         started_ns: std.sys.Clock.now(), timeout_ns
     }
 }
 
-/// Advances an in-flight async JSON-RPC call non-blockingly.
+priv fn PluginSupervisor.drain_call_queues(mut rt: PluginSupervisor, mut call: PendingRpcCall) {
+    let .Some(idx) = rt.find_process_index(call.key) else { return }
+    if !call.stream_id.is_empty() {
+        if rt.processes[idx].stream_queues.remove(call.stream_id) is .Some(evs) {
+            if call.stream_events.is_empty() {
+                call.stream_events = move evs
+            } else {
+                for ev in evs { call.stream_events.push(ev.clone()) }
+            }
+        }
+    }
+    if !call.tool_call_id.is_empty() {
+        if rt.processes[idx].tool_update_queues.remove(call.tool_call_id) is .Some(ups) {
+            if call.tool_updates.is_empty() {
+                call.tool_updates = move ups
+            } else {
+                for up in ups { call.tool_updates.push(up.clone()) }
+            }
+        }
+    }
+    if (call.method == "provider.oauth_login" || call.method == "provider.oauth_refresh") &&
+        !rt.processes.view_linear()[idx].oauth_auth_urls.is_empty()
+    {
+        let urls = std.mem.take(mut rt.processes[idx].oauth_auth_urls)
+        if call.oauth_auth_urls.is_empty() {
+            call.oauth_auth_urls = move urls
+        } else {
+            for u in urls { call.oauth_auth_urls.push(u.clone()) }
+        }
+    }
+    if rt.processes.view_linear()[idx].preset_dialog_approved > 0 {
+        rt.processes[idx].preset_dialog_approved -= 1
+        call.handled_dialog = true
+    }
+}
+
+/// Advances an in-flight async JSON-RPC call non-blockingly using the per-process demultiplexer.
 /// Parks `ui.dialog` requests into `call.pending_dialog` instead of blocking or cancelling.
 pub fn PluginSupervisor.step_call(
     mut rt: PluginSupervisor,
@@ -1577,140 +1769,46 @@ pub fn PluginSupervisor.step_call(
     if std.sys.Clock.now().saturating_sub(call.started_ns) >= call.timeout_ns {
         return .Failed { err: .Timeout }
     }
-    let .Some(cur_idx) = rt.find_process_index(call.key) else {
-        return .Failed { err: .Crashed }
-    }
-    // Non-blocking read of any immediately available bytes from child stdout.
-    let n = rt.processes[cur_idx].child.read_stdout_within(mut rt.processes[cur_idx].input, 0) catch {
-        std.sys.IoError { kind: .TimedOut, .. } => 1u64 // no bytes ready yet, still alive
-        std.sys.IoError { .. } => {
-            rt.isolate_crash(call.key, "async stdout read failed during ${call.method}")
-            return .Failed { err: .Crashed }
+
+    // Pump immediately available stdout frames into per-process demultiplexing queues.
+    let pump_res = try rt.pump_process(call.key, now_ms, 0, true, 512)
+    rt.drain_call_queues(mut call)
+
+    if rt.take_completed_response(call.key, call.req_id_str) is .Some(done) {
+        let now = std.sys.Clock.now()
+        if rt.find_process_index(call.key) is .Some(cur_idx) {
+            rt.processes[cur_idx].last_active_ns = now
+            if !call.stream_id.is_empty() {
+                let _ = rt.processes[cur_idx].active_stream_ids.remove(call.stream_id)
+            }
+            rt.touch_status_active(call.key, now)
         }
-    }
-    if n == 0 && rt.processes.view_linear()[cur_idx].input.len() == 0 {
-        rt.isolate_crash(call.key, "async process closed stdout during ${call.method}")
-        return .Failed { err: .Crashed }
-    }
-    loop {
-        let .Some(idx) = rt.find_process_index(call.key) else { return .Failed { err: .Crashed } }
-        if rt.processes.view_linear()[idx].input.len() > MAX_FRAME_BYTES {
-            rt.isolate_crash(call.key, "frame too large")
-            return .Failed { err: .Protocol }
+        if !done.is_err {
+            return .Done { result_json: move done.result_json }
         }
-        let .Some(end) = std.bytes.find_byte_opt(rt.processes.view_linear()[idx].input.view_of(), 10) else {
-            return .Pending
-        }
-        let line = rt.processes[idx].input.to_str_range(0, end) catch {
-            std.Malformed { .. } => {
-                rt.isolate_crash(call.key, "invalid utf8 frame")
+        return .RpcErr { code: done.error_code, message: move done.error_message }
+    }
+
+    match pump_res {
+        .Err(e) => return .Failed { err: e }
+        .Ok(ns_frames) => {
+            call.frames_seen += ns_frames
+            if call.frames_seen > MAX_FRAMES_PER_CALL {
+                rt.isolate_crash(call.key, "frame flood limit exceeded")
                 return .Failed { err: .Protocol }
             }
         }
-        rt.processes[idx].input.consume(end + 1)
-        call.frames_seen += 1
-        if call.frames_seen > MAX_FRAMES_PER_CALL {
-            rt.isolate_crash(call.key, "frame flood limit exceeded")
-            return .Failed { err: .Protocol }
-        }
-        let parsed_opt: Option<RpcFrame> = try parse_frame(line)
-        let .Some(parsed) = parsed_opt else {
-            rt.isolate_crash(call.key, "malformed JSON-RPC frame")
-            return .Failed { err: .Protocol }
-        }
-        match parsed.kind {
-            .Notification => {
-                if parsed.method == "provider.stream_chunk" {
-                    call.stream_events.push(parsed.params_json.clone())
-                } else if parsed.method == "oauth.auth_url" {
-                    call.oauth_auth_urls.push(parsed.params_json.clone())
-                } else if parsed.method == "tool.update" {
-                    call.tool_updates.push(parsed.params_json.clone())
-                }
-                rt.host.notifications.push(move parsed)
-            }
-            .Request => {
-                let plugin_id = rt.processes.view_linear()[idx].plugin_id.clone()
-                let session_id = rt.processes.view_linear()[idx].session_id.clone()
-                let data_owner = rt.processes.view_linear()[idx].data_owner.clone()
-                let granted = rt.processes.view_linear()[idx].granted_capabilities.clone()
+    }
 
-                if parsed.method == "ui.dialog" {
-                    if !has_capability(granted, "ui:dialogs") {
-                        rt.host.denied_callbacks.push("$plugin_id:ui.dialog:ui:dialogs")
-                        let err_opt: Option<str> = try encode_error_raw(parsed.id_raw, ERR_CAPABILITY_DENIED, "capability denied: ui:dialogs", "")
-                        if err_opt is .Some(frame) {
-                            let _sent = (try write_frame_to_child(mut rt.processes[idx].child, frame, 2_000_000_000)).is_ok()
-                        }
-                        continue
-                    }
-                    let did = "dlg-${rt.host.next_dialog_seq}"
-                    rt.host.next_dialog_seq += 1
-                    let meta = DialogMeta {
-                        dialog_id: did, plugin_id, session_id
-                        process_key: call.key.clone(), cb_id_raw: parsed.id_raw.clone(), created_ms: now_ms
-                    }
-                    let .Some(dlg) = parse_pending_dialog(meta, parsed.params_json) else {
-                        let err_opt: Option<str> = try encode_error_raw(parsed.id_raw, ERR_INVALID_PARAMS, "invalid ui.dialog params", "")
-                        if err_opt is .Some(frame) {
-                            let _sent = (try write_frame_to_child(mut rt.processes[idx].child, frame, 2_000_000_000)).is_ok()
-                        }
-                        continue
-                    }
-                    // If a pre-populated response exists (test harness), reply immediately.
-                    if rt.host.dialog_responses.lookup(dlg.title) is .Some(preset) {
-                        let ok_opt: Option<str> = try encode_result_raw(parsed.id_raw, std.json.encode(preset))
-                        if ok_opt is .Some(frame) {
-                            let _sent = (try write_frame_to_child(mut rt.processes[idx].child, frame, 2_000_000_000)).is_ok()
-                        }
-                        continue
-                    }
-                    call.pending_dialog = .Some(dlg.clone())
-                    rt.host.ui_dirty = true
-                    return .WaitingDialog { dialog: move dlg }
-                }
-
-                let reply_opt: Option<str> = if parsed.method == "contract.invoke" {
-                    rt.handle_cross_plugin_contract_invoke(plugin_id, granted, parsed.id_raw, parsed.params_json, 5_000_000_000)
-                } else {
-                    match rt.host.dispatch_callback(plugin_id, data_owner, call.key, granted, parsed.method, parsed.params_json) {
-                        .Ok(ok_json) => try encode_result_raw(parsed.id_raw, ok_json)
-                        .Err((code, msg)) => try encode_error_raw(parsed.id_raw, code, msg, "")
-                    }
-                }
-                if reply_opt is .Some(reply_frame) {
-                    if rt.find_process_index(call.key) is .Some(ridx) {
-                        write_frame_to_child(mut rt.processes[ridx].child, reply_frame, 5_000_000_000) catch {
-                            e => {
-                                rt.isolate_crash(call.key, "async callback reply write failed")
-                                return .Failed { err: e }
-                            }
-                        }
-                    }
-                }
-            }
-            .ResponseOk => {
-                if parsed.id_raw != call.req_id_str {
-                    rt.isolate_crash(call.key, "mismatched async response id ${parsed.id_raw}")
-                    return .Failed { err: .Protocol }
-                }
-                let now = std.sys.Clock.now()
-                rt.processes[idx].last_active_ns = now
-                rt.touch_status_active(call.key, now)
-                return .Done { result_json: move parsed.result_json }
-            }
-            .ResponseErr => {
-                if parsed.id_raw != call.req_id_str {
-                    rt.isolate_crash(call.key, "mismatched async error id ${parsed.id_raw}")
-                    return .Failed { err: .Protocol }
-                }
-                let now = std.sys.Clock.now()
-                rt.processes[idx].last_active_ns = now
-                rt.touch_status_active(call.key, now)
-                return .RpcErr { code: parsed.error_code, message: move parsed.error_message }
+    if rt.find_process_index(call.key) is .Some(idx) {
+        if !rt.processes.view_linear()[idx].pending_dialogs.is_empty() {
+            if (try rt.processes[idx].pending_dialogs.remove(0)) is .Ok(dlg) {
+                call.pending_dialog = .Some(dlg.clone())
+                return .WaitingDialog { dialog: move dlg }
             }
         }
     }
+    .Pending
 }
 
 /// Delivers the user's answer to a parked `ui.dialog` callback and resumes the plugin RPC.
@@ -1727,6 +1825,9 @@ pub fn PluginSupervisor.answer_dialog(
     if !(try write_frame_to_child(mut rt.processes[idx].child, frame, 5_000_000_000)).is_ok() {
         rt.isolate_crash(dlg.process_key, "failed sending dialog reply")
         return false
+    }
+    if !result.cancelled && (dlg.kind != "confirm" || result.confirmed) {
+        call.handled_dialog = true
     }
     rt.host.ui_dirty = true
     true

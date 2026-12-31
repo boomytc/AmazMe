@@ -86,6 +86,25 @@ priv struct PendingAsyncPluginRpc {
     rpc: plugins.PendingRpcCall
 }
 
+priv struct PendingToolCallEval {
+    work: agent.Work
+    call: agent.Call
+    bindings: Vec<PluginHookBinding> = []
+    next_idx: u64 = 0
+    cur_args: str = "{}"
+    cur_plugin_id: str = ""
+    cur_can_govern: bool = false
+    eval: ToolCallEvaluation = ToolCallEvaluation {}
+    rpc: Option<plugins.PendingRpcCall> = .None
+}
+
+priv struct PendingPluginToolExec {
+    work: agent.Work
+    call: agent.Call
+    binding: PluginToolBinding
+    rpc: plugins.PendingRpcCall
+}
+
 priv struct PluginManager {
     sup: plugins.PluginSupervisor
     service_providers: Vec<providers.ExtensionProviderEntry> = []
@@ -100,6 +119,8 @@ priv struct PluginManager {
     active_streams: Vec<PluginStreamAttempt> = []
     active_oauth: Option<ActiveOAuthFlow> = .None
     active_rpcs: Vec<PendingAsyncPluginRpc> = []
+    active_tool_call_evals: Vec<PendingToolCallEval> = []
+    active_plugin_tools: Vec<PendingPluginToolExec> = []
     notifications: Vec<PluginNotifyItem> = []
     editor_actions: Vec<PluginEditorAction> = []
     next_notify_id: u64 = 1
@@ -122,7 +143,8 @@ priv fn shutdown_plugin_manager(move pm: PluginManager) needs { std.sys.Process,
 }
 
 priv fn plugins_busy(pm: PluginManager) -> bool {
-    !pm.active_streams.is_empty() || pm.active_oauth.is_some() || !pm.active_rpcs.is_empty()
+    !pm.active_streams.is_empty() || pm.active_oauth.is_some() || !pm.active_rpcs.is_empty() ||
+        !pm.active_tool_call_evals.is_empty() || !pm.active_plugin_tools.is_empty()
 }
 
 // ============================================================================
@@ -806,6 +828,111 @@ priv fn run_session_lifecycle_hook(mut a: Assistant, sid: str, hook: str, event_
     cancelled
 }
 
+/// Serializes AmazMe `TurnInput` turns into canonical Pi `AgentMessage[]` blocks
+/// (`text`, `thinking`, `toolCall`, `image`, plus `toolResult.toolName` and `isError`).
+/// Shared by `context`/`context_with_system` hooks and `provider.stream_request`.
+priv fn write_pi_turn_messages(mut w: std.json.Writer, turns: Vec<providers.TurnInput>, include_system: str) {
+    let call_names = Map.new<str, str>()
+    for t in turns {
+        for c in t.calls {
+            if !c.id.is_empty() && !c.name.is_empty() {
+                call_names.insert(c.id.clone(), c.name.clone())
+            }
+        }
+    }
+    w.begin_array()
+    if !include_system.is_empty() {
+        w.begin_object()
+        w.field_str("role", "system")
+        w.field_str("content", include_system)
+        w.end_object()
+    }
+    for t in turns {
+        w.begin_object()
+        if t.role == "tool" {
+            let tname = if !t.tool_name.is_empty() {
+                t.tool_name.clone()
+            } else {
+                call_names.lookup(t.call_id) ?? (if t.call_id.is_empty() { "tool" } else { t.call_id.clone() })
+            }
+            w.field_str("role", "toolResult")
+            w.field_str("toolCallId", t.call_id)
+            w.field_str("toolName", tname)
+            w.field_bool("isError", t.is_error)
+            w.key("content")
+            w.begin_array()
+            w.begin_object()
+            w.field_str("type", "text")
+            w.field_str("text", t.text)
+            w.end_object()
+            for img in t.images {
+                if !img.base64_data.is_empty() {
+                    w.begin_object()
+                    w.field_str("type", "image")
+                    w.field_str("data", img.base64_data)
+                    w.field_str("mimeType", if img.mime.is_empty() { "image/png" } else { img.mime.clone() })
+                    w.end_object()
+                }
+            }
+            w.end_array()
+        } else if t.role == "assistant" {
+            w.field_str("role", "assistant")
+            w.key("content")
+            w.begin_array()
+            if !t.reasoning.is_empty() {
+                w.begin_object()
+                w.field_str("type", "thinking")
+                w.field_str("thinking", t.reasoning)
+                w.end_object()
+            }
+            if !t.text.is_empty() {
+                w.begin_object()
+                w.field_str("type", "text")
+                w.field_str("text", t.text)
+                w.end_object()
+            }
+            for c in t.calls {
+                w.begin_object()
+                w.field_str("type", "toolCall")
+                w.field_str("id", c.id)
+                w.field_str("name", c.name)
+                let args_s = if c.arguments.trim().is_empty() { "{}" } else { c.arguments.trim() }
+                let _ = w.field_raw("arguments", args_s) catch {
+                    std.json.Bad { .. } => { w.field_object("arguments") { _ => () } }
+                }
+                w.end_object()
+            }
+            w.end_array()
+        } else {
+            w.field_str("role", "user")
+            if t.images.is_empty() {
+                w.field_str("content", t.text)
+            } else {
+                w.key("content")
+                w.begin_array()
+                if !t.text.is_empty() {
+                    w.begin_object()
+                    w.field_str("type", "text")
+                    w.field_str("text", t.text)
+                    w.end_object()
+                }
+                for img in t.images {
+                    if !img.base64_data.is_empty() {
+                        w.begin_object()
+                        w.field_str("type", "image")
+                        w.field_str("data", img.base64_data)
+                        w.field_str("mimeType", if img.mime.is_empty() { "image/png" } else { img.mime.clone() })
+                        w.end_object()
+                    }
+                }
+                w.end_array()
+            }
+        }
+        w.end_object()
+    }
+    w.end_array()
+}
+
 priv fn parse_context_hook_messages(raw: str, mut system: str) -> Option<Vec<providers.TurnInput>> {
     let doc = std.json.Cursor.new(raw)
     let .Ok(.Object) = try doc.kind() else { return .None }
@@ -825,6 +952,7 @@ priv fn parse_context_hook_messages(raw: str, mut system: str) -> Option<Vec<pro
         let text = ""
         let reasoning = ""
         let calls = Vec.new<agent.Call>()
+        let images = Vec.new<providers.ImagePart>()
         if (try item.get_field("content")) is .Ok(.Some(cv)) {
             if (try cv.kind()) is .Ok(.Str) {
                 text = (try cv.as_str()).ok() ?? ""
@@ -851,6 +979,12 @@ priv fn parse_context_hook_messages(raw: str, mut system: str) -> Option<Vec<pro
                         if !cname.is_empty() {
                             calls.push(agent.Call { id: cid, name: cname, arguments: move cargs })
                         }
+                    } else if btype == "image" {
+                        let data = (try blk.str_or("data", "")).ok() ?? ""
+                        let mime = (try blk.str_or("mimeType", "image/png")).ok() ?? "image/png"
+                        if !data.is_empty() {
+                            images.push(providers.ImagePart { mime, base64_data: move data })
+                        }
                     }
                 }
             }
@@ -863,8 +997,11 @@ priv fn parse_context_hook_messages(raw: str, mut system: str) -> Option<Vec<pro
         if call_id.is_empty() {
             call_id = (try item.str_or("call_id", "")).ok() ?? ""
         }
+        let tool_name = (try item.str_or("toolName", "")).ok() ?? ""
+        let is_error = (try item.bool_or("isError", false)).ok() ?? false
         out.push(providers.TurnInput {
-            role, text: move text, reasoning: move reasoning, call_id: move call_id, calls: move calls
+            role, text: move text, reasoning: move reasoning, call_id: move call_id
+            tool_name: move tool_name, is_error, calls: move calls, images: move images
         })
     }
     .Some(move out)
@@ -949,24 +1086,7 @@ priv fn run_model_pre_hooks(
             mw.begin_object()
             mw.field_str("type", ctx_hook)
             mw.key("messages")
-            mw.begin_array()
-            if ctx_hook == "context_with_system" && !system.is_empty() {
-                mw.begin_object()
-                mw.field_str("role", "system")
-                mw.field_str("content", system)
-                mw.end_object()
-            }
-            for t in turns {
-                mw.begin_object()
-                let role = if t.role == "tool" { "toolResult" } else { t.role.clone() }
-                mw.field_str("role", role)
-                if t.role == "tool" {
-                    mw.field_str("toolCallId", t.call_id)
-                }
-                mw.field_str("content", t.text)
-                mw.end_object()
-            }
-            mw.end_array()
+            write_pi_turn_messages(mut mw, turns.clone(), if ctx_hook == "context_with_system" { system.clone() } else { "" })
             mw.end_object()
             let params = build_hook_params_json(HookParamsInput {
                 sid: w.session.clone(), hook: ctx_hook.clone(), event_json: std.json.Writer.finish(move mw), cwd: w.folder.clone()
@@ -1095,58 +1215,112 @@ priv struct ToolCallEvaluation {
     rewritten_args: str = ""
 }
 
-/// Runs `tool_call` hooks across active session plugins with FULL Pi semantics:
-/// - Capability enforcement: `approve:tools` is REQUIRED to block, rewrite `input`, or auto-approve.
-/// - Trusted plugin with `approve:tools` can block (`block: true`), rewrite `input`, or permit/auto-approve (`block: false`).
-priv fn evaluate_tool_call_hooks(mut a: Assistant, w: agent.Work, call: agent.Call) -> ToolCallEvaluation
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+priv fn start_next_tool_call_binding(mut a: Assistant, mut ev: PendingToolCallEval) -> bool
+    needs { std.sys.Process, std.sys.Clock }
 {
-    ensure_session_plugins(mut a, w.session, w.folder)?
-    let bindings = a.plugins.session_hooks.lookup(w.session) ?? []
-    let out = ToolCallEvaluation {}
-    if bindings.is_empty() { return move out }
-    let prov = providers.canonical_provider_id(if w.provider.is_empty() { "deepseek" } else { w.provider })
-    let cur_args = if call.arguments.trim().is_empty() { "{}" } else { call.arguments.trim() }
-
-    for b in bindings {
+    let prov = providers.canonical_provider_id(if ev.work.provider.is_empty() { "deepseek" } else { ev.work.provider })
+    while ev.next_idx < ev.bindings.len() {
+        let b = ev.bindings[ev.next_idx].clone()
+        ev.next_idx += 1
         if !b.hooks.contains("tool_call") { continue }
         let ew = std.json.Writer.new()
         ew.begin_object()
         ew.field_str("type", "tool_call")
-        ew.field_str("toolCallId", call.id)
-        ew.field_str("toolName", call.name)
-        let _ = ew.field_raw("input", cur_args) catch { std.json.Bad { .. } => { ew.field_object("input") { _ => () } } }
+        ew.field_str("toolCallId", ev.call.id)
+        ew.field_str("toolName", ev.call.name)
+        let _ = ew.field_raw("input", ev.cur_args) catch { std.json.Bad { .. } => { ew.field_object("input") { _ => () } } }
         ew.end_object()
         let params = build_hook_params_json(HookParamsInput {
-            sid: w.session.clone(), hook: "tool_call", event_json: std.json.Writer.finish(move ew), cwd: w.folder.clone()
-            trusted: true, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
+            sid: ev.work.session.clone(), hook: "tool_call", event_json: std.json.Writer.finish(move ew), cwd: ev.work.folder.clone()
+            trusted: true, provider: prov.clone(), model_id: ev.work.model.clone(), thinking: ev.work.thinking.clone()
         })
-        let .Ok(dec) = try a.plugins.sup.call_tool_call_hook(
-            plugins.SessionTarget { plugin_id: b.plugin_id.clone(), session_id: w.session.clone() },
+        let .Ok(rpc) = try a.plugins.sup.begin_call(
+            plugins.session_key(b.plugin_id, ev.work.session),
+            "session.hook",
             params,
-            15_000_000_000,
+            120_000_000_000,
         ) else {
             continue
         }
-        flush_plugin_host_mutations(mut a)?
-        let can_govern = plugins.can_apply_tool_call_mutation(b.granted_capabilities)
-        if dec.block && can_govern {
-            out.blocked = true
-            out.block_reason = if dec.reason.is_empty() { "工具调用被插件 ${b.plugin_id} 拦截。" } else { dec.reason }
-            out.block_plugin = b.plugin_id.clone()
-            return move out
-        }
-        if dec.has_input_rewrite && can_govern && !dec.input_json.is_empty() {
-            cur_args = dec.input_json.clone()
-            out.rewritten = true
-            out.rewritten_args = cur_args.clone()
-        }
-        if can_govern && !dec.block {
-            out.auto_approved = true
-            out.approve_plugin = b.plugin_id.clone()
+        ev.cur_plugin_id = b.plugin_id.clone()
+        ev.cur_can_govern = plugins.can_apply_tool_call_mutation(b.granted_capabilities)
+        ev.rpc = .Some(move rpc)
+        return true
+    }
+    ev.rpc = .None
+    false
+}
+
+/// Begins non-blocking `tool_call` hook evaluation across active session plugins so
+/// `ctx.ui.confirm`/`select`/`input`/`editor` inside `tool_call` round-trip via `PendingUiDialog`.
+/// Returns `true` if async evaluation was queued, `false` if no `tool_call` hooks exist.
+priv fn begin_tool_call_eval(mut a: Assistant, w: agent.Work, call: agent.Call) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    ensure_session_plugins(mut a, w.session, w.folder)?
+    let all_bindings = a.plugins.session_hooks.lookup(w.session) ?? []
+    let tc_bindings = Vec.new<PluginHookBinding>()
+    for b in all_bindings {
+        if b.hooks.contains("tool_call") { tc_bindings.push(b.clone()) }
+    }
+    if tc_bindings.is_empty() { return false }
+    let cur_args = if call.arguments.trim().is_empty() { "{}" } else { call.arguments.trim() }
+    let ev = PendingToolCallEval {
+        work: w.clone(), call: call.clone(), bindings: move tc_bindings, cur_args
+    }
+    if !start_next_tool_call_binding(mut a, mut ev) {
+        return false
+    }
+    a.plugins.active_tool_call_evals.push(move ev)
+    true
+}
+
+priv fn parse_plugin_tool_result(raw: str) -> agent.Result {
+    let doc = std.json.Cursor.new(raw)
+    let is_err = (try doc.bool_or("isError", false)).ok() ?? false
+    let out_text = ""
+    if (try doc.get_field("content")) is .Ok(.Some(arr)) {
+        let iter = arr
+        while (try iter.next_elem()) is .Ok(.Some(block)) {
+            if (try block.opt_str("text")) is .Ok(.Some(t)) {
+                if !out_text.is_empty() { out_text.push("\n") }
+                out_text.push(t)
+            }
         }
     }
-    move out
+    agent.Result {
+        failed: is_err
+        text: if is_err { "" } else { out_text.clone() }
+        detail: if is_err { out_text } else { "" }
+    }
+}
+
+/// Begins non-blocking execution of a custom or overridden plugin tool via `tool.execute`,
+/// allowing `ctx.ui.confirm`/`select`/`input`/`editor` dialogs to round-trip without deadlocking.
+priv fn begin_plugin_tool_exec(mut a: Assistant, w: agent.Work, binding: PluginToolBinding, call: agent.Call) -> bool
+    needs { std.sys.Process, std.sys.Clock }
+{
+    let pw = std.json.Writer.new()
+    pw.begin_object()
+    pw.field_str("sessionId", w.session)
+    pw.field_str("toolCallId", call.id)
+    pw.field_str("name", call.name)
+    let args_s = if call.arguments.trim().is_empty() { "{}" } else { call.arguments.trim() }
+    let _ = pw.field_raw("arguments", args_s) catch { std.json.Bad { .. } => { pw.field_object("arguments") { _ => () } } }
+    pw.field_str("cwd", w.folder)
+    pw.end_object()
+    let .Ok(rpc) = try a.plugins.sup.begin_call(
+        plugins.session_key(binding.plugin_id, w.session),
+        "tool.execute",
+        std.json.Writer.finish(move pw),
+        120_000_000_000,
+    ) else {
+        return false
+    }
+    a.plugins.active_plugin_tools.push(PendingPluginToolExec {
+        work: w.clone(), call: call.clone(), binding: binding.clone(), rpc: move rpc
+    })
+    true
 }
 
 /// Runs `tool_result` hooks across active session plugins so plugins can inspect/transform tool output.
@@ -1261,44 +1435,6 @@ priv fn effective_tools_for_session(a: Assistant, w: agent.Work, mcp_aliases: [s
     move base
 }
 
-/// Executes a custom or overridden plugin tool via `tool.execute`, emitting `tool_execution_*` & `tool_result` hooks.
-priv fn execute_plugin_tool(mut a: Assistant, w: agent.Work, binding: PluginToolBinding, call: agent.Call) -> agent.Result
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
-{
-    let target = plugins.SessionTarget { plugin_id: binding.plugin_id.clone(), session_id: w.session.clone() }
-    let pw = std.json.Writer.new()
-    pw.begin_object()
-    pw.field_str("sessionId", w.session)
-    pw.field_str("toolCallId", call.id)
-    pw.field_str("name", call.name)
-    let args_s = if call.arguments.trim().is_empty() { "{}" } else { call.arguments.trim() }
-    let _ = pw.field_raw("arguments", args_s) catch { std.json.Bad { .. } => { pw.field_object("arguments") { _ => () } } }
-    pw.field_str("cwd", w.folder)
-    pw.end_object()
-    let .Ok(raw) = try a.plugins.sup.call_session(target, "tool.execute", std.json.Writer.finish(move pw), 60_000_000_000) else {
-        return local_failure("插件工具 ${call.name} 执行失败或超时。")
-    }
-    flush_plugin_host_mutations(mut a)?
-    let doc = std.json.Cursor.new(raw)
-    let is_err = (try doc.bool_or("isError", false)).ok() ?? false
-    let out_text = ""
-    if (try doc.get_field("content")) is .Ok(.Some(arr)) {
-        let iter = arr
-        while (try iter.next_elem()) is .Ok(.Some(block)) {
-            if (try block.opt_str("text")) is .Ok(.Some(t)) {
-                if !out_text.is_empty() { out_text.push("\n") }
-                out_text.push(t)
-            }
-        }
-    }
-    let res = agent.Result {
-        failed: is_err
-        text: if is_err { "" } else { out_text.clone() }
-        detail: if is_err { out_text } else { "" }
-    }
-    run_tool_result_hooks(mut a, w, call, res)?
-}
-
 // ============================================================================
 // Non-Native / Plugin Provider Async Streaming (`provider.stream_request`)
 // ============================================================================
@@ -1341,26 +1477,7 @@ priv fn start_plugin_stream_request(
     pw.field_object("context") { mut cf =>
         cf.field_str("systemPrompt", system)
         cf.key("messages")
-        cf.begin_array()
-        for t in turns {
-            cf.begin_object()
-            let role = if t.role == "tool" { "toolResult" } else if t.role == "assistant" { "assistant" } else { "user" }
-            cf.field_str("role", role)
-            if t.role == "tool" {
-                cf.field_str("toolCallId", t.call_id)
-                cf.key("content")
-                cf.begin_array()
-                cf.begin_object()
-                cf.field_str("type", "text")
-                cf.field_str("text", t.text)
-                cf.end_object()
-                cf.end_array()
-            } else {
-                cf.field_str("content", t.text)
-            }
-            cf.end_object()
-        }
-        cf.end_array()
+        write_pi_turn_messages(mut cf, turns.clone(), "")
         cf.key("tools")
         cf.begin_array()
         for tool in tools {
@@ -1374,9 +1491,21 @@ priv fn start_plugin_stream_request(
                         props.field_object(tp.name) { mut f =>
                             f.field_str("type", tp.kind)
                             if !tp.description.is_empty() { f.field_str("description", tp.description) }
+                            if !tp.enum_values.is_empty() {
+                                f.key("enum")
+                                f.begin_array()
+                                for ev in tp.enum_values { f.str(ev) }
+                                f.end_array()
+                            }
                         }
                     }
                 }
+                pf.key("required")
+                pf.begin_array()
+                for tp in tool.params {
+                    if !tp.optional { pf.str(tp.name) }
+                }
+                pf.end_array()
             }
             cf.end_object()
         }
@@ -1524,9 +1653,10 @@ priv fn step_active_oauth(mut a: Assistant, mut flow: ActiveOAuthFlow)
 }
 
 /// Polls all in-flight async plugin streams, OAuth flows, interactive UI RPCs,
-/// idle session reaping, and crash isolation without blocking the service loop.
+/// async `tool_call` hooks, async `tool.execute` calls, idle session reaping, and crash isolation
+/// without blocking the service loop.
 priv fn poll_plugins(mut a: Assistant)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error }
 {
     let now_ms = wall()
     let now_ns = std.sys.Clock.now()
@@ -1616,7 +1746,7 @@ priv fn poll_plugins(mut a: Assistant)
         }
     }
 
-    // 3. Poll active async UI/command RPCs (e.g. commands that pop ui.dialog)
+    // 3. Poll active async UI/command/shortcut RPCs (e.g. commands/shortcuts that pop ui.dialog)
     let ri = 0u64
     while ri < a.plugins.active_rpcs.len() {
         let st = a.plugins.sup.step_call(mut a.plugins.active_rpcs[ri].rpc, now_ms)
@@ -1629,7 +1759,137 @@ priv fn poll_plugins(mut a: Assistant)
         }
     }
 
-    // 4. Periodic idle session reap & crash health check (only when processes exist)
+    // 4. Poll active async `tool_call` hook evaluations (supports ctx.ui.confirm inside tool_call!)
+    let ti = 0u64
+    while ti < a.plugins.active_tool_call_evals.len() {
+        if !agentdb.active(mut a.db, a.plugins.active_tool_call_evals[ti].work)? {
+            let _ = a.plugins.active_tool_call_evals.swap_remove(ti) catch { std.NotFound {} => fail .Usage }
+            continue
+        }
+        let rpc_opt = a.plugins.active_tool_call_evals[ti].rpc.take()
+        let .Some(cur_rpc) = rpc_opt else {
+            let item = a.plugins.active_tool_call_evals.swap_remove(ti) catch { std.NotFound {} => fail .Usage }
+            if item.work.kind == "prepare" {
+                if a.plugins.evaluated_tool_calls.len() > 512 { a.plugins.evaluated_tool_calls.clear() }
+                let _ = a.plugins.evaluated_tool_calls.insert("${item.work.session}:${item.call.id}")
+            }
+            continue_tool_work_after_eval(mut a, item.work, item.call, item.eval)?
+            continue
+        }
+        let st = a.plugins.sup.step_call(mut cur_rpc, now_ms)
+        let handled_dlg = cur_rpc.handled_dialog
+        flush_plugin_host_mutations(mut a)?
+        match st {
+            .Pending | .WaitingDialog { .. } => {
+                a.plugins.active_tool_call_evals[ti].rpc = .Some(move cur_rpc)
+                ti += 1
+            }
+            .Done { result_json } => {
+                let dec_opt: Option<plugins.ToolCallHookDecision> = try plugins.parse_tool_call_decision(result_json)
+                let blocked_now = false
+                if dec_opt is .Some(dec) {
+                    let can_govern = a.plugins.active_tool_call_evals[ti].cur_can_govern
+                    let pid = a.plugins.active_tool_call_evals[ti].cur_plugin_id.clone()
+                    if (dec.block || dec.has_input_rewrite) && !can_govern {
+                        a.plugins.sup.host.denied_callbacks.push("$pid:session.hook(tool_call):approve:tools")
+                    } else {
+                        if dec.block && can_govern {
+                            a.plugins.active_tool_call_evals[ti].eval.blocked = true
+                            a.plugins.active_tool_call_evals[ti].eval.block_reason = if dec.reason.is_empty() {
+                                "工具调用被插件 $pid 拦截。"
+                            } else { dec.reason }
+                            a.plugins.active_tool_call_evals[ti].eval.block_plugin = pid.clone()
+                            blocked_now = true
+                        }
+                        if !blocked_now && dec.has_input_rewrite && can_govern && !dec.input_json.is_empty() {
+                            a.plugins.active_tool_call_evals[ti].cur_args = dec.input_json.clone()
+                            a.plugins.active_tool_call_evals[ti].eval.rewritten = true
+                            a.plugins.active_tool_call_evals[ti].eval.rewritten_args = dec.input_json
+                        }
+                        // Only auto-approve when a plugin with `approve:tools` explicitly opts into approval
+                        // governance (`allow: true` / `approved: true`) OR actively completed a ui.dialog!
+                        // Passive `tool_call` observers returning `{}` MUST NOT bypass AmazMe's approval gate.
+                        if !blocked_now && can_govern && !dec.block && (dec.allow || handled_dlg) {
+                            a.plugins.active_tool_call_evals[ti].eval.auto_approved = true
+                            a.plugins.active_tool_call_evals[ti].eval.approve_plugin = pid
+                        }
+                    }
+                }
+                if blocked_now {
+                    let item = a.plugins.active_tool_call_evals.swap_remove(ti) catch { std.NotFound {} => fail .Usage }
+                    continue_tool_work_after_eval(mut a, item.work, item.call, item.eval)?
+                } else {
+                    let item = a.plugins.active_tool_call_evals.swap_remove(ti) catch { std.NotFound {} => fail .Usage }
+                    if start_next_tool_call_binding(mut a, mut item) {
+                        a.plugins.active_tool_call_evals.push(move item)
+                    } else {
+                        if item.work.kind == "prepare" {
+                            if a.plugins.evaluated_tool_calls.len() > 512 { a.plugins.evaluated_tool_calls.clear() }
+                            let _ = a.plugins.evaluated_tool_calls.insert("${item.work.session}:${item.call.id}")
+                        }
+                        continue_tool_work_after_eval(mut a, item.work, item.call, item.eval)?
+                    }
+                }
+            }
+            .RpcErr { .. } | .Failed { .. } => {
+                let item = a.plugins.active_tool_call_evals.swap_remove(ti) catch { std.NotFound {} => fail .Usage }
+                if start_next_tool_call_binding(mut a, mut item) {
+                    a.plugins.active_tool_call_evals.push(move item)
+                } else {
+                    if item.work.kind == "prepare" {
+                        if a.plugins.evaluated_tool_calls.len() > 512 { a.plugins.evaluated_tool_calls.clear() }
+                        let _ = a.plugins.evaluated_tool_calls.insert("${item.work.session}:${item.call.id}")
+                    }
+                    continue_tool_work_after_eval(mut a, item.work, item.call, item.eval)?
+                }
+            }
+        }
+    }
+
+    // 5. Poll active async plugin tool executions (`tool.execute`, supports ctx.ui.confirm!)
+    let pti = 0u64
+    while pti < a.plugins.active_plugin_tools.len() {
+        if !agentdb.active(mut a.db, a.plugins.active_plugin_tools[pti].work)? {
+            let cancelled = a.plugins.active_plugin_tools.swap_remove(pti) catch { std.NotFound {} => fail .Usage }
+            let _ = a.plugins.sup.send_notification(
+                plugins.session_key(cancelled.binding.plugin_id, cancelled.work.session),
+                "tool.cancel",
+                "{\"sessionId\":${std.json.encode(cancelled.work.session)},\"toolCallId\":${std.json.encode(cancelled.call.id)}}",
+            )
+            continue
+        }
+        let st = a.plugins.sup.step_call(mut a.plugins.active_plugin_tools[pti].rpc, now_ms)
+        flush_plugin_host_mutations(mut a)?
+        match st {
+            .Pending | .WaitingDialog { .. } => { pti += 1 }
+            .Done { result_json } => {
+                let item = a.plugins.active_plugin_tools.swap_remove(pti) catch { std.NotFound {} => fail .Usage }
+                let raw_res = parse_plugin_tool_result(result_json)
+                let final_res = run_tool_result_hooks(mut a, item.work, item.call, raw_res)?
+                let _ = agentdb.complete(mut a.db, item.work, final_res, now_ms)?
+                a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: item.work.session })
+                a.wake = true
+                a.check = true
+            }
+            .RpcErr { message, .. } => {
+                let item = a.plugins.active_plugin_tools.swap_remove(pti) catch { std.NotFound {} => fail .Usage }
+                let msg = if message.is_empty() { "插件工具 ${item.call.name} 执行失败。" } else { message }
+                let _ = agentdb.complete(mut a.db, item.work, local_failure(msg), now_ms)?
+                a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: item.work.session })
+                a.wake = true
+                a.check = true
+            }
+            .Failed { .. } => {
+                let item = a.plugins.active_plugin_tools.swap_remove(pti) catch { std.NotFound {} => fail .Usage }
+                let _ = agentdb.complete(mut a.db, item.work, local_failure("插件工具 ${item.call.name} 执行失败或超时。"), now_ms)?
+                a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: item.work.session })
+                a.wake = true
+                a.check = true
+            }
+        }
+    }
+
+    // 6. Periodic idle session reap & crash health check (only when processes exist)
     if a.plugins.sup.active_process_count() > 0 && now_ns.saturating_sub(a.plugins.last_reap_ns) >= IDLE_REAP_INTERVAL_NS {
         a.plugins.last_reap_ns = now_ns
         let _ = a.plugins.sup.reap_idle_sessions(now_ns)

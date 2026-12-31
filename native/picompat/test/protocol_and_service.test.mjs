@@ -347,7 +347,7 @@ export default function (pi: ExtensionAPI) {
 			const instanceEntries = fs.readdirSync(instanceHome);
 			assert.deepEqual(instanceEntries, []);
 
-			// Custom streamSimple execution with per-request auth
+			// Custom streamSimple execution with per-request auth (default omits raw_event to avoid 2x frame overhead)
 			const streamRes = await client.call("provider.stream_request", {
 				streamId: "str-1",
 				provider: "mock-cloud",
@@ -355,8 +355,12 @@ export default function (pi: ExtensionAPI) {
 				model: { id: "mock-2", provider: "mock-cloud", api: "mock-cloud-api" },
 				context: {
 					systemPrompt: "Be helpful",
-					messages: [{ role: "user", content: "hello" }],
-					tools: [],
+					messages: [
+						{ role: "user", content: [{ type: "text", text: "hello" }, { type: "image", data: "aGVsbG8=", mimeType: "image/png" }] },
+						{ role: "assistant", content: [{ type: "thinking", thinking: "plan" }, { type: "toolCall", id: "tc-1", name: "read", arguments: { path: "a.txt" } }] },
+						{ role: "toolResult", toolCallId: "tc-1", toolName: "read", isError: false, content: [{ type: "text", text: "file-body" }] },
+					],
+					tools: [{ name: "read", description: "Read file", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }],
 				},
 				options: { apiKey: "req-secret-123" },
 			});
@@ -368,9 +372,29 @@ export default function (pi: ExtensionAPI) {
 				(n) => n.method === "provider.stream_chunk" && n.params.streamId === "str-1",
 			);
 			assert.ok(chunks.some((c) => c.params.event.type === "response_meta"));
-			assert.ok(chunks.some((c) => c.params.event.type === "raw_event"));
+			assert.ok(!chunks.some((c) => c.params.event.type === "raw_event"), "raw_event must not be emitted by default");
 			assert.ok(chunks.some((c) => c.params.event.type === "text_delta" && c.params.event.delta === "echo:req-secret-123"));
 			assert.ok(chunks.some((c) => c.params.event.type === "done"));
+
+			// Opt-in includeRawEvents: true emits raw_event chunks
+			const rawRes = await client.call("provider.stream_request", {
+				streamId: "str-raw-1",
+				provider: "mock-cloud",
+				api: "mock-cloud-api",
+				model: { id: "mock-2", provider: "mock-cloud", api: "mock-cloud-api" },
+				context: {
+					systemPrompt: "Be helpful",
+					messages: [{ role: "user", content: "hello" }],
+					tools: [],
+				},
+				includeRawEvents: true,
+				options: { apiKey: "req-secret-123" },
+			});
+			assert.equal(rawRes.stopReason, "stop");
+			const rawChunks = client.notifications.filter(
+				(n) => n.method === "provider.stream_chunk" && n.params.streamId === "str-raw-1",
+			);
+			assert.ok(rawChunks.some((c) => c.params.event.type === "raw_event"));
 
 			// Stream cancellation
 			const slowPromise = client.call("provider.stream_request", {

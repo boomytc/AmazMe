@@ -48,7 +48,9 @@ priv struct InstalledPackageItem {
 priv struct PackageInstallPreview {
     preview: bool = true
     source: str = ""
-    kind: str = "pi_package"
+    source_kind: str = ""
+    package_kind: str = ""
+    kind: str = ""
     resolved_name: str = ""
     version_or_ref: str = ""
     target_dir: str = ""

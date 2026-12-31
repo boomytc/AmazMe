@@ -136,7 +136,7 @@ One shared process per AmazMe instance.
 | `provider.authorize` | `{"provider": string, "model"?: string, "credentials": {"apiKey"?: string, "oauth"?: OAuthCredentials}}` | `{"apiKey"?: string, "headers"?: object, "baseUrl"?: string}` |
 | `provider.oauth_login` | `{"provider": string}` | `{"credentials": OAuthCredentials, "apiKey"?: string}` |
 | `provider.oauth_refresh` | `{"provider": string, "credentials": OAuthCredentials}` | `{"credentials": OAuthCredentials, "apiKey"?: string}` |
-| `provider.stream_request` | `{"streamId": string, "provider": string, "api": string, "model": object, "context": {"systemPrompt"?: string, "messages": array, "tools"?: array}, "options": {"apiKey"?: string, "headers"?: object, "baseUrl"?: string, "reasoning"?: string, "maxTokens"?: number, "temperature"?: number, "serviceTier"?: string, "sessionId"?: string}}` | `{"streamId": string, "message": object, "usage"?: object, "stopReason": string, "errorMessage"?: string}` |
+| `provider.stream_request` | `{"streamId": string, "provider": string, "api": string, "model": object, "context": {"systemPrompt"?: string, "messages": array, "tools"?: array}, "includeRawEvents"?: boolean, "options": {"apiKey"?: string, "headers"?: object, "baseUrl"?: string, "reasoning"?: string, "maxTokens"?: number, "temperature"?: number, "serviceTier"?: string, "sessionId"?: string, "includeRawEvents"?: boolean}}` | `{"streamId": string, "message": object, "usage"?: object, "stopReason": string, "errorMessage"?: string}` |
 | `provider.usage` | `{"provider": string, "auth": {"apiKey"?: string, "headers"?: object}}` | `{"available": boolean, "balance"?: number, "currency"?: string, "quotaUsed"?: number, "quotaLimit"?: number, "quotaUnit"?: string, "resetAt"?: string, "label"?: string, "details"?: object}` |
 | `contract.call` | `{"contract": string, "version": string, "method": string, "caller": string, "params": any}` | `{"value": any}` |
 
@@ -287,10 +287,11 @@ All Pi 1.12.0 lifecycle & mutating hooks are supported:
 - **Context & Provider**: `context` (`-> {"messages"?: AgentMessage[]}`), `context_with_system` (`-> {"messages"?: AgentMessage[]}`), `cache_warming_decision`, `before_provider_headers` (`-> {"headers": Record<string, string|null>}`), `before_provider_request` (`-> {"payload": any}`), `after_provider_response`, `provider_stream_event`
 - **Model & Thinking**: `model_select`, `thinking_level_select`
 - **Tools**:
-  - `tool_call`: returns `{"block"?: bool, "reason"?: string, "terminate"?: bool, "input"?: object}`.
-    - **Capability enforcement**: Host MUST check that the plugin has the `approve:tools` capability BEFORE honoring `block: true` or applying an `input` rewrite; otherwise the mutation/block is ignored (or rejected with `-32001`).
+  - `tool_call`: returns `{"block"?: bool, "reason"?: string, "terminate"?: bool, "input"?: object, "allow"?: bool, "approved"?: bool}`.
+    - **Capability enforcement**: Host MUST check that the plugin has the `approve:tools` capability BEFORE honoring `block: true`, applying an `input` rewrite, or granting auto-approval; otherwise the mutation/block is ignored (or rejected with `-32001`).
     - If `block: true`, execution is blocked with `reason`.
     - If `input` is present, host rewrites the tool call arguments before execution (matching Pi's in-place `event.input` mutation semantics).
+    - Passive observers returning `{}` MUST NOT auto-approve tool calls; auto-approval requires `approve:tools` AND either explicit `allow: true`/`approved: true` OR an actively confirmed `ui.dialog` during that `tool_call` hook.
   - `tool_execution_start`, `tool_execution_update`, `tool_execution_end`
   - `tool_result`: returns `{"content"?: [], "details"?: any, "structuredContent"?: any, "isError"?: bool, "usage"?: object}`.
 - **User bash & input**:
@@ -335,7 +336,17 @@ All Pi 1.12.0 lifecycle & mutating hooks are supported:
 
 ## 7. Read-Only State Topics (`StateTopic`)
 
-`model.selection`, `composer.draft`, `session.active`, `run.status`, `usage.context`, `usage.balance`, `theme`
+All 7 canonical topics use the following JSON schemas in `state.changed` notifications and `state.get` / `state.subscribe` responses:
+
+| Topic | Canonical `value` Schema | Notes |
+| --- | --- | --- |
+| `model.selection` | `{"provider": string, "id": string, "model": string, "thinking": string, "fast_mode"?: boolean, "zdr"?: boolean}` | Both `id` (Pi canonical) and `model` (legacy alias) carry the model ID; `thinking` syncs `thinkingLevel`. |
+| `composer.draft` | `{"text": string, "intent"?: string, "session"?: string}` | Mirrors the composer input text for synchronous `getEditorText()`. |
+| `session.active` | `{"sessionId": string, "session_id": string, "cwd": string, "folder": string, "branch"?: string, "sessionName": string, "title": string, "phase"?: string}` | **Incremental metadata update only.** Consumers MUST update metadata in-place without clearing `entries`/`labels`/`leafId` unless an explicit `entries` array is present. |
+| `run.status` | `{"isIdle": boolean, "active": boolean, "hasPendingMessages": boolean, "phase": string, "run"?: string, "turn"?: number, "used"?: number}` | `isIdle === !active`. |
+| `usage.context` | `{"tokens": number, "contextWindow": number, "context_window": number, "percent": number, "fill_bps": number, "session_cost_micros"?: number}` | `percent` is `0..100` (`fill_bps / 100`). |
+| `usage.balance` | `{"balances": object}` | Read-only provider balance snapshot. |
+| `theme` | `{"name": "dark" \| "light" \| string, "dark": boolean, "palette"?: string, "shape"?: string, "font"?: string}` | `name` is `"dark"` or `"light"` (matching Pi themes); `dark` mirrors boolean dark mode. |
 
 ---
 
