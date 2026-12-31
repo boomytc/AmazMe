@@ -475,16 +475,11 @@ pub fn resolve_provider_contracts(reg: ProviderRegistry) -> Vec<ProviderContract
 
     // Layer 4: User settings overrides (ModelPrefs)
     // First apply global fast_default / zdr_default to every contract (even providers not listed in prefs.providers).
+    // Preserve explicit service_tier without synthesizing "priority" from fast_mode so per-model fast_eligible gates remain authoritative.
     for ci in 0..contracts.len() {
         let fast = contracts[ci].request_params.fast_mode || reg.prefs.fast_default
         let zdr = contracts[ci].request_params.zdr_required || reg.prefs.zdr_default
-        let tier = if !contracts[ci].request_params.service_tier.is_empty() {
-            contracts[ci].request_params.service_tier.clone()
-        } else if fast {
-            "priority"
-        } else {
-            ""
-        }
+        let tier = contracts[ci].request_params.service_tier.clone()
         contracts[ci].request_params = RequestParamsPolicy {
             fast_mode: fast
             service_tier: move tier
@@ -531,13 +526,7 @@ pub fn resolve_provider_contracts(reg: ProviderRegistry) -> Vec<ProviderContract
         }
         contracts[idx].model_overrides = cfg.overrides.clone()
         let eff_fast = cfg.fast_mode || reg.prefs.fast_default
-        let eff_tier = if !contracts[idx].request_params.service_tier.is_empty() {
-            contracts[idx].request_params.service_tier.clone()
-        } else if eff_fast {
-            "priority"
-        } else {
-            ""
-        }
+        let eff_tier = contracts[idx].request_params.service_tier.clone()
         contracts[idx].request_params = RequestParamsPolicy {
             fast_mode: eff_fast
             service_tier: move eff_tier

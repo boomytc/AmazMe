@@ -108,16 +108,22 @@ priv fn is_builtin_source(source: str) -> bool {
     source == "builtin" || source == "provider"
 }
 
+priv fn is_builtin_base_plugin(p: RegisteredPlugin) -> bool {
+    // amazme.pi-compat hosts external Pi packages/extensions and MUST layer in Pass 2 on top of
+    // built-in modules & built-in providers so dynamic Pi overrides never invert against built-ins.
+    is_builtin_source(p.source) && p.manifest.id != "amazme.pi-compat"
+}
+
 priv fn rebuild_contribution_slots(mut reg: PluginRegistry) {
     reg.slots.clear()
     // Pass 1: Built-in base owners always occupy the bottom of every contribution stack.
     for p in reg.plugins {
-        if !p.healthy || !p.enabled || !p.trusted || !is_builtin_source(p.source) { continue }
+        if !p.healthy || !p.enabled || !p.trusted || !is_builtin_base_plugin(p) { continue }
         attach_plugin_contributions(mut reg.slots, p, true)
     }
-    // Pass 2: External plugins & Pi packages layer on top in registration order (Pi CLI override semantics).
+    // Pass 2: External plugins, Pi packages & Pi compat host layer on top in registration order (Pi CLI override semantics).
     for p in reg.plugins {
-        if !p.healthy || !p.enabled || !p.trusted || is_builtin_source(p.source) { continue }
+        if !p.healthy || !p.enabled || !p.trusted || is_builtin_base_plugin(p) { continue }
         attach_plugin_contributions(mut reg.slots, p, false)
     }
 }

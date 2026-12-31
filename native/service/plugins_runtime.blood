@@ -8,6 +8,7 @@ namespace service
 // - Custom tools & built-in tool override/restore
 
 priv const IDLE_REAP_INTERVAL_NS: u64 = 10_000_000_000
+priv const MAX_PLUGIN_CONTINUATIONS: u64 = 4
 
 @derive(Eq)
 priv struct PluginToolBinding {
@@ -110,7 +111,10 @@ priv struct PluginManager {
     sup: plugins.PluginSupervisor
     service_providers: Vec<providers.ExtensionProviderEntry> = []
     provider_owners: Map<str, str> = Map.new<str, str>()
+    provider_extension_paths: Map<str, str> = Map.new<str, str>()
     provider_custom_stream: Map<str, str> = Map.new<str, str>()
+    project_native_plugin_ids: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
+    session_continuations: Map<str, u64> = Map.new<str, u64>()
     session_plugins: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
     session_tools: Map<str, Vec<PluginToolBinding>> = Map.new<str, Vec<PluginToolBinding>>()
     session_commands: Map<str, Vec<PluginCommandBinding>> = Map.new<str, Vec<PluginCommandBinding>>()
@@ -614,6 +618,7 @@ priv fn clear_plugin_provider_caches(mut pm: PluginManager, plugin_id: str) {
     }
     for k in owned_keys {
         let _ = pm.provider_owners.remove(k)
+        let _ = pm.provider_extension_paths.remove(k)
     }
     let stream_keys = Vec.new<str>()
     for k in pm.provider_custom_stream.keys_view() {
@@ -791,6 +796,9 @@ priv fn register_service_provider_descriptor(mut pm: PluginManager, plugin_id: s
     } else { false }
     if !replaced { pm.service_providers.push(move entry) }
     pm.provider_owners.insert(canon.clone(), plugin_id.clone())
+    if !desc.extensionPath.is_empty() {
+        pm.provider_extension_paths.insert(canon.clone(), desc.extensionPath.clone())
+    }
     if desc.hasCustomStream || !providers.is_native_api(providers.canonical_api(desc.api)) {
         pm.provider_custom_stream.insert(canon, plugin_id.clone())
     }
@@ -987,7 +995,15 @@ priv fn ensure_session_plugins(mut a: Assistant, sid: str, cwd: str)
     }
     // Also discover and load trusted project-local native plugins under `<project>/.amazme/plugins/`
     let proj_native = collect_trusted_project_native_plugins(mut a, cwd, ext_prefs)?
+    let norm_cwd = if cwd.trim().is_empty() { "" } else { std.path.normalize(cwd) }
     for ppkg in proj_native {
+        if !norm_cwd.is_empty() {
+            let tracked = a.plugins.project_native_plugin_ids.lookup(norm_cwd) ?? []
+            if !tracked.contains(ppkg.id) {
+                tracked.push(ppkg.id.clone())
+                a.plugins.project_native_plugin_ids.insert(norm_cwd.clone(), move tracked)
+            }
+        }
         if !a.plugins.sup.is_running(plugins.service_key(ppkg.id)) {
             if build_external_plugin_spec(ppkg, "service") is .Some(svc_spec) {
                 hydrate_owner_storage(mut a, svc_spec.data_owner)?
@@ -1726,8 +1742,8 @@ priv fn run_before_provider_request_hook(mut a: Assistant, w: agent.Work, body: 
 }
 
 /// Runs `after_provider_response`, `message_end`, `turn_end`, `agent_before_settle`, `agent_end`,
-/// and `agent_settled` after a model step. Honors `message_end` text rewrite and `turn_end`/`agent_before_settle`
-/// returned `entries` & `continue: true`.
+/// and `agent_settled` in phase order across all active session plugins. Honors `message_end` text
+/// rewrite and bounded `turn_end`/`agent_before_settle` `entries` & `continue: true`.
 priv fn run_model_post_hooks(mut a: Assistant, w: agent.Work, mut r: agent.Result) -> bool
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
 {
@@ -1736,49 +1752,57 @@ priv fn run_model_post_hooks(mut a: Assistant, w: agent.Work, mut r: agent.Resul
     let prov = providers.canonical_provider_id(if w.provider.is_empty() { "deepseek" } else { w.provider })
     let trusted = is_cwd_trusted(mut a, w.folder)?
     let wants_continue = false
+
     for b in bindings {
+        if !b.hooks.contains("after_provider_response") { continue }
         let target = plugins.SessionTarget { plugin_id: b.plugin_id.clone(), session_id: w.session.clone() }
-        if b.hooks.contains("after_provider_response") {
-            let ev = "{\"type\":\"after_provider_response\",\"failed\":${if r.failed { "true" } else { "false" }}}"
-            let params = build_hook_params_json(HookParamsInput {
-                sid: w.session.clone(), hook: "after_provider_response", event_json: ev, cwd: w.folder.clone()
-                trusted, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
-            })
-            let _ok = (try a.plugins.sup.call_session(target, "session.hook", params, 5_000_000_000)).is_ok()
+        let ev = "{\"type\":\"after_provider_response\",\"failed\":${if r.failed { "true" } else { "false" }}}"
+        let params = build_hook_params_json(HookParamsInput {
+            sid: w.session.clone(), hook: "after_provider_response", event_json: ev, cwd: w.folder.clone()
+            trusted, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
+        })
+        let _ok = (try a.plugins.sup.call_session(target, "session.hook", params, 5_000_000_000)).is_ok()
+        flush_plugin_host_mutations(mut a)?
+    }
+    for b in bindings {
+        if !b.hooks.contains("message_end") { continue }
+        let target = plugins.SessionTarget { plugin_id: b.plugin_id.clone(), session_id: w.session.clone() }
+        let ev = "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"text\":${std.json.encode(r.text)}}}"
+        let params = build_hook_params_json(HookParamsInput {
+            sid: w.session.clone(), hook: "message_end", event_json: ev, cwd: w.folder.clone()
+            trusted, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
+        })
+        if (try a.plugins.sup.call_session(target, "session.hook", params, 5_000_000_000)) is .Ok(raw) {
             flush_plugin_host_mutations(mut a)?
-        }
-        if b.hooks.contains("message_end") {
-            let ev = "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"text\":${std.json.encode(r.text)}}}"
-            let params = build_hook_params_json(HookParamsInput {
-                sid: w.session.clone(), hook: "message_end", event_json: ev, cwd: w.folder.clone()
-                trusted, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
-            })
-            if (try a.plugins.sup.call_session(target, "session.hook", params, 5_000_000_000)) is .Ok(raw) {
-                flush_plugin_host_mutations(mut a)?
-                let doc = std.json.Cursor.new(raw)
-                if (try doc.get_field("message")) is .Ok(.Some(m)) {
-                    let next_txt = if (try m.get_field("content")) is .Ok(.Some(cv)) {
-                        extract_plugin_message_text(cv)
-                    } else { (try m.str_or("text", "")).ok() ?? "" }
-                    if !next_txt.is_empty() { r.text = move next_txt }
-                }
+            let doc = std.json.Cursor.new(raw)
+            if (try doc.get_field("message")) is .Ok(.Some(m)) {
+                let next_txt = if (try m.get_field("content")) is .Ok(.Some(cv)) {
+                    extract_plugin_message_text(cv)
+                } else { (try m.str_or("text", "")).ok() ?? "" }
+                if !next_txt.is_empty() { r.text = move next_txt }
             }
         }
-        if b.hooks.contains("turn_end") {
-            let ev = "{\"type\":\"turn_end\",\"turnIndex\":${w.turn}}"
-            let params = build_hook_params_json(HookParamsInput {
-                sid: w.session.clone(), hook: "turn_end", event_json: ev, cwd: w.folder.clone()
-                trusted, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
-            })
-            if (try a.plugins.sup.call_session(target, "session.hook", params, 5_000_000_000)) is .Ok(raw) {
-                flush_plugin_host_mutations(mut a)?
-                if apply_settle_hook_response(mut a, w.session, raw)? {
-                    wants_continue = true
-                }
+    }
+    for b in bindings {
+        if !b.hooks.contains("turn_end") { continue }
+        let target = plugins.SessionTarget { plugin_id: b.plugin_id.clone(), session_id: w.session.clone() }
+        let ev = "{\"type\":\"turn_end\",\"turnIndex\":${w.turn}}"
+        let params = build_hook_params_json(HookParamsInput {
+            sid: w.session.clone(), hook: "turn_end", event_json: ev, cwd: w.folder.clone()
+            trusted, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
+        })
+        if (try a.plugins.sup.call_session(target, "session.hook", params, 5_000_000_000)) is .Ok(raw) {
+            flush_plugin_host_mutations(mut a)?
+            if apply_settle_hook_response(mut a, w.session, raw)? {
+                wants_continue = true
             }
         }
-        let settling = r.failed || r.calls.is_empty()
-        if settling && b.hooks.contains("agent_before_settle") {
+    }
+    let settling = r.failed || r.calls.is_empty()
+    if settling {
+        for b in bindings {
+            if !b.hooks.contains("agent_before_settle") { continue }
+            let target = plugins.SessionTarget { plugin_id: b.plugin_id.clone(), session_id: w.session.clone() }
             let ev = "{\"type\":\"agent_before_settle\",\"turnIndex\":${w.turn},\"failed\":${if r.failed { "true" } else { "false" }}}"
             let params = build_hook_params_json(HookParamsInput {
                 sid: w.session.clone(), hook: "agent_before_settle", event_json: ev, cwd: w.folder.clone()
@@ -1791,7 +1815,13 @@ priv fn run_model_post_hooks(mut a: Assistant, w: agent.Work, mut r: agent.Resul
                 }
             }
         }
-        if settling && b.hooks.contains("agent_end") {
+    }
+    let cur_cont = a.plugins.session_continuations.lookup(w.session) ?? 0u64
+    let will_continue = wants_continue && !r.failed && r.calls.is_empty() && cur_cont < MAX_PLUGIN_CONTINUATIONS
+    if settling && !will_continue {
+        for b in bindings {
+            if !b.hooks.contains("agent_end") { continue }
+            let target = plugins.SessionTarget { plugin_id: b.plugin_id.clone(), session_id: w.session.clone() }
             let params = build_hook_params_json(HookParamsInput {
                 sid: w.session.clone(), hook: "agent_end", event_json: "{\"type\":\"agent_end\"}", cwd: w.folder.clone()
                 trusted, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
@@ -1799,7 +1829,9 @@ priv fn run_model_post_hooks(mut a: Assistant, w: agent.Work, mut r: agent.Resul
             let _ok = (try a.plugins.sup.call_session(target, "session.hook", params, 5_000_000_000)).is_ok()
             flush_plugin_host_mutations(mut a)?
         }
-        if settling && b.hooks.contains("agent_settled") {
+        for b in bindings {
+            if !b.hooks.contains("agent_settled") { continue }
+            let target = plugins.SessionTarget { plugin_id: b.plugin_id.clone(), session_id: w.session.clone() }
             let params = build_hook_params_json(HookParamsInput {
                 sid: w.session.clone(), hook: "agent_settled", event_json: "{\"type\":\"agent_settled\"}", cwd: w.folder.clone()
                 trusted, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
@@ -1808,15 +1840,18 @@ priv fn run_model_post_hooks(mut a: Assistant, w: agent.Work, mut r: agent.Resul
             flush_plugin_host_mutations(mut a)?
         }
     }
-    wants_continue && !r.failed && r.calls.is_empty()
+    will_continue
 }
 
 /// If a plugin's `turn_end` or `agent_before_settle` hook returned `continue: true`,
-/// queues a continuation turn cleanly after the current model step settles.
+/// queues a bounded continuation turn (capped at `MAX_PLUGIN_CONTINUATIONS` per user turn).
 priv fn maybe_continue_after_turn_end(mut a: Assistant, w: agent.Work, wants_continue: bool)
     needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error }
 {
     if !wants_continue || w.session.is_empty() { return }
+    let cur = a.plugins.session_continuations.lookup(w.session) ?? 0u64
+    if cur >= MAX_PLUGIN_CONTINUATIONS { return }
+    a.plugins.session_continuations.insert(w.session.clone(), cur + 1)
     let now = wall()
     let seq = a.plugins.next_msg_seq
     a.plugins.next_msg_seq += 1
@@ -1916,7 +1951,7 @@ priv fn parse_plugin_tool_result(raw: str) -> agent.Result {
     }
     agent.Result {
         failed: is_err
-        text: if is_err { "" } else { out_text.clone() }
+        text: if is_err { "" } else if out_text.is_empty() { "(ok)" } else { out_text.clone() }
         detail: if is_err { out_text } else { "" }
     }
 }

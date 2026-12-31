@@ -606,7 +606,7 @@ test "capability aliases and models.json loopback HTTP providers align across pa
     assert auth2.ok && auth2.api_key == "sk-local-secret-token"
 }
 
-test "4-layer registry propagates fast_default, zdr_default, service_tier, and models.json baseUrl onto existing models" {
+test "4-layer registry propagates fast_default, zdr_default, and models.json baseUrl while gating service_tier by fast_eligible" {
     let parsed = parse_models_json("""
     {
       "providers": {
@@ -623,8 +623,22 @@ test "4-layer registry propagates fast_default, zdr_default, service_tier, and m
     }
     let .Some(openai) = lookup_provider_contract(reg, "openai") else { assert false; return }
     assert openai.request_params.fast_mode && openai.request_params.zdr_required
-    assert openai.request_params.service_tier == "priority"
+    // service_tier must NOT be synthesized from fast_default (otherwise non-fast-eligible models would bypass fast_eligible!).
+    assert openai.request_params.service_tier.is_empty()
     assert !openai.models.is_empty() && openai.models[0].base_url == "https://proxy.example.com/v1"
+
+    // Non-fast-eligible model (e.g. deepseek-chat) with fast_default=true must NOT emit service_tier!
+    let non_fast = ModelSpec {
+        id: "deepseek-chat", name: "DeepSeek", provider: "deepseek", api: "openai-completions"
+        protocol: "deepseek", fast_eligible: false, zdr_supported: false
+    }
+    let enc_nf = encode_request(RequestOptions {
+        model: non_fast, messages: [TurnInput { role: "user", text: "hi" }]
+        fast_mode: openai.request_params.fast_mode
+        existing_service_tier: openai.request_params.service_tier.clone()
+        base_url: "https://api.deepseek.com"
+    })
+    assert enc_nf.ok && !enc_nf.body.contains("\"service_tier\":")
 }
 
 test "encode_openai_chat honors ModelCompat supports_store, requires_tool_result_name, and requires_non_null_assistant_content" {

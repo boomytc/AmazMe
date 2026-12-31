@@ -169,4 +169,19 @@ test "unified plugin registry routes versioned contracts and tracks Pi-style ove
     // Snapshot preserves override metadata for UI rendering.
     let snap = snapshot_registry_entries(reg)
     assert snap.len() >= 12
+
+    // amazme.pi-compat hosting a dynamic Pi override of a built-in provider/tool MUST layer ON TOP
+    // of built-in modules & built-in providers (never inverted so provider.openai overrides pi-compat!).
+    for i in 0..reg.plugins.len() {
+        if reg.plugins[i].manifest.id == "amazme.pi-compat" {
+            reg.plugins[i].manifest.contributes.providers.push("openai")
+            reg.plugins[i].manifest.contributes.tools.push("list")
+        }
+    }
+    apply_registry_prefs(mut reg, ExtensionPrefs {})
+    assert active_contribution_owner(reg, "provider", "openai") == .Some("amazme.pi-compat")
+    assert active_contribution_owner(reg, "tool", "list") == .Some("amazme.pi-compat")
+    assert overrides_owned_by_plugin(reg, "amazme.pi-compat").len() == 2
+    assert overrides_affecting_plugin(reg, "provider.openai").len() == 1
+    assert overrides_affecting_plugin(reg, "amazme.filesystem").len() == 1
 }

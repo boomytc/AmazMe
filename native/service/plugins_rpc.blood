@@ -90,6 +90,7 @@ priv struct ProjectTrustDiscoverResp {
     project_dir: str = ""
     candidate_dirs: Vec<str> = []
     discovered_extensions: Vec<str> = []
+    discovered_native_plugins: Vec<str> = []
     blocked_reason: str = ""
     records: Vec<agentdb.TrustedProjectPackage> = []
 }
@@ -522,6 +523,7 @@ priv fn handle_project_trust_list(mut a: Assistant, req: agent.Request) -> agent
             content: std.json.encode(ProjectTrustDiscoverResp {
                 trusted: disc.trusted, project_dir: disc.project_dir
                 candidate_dirs: disc.candidate_dirs, discovered_extensions: disc.discovered_extensions
+                discovered_native_plugins: disc.discovered_native_plugins
                 blocked_reason: disc.blocked_reason, records: move records
             })
         }
@@ -553,8 +555,15 @@ priv fn handle_project_trust_set(mut a: Assistant, req: agent.Request) -> agent.
         let _ = run_session_lifecycle_hook(mut a, req.session, "project_trust",
             "{\"type\":\"project_trust\",\"projectRoot\":${std.json.encode(norm)},\"trusted\":${if p.trusted { "true" } else { "false" }}}")?
     }
-    // Immediately reload amazme.pi-compat facets & clear cached session tools/hooks/providers
-    // so revoking project trust unloads `.pi/` / `.amazme/` extensions on the very next call!
+    // Immediately reload amazme.pi-compat facets AND stop any project-local native plugins
+    // when trust is revoked so `.pi/` and `.amazme/plugins/` unload immediately!
+    if !p.trusted {
+        if a.plugins.project_native_plugin_ids.remove(norm) is .Some(proj_pids) {
+            for ppid in proj_pids {
+                reload_plugin_facets(mut a, ppid, false)?
+            }
+        }
+    }
     reload_plugin_facets(mut a, "", true)?
     a.notices.push(wire.Notice { kind: "agent", list: true })
     agent.Reply {
@@ -1051,9 +1060,10 @@ priv fn handle_plugin_shortcut_trigger(mut a: Assistant, req: agent.Request) -> 
     let cwd = if agentdb.project(mut a.db, req.session)? is .Some(b) { b.0 } else { "" }
     ensure_session_plugins(mut a, req.session, cwd)?
     let shortcuts = a.plugins.session_shortcuts.lookup(req.session) ?? []
+    let want_key = std.text.lower(p.key.trim())
     let owner = ""
     for sc in shortcuts {
-        if sc.spec.key == p.key.trim() { owner = sc.plugin_id.clone() }
+        if std.text.lower(sc.spec.key.trim()) == want_key { owner = sc.plugin_id.clone() }
     }
     if owner.is_empty() {
         return agent.Reply { status: "missing", message: "未找到插件快捷键：${p.key}" }

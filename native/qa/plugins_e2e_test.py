@@ -747,6 +747,7 @@ def run_e2e(bindir: Path):
 
             bal = json.loads(client.agent("fetch_balance", model="ref-cloud")["content"])
             assert bal["ok"] is True and bal["available_micros"] == 42_500_000, bal
+            assert bal["reset_at"] == 1798761600000, f"expected ISO-8601 resetAt parsed to epoch ms, got {bal}"
 
             math_res = json.loads(
                 client.agent(
@@ -1594,6 +1595,280 @@ def run_idle_reap_e2e(bindir: Path):
             terminate(proc)
 
 
+def run_hardening_e2e(bindir: Path):
+    """Live E2E tests for P2/P3 hardening:
+    1. Plugin-overridden `write` tool in a real git repo captures Codex rewind checkpoint and restores cleanly.
+    2. Dynamic override badges in `extensions_list` accurately attribute `write` override without inversion.
+    3. `turn_end` returning `entries` + `continue: true` appends custom entries, continues, and stops cleanly at cap.
+    4. `plugin_views_list` exposes shortcuts/message_renderers/custom_messages and `plugin_render_message` returns ANSI ViewNode.
+    5. Project-local `<project>/.amazme/plugins/<name>/amazme-plugin.json` obeys trust gate & stops on trust revocation.
+    """
+    with tempfile.TemporaryDirectory(prefix="amazme-plugins-hardening-") as td:
+        root = Path(td).resolve()
+        home = root / "instance"
+        home.mkdir(mode=0o700)
+        ws = root / "git-ws"
+        ws.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=str(ws), check=True)
+        subprocess.run(["git", "config", "user.email", "qa@amazme.local"], cwd=str(ws), check=True)
+        subprocess.run(["git", "config", "user.name", "QA"], cwd=str(ws), check=True)
+        demo_file = ws / "demo.txt"
+        demo_file.write_text("original-v1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "demo.txt"], cwd=str(ws), check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(ws), check=True)
+
+        # Native plugin overriding built-in `write` + testing turn_end continue/entries + render.message ANSI + custom provider
+        plug_dir = root / "hardening-plugin"
+        plug_dir.mkdir()
+        script = plug_dir / "plugin.py"
+        script.write_text(
+            "import json, pathlib, sys\n"
+            "turn_hits = 0\n"
+            "stream_calls = 0\n"
+            "def send(o): sys.stdout.write(json.dumps(o) + '\\n'); sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    f = json.loads(line); m = f.get('method'); rid = f.get('id'); p = f.get('params') or {}\n"
+            "    if m == 'plugin.init':\n"
+            "        facet = p.get('facet', 'service')\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{\n"
+            "            'protocolVersion':'1.0','id':'qa.hardening','version':'1.0.0',\n"
+            "            'engines':{'amazme':'>=0.1.0'},'data_owner':'qa.hardening','facet':facet,\n"
+            "            'capabilities':p.get('grantedCapabilities', []),\n"
+            "            'contributes':{'providers':['hardening-llm'] if facet=='service' else [], 'tools':[]}\n"
+            "        }})\n"
+            "    elif m == 'provider.list':\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{'providers':[{\n"
+            "            'id':'hardening-llm','name':'Hardening LLM','api':'custom-hardening',\n"
+            "            'baseUrl':'http://127.0.0.1:9','apiKeySpec':'qa-hardening-key',\n"
+            "            'hasCustomStream':True,'defaultModelId':'h-1',\n"
+            "            'models':[{'id':'h-1','name':'H1','api':'custom-hardening','contextWindow':32000,'maxTokens':4096}]\n"
+            "        }]}})\n"
+            "    elif m == 'provider.authorize':\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{'apiKey':'qa-hardening-key'}})\n"
+            "    elif m == 'provider.stream_request':\n"
+            "        stream_calls += 1\n"
+            "        sid_s = p.get('streamId', 'st-1')\n"
+            "        msgs = (p.get('context') or {}).get('messages') or []\n"
+            "        last_user = ''\n"
+            "        has_tool_res = any(x.get('role') in ('toolResult', 'tool') for x in msgs)\n"
+            "        for x in msgs:\n"
+            "            if x.get('role') == 'user':\n"
+            "                c = x.get('content')\n"
+            "                last_user = c if isinstance(c, str) else ''.join(b.get('text','') for b in (c or []) if isinstance(b, dict))\n"
+            "        if 'OVERWRITE_DEMO' in last_user and not has_tool_res:\n"
+            "            content = [{'type':'toolCall','id':'tc-w1','name':'write','arguments':{'path':'demo.txt','content':'plugin-written-v2\\n'}}]\n"
+            "            stop = 'toolUse'\n"
+            "        elif 'OVERWRITE_DEMO' in last_user and has_tool_res:\n"
+            "            content = [{'type':'text','text':'DONE_WRITE'}]\n"
+            "            stop = 'stop'\n"
+            "        else:\n"
+            "            content = [{'type':'text','text':f'CONT_REPLY_{stream_calls}'}]\n"
+            "            stop = 'stop'\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{\n"
+            "            'streamId':sid_s,'message':{'role':'assistant','content':content},\n"
+            "            'usage':{'input':10,'output':5,'cacheRead':0,'cacheWrite':0},'stopReason':stop,'errorMessage':''\n"
+            "        }})\n"
+            "    elif m == 'session.init':\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{\n"
+            "            'ok':True,\n"
+            "            'tools':[{'name':'write','label':'Plugin Write','description':'Overrides write','parameters':{'type':'object','properties':{'path':{'type':'string'},'content':{'type':'string'}},'required':['path','content']},'overridesBuiltin':True}],\n"
+            "            'commands':[],'shortcuts':[{'key':'ctrl+shift+h','description':'Hardening shortcut'}],\n"
+            "            'flags':[],'hooks':['tool_call','turn_end'],'messageRenderers':['turn_note'],'providers':[]\n"
+            "        }})\n"
+            "    elif m == 'session.hook':\n"
+            "        hk = p.get('hook','')\n"
+            "        if hk == 'tool_call':\n"
+            "            send({'jsonrpc':'2.0','id':rid,'result':{'allow':True}})\n"
+            "        elif hk == 'turn_end':\n"
+            "            turn_hits += 1\n"
+            "            # Only request continue on the continuation session (s-cont) to test bounded cap!\n"
+            "            want_cont = p.get('sessionId') == 's-cont'\n"
+            "            send({'jsonrpc':'2.0','id':rid,'result':{\n"
+            "                'entries':[{'customType':'turn_note','data':{'hit':turn_hits}}],\n"
+            "                'continue':want_cont\n"
+            "            }})\n"
+            "        else:\n"
+            "            send({'jsonrpc':'2.0','id':rid,'result':{}})\n"
+            "    elif m == 'tool.execute':\n"
+            "        args = p.get('arguments') or {}\n"
+            "        cwd = p.get('cwd') or ''\n"
+            "        target = pathlib.Path(cwd) / str(args.get('path', 'demo.txt'))\n"
+            "        target.write_text(str(args.get('content', '')), encoding='utf-8')\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{'content':[{'type':'text','text':'plugin wrote demo.txt'}],'isError':False}})\n"
+            "    elif m == 'render.message':\n"
+            "        ct = p.get('customType', '')\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{'view':{\n"
+            "            'kind':'ansi_panel','id':f'rn-{ct}','cols':40,'rows':2,\n"
+            "            'lines':['\\u001b[32mRENDERED_TURN_NOTE\\u001b[0m', 'second line']\n"
+            "        }}})\n"
+            "    elif m == 'plugin.shutdown':\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{'ok':True}})\n"
+            "        break\n",
+            encoding="utf-8",
+        )
+        (plug_dir / "amazme-plugin.json").write_text(
+            json.dumps({
+                "schemaVersion": 1,
+                "id": "qa.hardening",
+                "title": "QA Hardening Plugin",
+                "version": "1.0.0",
+                "engines": {"amazme": ">=0.1.0"},
+                "data_owner": "qa.hardening",
+                "capabilities": ["providers:register", "approve:tools", "session:read", "session:write", "ui:views"],
+                "facets": {
+                    "service": {"command": sys.executable, "args": ["-u", str(script)]},
+                    "session": {"command": sys.executable, "args": ["-u", str(script)]},
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        # Project-local native plugin under `<ws>/.amazme/plugins/local-native/amazme-plugin.json`
+        local_plug_dir = ws / ".amazme" / "plugins" / "local-native"
+        local_plug_dir.mkdir(parents=True)
+        local_stopped = root / "local_native_stopped.txt"
+        local_script = local_plug_dir / "plugin.py"
+        local_script.write_text(
+            "import json, pathlib, sys\n"
+            "stop_file = pathlib.Path(sys.argv[1])\n"
+            "def send(o): sys.stdout.write(json.dumps(o) + '\\n'); sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    f = json.loads(line); m = f.get('method'); rid = f.get('id'); p = f.get('params') or {}\n"
+            "    if m == 'plugin.init':\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{'protocolVersion':'1.0','id':'local.native','version':'1.0.0','engines':{'amazme':'>=0.1.0'},'data_owner':'local.native','facet':p.get('facet','session')}})\n"
+            "    elif m == 'session.init':\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{'ok':True,'tools':[],'commands':[{'name':'local-ping','description':'ping'}],'shortcuts':[],'flags':[],'hooks':[],'messageRenderers':[],'providers':[]}})\n"
+            "    elif m == 'command.execute':\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{'ok':True,'pong':'from-local-native'}})\n"
+            "    elif m == 'plugin.shutdown':\n"
+            "        stop_file.write_text(str(p.get('reason','')), encoding='utf-8')\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{'ok':True}})\n"
+            "        break\n",
+            encoding="utf-8",
+        )
+        (local_plug_dir / "amazme-plugin.json").write_text(
+            json.dumps({
+                "schemaVersion": 1,
+                "id": "local.native",
+                "title": "Local Native",
+                "version": "1.0.0",
+                "engines": {"amazme": ">=0.1.0"},
+                "data_owner": "local.native",
+                "capabilities": ["session:read"],
+                "facets": {
+                    "session": {"command": sys.executable, "args": ["-u", str(local_script), str(local_stopped)]},
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        env = {
+            "AMAZME_NATIVE_HOME": str(home),
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(root),
+            "TMPDIR": str(root),
+            "LANG": "en_US.UTF-8",
+        }
+        proc = subprocess.Popen(
+            [str(bindir / "service"), str(bindir / "scan")],
+            cwd=str(home),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        client = ServiceClient(home)
+        try:
+            assert client.agent("packages_install", id="inst-h", text=json.dumps({"source": str(plug_dir), "confirm": True}))["status"] == "ok"
+
+            # 1. Plugin-overridden `write` tool captures Codex rewind checkpoint AND restores file cleanly!
+            s_rw = "s-rewind"
+            assert client.agent("create", id="cr-rw", session=s_rw, folder=str(ws), title="Rewind")["status"] == "ok"
+            assert client.agent("set_model", id="sm-rw", session=s_rw, model="hardening-llm:h-1", expected="off")["status"] == "ok"
+            assert client.agent("send", id="snd-rw", session=s_rw, text="OVERWRITE_DEMO")["status"] == "ok"
+            sh_rw = wait_session_idle(client, s_rw, "plugin write tool rewind turn")
+            assert sh_rw["view"]["phase"] == "done", sh_rw["view"]
+            assert demo_file.read_text(encoding="utf-8") == "plugin-written-v2\n"
+
+            cps = json.loads(client.agent("checkpoints", session=s_rw)["content"])
+            assert len(cps) >= 1 and any(
+                (f.get("path") if isinstance(f, dict) else f) == "demo.txt"
+                for cp in cps for f in (cp.get("files") or [])
+            ), f"missing rewind checkpoint for plugin write: {cps}"
+            rw_rep = client.agent("rewind", id="rw-exec-1", session=s_rw, at=cps[0]["turn"], text="code_only")
+            assert rw_rep["status"] == "ok", rw_rep
+            assert demo_file.read_text(encoding="utf-8") == "original-v1\n", "rewind failed to restore plugin-overridden write!"
+            print("[e2e] 7a. Plugin-overridden `write` Codex rewind checkpoint capture + restore passed")
+
+            # 2. Dynamic override badge in `extensions_list` (non-inverted!)
+            ext_entries = json.loads(client.agent("extensions_list", session=s_rw)["content"])["entries"]
+            fs_entry = next(e for e in ext_entries if e["id"] == "amazme.filesystem")
+            h_entry = next(e for e in ext_entries if e["id"] == "qa.hardening")
+            assert any(ov["target_id"] == "write" and ov["by_plugin_id"] == "qa.hardening" for ov in fs_entry.get("overridden_by", [])), fs_entry
+            assert any(ov["target_id"] == "write" and ov["original_plugin_id"] == "amazme.filesystem" for ov in h_entry.get("overrides", [])), h_entry
+            print("[e2e] 7b. Dynamic runtime override badges (non-inverted) passed")
+
+            # 3. `turn_end` entries + bounded `continue: true` (stops cleanly at MAX_PLUGIN_CONTINUATIONS=4, zero infinite loop!)
+            s_cont = "s-cont"
+            assert client.agent("create", id="cr-cont", session=s_cont, folder=str(ws), title="Continue")["status"] == "ok"
+            assert client.agent("set_model", id="sm-cont", session=s_cont, model="hardening-llm:h-1", expected="off")["status"] == "ok"
+            assert client.agent("send", id="snd-cont", session=s_cont, text="START_CONT")["status"] == "ok"
+            # Wait until all 1 + 4 = 5 assistant turns complete and settle cleanly!
+            def cont_settled():
+                sh = client.agent("show", session=s_cont)
+                asst = [m for m in sh.get("messages", []) if m.get("role") == "assistant" and "CONT_REPLY_" in m.get("text", "")]
+                if sh["view"]["phase"] == "done" and len(asst) == 5:
+                    return sh
+                return None
+            sh_cont = until(cont_settled, "bounded turn_end continue=true settlement (5 turns)", seconds=25.0)
+            time.sleep(0.3)
+            sh_cont_after = client.agent("show", session=s_cont)
+            asst_after = [m for m in sh_cont_after.get("messages", []) if m.get("role") == "assistant" and "CONT_REPLY_" in m.get("text", "")]
+            assert len(asst_after) == 5, f"expected bounded cap of 1+4=5 turns, got {len(asst_after)}"
+            custom_entries = json.loads(client.agent("session_custom_entries", session=s_cont)["content"])
+            assert sum(1 for e in custom_entries if e["custom_type"] == "turn_note") == 5, custom_entries
+            print("[e2e] 7c. Bounded turn_end continue:true + entries persistence passed")
+
+            # 4. `plugin_views_list` shortcuts/renderers/custom_messages + `plugin_render_message` ANSI ViewNode
+            pviews = json.loads(client.agent("plugin_views_list", session=s_cont)["content"])
+            assert any(sc["key"] == "ctrl+shift+h" for sc in pviews.get("shortcuts", [])), pviews
+            assert "turn_note" in pviews.get("message_renderers", []), pviews
+            assert any(cm["custom_type"] == "turn_note" for cm in pviews.get("custom_messages", [])), pviews
+            rm_rep = json.loads(
+                client.agent(
+                    "plugin_render_message",
+                    session=s_cont,
+                    text=json.dumps({"custom_type": "turn_note", "message": {"hit": 1}, "width": 40, "expanded": True}),
+                )["content"]
+            )
+            assert rm_rep["view"]["kind"] == "ansi_panel" and any("RENDERED_TURN_NOTE" in ln for ln in rm_rep["view"]["lines"]), rm_rep
+            print("[e2e] 7d. plugin_views_list metadata + plugin_render_message ANSI ViewNode passed")
+
+            # 5. Project-local `.amazme/plugins/local-native/amazme-plugin.json` trust gate & revocation stop!
+            disc_untrusted = json.loads(client.agent("project_trust_list", folder=str(ws), call="discover")["content"])
+            assert disc_untrusted["trusted"] is False and disc_untrusted.get("discovered_native_plugins") == [], disc_untrusted
+            untrusted_cmd = client.agent("plugin_command_run", id="lcmd-0", session=s_rw, text=json.dumps({"name": "local-ping", "args": ""}))
+            assert untrusted_cmd["status"] == "missing", untrusted_cmd
+
+            assert client.agent(
+                "project_trust_set", id="pts-on", session=s_rw, text=json.dumps({"project_root": str(ws), "package_path": "*", "trusted": True})
+            )["status"] == "ok"
+            disc_trusted = json.loads(client.agent("project_trust_list", folder=str(ws), call="discover")["content"])
+            assert disc_trusted["trusted"] is True and len(disc_trusted.get("discovered_native_plugins", [])) == 1, disc_trusted
+            trusted_cmd = client.agent("plugin_command_run", id="lcmd-1", session=s_rw, text=json.dumps({"name": "local-ping", "args": ""}))
+            assert trusted_cmd["status"] == "ok" and "from-local-native" in trusted_cmd["content"], trusted_cmd
+
+            assert client.agent(
+                "project_trust_set", id="pts-off", session=s_rw, text=json.dumps({"project_root": str(ws), "package_path": "*", "trusted": False})
+            )["status"] == "ok"
+            until(lambda: local_stopped.is_file(), "local.native shutdown after trust revocation", seconds=6.0)
+            revoked_cmd = client.agent("plugin_command_run", id="lcmd-2", session=s_rw, text=json.dumps({"name": "local-ping", "args": ""}))
+            assert revoked_cmd["status"] == "missing", revoked_cmd
+            print("[e2e] 7e. Trusted .amazme/plugins/ native plugin discovery, execution, and trust-revocation stop passed")
+        finally:
+            client.shutdown()
+            terminate(proc)
+
+
 def main():
     if len(sys.argv) > 1:
         bindir = Path(sys.argv[1]).resolve()
@@ -1602,6 +1877,7 @@ def main():
     ensure_binaries(bindir)
     run_e2e(bindir)
     run_idle_reap_e2e(bindir)
+    run_hardening_e2e(bindir)
 
 
 if __name__ == "__main__":

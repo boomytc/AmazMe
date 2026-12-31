@@ -619,13 +619,37 @@ priv fn attach_runtime_contribute(mut reg: providers.PluginRegistry, pid: str, k
     }
 }
 
+/// Resolves the specific `pi_package` entry in `reg` whose `origin_path` contains `ext_path`,
+/// falling back to `fallback_pid` (e.g. `amazme.pi-compat` for project-local or unattributed extensions).
+priv fn resolve_runtime_owner_for_path(reg: providers.PluginRegistry, fallback_pid: str, ext_path: str) -> str {
+    if fallback_pid != "amazme.pi-compat" || ext_path.trim().is_empty() {
+        return fallback_pid.clone()
+    }
+    let norm_ext = std.path.normalize(ext_path.trim())
+    let best_id = ""
+    let best_len = 0u64
+    for p in reg.plugins {
+        if p.source != "pi_package" || p.manifest.origin_path.trim().is_empty() { continue }
+        let base = std.path.normalize(p.manifest.origin_path.trim())
+        if base.is_empty() { continue }
+        let matches = norm_ext == base || norm_ext.starts_with("$base/")
+        if matches && base.len() > best_len {
+            best_len = base.len()
+            best_id = p.manifest.id.clone()
+        }
+    }
+    if best_id.is_empty() { fallback_pid.clone() } else { move best_id }
+}
+
 /// Enriches registered plugin entries with live runtime contributions (`tools`, `providers`,
 /// `commands`, `message_renderers`) from `PluginManager` so Pi packages and dynamic plugins
 /// without static `amazme-plugin.json` declarations still surface accurate `覆盖内置` / `已被覆盖` badges.
 priv fn enrich_registry_runtime_contributes(a: Assistant, sid: str, mut reg: providers.PluginRegistry) {
     for prov_id in a.plugins.provider_owners.keys_view() {
         if a.plugins.provider_owners.lookup(prov_id) is .Some(owner) {
-            attach_runtime_contribute(mut reg, owner, "provider", prov_id)
+            let ext_path = a.plugins.provider_extension_paths.lookup(prov_id) ?? ""
+            let target_pid = resolve_runtime_owner_for_path(reg, owner, ext_path)
+            attach_runtime_contribute(mut reg, target_pid, "provider", prov_id)
         }
     }
     let session_ids = Vec.new<str>()
@@ -636,10 +660,12 @@ priv fn enrich_registry_runtime_contributes(a: Assistant, sid: str, mut reg: pro
     }
     for s_id in session_ids {
         for tb in a.plugins.session_tools.lookup(s_id) ?? [] {
-            attach_runtime_contribute(mut reg, tb.plugin_id, "tool", tb.spec.name)
+            let target_pid = resolve_runtime_owner_for_path(reg, tb.plugin_id, tb.spec.extensionPath)
+            attach_runtime_contribute(mut reg, target_pid, "tool", tb.spec.name)
         }
         for cb in a.plugins.session_commands.lookup(s_id) ?? [] {
-            attach_runtime_contribute(mut reg, cb.plugin_id, "command", cb.spec.name)
+            let target_pid = resolve_runtime_owner_for_path(reg, cb.plugin_id, cb.spec.extensionPath)
+            attach_runtime_contribute(mut reg, target_pid, "command", cb.spec.name)
         }
         for rb in a.plugins.session_renderers.lookup(s_id) ?? [] {
             attach_runtime_contribute(mut reg, rb.plugin_id, "message_renderer", rb.custom_type)
@@ -888,6 +914,8 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
         }
     }
     if req.op == "send" && !req.session.is_empty() && !req.text.trim().is_empty() {
+        // Reset bounded plugin turn_end continuation counter on every real user message.
+        a.plugins.session_continuations.insert(req.session.clone(), 0)
         // Check registered plugin slash command first (`/cmd args`)
         let trimmed = req.text.trim()
         if trimmed.starts_with("/") {
@@ -1178,16 +1206,16 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
             tools = if w.root == agent.CHAT_ONLY { [] } else { effective_tools_for_session(a, w, names.view_of()) }
         }
 
+        let eff_fast_mode = if w.kind == "compact" { false } else { w.fast_mode || contract.request_params.fast_mode }
         let eff_service_tier = if w.kind == "compact" { "" } else { contract.request_params.service_tier.clone() }
         let encoded = providers.encode_request(providers.RequestOptions {
             model: spec.clone(), system: system.clone(), messages: turns.clone(), tools: tools.clone()
             thinking: if w.kind == "compact" { "off" } else { w.thinking.clone() }
-            fast_mode: if w.kind == "compact" { false } else { w.fast_mode || contract.request_params.fast_mode }
+            fast_mode: eff_fast_mode
             existing_service_tier: eff_service_tier.clone()
             zdr_required: zdr_req, base_url: auth.base_url.clone()
             max_output: if w.kind == "compact" && w.max_output == 0 { 2048 } else { w.max_output }
             headers: extra_headers.clone(), auth_header: auth.auth_header
-            compat: contract.info.compat.clone()
         })
         if !encoded.ok {
             let err_msg = if encoded.error.is_empty() { "当前对话无法构成有效请求。" } else { encoded.error }
@@ -1201,7 +1229,14 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
             let target_plugin = if !custom_owner.is_empty() { custom_owner } else { "amazme.pi-compat" }
             let stream_auth = auth.clone()
             stream_auth.headers = encoded.headers.clone()
-            if !start_plugin_stream_request(mut a, w, target_plugin, spec, stream_auth, system, turns, tools, eff_service_tier)? {
+            let stream_tier = if !eff_service_tier.is_empty() {
+                eff_service_tier.clone()
+            } else if eff_fast_mode && spec.fast_eligible {
+                "priority"
+            } else {
+                ""
+            }
+            if !start_plugin_stream_request(mut a, w, target_plugin, spec, stream_auth, system, turns, tools, stream_tier)? {
                 let _ = agentdb.complete(mut a.db, w, local_failure("无法启动非原生供应商流式进程 ($target_plugin)。请检查 Node >= 22.19 或插件状态。"), wall())?
             }
             return
@@ -1295,7 +1330,7 @@ priv fn continue_tool_work_after_eval(mut a: Assistant, move w: agent.Work, c0: 
             let _ = agentdb.complete(mut a.db, w, local_failure("Tool blocked by plugin (${eval.block_plugin}): ${eval.block_reason}"), now_ms)?
             if eval.terminate && !w.run.is_empty() {
                 let _ = agentdb.request(mut a.db, agent.Request {
-                    op: "stop", id: "plugin-term-${w.session}-${w.attempt}", session: w.session.clone(), expected: w.run.clone()
+                    op: "stop", id: "plugin-term-$now_ms-${w.attempt}", session: w.session.clone(), expected: w.run.clone()
                 }, now_ms)?
             }
             a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })

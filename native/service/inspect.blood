@@ -26,6 +26,79 @@ priv struct TestProviderResult {
     models: Vec<str> = []
 }
 
+priv fn parse_ascii_u64_slice(s: str, start: u64, end: u64) -> Option<u64> {
+    if end <= start || end > s.len() { return .None }
+    let sub = s[start..end].clone()
+    for b in std.bytes.of_str(sub) {
+        if b < '0' || b > '9' { return .None }
+    }
+    let v = std.num.parse_u64(sub) catch { std.Malformed { .. } | std.Overflow {} => return .None }
+    .Some(v)
+}
+
+/// Converts a UTC Gregorian date `(year, month 1..12, day 1..31)` to days since `1970-01-01`
+/// (Howard Hinnant's exact civil-date algorithm).
+priv fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+    let yoe = y - era * 400
+    let m = month + (if month > 2 { -3 } else { 9 })
+    let doy = (153 * m + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+/// Parses `resetAt` string (numeric epoch seconds/ms OR ISO-8601 `YYYY-MM-DDTHH:MM:SS[.fff][Z|±HH:MM]`)
+/// into Unix epoch milliseconds (or `0` if invalid/empty).
+priv fn parse_reset_at_ms(raw: str) -> u64 {
+    let s = raw.trim()
+    if s.is_empty() { return 0 }
+    let num_opt: Option<u64> = try std.num.parse_u64(s)
+    if num_opt is .Some(n) {
+        // Heuristic: values < 10^11 are Unix epoch seconds; convert to ms.
+        return if n > 0 && n < 100_000_000_000 { n * 1000 } else { n }
+    }
+    if s.len() < 19 { return 0 }
+    if s.byte(4) != '-' || s.byte(7) != '-' || (s.byte(10) != 'T' && s.byte(10) != 't' && s.byte(10) != ' ') ||
+        s.byte(13) != ':' || s.byte(16) != ':' { return 0 }
+    let .Some(yr) = parse_ascii_u64_slice(s, 0, 4) else { return 0 }
+    let .Some(mo) = parse_ascii_u64_slice(s, 5, 7) else { return 0 }
+    let .Some(dy) = parse_ascii_u64_slice(s, 8, 10) else { return 0 }
+    let .Some(hr) = parse_ascii_u64_slice(s, 11, 13) else { return 0 }
+    let .Some(mn) = parse_ascii_u64_slice(s, 14, 16) else { return 0 }
+    let .Some(sc) = parse_ascii_u64_slice(s, 17, 19) else { return 0 }
+    if yr < 1970 || mo < 1 || mo > 12 || dy < 1 || dy > 31 || hr > 23 || mn > 59 || sc > 60 { return 0 }
+    let idx = 19u64
+    let frac_ms = 0u64
+    if idx < s.len() && s.byte(idx) == '.' {
+        idx += 1
+        let fstart = idx
+        while idx < s.len() && s.byte(idx) >= '0' && s.byte(idx) <= '9' { idx += 1 }
+        let flen = idx - fstart
+        if flen > 0 {
+            let take = std.num.min(flen, 3u64)
+            let fv = parse_ascii_u64_slice(s, fstart, fstart + take) ?? 0
+            frac_ms = if take == 1 { fv * 100 } else if take == 2 { fv * 10 } else { fv }
+        }
+    }
+    let tz_offset_sec = 0i64
+    if idx < s.len() {
+        let tb = s.byte(idx)
+        if tb == 'Z' || tb == 'z' {
+            tz_offset_sec = 0
+        } else if (tb == '+' || tb == '-') && idx + 6 <= s.len() && s.byte(idx + 3) == ':' {
+            let .Some(oh) = parse_ascii_u64_slice(s, idx + 1, idx + 3) else { return 0 }
+            let .Some(om) = parse_ascii_u64_slice(s, idx + 4, idx + 6) else { return 0 }
+            let mag = (oh * 3600 + om * 60).to_i64()
+            tz_offset_sec = if tb == '+' { mag } else { -mag }
+        }
+    }
+    let days = days_from_civil(yr.to_i64(), mo.to_i64(), dy.to_i64())
+    let secs = days * 86400 + hr.to_i64() * 3600 + mn.to_i64() * 60 + sc.to_i64() - tz_offset_sec
+    if secs < 0 { return 0 }
+    secs.to_u64() * 1000 + frac_ms
+}
+
 // Keep directory enumeration, Markdown expansion, and network provider probes
 // off the service loop. Only an original send can continue from an expansion.
 priv fn inspection_error(description: str) -> agent.Reply {
@@ -94,6 +167,17 @@ priv fn begin_probe(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>
         }
         flush_plugin_host_mutations(mut a)?
         let rdoc = std.json.Cursor.new(raw_r)
+        let ok_flag = (try rdoc.bool_or("ok", true)).ok() ?? true
+        let err_msg = (try rdoc.str_or("error", "")).ok() ?? ""
+        if !ok_flag || !err_msg.trim().is_empty() {
+            return agent.Reply {
+                status: "ok"
+                content: std.json.encode(TestProviderResult {
+                    provider: prov, ok: false
+                    error: if err_msg.trim().is_empty() { "插件连接探测失败。" } else { err_msg.trim() }
+                })
+            }
+        }
         let models = Vec.new<str>()
         if (try rdoc.get_field("models")) is .Ok(.Some(arr)) {
             let iter = arr
@@ -189,10 +273,13 @@ priv fn begin_balance(mut a: Assistant, q: agent.Request, mut reader: Vec<Attemp
                 } else { 0u64 }
                 let reset_at = if (try doc.get_field("resetAt")) is .Ok(.Some(rv)) {
                     match (try rv.kind()) {
-                        .Ok(.Number) => (try rv.as_u64()).ok() ?? 0u64
+                        .Ok(.Number) => {
+                            let n = (try rv.as_u64()).ok() ?? 0u64
+                            if n > 0 && n < 100_000_000_000 { n * 1000 } else { n }
+                        }
                         .Ok(.Str) => {
                             let s = (try rv.as_str()).ok() ?? ""
-                            (try std.num.parse_u64(s.trim())).ok() ?? 0u64
+                            parse_reset_at_ms(s)
                         }
                         _ => 0u64
                     }

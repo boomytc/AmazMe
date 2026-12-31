@@ -90,6 +90,7 @@ priv struct ProjectTrustDiscoverPayload {
     project_dir: str = ""
     candidate_dirs: Vec<str> = []
     discovered_extensions: Vec<str> = []
+    discovered_native_plugins: Vec<str> = []
     blocked_reason: str = ""
     records: Vec<ProjectTrustRecord> = []
 }
@@ -399,8 +400,9 @@ priv fn project_trust_card(s: State, mgr: ExtensionManagerState, mut v: ui.View<
                     !s.online)
             }
         }
-        if !pt.discovered_extensions.is_empty() {
-            line(mut v, "disc", "检测到 ${pt.discovered_extensions.len()} 个项目扩展", t.muted, 11.5, false)
+        let total_disc = pt.discovered_extensions.len() + pt.discovered_native_plugins.len()
+        if total_disc > 0 {
+            line(mut v, "disc", "检测到 $total_disc 个项目扩展（Pi: ${pt.discovered_extensions.len()} · 原生: ${pt.discovered_native_plugins.len()}）", t.muted, 11.5, false)
         }
     }
 }

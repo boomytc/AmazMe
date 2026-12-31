@@ -171,6 +171,7 @@ pub struct ProviderDescriptor {
     pub hasUsage: bool = false
     pub defaultModelId: str = ""
     pub overridesBuiltin: bool = false
+    pub extensionPath: str = ""
     pub models: Vec<ProviderModelSpec> = []
 }
 
@@ -218,12 +219,14 @@ pub struct ToolSpec {
     pub defaultActive: bool = true
     pub executionMode: str = ""
     pub overridesBuiltin: bool = false
+    pub extensionPath: str = ""
 }
 
 @derive(std.Json, Eq)
 pub struct CommandSpec {
     pub name: str = ""
     pub description: str = ""
+    pub extensionPath: str = ""
 }
 
 @derive(std.Json, Eq)
@@ -507,6 +510,7 @@ pub fn parse_session_init_result(result_json: str) -> SessionInitResult fails { 
                 defaultActive: t.bool_or("defaultActive", true)?
                 executionMode: t.str_or("executionMode", "")?
                 overridesBuiltin: t.bool_or("overridesBuiltin", false)?
+                extensionPath: t.str_or("extensionPath", "")?
             })
         }
     }
@@ -516,6 +520,7 @@ pub fn parse_session_init_result(result_json: str) -> SessionInitResult fails { 
             out.commands.push(CommandSpec {
                 name: c.str_or("name", "")?
                 description: c.str_or("description", "")?
+                extensionPath: c.str_or("extensionPath", "")?
             })
         }
     }
@@ -608,6 +613,7 @@ priv fn parse_provider_descriptors(arr: std.json.Cursor) -> Vec<ProviderDescript
             hasUsage: p.bool_or("hasUsage", false)?
             defaultModelId: p.str_or("defaultModelId", "")?
             overridesBuiltin: p.bool_or("overridesBuiltin", false)?
+            extensionPath: p.str_or("extensionPath", "")?
             models: move models
         })
     }

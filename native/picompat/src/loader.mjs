@@ -229,6 +229,8 @@ export function summarizeExtensions(extensions, builtinToolNames = BUILTIN_TOOL_
 			hooksSet.add(eventName);
 		}
 
+		const extPath = typeof ext.path === "string" ? ext.path : "";
+
 		// Last-registered-wins (matching Pi ExtensionRunner and AmazMe service override precedence).
 		for (const [toolName, reg] of ext.tools.entries()) {
 			const def = reg.definition;
@@ -244,6 +246,7 @@ export function summarizeExtensions(extensions, builtinToolNames = BUILTIN_TOOL_
 				executionMode: def.executionMode,
 				annotations: def.annotations,
 				overridesBuiltin: builtinToolNames.has(def.name),
+				...(extPath ? { extensionPath: extPath } : {}),
 			});
 		}
 
@@ -251,12 +254,13 @@ export function summarizeExtensions(extensions, builtinToolNames = BUILTIN_TOOL_
 			commandsByName.set(cmd.name, {
 				name: cmd.name,
 				description: cmd.description ?? "",
+				...(extPath ? { extensionPath: extPath } : {}),
 			});
 		}
 
 		for (const [key, sc] of ext.shortcuts.entries()) {
 			const k = String(key);
-			shortcutsByKey.set(k, {
+			shortcutsByKey.set(k.toLowerCase(), {
 				key: k,
 				description: sc.description ?? "",
 			});

@@ -390,6 +390,7 @@ priv fn apply_plugin_views_payload(mut s: State, payload: PluginViewsPayload) {
         if ce.id.is_empty() || !s.plugin_ui.message_renderers.contains(ce.custom_type) { continue }
         let rkey = "${s.book.session}:${ce.id}"
         if s.plugin_ui.requested_renders.contains(rkey) { continue }
+        if s.controls.pending_rpc.len() >= 16 { break }
         let _ = s.plugin_ui.requested_renders.insert(rkey)
         let msg_raw = if ce.data.trim().starts_with("{") { ce.data.trim() } else { "{\"content\":${std.json.encode(ce.data)}}" }
         let body = "{\"custom_type\":${std.json.encode(ce.custom_type)},\"message\":$msg_raw,\"width\":80,\"expanded\":true}"

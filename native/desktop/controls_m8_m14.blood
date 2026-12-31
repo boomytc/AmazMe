@@ -1147,9 +1147,10 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 s.ext_manager.project_trust.trusted = rec.trusted
                 s.controls.status_line = if rec.trusted { "已信任当前项目的本地扩展包" } else { "已取消当前项目扩展包信任" }
                 enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
-                if !s.book.folder.is_empty() {
+                let dir = if !rec.project_root.is_empty() { rec.project_root.clone() } else { s.book.folder.clone() }
+                if !dir.is_empty() {
                     enqueue_control_rpc(mut s, agent.Request {
-                        op: "project_trust_list", folder: s.book.folder.clone(), call: "discover"
+                        op: "project_trust_list", folder: move dir, call: "discover"
                     })
                 }
             }
@@ -1308,7 +1309,9 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             s.plugin_ui.dialogs_dirty = true
         }
         "plugin_render_message" => {
-            apply_plugin_render_message_reply(mut s, req.call, reply.content)
+            if req.session.is_empty() || req.session == s.book.session {
+                apply_plugin_render_message_reply(mut s, req.call, reply.content)
+            }
         }
         "plugin_migrate_owner" => {
             if reply.status == "conflict" {

@@ -146,8 +146,7 @@ pub fn ContractRouter.register_import(
     })
 }
 
-pub fn ContractRouter.unregister_plugin(mut rt: ContractRouter, plugin_id: str) {
-    let _ = rt.installed_versions.remove(plugin_id)
+pub fn ContractRouter.unregister_plugin_exports(mut rt: ContractRouter, plugin_id: str) {
     let kept = Vec.new<ContractRegistration>()
     for entry in rt.exports {
         if entry.provider_plugin != plugin_id {
@@ -155,6 +154,11 @@ pub fn ContractRouter.unregister_plugin(mut rt: ContractRouter, plugin_id: str) 
         }
     }
     rt.exports = move kept
+}
+
+pub fn ContractRouter.unregister_plugin(mut rt: ContractRouter, plugin_id: str) {
+    let _ = rt.installed_versions.remove(plugin_id)
+    rt.unregister_plugin_exports(plugin_id)
     let kept_imports = Vec.new<ContractImportRegistration>()
     for imp in rt.imports {
         if imp.subscriber_plugin != plugin_id {

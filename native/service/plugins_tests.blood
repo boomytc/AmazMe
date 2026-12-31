@@ -265,3 +265,37 @@ test "parse_injected_hook_messages extracts before_agent_start message, messages
     assert turns[2].role == "user" && turns[2].text == "third note"
     assert entries.len() == 2 && entries[0].0 == "note_a" && entries[1].0 == "note_b"
 }
+
+test "parse_reset_at_ms parses ISO-8601 UTC/offset timestamps and numeric epoch values" {
+    // 2027-01-01T00:00:00Z = 1798761600s = 1798761600000ms
+    assert parse_reset_at_ms("2027-01-01T00:00:00Z") == 1798761600000
+    assert parse_reset_at_ms("2027-01-01T08:00:00+08:00") == 1798761600000
+    assert parse_reset_at_ms("2027-01-01T00:00:00.25Z") == 1798761600250
+    assert parse_reset_at_ms("1798761600") == 1798761600000
+    assert parse_reset_at_ms("1798761600000") == 1798761600000
+    assert parse_reset_at_ms("invalid") == 0
+}
+
+test "resolve_runtime_owner_for_path attributes Pi extension contributions to matching pi_package and computes non-inverted override badges" {
+    let reg = providers.builtin_plugin_registry()
+    let pi_pkg = providers.PluginManifest {
+        id: "pi.custom-pkg", title: "Custom Pi Pkg", version: "1.0.0"
+        engines: providers.PluginEngines { amazme: ">=0.1.0" }
+        origin_path: "/tmp/inst/pi-packages/custom-pkg"
+    }
+    let _ = providers.register_plugin_entry(mut reg, providers.RegisteredPlugin {
+        manifest: move pi_pkg, source: "pi_package", category: "pi_package"
+        toggleable: true, enabled: true, healthy: true, trusted: true
+    })
+    assert resolve_runtime_owner_for_path(reg, "amazme.pi-compat", "/tmp/inst/pi-packages/custom-pkg/extensions/index.mjs") == "pi.custom-pkg"
+    assert resolve_runtime_owner_for_path(reg, "amazme.pi-compat", "/tmp/other/ext.mjs") == "amazme.pi-compat"
+
+    attach_runtime_contribute(mut reg, "pi.custom-pkg", "tool", "read")
+    attach_runtime_contribute(mut reg, "pi.custom-pkg", "provider", "openai")
+    providers.apply_registry_prefs(mut reg, providers.ExtensionPrefs {})
+    assert providers.active_contribution_owner(reg, "tool", "read") == .Some("pi.custom-pkg")
+    assert providers.active_contribution_owner(reg, "provider", "openai") == .Some("pi.custom-pkg")
+    assert providers.overrides_owned_by_plugin(reg, "pi.custom-pkg").len() == 2
+    assert providers.overrides_affecting_plugin(reg, "provider.openai").len() == 1
+    assert providers.overrides_affecting_plugin(reg, "amazme.filesystem").len() == 1
+}

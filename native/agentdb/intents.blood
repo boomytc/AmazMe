@@ -3,6 +3,7 @@ namespace agentdb
 priv fn file_step(s: agentcore.State) -> bool {
     if (s.next != "prepare" && s.next != "tool") || s.cursor >= s.calls.len() { return false }
     let c = s.calls[s.cursor]
+    if (c.name == "write" || c.name == "edit") && s.plugin_tools.contains(c.name) { return false }
     c.name == "write" || c.name == "edit" || (c.name == "revise" && s.revision) ||
         (c.name == "integrate" && s.transfer.is_some()) || (c.name == "undo" && s.undo != 0)
 }

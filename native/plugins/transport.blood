@@ -1751,6 +1751,7 @@ priv fn PluginSupervisor.isolate_crash(mut rt: PluginSupervisor, key: str, reaso
     if !plugin_id.is_empty() {
         if facet == "service" {
             if rt.host.slots.clear_plugin(plugin_id) > 0 { rt.host.ui_dirty = true }
+            rt.host.contracts.unregister_plugin_exports(plugin_id)
         } else if !session_id.is_empty() {
             if rt.host.slots.clear_plugin_session(plugin_id, session_id) > 0 { rt.host.ui_dirty = true }
         }
@@ -1789,6 +1790,7 @@ pub fn PluginSupervisor.stop_plugin(mut rt: PluginSupervisor, key: str, reason: 
         let _ = rt.host.subscriptions.remove(key)
         if facet == "service" {
             if rt.host.slots.clear_plugin(plugin_id) > 0 { rt.host.ui_dirty = true }
+            rt.host.contracts.unregister_plugin_exports(plugin_id)
         } else if !session_id.is_empty() {
             if rt.host.slots.clear_plugin_session(plugin_id, session_id) > 0 { rt.host.ui_dirty = true }
         }

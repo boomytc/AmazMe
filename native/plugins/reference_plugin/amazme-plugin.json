@@ -19,7 +19,8 @@
     "state:read",
     "session:read",
     "session:write",
-    "contracts:call"
+    "contracts:call",
+    "contracts:export"
   ],
   "facets": {
     "service": {
