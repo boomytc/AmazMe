@@ -110,6 +110,7 @@ def check(bindir):
                 # Stop and verify ZERO orphan processes!
                 sp = rpc(proc, {"op": "stop", "job_id": "interactive"})
                 assert sp["ok"] and not sp["running"], sp
+                assert sp["start_ns"] == st["start_ns"] and "ECHO:hello-m11" in sp["text"]
                 time.sleep(0.15)
                 assert not pid_alive(child_pid), f"orphan child pid {child_pid} still alive!"
 
@@ -123,6 +124,14 @@ def check(bindir):
                 assert fl["ok"], fl
                 wf = rpc(proc, {"op": "wait", "job_id": "flood", "cursor": 0, "expect": "TAIL_END", "timeout_ms": 5000})
                 assert wf["ok"] and wf["matched"] and wf["dropped"] > 0, wf
+                head = rpc(proc, {"op": "read", "job_id": "flood", "cursor": 0, "max_bytes": 4096})
+                assert "TAIL_END" not in head["text"] and head["next_cursor"] < wf["next_cursor"]
+                tail = rpc(proc, {"op": "tail", "job_id": "flood", "start_ns": fl["start_ns"], "max_bytes": 4096})
+                assert tail["ok"] and tail["text"].rstrip().endswith("TAIL_END")
+                assert tail["next_cursor"] > wf["next_cursor"] and tail["dropped"] > head["dropped"]
+                assert len(tail["text"].encode()) == tail["next_cursor"] - tail["dropped"] == 4096
+                stale = rpc(proc, {"op": "tail", "job_id": "flood", "start_ns": fl["start_ns"] + 1})
+                assert not stale["ok"] and stale["status"] == "conflict" and not stale["text"]
                 rpc(proc, {"op": "stop", "job_id": "flood"})
 
                 bye = rpc(proc, {"op": "quit"})
@@ -141,6 +150,13 @@ def check(bindir):
         lab.start()
         jobs = lab.ask("agent", flow=dict(op="bg_jobs", session="bg1"))["flow"]
         assert jobs["status"] == "ok" and "listening :3000" in jobs["content"], jobs
+        read = dict(op="bg_read", session="bg1", call="srv1", text="tail", at=123456)
+        saved = lab.ask("agent", flow=read)["flow"]
+        assert saved["status"] == "ok" and json.loads(saved["content"])["text"] == "listening :3000"
+        stale = lab.ask("agent", flow=dict(read, at=123457))["flow"]
+        assert stale["status"] == "conflict" and not stale["content"]
+        foreign = lab.ask("agent", flow=dict(read, session="bg2"))["flow"]
+        assert foreign["status"] == "missing" and not foreign["content"]
     print("ok • M11 managed background PTY, interactive I/O, flood backpressure, zero orphans, policy guard and durable restart")
 
 

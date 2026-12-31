@@ -386,7 +386,9 @@ priv fn run_bg_tool(mut a: Assistant, w: agent.Work) -> Option<agent.Result>
                 return .Some(local_failure("后台终端运行器未响应。"))
             }
             if !resp.ok || resp.running { return .Some(local_failure("运行器未确认停止。")) }
-            agentdb.mark_bg_job_stopped(mut a.db, w.session, jid, resp.exit_code, now)?
+            agentdb.mark_bg_job_stopped(mut a.db, w.session, jid, resp.start_ns, resp.exit_code, resp.text, now)?
+            // Stopping a job is not a request to send its log to the model.
+            resp.text = ""
             .Some(agent.Result { text: std.json.encode(resp) })
         }
         _ => .Some(local_failure("未知后台终端工具。"))
@@ -865,13 +867,27 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
     }
     if req.op == "bg_jobs" { return live_jobs(mut a, req)? }
     if req.op == "bg_read" {
-        if req.call.is_empty() || agentdb.bg_job_owner(mut a.db, req.call)? != .Some(req.session.clone()) {
+        let .Some(saved) = agentdb.bg_job_snapshot(mut a.db, req.session, req.call)? else {
             return agent.Reply { status: "missing", message: "未找到当前会话的后台终端作业。" }
         }
+        let tail = req.text == agent.BG_TAIL
+        if tail && saved.start_ns != req.at {
+            return agent.Reply { status: "conflict", message: "后台任务已更换，请刷新任务列表。" }
+        }
         if !a.runner.is_empty() {
-            if runner_call(mut a, RunnerCmd { op: "read", job_id: req.call.clone(), cursor: req.after, max_bytes: 16_384 }) is .Some(resp) && resp.ok {
-                return agent.Reply { status: "ok", content: std.json.encode(resp), next: resp.next_cursor }
+            let cmd = RunnerCmd { op: if tail { agent.BG_TAIL } else { "read" },
+                job_id: req.call.clone(), start_ns: req.at, cursor: req.after, max_bytes: 16_384 }
+            if runner_call(mut a, cmd) is .Some(resp) {
+                if tail && (resp.status == "conflict" || (resp.ok && (resp.start_ns != req.at || resp.job_id != req.call))) {
+                    return agent.Reply { status: "conflict", message: "后台任务已更换，请刷新任务列表。" }
+                }
+                if resp.ok { return agent.Reply { status: "ok", content: std.json.encode(resp), next: resp.next_cursor } }
             }
+        }
+        if tail {
+            let p = RunnerResp { ok: true, status: "saved", job_id: req.call.clone(), start_ns: saved.start_ns,
+                pid: saved.pid, exit_code: saved.exit_code, text: saved.log_tail.clone() }
+            return agent.Reply { status: "ok", content: std.json.encode(p) }
         }
         return agentdb.request(mut a.db, agent.Request { op: "bg_jobs", session: req.session.clone() }, wall())?
     }
@@ -902,7 +918,10 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
         let .Some(resp) = runner_call(mut a, RunnerCmd {
             op: "stop", job_id: req.call.clone(), start_ns: req.at
         }) else { return agent.Reply { status: "failed" } }
-        if !resp.ok || resp.running { return agent.Reply { status: "conflict" } }
+        if !resp.ok || resp.running || resp.job_id != req.call || (req.at != 0 && req.at != resp.start_ns) {
+            return agent.Reply { status: "conflict" }
+        }
+        agentdb.mark_bg_job_stopped(mut a.db, req.session, req.call, resp.start_ns, resp.exit_code, resp.text, wall())?
     }
     // Plugin lifecycle & input hooks on interactive commands
     let effective_req = req.clone()
@@ -1537,7 +1556,7 @@ priv fn poll_bg_waits(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.s
             if !rd.text.is_empty() {
                 a.bg_waits[i].tail = "${a.bg_waits[i].tail}${rd.text}"
                 if a.bg_waits[i].tail.len() > 16_384 {
-                    a.bg_waits[i].tail = a.bg_waits[i].tail[a.bg_waits[i].tail.len() - 16_384..a.bg_waits[i].tail.len()].clone()
+                    a.bg_waits[i].tail = agent.bg_tail_text(a.bg_waits[i].tail, 16_384)
                 }
             }
             still_running = rd.running

@@ -1,0 +1,158 @@
+namespace desktop
+
+priv fn logs_fixture(width: f32) -> State {
+    let s = seeded_dialogue_chat(agent.Session { id: "parent", folder: "/demo", phase: "done", seq: 80 })
+    s.conversation.viewport = width
+    s.conversation.viewport_h = 520.0
+    s.book.right_pane = "activity"
+    s.bg_terminals.jobs = [
+        agent.BgJob { sid: "parent", job_id: "b", start_ns: 90, cmd: "test", status: "stopped", exit_code: 1, log_tail: "B" }
+        agent.BgJob { sid: "parent", job_id: "a", start_ns: 80, cmd: "test", log_tail: "A" }
+    ]
+    act(mut s, .Typed { value: "保留草稿" })
+    rebuild_feed(mut s, width)
+    s
+}
+
+test "log reader keeps transcript geometry and draft, restores focus immediately and cannot dispatch behind the panel" {
+    for width in [600.0f32, 824.0, 1120.0] {
+        let s = logs_fixture(width)
+        let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let body = ui.key("root").child("body")
+        let note = body.child("composer").child("note")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, note)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let editor = box(scene, note)
+        assert s.note.selected.caret == 0
+        let list = box(scene, body.child("dialogue"))
+        let snapshot = std.json.encode(s.book)
+        let open = ui.Input.Key { key: .Char { ch: 'j' }, mods: ui.Mods { cmd: true } }
+        scene.input(mut s, open)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let head = log_card().child("header")
+        assert s.bg_terminals.reader.open && scene.focused() == head.child("close")
+        assert log_index(s.bg_terminals) == .Some(1) && s.bg_terminals.reader.text == "A"
+        assert box(scene, note) == editor && box(scene, body.child("dialogue")) == list
+        let card = box(scene, log_card())
+        assert card.x >= 10.0 && card.x + card.w <= width - 10.0 && card.y > NAV_BAR_HEIGHT && card.y + card.h <= 510.1
+        scene.input(mut s, .Key { key: .Right })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert log_index(s.bg_terminals) == .Some(0) && s.bg_terminals.reader.text == "B"
+        click(mut scene, mut s, head.child("expand"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert box(scene, log_card()).h > card.h && box(scene, note) == editor
+        act(mut s, .Typed { value: "忽略" })
+        act(mut s, .New)
+        act(mut s, .Start)
+        assert std.json.encode(s.book) == snapshot && s.conversation.plan.is_none()
+        for req in s.controls.pending_rpc { assert req.op == "bg_read" && req.text == agent.BG_TAIL }
+        scene.input(mut s, .Key { key: .Escape })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == note && !s.bg_terminals.reader.open && scene.rect_of(log_card()).is_none()
+        scene.input(mut s, .Commit { text: "，继续", composed: false })
+        assert s.note.doc.text() == "，继续保留草稿" && s.book.right_pane == "activity"
+    }
+}
+
+test "log refresh follows the exact process and ignores a late reply after stepping, replacement or close" {
+    let s = logs_fixture(824.0)
+    act(mut s, log_action(s, .Open))
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    assert req.op == "bg_read" && req.call == "a" && req.at == 80 && req.text == agent.BG_TAIL
+    let a = agent.Reply { status: "ok", content: std.json.encode(BgReadPayload {
+        start_ns: 80, ok: true, job_id: "a", running: true, text: "updated A" }) }
+    let old_copy = log_action(s, .Copy)
+    act(mut s, log_action(s, .Step { delta: 1 }))
+    act(mut s, old_copy)
+    assert s.copy.is_empty()
+    act(mut s, log_action(s, .Reload))
+    control_rpc_received(mut s, req, a.clone())
+    assert s.bg_terminals.reader.text == "B"
+    let .Some(second) = next_control_rpc(s) else { assert false; return }
+    let updated = s.bg_terminals.jobs.clone()
+    updated[0].log_tail = "saved B"
+    control_rpc_received(mut s, second, agent.Reply { status: "ok", content: std.json.encode(updated) })
+    assert s.bg_terminals.reader.text == "saved B"
+    act(mut s, log_action(s, .Step { delta: 1 }))
+    let .Some(third) = next_control_rpc(s) else { assert false; return }
+    assert req.expected != third.expected
+    control_rpc_received(mut s, req, a.clone())
+    assert s.bg_terminals.reader.text == "A"
+    control_rpc_received(mut s, third, a.clone())
+    assert s.bg_terminals.reader.text == "updated A" && s.bg_terminals.reader.pending.is_empty()
+    act(mut s, log_action(s, .Reload))
+    let .Some(last) = next_control_rpc(s) else { assert false; return }
+    let poll = agent.Request { op: "bg_jobs", session: "parent" }
+    updated[1].start_ns = 480
+    updated[1].log_tail = "new process"
+    control_rpc_received(mut s, poll, agent.Reply { status: "ok", content: std.json.encode(updated) })
+    control_rpc_received(mut s, last, a.clone())
+    assert s.bg_terminals.reader.selected.is_none() && s.bg_terminals.reader.text.is_empty()
+    assert !s.bg_terminals.reader.error.is_empty()
+    act(mut s, log_action(s, .Step { delta: 1 }))
+    assert s.bg_terminals.reader.text == "saved B"
+    act(mut s, log_action(s, .Reload))
+    let .Some(retry) = next_control_rpc(s) else { assert false; return }
+    act(mut s, log_action(s, .Close))
+    control_rpc_received(mut s, retry, agent.Reply { status: "offline" })
+    assert !s.bg_terminals.reader.open && s.bg_terminals.reader.text.is_empty()
+    assert s.controls.pending_rpc.is_empty() && s.notice.is_empty() && s.conversation.plan.is_none()
+}
+
+test "a Pi overlay arriving during a background log read waits for the current keyboard owner" {
+    let s = logs_fixture(600.0)
+    act(mut s, log_action(s, .Open))
+    assert s.bg_terminals.reader.open
+    let entry = pi_terminal_entry("custom:inspect")
+    entry.session_id = s.book.session.clone()
+    poll_terminal(mut s, [move entry])
+    assert s.bg_terminals.reader.open && !showing_plugin_terminal(s) && !switch_allowed(s)
+    act(mut s, log_action(s, .Close))
+    assert !s.bg_terminals.reader.open && showing_plugin_terminal(s)
+    assert !may_open_logs(s)
+    assert s.note.doc.text() == "保留草稿" && s.conversation.plan.is_none()
+}
+
+test "expired floating log reads do not disrupt connectivity and live reads settle after disconnect" {
+    for what in ["closed", "stepped", "replaced", "live"] {
+        let s = logs_fixture(1120.0)
+        act(mut s, log_action(s, .Open))
+        let .Some(req) = next_control_rpc(s) else { assert false; return }
+        if what == "closed" { act(mut s, log_action(s, .Close)) }
+        if what == "stepped" { act(mut s, log_action(s, .Step { delta: 1 })) }
+        if what == "replaced" {
+            s.bg_terminals.jobs[1].start_ns += 1
+            sync_log_reader(mut s)
+        }
+        chat_received(mut s, req, s.revision, agent.Reply { status: "offline" }, 4)
+        assert s.online == (what != "live")
+        assert !s.controls.pending_rpc.contains(req) && s.bg_terminals.reader.pending.is_empty()
+        if what == "live" {
+            assert !s.bg_terminals.reader.error.is_empty() && s.bg_terminals.reader.text == "A"
+            s.online = true
+            s.connection = ""
+            act(mut s, log_action(s, .Reload))
+            let .Some(retry) = next_control_rpc(s) else { assert false; return }
+            assert retry.expected != req.expected
+        }
+    }
+}
+
+test "a saved tail cannot be mistaken for a running process in the floating reader" {
+    let s = logs_fixture(1120.0)
+    act(mut s, log_action(s, .Open))
+    let .Some(q) = next_control_rpc(s) else { assert false; return }
+    let saved = BgReadPayload { ok: true, job_id: q.call.clone(), start_ns: q.at, status: "saved", text: "最近保存的输出" }
+    chat_received(mut s, q, s.revision, agent.Reply { status: "ok", content: std.json.encode(saved) }, 1)
+    assert s.bg_terminals.reader.text == "最近保存的输出"
+    assert s.bg_terminals.jobs[1].status == "unknown" && s.bg_terminals.jobs[0].status == "stopped"
+    act(mut s, log_action(s, .Reload))
+    let .Some(r) = next_control_rpc(s) else { assert false; return }
+    let done = BgReadPayload { ok: true, job_id: r.call.clone(), start_ns: r.at, status: "ok", exit_code: 4, text: "已退出" }
+    chat_received(mut s, r, s.revision, agent.Reply { status: "ok", content: std.json.encode(done) }, 2)
+    assert s.bg_terminals.reader.text == "已退出" && job_time(s, s.bg_terminals.jobs[1]) == "退出码 4"
+}

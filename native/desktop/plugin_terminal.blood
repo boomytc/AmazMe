@@ -53,7 +53,7 @@ priv enum PluginTerminalAction {
 priv fn showing_plugin_terminal(s: State) -> bool {
     !s.plugin_ui.terminal.view_id.is_empty() && s.book.chat && s.online && s.buffer.is_none() && !in_settings(s) &&
         !s.safety.closing && !connection_alert(s) && s.confirm.is_none() && s.creation.is_none() &&
-        !s.switcher.open && !s.context_menu.open && !has_open_popover(s) &&
+        !s.bg_terminals.reader.open && !s.switcher.open && !s.context_menu.open && !has_open_popover(s) &&
         !has_plugin_dialog(s) && !composing(s.note) && !s.plugin_ui.terminal.awaiting_commit &&
         s.media_preview.lightbox_index.is_none()
 }

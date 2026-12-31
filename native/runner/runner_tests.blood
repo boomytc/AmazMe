@@ -20,3 +20,25 @@ test "process identity fingerprint prevents killing recycled unrelated PIDs afte
     assert !identity_matches(rec, ProcessIdentity { pid: 12345, start_ns: 1_234_000, cmd_tag: "python3 -m http.server" })
     assert !identity_matches(rec, ProcessIdentity { pid: 12345, start_ns: 999_000, cmd_tag: "vim notes.md" })
 }
+
+test "tail reads keep complete UTF-8 characters and do not advance an incremental reader" {
+    let log = RingLog { cap: 16 }
+    ring_append(mut log, std.bytes.of_str("0123456789abcdef汉字最后"))
+    let read = ring_read(log, 0, 4)
+    assert read.text == "cdef" && read.next_cursor == 16
+    let tail = ring_tail(log, 8)
+    assert tail.text == "最后" && tail.next_cursor == 28 && tail.dropped == 22
+    assert ring_read(log, read.next_cursor, 12).text == "汉字最后"
+    ring_append(mut log, [0u8, 0xff, 65])
+    let latest = ring_tail(log, 9)
+    assert latest.text == "最后 ?A" && latest.next_cursor == 31 && latest.dropped == 22
+    let binary = RingLog {}
+    ring_append(mut binary, Vec.filled<u8>(32_768, 0xff).view_of())
+    ring_append(mut binary, std.bytes.of_str("落盘"))
+    let bounded = ring_tail(binary, 32_768)
+    assert bounded.text.len() <= 32_768 && bounded.text.ends_with("落盘")
+    assert bounded.next_cursor == 32_774 && bounded.dropped == 6
+    let many = RingLog {}
+    ring_append(mut many, std.bytes.of_str(std.text.repeat("x", 50_000)))
+    assert ring_tail(many, 0).text.len() == 16_384 && ring_tail(many, 80_000).text.len() == 32_768
+}

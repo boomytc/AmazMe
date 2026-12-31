@@ -86,26 +86,31 @@ priv fn drain(mut job: ManagedJob, wait_ms: u64 = 10) needs { pty.PtySys, std.os
     }
 }
 
-priv fn stop_job(move job: ManagedJob) -> i64 needs { pty.PtySys, std.os.Libc, std.sys.Clock } {
-    let ManagedJob { pty: p, exited, exit_code, .. } = move job
+priv fn stop_job(move job: ManagedJob) -> (i64, RingLog) needs { pty.PtySys, std.os.Libc, std.sys.Clock } {
+    drain(mut job, 0)
+    let ManagedJob { pty: p, exited, exit_code, log, .. } = move job
     if !exited {
         let terminated = try { p.signal(.Terminate)?; true } catch { std.sys.IoError { .. } => false }
         // Brief graceful SIGTERM window before SIGKILL escalation.
         let deadline = std.sys.Clock.now() + 150_000_000
-        let scratch = std.bytes.Bytes.with_capacity(256)
+        let scratch = std.bytes.Bytes.with_capacity(4096)
         while std.sys.Clock.now() < deadline {
+            scratch.clear()
+            let n = p.read_within(mut scratch, std.time.millis(15)) catch { std.sys.IoError { .. } => 0u64 }
+            if n > 0 {
+                ring_append(mut log, scratch.view_of()[0..n])
+                continue
+            }
             if p.try_wait() is .Some(st) {
                 let _ = p.close()
-                return if st.code() is .Some(c) { c.to_i64() } else { -15 }
+                return (if st.code() is .Some(c) { c.to_i64() } else { -15 }, move log)
             }
-            scratch.clear()
-            let _ = p.read_within(mut scratch, std.time.millis(15)) catch { std.sys.IoError { .. } => 0u64 }
         }
         let st = p.kill_and_close()
-        return if st.code() is .Some(c) { c.to_i64() } else if terminated { -15 } else { -9 }
+        return (if st.code() is .Some(c) { c.to_i64() } else if terminated { -15 } else { -9 }, move log)
     }
     let _ = p.close()
-    exit_code
+    (exit_code, move log)
 }
 
 priv fn stop_all(move jobs: Vec<ManagedJob>) needs { pty.PtySys, std.os.Libc, std.sys.Clock } {
@@ -196,12 +201,16 @@ priv fn handle(cmd: Command, mut jobs: Vec<ManagedJob>) -> Response
             jobs.push(ManagedJob { id: cmd.job_id.clone(), cmd_tag: move full_cmd, pty: move child, pid, start_ns })
             Response { ok: true, status: "ok", job_id: cmd.job_id.clone(), pid, start_ns, running: true }
         }
-        "read" => {
+        "read" | "tail" => {
             let .Some(idx) = find_job(jobs.view_of(), cmd.job_id) else {
                 return Response { ok: false, status: "missing", error: "未找到后台作业" }
             }
+            if cmd.op == "tail" && cmd.start_ns != jobs[idx].start_ns {
+                return Response { ok: false, status: "conflict", error: "后台任务已更换" }
+            }
             drain(mut jobs[idx], 20)
-            let slice = ring_read(jobs[idx].log, cmd.cursor, cmd.max_bytes)
+            let slice = if cmd.op == "tail" { ring_tail(jobs[idx].log, cmd.max_bytes) }
+                else { ring_read(jobs[idx].log, cmd.cursor, cmd.max_bytes) }
             Response {
                 ok: true, status: "ok", job_id: cmd.job_id.clone(), pid: jobs[idx].pid, start_ns: jobs[idx].start_ns
                 running: !jobs[idx].exited, exit_code: jobs[idx].exit_code
@@ -252,8 +261,11 @@ priv fn handle(cmd: Command, mut jobs: Vec<ManagedJob>) -> Response
             }
             let j = jobs.swap_remove(idx) catch { std.NotFound {} => return Response { ok: false, status: "missing" } }
             let pid = j.pid
-            let code = stop_job(move j)
-            Response { ok: true, status: "ok", job_id: cmd.job_id.clone(), pid, running: false, exit_code: code }
+            let start_ns = j.start_ns
+            let (code, log) = stop_job(move j)
+            let tail = ring_tail(log, cmd.max_bytes)
+            Response { ok: true, status: "ok", job_id: cmd.job_id.clone(), pid, start_ns, running: false,
+                exit_code: code, text: tail.text, next_cursor: tail.next_cursor, dropped: tail.dropped }
         }
         "status" => {
             let .Some(idx) = find_job(jobs.view_of(), cmd.job_id) else {

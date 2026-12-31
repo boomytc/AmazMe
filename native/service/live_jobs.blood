@@ -28,8 +28,10 @@ priv fn live_jobs(mut a: Assistant, req: agent.Request) -> agent.Reply
         if !resp.running {
             job.status = "exited"
             job.exit_code = resp.exit_code
-            if runner_call(mut a, RunnerCmd { op: "read", job_id: job.job_id.clone() }) is .Some(rd) &&
-                rd.ok && !rd.text.is_empty() { job.log_tail = rd.text.clone() }
+            if runner_call(mut a, RunnerCmd { op: agent.BG_TAIL, job_id: job.job_id.clone(), start_ns: job.start_ns }) is .Some(rd) &&
+                rd.ok && rd.job_id == job.job_id && rd.start_ns == job.start_ns && !rd.text.is_empty() {
+                job.log_tail = rd.text.clone()
+            }
             agentdb.observe_bg_job(mut a.db, job, wall())?
             continue
         }

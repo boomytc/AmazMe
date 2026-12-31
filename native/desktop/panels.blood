@@ -232,6 +232,9 @@ priv fn right_activity_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
         v.col("bg-jobs-card", ui.Box { gap: 8.0 }) { mut v =>
             v.row("bg-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                 line(mut v, "title", "后台终端", t.text, 13.5, true)
+                icon_button(mut v, "peek", .Expand, "浮窗查看日志", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: !may_open_logs(s) },
+                    log_action(s, .Open), if logs_key_available(s) { "⌘J" } else { "" })
                 icon_button(mut v, "refresh-bg", .Refresh, "刷新后台任务", t,
                     bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RefreshBgJobs))
             }
@@ -734,6 +737,7 @@ priv fn all_shortcuts() -> Vec<ShortcutItem> {
         ShortcutItem { category: "nav", title: "收起 / 展开左侧栏", desc: "切换 256pt 左侧会话与项目导航栏", keys: "⌘ \\" }
         ShortcutItem { category: "nav", title: "收起 / 展开右侧边栏", desc: "切换右侧标签栏，恢复当前会话的标签", keys: "⌘ ⇧ \\" }
         ShortcutItem { category: "nav", title: "新建右侧标签页", desc: "搜索项目文件或打开视图", keys: "⌘ T" }
+        ShortcutItem { category: "nav", title: "快速查看后台日志", desc: "在会话中打开日志，左右切换任务，Esc 返回", keys: "⌘ J" }
         ShortcutItem { category: "nav", title: "打开设置", desc: "进入全窗口 macOS 设置工作区", keys: "⌘ ," }
         ShortcutItem { category: "nav", title: "快捷键速查表", desc: "直接打开本页并检索所有快捷键", keys: "⌘ /" }
         ShortcutItem { category: "nav", title: "搜索侧栏会话", desc: "按标题或项目路径过滤会话列表", keys: "⌘ F" }

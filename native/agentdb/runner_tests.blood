@@ -58,3 +58,25 @@ test "stopping one background process survives delayed reports, replay and reuse
         assert request(mut d, list, 10)?.content.contains("\"status\":\"exited\"")
     }
 }
+
+test "persisted output keeps the last whole characters within the storage budget in every write path" {
+    provide { std.sys.MemFs } {
+        let d = open("/bounded.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let list = agent.Request { op: "bg_jobs", session: "s" }
+        let run = std.text.repeat("a", 32_764)
+        let output = "${run}完"
+        let job = agent.BgJob { sid: "s", job_id: "watch", cmd: "watch", pid: 2, start_ns: 10,
+            log_tail: "🤝$output" }
+        for writer in ["save", "start", "update"] {
+            if writer == "save" {
+                let req = agent.Request { op: "bg_save", session: "s", id: "write", text: std.json.encode(job) }
+                assert request(mut d, req, 2)?.status == "ok"
+            } else if writer == "start" { upsert_bg_job(mut d, job, 3)? }
+            else { observe_bg_job(mut d, job, 4)? }
+            let rows = request(mut d, list, 5)?
+            assert rows.status == "ok" && rows.content.contains(output) && !rows.content.contains("🤝")
+        }
+    }
+}

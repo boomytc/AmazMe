@@ -1,5 +1,16 @@
 namespace agent
 
+// bg_read with this selector requests a bounded snapshot for a specific
+// process generation. An empty selector keeps the normal cursor protocol.
+pub const BG_TAIL: str = "tail"
+
+// Trim from the front, starting at the first whole scalar inside the budget.
+pub fn bg_tail_text(text: str, limit: u64 = 32_768) -> str {
+    let start = text.len().saturating_sub(limit)
+    while !text.is_char_boundary(start) { start += 1 }
+    text[start..text.len()].clone()
+}
+
 @derive(std.Json, Eq)
 pub struct BgJob {
     pub deadline_ms: u64 = 0

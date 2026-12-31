@@ -402,6 +402,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     if req.op == "fetch_balance" && !s.controls.pending_rpc.contains(req) { return }
     if req.op == "usage_detail" && stale_usage(s, req, reply) { discard_usage(mut s, req); return }
     if !s.book.chat { return }
+    if req.op == "bg_read" && !req.expected.is_empty() && !s.controls.pending_rpc.contains(req) { return }
     if plugin_session_rpc(req.op) && (req.session != s.book.session || revision < s.plugin_ui.session_revision) { return }
     if req.op == "show" && req.expected == "side-child" {
         if revision == s.revision { child_received(mut s, req, move reply, now) }
@@ -423,6 +424,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     // Only transport or protocol loss leaves delivery unconfirmed.
     if reply.status == "offline" || reply.status == "version" {
         if req.op == "fetch_balance" { receive_balance(mut s, req, reply) }
+        if req.op == "bg_read" && !req.expected.is_empty() { control_rpc_received(mut s, req, reply.clone()) }
         if showing_inbox(s) { reset_inbox(mut s) }
         if names || catalog { s.slash = Slash {} }
         if req.op == "plugin_commands_load" || req.op == "plugin_command_run" {

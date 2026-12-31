@@ -445,6 +445,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         else if s.confirm.is_some() { confirm_dialog(s, mut v, t) }
         else if s.creation.is_some() { creation_dialog(s, mut v, t) }
         else if has_plugin_dialog(s) { plugin_dialog_overlay(s, mut v, t) }
+        else if s.bg_terminals.reader.open { log_overlay(s, mut v, t) }
         else if s.switcher.open && switch_allowed(s) { switcher_view(s, mut v, t) }
         else if showing_plugin_terminal(s) { plugin_terminal_overlay(s, mut v, t) }
         else if s.feedback is .Some(item) { feedback_overlay(item, mut v, t, s.host_reduced_transparency) }
@@ -502,8 +503,9 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         }
     }
     if s.buffer.is_some() || connection_alert(s) || s.safety.closing || s.confirm.is_some() || s.creation.is_some() ||
-        has_plugin_dialog(s) || s.switcher.open || showing_plugin_terminal(s) { return }
+        has_plugin_dialog(s) || s.switcher.open || showing_plugin_terminal(s) || s.bg_terminals.reader.open { return }
     let cmd = ui.Mods { cmd: true }
+    if logs_key_available(s) { v.key(.Char { ch: 'j' }, cmd, log_action(s, .Open)) }
     punctuation_command(mut v, '\\', .ToggleSidebar)
     if right_pane_available(s, vw) {
         v.key(.Char { ch: 't' }, cmd, .SetRightPane { tab: "new" })

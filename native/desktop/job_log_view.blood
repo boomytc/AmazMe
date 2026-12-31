@@ -1,0 +1,140 @@
+namespace desktop
+
+priv fn log_body(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, lines: [str], clipped: bool) {
+    let reader = s.bg_terminals.reader
+    let .Some(key) = reader.selected else {
+        v.col("empty", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 10.0 }) { mut v =>
+            icons.icon(mut v, "terminal", .Terminal, 22.0, t.muted)
+            let label = if !reader.error.is_empty() { reader.error.clone() }
+                else if control_request_pending(s, "bg_jobs", "") { "正在读取后台任务…" }
+                else if !s.online || s.conversation.stale { "暂时无法读取后台任务" } else { "当前会话暂无后台任务" }
+            bloodlineui.text(mut v, "label", label, t, bloodlineui.Text { size: 13.0, muted: true })
+        }
+        return
+    }
+    let style = v.style(ui.Style { color: .Some(bloodlineui.color(t.text)),
+        font: ui.Font { size_pt: 12.5, face: ui.FACE_MONO }, text_trim: .Cap })
+    v.col("surface", ui.Box {
+        h: .Fill, pad: ui.Insets.xy(12.0, 10.0)
+        style: v.style(ui.Style { radius: 10.0, bg: .Some(ui.Color.from_rgb(if t.dark { 0 } else { t.text }, if t.dark { 0.32 } else { 0.035 })) })
+    }) { mut v =>
+        v.scroll(log_tail_key(key), ui.Box { h: .Fill }) { mut v =>
+            if lines.len == 0 {
+                let empty = if !reader.pending.is_empty() { "正在读取…" } else { "暂无输出" }
+                bloodlineui.text(mut v, "empty", empty, t, bloodlineui.Text { size: 12.5, muted: true })
+            }
+            if clipped { bloodlineui.text(mut v, "more", "仅展示最后 $LOG_ROW_LIMIT 行", t, bloodlineui.Text { size: 12.0, muted: true }) }
+            for i in 0..lines.len {
+                v.text_box("line:$i", lines[i].clone(), .Fill, .Fixed { pt: 19.0 }, style)
+            }
+            v.spacer("last", .Fill, .Fixed { pt: 1.0 })
+        }
+    }
+}
+
+priv fn log_reader(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f32, height: f32) {
+    let panel = s.bg_terminals
+    let reader = panel.reader
+    let index = log_index(panel)
+    let (lines, clipped) = log_rows(reader.text, ((width - 60.0) / 8.0).to_u64())
+    let total = panel.jobs.len()
+    let pending = !reader.pending.is_empty() || (reader.selected.is_none() && control_request_pending(s, "bg_jobs", ""))
+    let next = log_action(s, .Step { delta: 1 })
+    let prev = log_action(s, .Step { delta: -1 })
+    let close = log_action(s, .Close)
+    let reload = log_action(s, .Reload)
+    let button = bloodlineui.Action { kind: .Ghost, height: 28.0 }
+    v.col("reader", ui.Box {
+        w: .Fixed { pt: width }, h: .Fixed { pt: height }, gap: 8.0, pad: ui.Insets.xy(12.0, 10.0)
+        style: v.style(solid_popover_style(s, t))
+    }) { mut v =>
+        v.key(.Char { ch: 'j' }, ui.Mods { cmd: true }, close.clone())
+        v.key(.Escape, ui.Mods {}, close.clone())
+        if !pending { v.key(.Char { ch: 'r' }, ui.Mods { cmd: true }, reload.clone()) }
+        if total > 1 || (total > 0 && index.is_none()) {
+            v.key(.Left, ui.Mods {}, prev.clone())
+            v.key(.Right, ui.Mods {}, next.clone())
+        }
+        v.row("header", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 4.0 }) { mut v =>
+            icons.icon(mut v, "terminal", .Terminal, 16.0, t.muted)
+            v.spacer("space", .Fixed { pt: 2.0 }, .Hug)
+            let title = if index is .Some(i) { visible_name(short(panel.jobs[i].cmd, 240)) } else { "后台日志" }
+            line(mut v, "command", title, t.text, 13.5, true)
+            v.describe_heading()
+            if total > 1 || (total > 0 && index.is_none()) {
+                icon_button(mut v, "prior", .ChevronLeft, "上一个任务", t, button, move prev, "←")
+                let n = if index is .Some(at) { at + 1 } else { 0u64 }
+                bloodlineui.text(mut v, "counter", "$n / $total", t, bloodlineui.Text { size: 12.0, muted: true })
+                icon_button(mut v, "next", .ChevronRight, "下一个任务", t, button, move next, "→")
+            }
+            icon_button(mut v, "reload", .Refresh, "刷新后台日志", t,
+                bloodlineui.Action { disabled: pending || !s.online || s.conversation.stale, ..button }, move reload, "⌘R")
+            if index.is_some() {
+                icon_button(mut v, "expand", if reader.expanded { .Compress } else { .Expand },
+                    if reader.expanded { "还原日志尺寸" } else { "展开日志" }, t, button, log_action(s, .Resize))
+            }
+            icon_button(mut v, "close", .Close, "关闭后台日志", t, button, move close, "Esc")
+        }
+        log_body(s, mut v, t, lines.view_of(), clipped)
+        if index is .Some(i) {
+            let job = panel.jobs[i]
+            v.row("footer", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(4.0, 0.0) }) { mut v =>
+                let failed = job.exit_code > 0 || job.status == "unknown"
+                dot(mut v, if failed { t.warning } else if job.status == "running" { t.success } else { t.muted })
+                let state = if s.feedback is .Some(f) && f.action == .Copied { "已复制" }
+                    else if !reader.error.is_empty() { reader.error.clone() } else if !s.online || s.conversation.stale {
+                    "上次读取的日志"
+                } else if pending { "正在刷新…" } else { job_time(s, job) }
+                line(mut v, "state", state, if reader.error.is_empty() { t.muted } else { t.warning }, 12.0, false)
+                if !reader.text.is_empty() {
+                    if clipped || lines.len().to_f32() * 19.0 > height - 115.0 {
+                        icon_button(mut v, "end", .ArrowDown, "跳到日志末尾", t, button, log_action(s, .Latest))
+                    }
+                    icon_button(mut v, "copy", .Copy, "复制已读取的日志", t, button, log_action(s, .Copy))
+                }
+            }
+        }
+    }
+}
+
+// Keep the header still when moving between short, finished jobs. Give a
+// running task or a long transcript enough space to grow without resizing.
+priv fn small_log_group(panel: BgTerminalPanel) -> bool {
+    for job in panel.jobs {
+        if job.status == "running" || job.log_tail.len() > 144 { return false }
+        let breaks = 0u64
+        for b in std.bytes.of_str(job.log_tail) {
+            if b == '\n' || b == '\r' { breaks += 1 }
+            if breaks > 3 { return false }
+        }
+    }
+    true
+}
+
+priv fn log_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let vw = v.width()
+    let vh = v.height()
+    let expanded = s.bg_terminals.reader.expanded
+    let column = content_width_for(s, vw)
+    let width = if expanded { vw - 24.0 } else { std.f32.min(884.0, column) }
+    let left = if expanded { 12.0f32 } else { body_origin_for(s, vw) + (column - width) / 2.0 }
+    // Two 10pt insets, header, footer and two gaps, then 21pt log padding
+    // including its one-point tail marker. Never cut a row at rest.
+    let budget = if expanded { vh - NAV_BAR_HEIGHT - 24.0 } else if small_log_group(s.bg_terminals) { 191.0f32 }
+        else { std.f32.clamp(vh * 0.54, 268.0, 468.0) }
+    let height = if s.bg_terminals.jobs.is_empty() { 176.0f32 } else { 115.0 + ((budget - 115.0) / 19.0).floor() * 19.0 }
+    let host = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
+    v.col("logs-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
+        v.stack("shade", ui.Box { w: .Fixed { pt: vw }, h: .Fill, style: host }) { mut v =>
+            v.row("outside", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style {
+                overlay: true, blocks_input: true, transition: .Snap,
+                bg: .Some(ui.Color.from_rgb(0x0b0b14, if t.dark { 0.34 } else { 0.08 }))
+            }) }) { _ => }
+            v.on_click(log_action(s, .Close))
+            v.col("position", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Start,
+                pad: ui.Insets { left, bottom: 10.0 }, style: host }) { mut v =>
+                log_reader(s, mut v, t, width, height)
+            }
+        }
+    }
+}

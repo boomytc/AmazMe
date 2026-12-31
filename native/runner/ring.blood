@@ -80,6 +80,20 @@ pub fn ring_read(log: RingLog, cursor: u64, max_bytes: u64 = 16_384) -> ReadSlic
     ReadSlice { text, next_cursor: effective + take, dropped }
 }
 
+// A viewport wants the newest output. Incremental consumers still use
+// ring_read and retain their independent monotonic byte cursors.
+priv fn ring_tail(log: RingLog, max_bytes: u64) -> ReadSlice {
+    let limit = if max_bytes == 0 { 16_384u64 } else { std.num.min(32_768u64, max_bytes) }
+    let at = log.data.len().saturating_sub(limit)
+    while at < log.data.len() && log.data[at] & 0xc0 == 0x80 { at += 1 }
+    let raw = log.data.view_of()[at..log.data.len()]
+    let text = std.text.replace(std.text.from_utf8_lossy(raw), "\0", " ")
+    // A replacement scalar can cost three bytes for one malformed byte.
+    // Compact those placeholders if needed, keeping intact non-ASCII output.
+    if text.len() > limit { text = std.text.replace(text, "�", "?") }
+    ReadSlice { text: move text, next_cursor: log.total_written, dropped: log.base_offset + at }
+}
+
 priv fn safe_ascii(bytes: [u8]) -> str {
     let out = std.bytes.Bytes.with_capacity(bytes.len)
     for b in bytes {

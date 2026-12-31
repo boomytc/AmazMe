@@ -13,7 +13,7 @@ test "background terminal opens only the selected job and accepts the saved log 
     act(mut s, control(.InspectBgJob { job_id: "srv-2" }))
     assert s.bg_terminals.selected == "srv-2"
     let .Some(req) = next_control_rpc(s) else { assert false; return }
-    assert req.op == "bg_read" && req.call == "srv-2"
+    assert req.op == "bg_read" && req.call == "srv-2" && req.text == agent.BG_TAIL
 
     let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
     defer scene.close()
@@ -33,4 +33,76 @@ test "background terminal opens only the selected job and accepts the saved log 
     assert scene.rect_of(panel.child("ops").child("stop")).is_none()
     control_rpc_received(mut s, agent.Request { op: "bg_jobs", session: "bg-s1" }, agent.Reply { status: "ok", content: "[]" })
     assert s.bg_terminals.selected.is_empty()
+}
+
+test "a saved log cannot make the process look stopped or be replayed into a reused task" {
+    let s = seeded_chat(agent.Session { id: "job", folder: "/demo", seq: 2 })
+    s.bg_terminals.jobs = [agent.BgJob { job_id: "ticker", sid: "job", cmd: "watch", start_ns: 78 }]
+    act(mut s, control(.InspectBgJob { job_id: "ticker" }))
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    assert req.at == 78 && req.text == agent.BG_TAIL
+    let saved = BgReadPayload { ok: true, status: "saved", job_id: "ticker", start_ns: 78, text: "输出" }
+    control_rpc_received(mut s, req, agent.Reply { status: "ok", content: std.json.encode(saved) })
+    assert s.bg_terminals.jobs[0].log_tail == "输出" && bg_status(s.bg_terminals.jobs[0]) == "状态未知"
+    s.bg_terminals.jobs[0] = agent.BgJob { job_id: "ticker", sid: "job", start_ns: 90 }
+    control_rpc_received(mut s, req, agent.Reply { status: "ok", content: std.json.encode(saved) })
+    assert s.bg_terminals.jobs[0].log_tail.is_empty() && s.bg_terminals.jobs[0].status == "running"
+}
+
+test "log text hides terminal controls while retaining line breaks and link text" {
+    assert log_plain("\x1b[31m错误\x1b[0m\r\n\t失败\r完成\n") == "错误\n\t失败\n完成\n"
+    assert log_plain("\x1b]8;;https://example.invalid\x1b\\查看报告\x1b]8;;\x1b\\") == "查看报告"
+    assert log_plain("\x1b]52;c;c2FtcGxl\x07结果\x1b[") == "结果"
+    assert log_plain("A\x1b]unclosed\nB\x00") == "A\nB"
+}
+
+test "logs show the end after opening or explicit refresh and preserve manual scroll on status polls" {
+    let blanks = std.text.repeat("\n", 32_760)
+    let (tail, clipped) = log_rows("${blanks}末行", 38)
+    assert clipped && tail.len() == LOG_ROW_LIMIT && tail[tail.len() - 1] == "末行"
+    let snippet = std.text.repeat("line\n", 199)
+    let (exact, more) = log_rows("${snippet}结束\n", 38)
+    assert !more && exact.len() == LOG_ROW_LIMIT && exact[199] == "结束"
+    let wide = std.text.repeat("组合", 4000)
+    let (fragments, cut) = log_rows("${wide}终", 38)
+    assert cut && fragments.len() == LOG_ROW_LIMIT && fragments[199].ends_with("终")
+    for width in [600.0f32, 1120.0] {
+        let s = seeded_chat(agent.Session { id: "check", folder: "/demo", seq: 1 })
+        s.conversation.viewport = width
+        s.conversation.viewport_h = 520.0
+        let job = agent.BgJob { sid: "check", job_id: "task", start_ns: 34, cmd: "verify",
+            log_tail: "${snippet}${snippet}\x1b[32m完成\x1b[0m" }
+        s.bg_terminals.jobs = [job.clone()]
+        act(mut s, control(.InspectBgJob { job_id: "task" }))
+        let .Some(read) = next_control_rpc(s) else { assert false; return }
+        let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        let .Some(target) = s.pending_reveal else { assert false; return }
+        s.pending_reveal = .None
+        assert reveal_scroll_target(mut scene, target)
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        let frame = box(scene, target.viewport)
+        let end = box(scene, target.target)
+        assert end.y >= frame.y && end.y + end.h <= frame.y + frame.h + 0.1
+        let far = scene.scroll_of(target.viewport)
+        assert far > 1000.0
+        scene.input(mut s, .Wheel { x: frame.x + 12.0, y: frame.y + 20.0, dy: -180.0 })
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        let position = scene.scroll_of(target.viewport)
+        assert position < far
+        let poll = agent.Request { op: "bg_jobs", session: "check" }
+        control_rpc_received(mut s, poll, agent.Reply { status: "ok", content: std.json.encode(s.bg_terminals.jobs) })
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        assert s.pending_reveal.is_none() && scene.scroll_of(target.viewport) == position
+        let next = BgReadPayload { ok: true, job_id: "task", start_ns: 34, running: true, text: job.log_tail.clone() }
+        control_rpc_received(mut s, read, agent.Reply { status: "ok", content: std.json.encode(next) })
+        assert s.pending_reveal is .Some(refresh) && refresh.target == target.target
+        let host_id = if width == 600.0 { popover_anchor() } else { ui.key("root").child("right-pane") }
+        click(mut scene, mut s, host_id.child("bg-terminals").child("ops").child("copy"))
+        assert s.copy.ends_with("完成") && !s.copy.contains("\x1b")
+    }
 }

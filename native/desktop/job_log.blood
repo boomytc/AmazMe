@@ -1,0 +1,213 @@
+namespace desktop
+
+// The temporary reader shares the session's existing job list. Its selection
+// never opens a side tab or starts a shell. A recycled ID is a new job.
+@derive(Eq)
+priv struct LogJob {
+    session: str
+    id: str
+    started: u64
+}
+
+priv struct LogReader {
+    open: bool = false
+    selected: Option<LogJob> = .None
+    generation: u64 = 0
+    pending: str = ""
+    error: str = ""
+    expanded: bool = false
+    text: str = ""
+}
+
+@derive(Copy)
+priv enum LogAction { Open, Close, Resize, Reload, Copy, Latest, Step { delta: i64 } }
+
+priv fn log_action(s: State, action: LogAction) -> Msg {
+    .JobLog { session: s.book.session.clone(), revision: s.revision, generation: s.bg_terminals.reader.generation, action }
+}
+
+priv fn log_card() -> ui.Id { ui.key("root").child("logs-host").child("shade").child("position").child("reader") }
+
+priv fn logged_job(job: agent.BgJob) -> LogJob {
+    LogJob { session: job.sid.clone(), id: job.job_id.clone(), started: job.start_ns }
+}
+
+priv fn log_index(panel: BgTerminalPanel) -> Option<u64> {
+    let .Some(key) = panel.reader.selected else { return .None }
+    let .Some(i) = bg_index(panel, key.id) else { return .None }
+    if key == logged_job(panel.jobs[i]) { .Some(i) } else { .None }
+}
+
+priv fn may_open_logs(s: State) -> bool {
+    conversation_page(s) && !s.switcher.open && !showing_plugin_terminal(s) && !blocked(s) && s.book.intent == "send" && !s.book.session.is_empty() &&
+        !s.nav && !s.conversation.search_focused && !s.side_search.focused && !composing(s.note) &&
+        !completing(s) && !has_open_popover(s) && !s.context_menu.open &&
+        s.plugin_ui.focused_ansi_key.is_empty() && !has_plugin_dialog(s) && !s.safety.closing &&
+        !connection_alert(s) && s.confirm.is_none() && s.creation.is_none() &&
+        ext_enabled(s, "amazme.background-runner") && s.conversation.view is .Some(c) &&
+        c.id == s.book.session && c.branch == s.book.branch
+}
+
+priv fn logs_key_available(s: State) -> bool {
+    if !may_open_logs(s) || !can_open_switcher(s) { return false }
+    for shortcut in s.plugin_ui.shortcuts {
+        if parse_plugin_shortcut_spec(shortcut.key) is .Some((.Char { ch: 'j' }, m)) && m.cmd && !m.ctrl && !m.shift && !m.opt { return false }
+    }
+    true
+}
+
+priv fn log_tail_key(key: LogJob) -> str { "output:${key.id}:${key.started}" }
+
+priv fn reveal_latest_log(mut s: State) {
+    if s.bg_terminals.reader.selected is .Some(key) {
+        let viewport = log_card().child("surface").child(log_tail_key(key))
+        s.pending_reveal = .Some(ScrollTarget { viewport, target: viewport.child("last") })
+    }
+}
+
+priv fn discard_log_read(mut s: State) {
+    s.pending_reveal = .None
+    let ticket = std.mem.take(mut s.bg_terminals.reader.pending)
+    if !ticket.is_empty() {
+        s.controls.pending_rpc.retain(|q: agent.Request| -> bool { q.op != "bg_read" || q.expected != ticket })
+    }
+}
+
+priv fn read_log(mut s: State) {
+    let panel = s.bg_terminals
+    let .Some(i) = log_index(panel) else { return }
+    let job = panel.jobs[i]
+    if job.sid != s.book.session || job.job_id.is_empty() || !s.online || s.conversation.stale { return }
+    if s.controls.pending_rpc.len() >= CONTROL_QUEUE_LIMIT {
+        s.bg_terminals.reader.error = "正在处理其他请求，请稍后刷新"
+        return
+    }
+    let ticket = next_control_id(mut s, "log")
+    let req = agent.Request { op: "bg_read", session: job.sid.clone(), call: job.job_id.clone(), at: job.start_ns,
+        text: agent.BG_TAIL, expected: ticket.clone() }
+    s.bg_terminals.reader.pending = ticket
+    s.bg_terminals.reader.error = ""
+    enqueue_control_rpc(mut s, move req)
+}
+
+priv fn select_log(mut s: State, i: u64) {
+    if i >= s.bg_terminals.jobs.len() { return }
+    let job = s.bg_terminals.jobs[i]
+    if job.sid != s.book.session || job.job_id.is_empty() { return }
+    discard_log_read(mut s)
+    s.feedback = .None
+    let reader = s.bg_terminals.reader
+    let next = LogReader {
+        open: true, selected: .Some(logged_job(job)), generation: reader.generation + 1
+        expanded: reader.expanded, text: log_plain(job.log_tail)
+    }
+    s.bg_terminals.reader = move next
+    reveal_latest_log(mut s)
+    if job.status == "running" || job.log_tail.is_empty() { read_log(mut s) }
+}
+
+priv fn sync_log_reader(mut s: State) {
+    if !s.bg_terminals.reader.open { return }
+    if s.bg_terminals.reader.selected.is_some() {
+        if log_index(s.bg_terminals) is .Some(i) {
+            let job = s.bg_terminals.jobs[i]
+            if job.status != "running" && !job.log_tail.is_empty() {
+                s.bg_terminals.reader.text = log_plain(job.log_tail)
+            }
+        } else {
+            discard_log_read(mut s)
+            s.bg_terminals.reader = LogReader { open: true, generation: s.bg_terminals.reader.generation + 1,
+                error: "该任务已不在列表中" }
+        }
+        return
+    }
+    if !s.bg_terminals.jobs.is_empty() && s.bg_terminals.reader.error.is_empty() {
+        let chosen = for i in 0..s.bg_terminals.jobs.len() {
+            if s.bg_terminals.jobs[i].status == "running" { break i }
+        } else { 0u64 }
+        select_log(mut s, chosen)
+    }
+}
+
+// A saved tail establishes output but never proves that a process is
+// still running. The inspector and the floating reader share that rule.
+priv fn accept_job_output(mut job: agent.BgJob, p: BgReadPayload) {
+    if !p.text.is_empty() { job.log_tail = p.text.clone() }
+    if p.status != "saved" {
+        job.status = if p.running { "running" } else { "stopped" }
+        job.exit_code = p.exit_code
+    } else if job.status == "running" {
+        job.status = "unknown"
+    }
+}
+
+priv fn log_received(mut s: State, req: agent.Request, reply: agent.Reply) {
+    let reader = s.bg_terminals.reader
+    if !reader.open || reader.pending != req.expected || req.session != s.book.session { return }
+    let .Some(i) = log_index(s.bg_terminals) else { return }
+    let job = s.bg_terminals.jobs[i]
+    if job.sid != req.session || job.job_id != req.call || job.start_ns != req.at { return }
+    s.bg_terminals.reader.pending = ""
+    if reply.status == "ok" {
+        if decode_opt<BgReadPayload>(reply.content) is .Some(p) && p.ok && p.job_id == req.call && p.start_ns == req.at {
+            accept_job_output(mut s.bg_terminals.jobs[i], p)
+            s.bg_terminals.reader.text = log_plain(p.text)
+            reveal_latest_log(mut s)
+            return
+        }
+        if decode_opt<Vec<agent.BgJob>>(reply.content) is .Some(jobs) {
+            for saved in jobs {
+                if saved.sid == req.session && saved.job_id == req.call && saved.start_ns == req.at {
+                    s.bg_terminals.reader.text = log_plain(saved.log_tail)
+                    reveal_latest_log(mut s)
+                    return
+                }
+            }
+        }
+    }
+    s.bg_terminals.reader.error = "未能刷新日志"
+}
+
+priv fn handle_log_action(mut s: State, session: str, generation: u64, action: LogAction, mut cmds: ui.Cmds<Msg>) {
+    let panel = s.bg_terminals
+    if session != s.book.session || generation != panel.reader.generation { return }
+    if action is .Open {
+        if panel.reader.open || !may_open_logs(s) { return }
+        s.focus_on_open = false
+        s.feedback = .None
+        s.hint = HintState {}
+        s.bg_terminals.reader = LogReader { open: true, generation: generation + 1 }
+        sync_log_reader(mut s)
+        if s.bg_terminals.jobs.is_empty() && s.online && !s.conversation.stale {
+            enqueue_control_rpc(mut s, agent.Request { op: "bg_jobs", session: s.book.session.clone() })
+        }
+        cmds.focus(log_card().child("header").child("close"))
+        return
+    }
+    if !panel.reader.open { return }
+    match action {
+        .Open => {}
+        .Close => {
+            discard_log_read(mut s)
+            s.bg_terminals.reader = LogReader { generation: generation + 1 }
+            s.focus_on_open = true
+            cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+        }
+        .Step { delta } => {
+            let count = panel.jobs.len().to_i64()
+            if count == 0 { return }
+            let idx = if log_index(panel) is .Some(i) { (i.to_i64() + delta + count) % count } else { 0i64 }
+            select_log(mut s, idx.to_u64())
+        }
+        .Reload => {
+            if !s.online || s.conversation.stale || !panel.reader.pending.is_empty() { return }
+            if log_index(panel).is_none() {
+                s.bg_terminals.reader.error = ""
+                enqueue_control_rpc(mut s, agent.Request { op: "bg_jobs", session: session.clone() })
+            } else { read_log(mut s) }
+        }
+        .Latest => reveal_latest_log(mut s)
+        .Resize => s.bg_terminals.reader.expanded = !panel.reader.expanded
+        .Copy => if log_index(panel).is_some() && !panel.reader.text.is_empty() { s.copy = panel.reader.text.clone() }
+    }
+}

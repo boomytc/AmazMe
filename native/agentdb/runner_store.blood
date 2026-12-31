@@ -28,10 +28,7 @@ priv fn save_bg_job(mut db: bsqlite.Database, req: agent.Request, now: u64)
     if state.view.seq == 0 { return refusal("missing") }
     let job = std.json.decode<agent.BgJob>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
     if job.job_id.is_empty() || job.job_id.len() > 64 || job.cmd.is_empty() { return refusal("invalid") }
-    let tail = if job.log_tail.len() > 32_768 {
-        let cut = job.log_tail.floor_char_boundary(job.log_tail.len() - 32_768)
-        job.log_tail[cut..job.log_tail.len()].clone()
-    } else { job.log_tail.clone() }
+    let tail = agent.bg_tail_text(job.log_tail)
     let _ = db.exec_params("INSERT OR REPLACE INTO bg_jobs VALUES(?,?,?,?,?,?,?,?,?,?,?)", [
         text(job.job_id), text(req.session), text(job.run), text(job.cmd), text(job.cwd),
         num(job.pid), num(job.start_ns), text(job.status), bsqlite.OwnedVal.Int(job.exit_code),
@@ -72,7 +69,7 @@ pub fn observe_bg_job(mut store: Store, job: agent.BgJob, now: u64)
     let _ = store.db.exec_params("""
         UPDATE bg_jobs SET status=?,exit_code=?,log_tail=?,updated=?
         WHERE sid=? AND job_id=? AND start_ns=? AND pid=? AND status='running'
-        """, [text(job.status), bsqlite.OwnedVal.Int(job.exit_code), text(job.log_tail), num(now),
+        """, [text(job.status), bsqlite.OwnedVal.Int(job.exit_code), text(agent.bg_tail_text(job.log_tail)), num(now),
             text(job.sid), text(job.job_id), num(job.start_ns), num(job.pid)])?
 }
 
@@ -104,13 +101,23 @@ pub fn bg_job_owner(mut store: Store, job_id: str) -> Option<str>
     .Some(cell(rows, 0, 0)?)
 }
 
+// Log reads must have the same session and start time even after the
+// runner exits. Fetch just this job, independent of the paged task list.
+pub fn bg_job_snapshot(mut store: Store, sid: str, job_id: str) -> Option<agent.BgJob>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if sid.is_empty() || job_id.is_empty() { return .None }
+    let rows = store.db.query_params("SELECT start_ns,pid,status,exit_code,log_tail FROM bg_jobs WHERE sid=? AND job_id=?",
+        [text(sid), text(job_id)])?
+    if rows.is_empty() { return .None }
+    let code = if rows.cell(0, 3) is .Some(v) && v.as_i64() is .Some(n) { n } else { -1i64 }
+    .Some(agent.BgJob { job_id: job_id.clone(), sid: sid.clone(), start_ns: integer(rows, 0, 0)?,
+        pid: integer(rows, 0, 1)?, status: cell(rows, 0, 2)?, exit_code: code, log_tail: cell(rows, 0, 4)? })
+}
+
 pub fn upsert_bg_job(mut store: Store, job: agent.BgJob, now: u64)
     needs { std.sys.Fs } fails { bsqlite.Error } {
     if job.job_id.is_empty() || job.sid.is_empty() || job.cmd.is_empty() { return }
-    let tail = if job.log_tail.len() > 32_768 {
-        let cut = job.log_tail.floor_char_boundary(job.log_tail.len() - 32_768)
-        job.log_tail[cut..job.log_tail.len()].clone()
-    } else { job.log_tail.clone() }
+    let tail = agent.bg_tail_text(job.log_tail)
     store.db.transaction_immediate(|mut db: bsqlite.Database| {
         let state = load(mut db, job.sid)?
         if state.view.seq == 0 { return }
@@ -122,11 +129,10 @@ pub fn upsert_bg_job(mut store: Store, job: agent.BgJob, now: u64)
     })?
 }
 
-pub fn mark_bg_job_stopped(mut store: Store, sid: str, job_id: str, exit_code: i64, now: u64)
+pub fn mark_bg_job_stopped(mut store: Store, sid: str, job_id: str, start_ns: u64, exit_code: i64, tail: str, now: u64)
     needs { std.sys.Fs } fails { bsqlite.Error } {
-    store.db.transaction_immediate(|mut db: bsqlite.Database| {
-        let _ = db.exec_params("UPDATE bg_jobs SET status='stopped',exit_code=?,updated=? WHERE sid=? AND job_id=?", [
-            bsqlite.OwnedVal.Int(exit_code), num(now), text(sid), text(job_id)
-        ])?
-    })?
+    let _ = store.db.exec_params("""
+        UPDATE bg_jobs SET status='stopped',exit_code=?,log_tail=COALESCE(NULLIF(?,''),log_tail),updated=?
+        WHERE sid=? AND job_id=? AND start_ns=?
+        """, [bsqlite.OwnedVal.Int(exit_code), text(agent.bg_tail_text(tail)), num(now), text(sid), text(job_id), num(start_ns)])?
 }

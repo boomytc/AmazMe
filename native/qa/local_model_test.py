@@ -423,6 +423,10 @@ def scenario(lab, server):
     assert "BG_LOOP_OK:" in bg_done["messages"][-1]["text"] and "GOT:ping42" in bg_done["messages"][-1]["text"], bg_done["messages"][-1]
     bg_jobs = json.loads(lab.ask("agent", flow=dict(op="bg_jobs", session="s-bg"))["flow"]["content"])
     assert len(bg_jobs) == 1 and bg_jobs[0]["job_id"] == "srv-bg1" and bg_jobs[0]["status"] == "stopped", bg_jobs
+    assert "GOT:ping42" in bg_jobs[0]["log_tail"], bg_jobs
+    saved = lab.ask("agent", flow=dict(op="bg_read", session="s-bg", call="srv-bg1", text="tail",
+                                       at=bg_jobs[0]["start_ns"]))["flow"]
+    assert saved["status"] == "ok" and "GOT:ping42" in json.loads(saved["content"])["text"]
     # Readonly session denies bg_start!
     lab.agent("create", str(lab.folder), "--session", "s-bg-ro", "--id", "open-bg-ro")
     assert lab.ask("agent", flow=dict(op="set_policy", id="p-bg-ro", session="s-bg-ro", text=json.dumps({

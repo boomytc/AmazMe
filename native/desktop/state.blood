@@ -58,6 +58,7 @@ priv struct Book {
 
 priv enum Msg {
     QuickSwitch { token: u64, action: SwitchAction }
+    JobLog { session: str, revision: u64, generation: u64, action: LogAction }
     Projects { action: ProjectAction }
     CreateProject { action: CreateProject }
     Control { action: ControlAction }
@@ -502,6 +503,13 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.confirm.is_some() && !finishing_input(msg) { return }
     if msg is .CreateProject { action } { handle_creation(mut s, action, mut cmds); return }
     if s.creation.is_some() && !(msg is .Blur | .CancelMark | .Release) { return }
+    if !has_plugin_dialog(s) {
+        if msg is .JobLog { session, revision, generation, action } {
+            if revision == s.revision { handle_log_action(mut s, session, generation, action, mut cmds) }
+            return
+        }
+        if s.bg_terminals.reader.open && !(msg is .Blur | .Release | .CancelMark | .Hint { .. }) { return }
+    }
     if msg is .PluginUi { action } {
         if action is .AnsiFocus { owner, .. } && owner != ui.Id.none() {
             // Accessibility activation does not itself move keyboard focus.
@@ -550,7 +558,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let was_answer = s.book.intent == "answer"
     match msg {
         .CreateProject { .. } | .Draft { .. } | .Confirm { .. } | .PluginUi { .. } | .Connection { .. } | .PickText { .. } | .ContextMenu { .. } => {}
-        .Hint { .. } | .QuickSwitch { .. } | .PluginTerminal { .. } => {}
+        .Hint { .. } | .QuickSwitch { .. } | .PluginTerminal { .. } | .JobLog { .. } => {}
         .Control { action } => control_action(mut s, action)
         .ExtensionNavigation { action } => navigate_extensions(mut s, action, mut cmds)
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)

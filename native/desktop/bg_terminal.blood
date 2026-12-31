@@ -3,6 +3,7 @@ namespace desktop
 priv struct BgTerminalPanel {
     jobs: Vec<agent.BgJob> = []
     selected: str = ""
+    reader: LogReader = LogReader {}
 }
 
 priv fn bg_index(panel: BgTerminalPanel, job_id: str) -> Option<u64> {
@@ -14,6 +15,7 @@ priv fn bg_index(panel: BgTerminalPanel, job_id: str) -> Option<u64> {
 }
 
 priv fn bg_status(job: agent.BgJob) -> str {
+    if job.status == "unknown" { return "状态未知" }
     if job.status == "running" { return if job.pid > 0 { "PID ${job.pid}" } else { "运行中" } }
     if job.exit_code >= 0 { "退出码 ${job.exit_code}" } else { "已停止" }
 }
@@ -48,13 +50,8 @@ priv fn bg_terminal_view(s: State, panel: BgTerminalPanel, mut v: ui.View<Msg>, 
     let job = panel.jobs[index]
     let card_w = RIGHT_SIDEBAR_WIDTH
     let pending = control_request_pending(s, "bg_read", job.job_id)
-    let lines = Vec.new<str>()
-    let at = 0u64
-    let cols = ((card_w - 44.0) / 7.3).to_u64()
-    while at < job.log_tail.len() && lines.len() < 100 {
-        lines.push(reading_line(job.log_tail, cols, mut at))
-    }
-    if at < job.log_tail.len() { lines.push("… 可复制已读取的日志查看其余内容") }
+    let text = log_plain(job.log_tail)
+    let (lines, clipped) = log_rows(text, ((card_w - 44.0) / 7.3).to_u64())
     if lines.is_empty() { lines.push(if pending { "正在读取…" } else { "暂无输出" }) }
     v.col("bg-terminals", ui.Box {
         w: .Fixed { pt: card_w }, h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0)
@@ -76,19 +73,23 @@ priv fn bg_terminal_view(s: State, panel: BgTerminalPanel, mut v: ui.View<Msg>, 
         }) { mut v =>
             let ink = v.style(ui.Style {
                 font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO }, text_trim: .Cap
-                color: .Some(bloodlineui.color(if job.log_tail.is_empty() { t.muted } else { t.text }))
+                color: .Some(bloodlineui.color(if text.is_empty() { t.muted } else { t.text }))
             })
+            if clipped {
+                bloodlineui.text(mut v, "more", "仅展示最后 $LOG_ROW_LIMIT 行", t, bloodlineui.Text { size: 11.5, muted: true })
+            }
             for i in 0..lines.len() {
                 v.text_box("line:$i", lines[i].clone(), .Fill, .Fixed { pt: 18.0 }, ink)
             }
+            v.spacer("end", .Fill, .Fixed { pt: 1.0 })
         }
         v.row("ops", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             let live = job.status == "running"
             dot(mut v, if live { t.success } else { t.muted })
             line(mut v, "meta", job_time(s, job), t.muted, 12.0, false)
-            if !job.log_tail.is_empty() {
+            if !text.is_empty() {
                 icon_button(mut v, "copy", .Copy, "复制日志", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
-                    Msg.Copy { value: job.log_tail.clone() })
+                    Msg.Copy { value: text.clone() })
             }
             if live {
                 icon_pill(mut v, "stop", .Stop, "停止进程", bloodlineui.Theme { text: t.danger, ..t },
