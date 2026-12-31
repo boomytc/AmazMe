@@ -224,16 +224,17 @@ test "sidebar collapse toggle and right-click context menus operate on non-activ
         id: "s-active", folder: "/demo/AmazMe", title: "当前会话", branch: "main"
         pinned: false, archived: false, busy: false, readonly: false
     }
-    act(mut s, context_menu_msg(.Open { target: test_target.clone(), x: 130.0, y: 128.0 }))
+    act(mut s, context_menu_msg(.Open { target: test_target.clone(), anchor: ui.Rect.new(130.0, 128.0, 0.0, 0.0) }))
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let rc_box = box(scene, menu)
     assert aligned(rc_box.x, 130.0) && aligned(rc_box.y, 128.0)
-    act(mut s, context_menu_msg(.Open { target: test_target, x: 8.0, y: 8.0 }))
+    act(mut s, context_menu_msg(.Close))
+    act(mut s, context_menu_msg(.Open { target: test_target, anchor: ui.Rect.new(8.0, 8.0, 0.0, 0.0) }))
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let clamped_box = box(scene, menu)
-    assert clamped_box.y >= NAV_BAR_HEIGHT + 4.0
+    assert aligned(clamped_box.y, NAV_BAR_HEIGHT + 4.0)
     act(mut s, context_menu_msg(.Close))
 }
 

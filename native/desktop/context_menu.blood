@@ -29,14 +29,16 @@ priv struct ContextMenuItem {
 
 priv struct ContextMenuState {
     open: bool = false
-    x: f32 = 0.0
-    y: f32 = 0.0
+    trigger: ui.Id = ui.Id.none()
+    anchor: ui.Rect = ui.Rect.zero()
     cursor: u64 = 0
     target: Option<ContextMenuTarget> = .None
 }
 
 priv enum ContextMenuAction {
-    Open { target: ContextMenuTarget, x: f32, y: f32 }
+    Open { target: ContextMenuTarget, anchor: ui.Rect = ui.Rect.zero(), trigger: ui.Id = ui.Id.none() }
+    Point { index: u64 }
+    Anchor { owner: ui.Id, rect: ui.Rect }
     Close
     Step { delta: i64 }
     Choose { id: str }
@@ -58,10 +60,10 @@ priv fn hint_with_context_menu(mut v: ui.View<Msg>, owner: ui.Id, text: str, tar
             } } })
             .Leave | .Blur | .Cancel if !text.is_empty() => .Send(.Hint { event: .Hide { owner } })
             .Down { button: .Right, .. } if allow_menu => .Send(context_menu_msg(.Open {
-                target: target.clone(), x: ev.rect.x + ev.x, y: ev.rect.y + ev.y
+                target: target.clone(), anchor: ui.Rect.new(ev.rect.x + ev.x, ev.rect.y + ev.y, 0.0, 0.0)
             }))
             .Down { button: .Left, .. } if allow_menu && ev.mods.ctrl => .Send(context_menu_msg(.Open {
-                target: target.clone(), x: ev.rect.x + ev.x, y: ev.rect.y + ev.y
+                target: target.clone(), anchor: ui.Rect.new(ev.rect.x + ev.x, ev.rect.y + ev.y, 0.0, 0.0)
             }))
             _ => .Pass
         }
@@ -69,20 +71,29 @@ priv fn hint_with_context_menu(mut v: ui.View<Msg>, owner: ui.Id, text: str, tar
 }
 
 /// Attaches tooltip + real-rect anchored context menu trigger to a '⋯' button.
-priv fn context_menu_trigger_input(mut v: ui.View<Msg>, owner: ui.Id, label: str, target: ContextMenuTarget, disabled: bool) {
+priv fn context_menu_trigger_input(s: State, mut v: ui.View<Msg>, owner: ui.Id, label: str, target: ContextMenuTarget) {
+    let disabled = blocked(s) || composing(s.note)
+    let active = s.context_menu.trigger == owner
+    // AX presses carry an id but no pointer coordinates. Focusing the trigger
+    // supplies its actual rectangle even when it has never been hovered.
+    v.on_click(context_menu_msg(.Open { target: target.clone(), trigger: owner }))
+    v.describe_label(label)
+    v.describe(if disabled { ui.DISABLED } else if active { ui.EXPANDED } else { 0u8 }, "")
     let viewport = v.vp()
     let mask = ui.InputMask.focus_change().with(.Move).with(.Leave).with(.Cancel).with(.Down).with(.Key)
     v.on_input_masked(mask) { move ev =>
         match ev.kind {
-            .Move | .Focus if !label.is_empty() => .Send(.Hint { event: .Show { hint: HintState {
+            .Focus if active => .Send(context_menu_msg(.Anchor { owner, rect: ev.rect }))
+            .Move | .Focus if !active => .Send(.Hint { event: .Show { hint: HintState {
                 owner, anchor: ev.rect, text: label.clone(), keyboard: ev.kind is .Focus, viewport
             } } })
             .Leave | .Blur | .Cancel if !label.is_empty() => .Send(.Hint { event: .Hide { owner } })
             .Down { button: .Left, .. } | .Down { button: .Right, .. } if !disabled => .Send(context_menu_msg(.Open {
-                target: target.clone(), x: ev.rect.x, y: ev.rect.y + ev.rect.h + 4.0
+                target: target.clone(), anchor: ev.rect, trigger: owner
             }))
+            .Key { key: .Enter | .Space, repeat: true } => .Take
             .Key { key: .Enter | .Space, .. } if !disabled => .Send(context_menu_msg(.Open {
-                target: target.clone(), x: ev.rect.x, y: ev.rect.y + ev.rect.h + 4.0
+                target: target.clone(), anchor: ev.rect, trigger: owner
             }))
             _ => .Pass
         }
@@ -151,7 +162,28 @@ priv fn close_context_menu(mut s: State) {
     s.context_menu = ContextMenuState {}
 }
 
+priv fn focus_menu_cursor(menu: ContextMenuState, items: [ContextMenuItem], mut cmds: ui.Cmds<Msg>) {
+    if menu.trigger.is_none() || menu.cursor >= items.len || items[menu.cursor].disabled { return }
+    cmds.focus(ui.key("root").child("context-menu-host").child("backdrop").child("anchor").child("menu")
+        .child("item:${items[menu.cursor].id}"))
+}
+
+priv fn restore_menu_trigger(mut s: State, owner: ui.Id, mut cmds: ui.Cmds<Msg>) {
+    if owner.is_none() { return }
+    s.focus_on_open = false
+    s.hint = HintState { owner, keyboard: true }
+    cmds.focus(owner)
+}
+
+// A key held through a focus change must not activate the next control.
+priv fn ignore_activation_repeat(mut v: ui.View<Msg>) {
+    v.on_input_masked(ui.InputMask.of(.Key)) { move ev =>
+        if ev.kind is .Key { key: .Enter | .Space, repeat: true } { .Take } else { .Pass }
+    }
+}
+
 priv fn execute_context_menu_item(mut s: State, target: ContextMenuTarget, id: str, mut cmds: ui.Cmds<Msg>) {
+    let cancel_focus = s.context_menu.trigger
     close_context_menu(mut s)
     match target {
         .Session { id: sid, folder, title, branch, pinned, archived, busy, readonly } => {
@@ -178,20 +210,20 @@ priv fn execute_context_menu_item(mut s: State, target: ContextMenuTarget, id: s
                         } })
                     } else {
                         handle_confirm(mut s, .Open { target: ConfirmTarget {
-                            kind: "archive", name: title.clone()
+                            kind: "archive", name: title.clone(), cancel_focus
                             detail: "归档后会话将移至归档区，历史记录保留，可随时恢复。"
                             confirm_label: "归档会话"
                             request: .Some(agent.Request { op: "archive", session: sid.clone(), branch: branch.clone() })
-                        } })
+                        } }, mut cmds)
                     }
                 }
                 "delete" => if !busy && !readonly {
                     handle_confirm(mut s, .Open { target: ConfirmTarget {
-                        kind: "delete", name: title.clone()
+                        kind: "delete", name: title.clone(), cancel_focus
                         detail: "永久删除后将移除该会话及其全部消息与检查点，此操作无法撤销。"
                         confirm_label: "永久删除"
                         request: .Some(agent.Request { op: "delete", session: sid.clone() })
-                    } })
+                    } }, mut cmds)
                 }
                 _ => {}
             }
@@ -210,24 +242,45 @@ priv fn execute_context_menu_item(mut s: State, target: ContextMenuTarget, id: s
 
 priv fn handle_context_menu(mut s: State, action: ContextMenuAction, mut cmds: ui.Cmds<Msg>) {
     match action {
-        .Open { target, x, y } => {
-            if blocked(s) || composing(s.note) { return }
+        .Open { target, anchor, trigger } => {
+            if blocked(s) || composing(s.note) || s.context_menu.open { return }
             close_composer_popovers(mut s)
-            let ax = if x == 0.0 && y == 0.0 && s.hint.anchor.w > 0.0 { s.hint.anchor.x + 24.0 } else { x }
-            let ay = if x == 0.0 && y == 0.0 && s.hint.anchor.h > 0.0 { s.hint.anchor.y + s.hint.anchor.h } else { y }
-            s.hint = HintState {}
             let items = context_menu_items(target)
             s.context_menu = ContextMenuState {
-                open: true, x: ax, y: ay
+                open: true, anchor, trigger
                 cursor: first_enabled_menu_index(items.view_of())
                 target: .Some(target.clone())
             }
+            if !trigger.is_none() {
+                s.focus_on_open = false
+                if anchor.h == 0.0 && s.hint.owner == trigger { s.context_menu.anchor = s.hint.anchor }
+                if s.context_menu.anchor.h == 0.0 { cmds.focus(trigger) }
+                else { focus_menu_cursor(s.context_menu, items.view_of(), mut cmds) }
+            }
+            s.hint = HintState {}
         }
-        .Close => close_context_menu(mut s)
+        .Anchor { owner, rect } => if s.context_menu.trigger == owner {
+            let .Some(target) = s.context_menu.target else { return }
+            s.context_menu.anchor = rect
+            focus_menu_cursor(s.context_menu, context_menu_items(target).view_of(), mut cmds)
+        }
+        .Close => {
+            let owner = s.context_menu.trigger
+            close_context_menu(mut s)
+            restore_menu_trigger(mut s, owner, mut cmds)
+        }
+        .Point { index } => {
+            let .Some(target) = s.context_menu.target else { return }
+            let items = context_menu_items(target)
+            if index >= items.len() || index == s.context_menu.cursor { return }
+            s.context_menu.cursor = index
+            focus_menu_cursor(s.context_menu, items.view_of(), mut cmds)
+        }
         .Step { delta } => {
             let .Some(target) = s.context_menu.target.clone() else { return }
             let items = context_menu_items(target)
             s.context_menu.cursor = step_menu_cursor(items.view_of(), s.context_menu.cursor, delta)
+            focus_menu_cursor(s.context_menu, items.view_of(), mut cmds)
         }
         .Choose { id } => {
             let .Some(target) = s.context_menu.target.clone() else { return }
@@ -260,15 +313,25 @@ priv fn context_menu_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
     let menu_w = std.f32.min(204.0, vw - 16.0)
     let dividers = 0u64
     for it in items { if it.divider_before { dividers += 1 } }
-    let menu_h = 12.0 + items.len().to_f32() * 30.0 + dividers.to_f32() * 9.0
+    // Two 5pt insets, 28pt rows with 2pt gaps, plus padded separators.
+    let menu_h = 8.0 + items.len().to_f32() * 30.0 + dividers.to_f32() * 9.0
+    let anchor = s.context_menu.anchor
+    if !s.context_menu.trigger.is_none() && anchor.h <= 0.0 { return }
+    let gap = if anchor.h > 0.0 { 4.0f32 } else { 0.0f32 }
+    let below = anchor.y + anchor.h + gap
+    let above = anchor.y - menu_h - gap
     let min_y = NAV_BAR_HEIGHT + 4.0
-    let x = std.f32.max(8.0, std.f32.min(std.f32.max(8.0, vw - menu_w - 8.0), s.context_menu.x))
-    let y = std.f32.max(min_y, std.f32.min(std.f32.max(min_y, vh - menu_h - 8.0), s.context_menu.y))
+    let x = std.f32.max(8.0, std.f32.min(std.f32.max(8.0, vw - menu_w - 8.0), anchor.x))
+    let bound = std.f32.max(min_y, vh - menu_h - 8.0)
+    let upwards = below > bound && above >= min_y
+    let y = if upwards { above } else { std.f32.clamp(below, min_y, bound) }
     let host_st = v.style(ui.Style { overlay: true, transition: .Snap })
     let scrim_st = v.style(ui.Style {
         overlay: true, blocks_input: true, transition: .Snap, bg: .Some(ui.Color.clear())
     })
-    let card_st = v.style(glass_menu_style(s, t))
+    let surface = display_surface(true, glass_menu_style(s, t))
+    if upwards { surface.enter_dy = -surface.enter_dy }
+    let card_st = v.style(surface)
     let item_r = std.f32.max(6.0, menu_radius(s) - 5.0)
     v.col("context-menu-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host_st }) { mut v =>
         v.stack("backdrop", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: host_st }) { mut v =>
@@ -286,7 +349,11 @@ priv fn context_menu_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                     v.key(.Escape, ui.Mods {}, context_menu_msg(.Close))
                     v.key(.Up, ui.Mods {}, context_menu_msg(.Step { delta: -1 }))
                     v.key(.Down, ui.Mods {}, context_menu_msg(.Step { delta: 1 }))
-                    v.key(.Enter, ui.Mods {}, context_menu_msg(.ConfirmCursor))
+                    if s.context_menu.trigger.is_none() { v.key(.Enter, ui.Mods {}, context_menu_msg(.ConfirmCursor)) }
+                    else {
+                        v.key(.Tab, ui.Mods {}, context_menu_msg(.Step { delta: 1 }))
+                        v.key(.Tab, ui.Mods { shift: true }, context_menu_msg(.Step { delta: -1 }))
+                    }
                     for i in 0..items.len() {
                         let it = items[i]
                         if it.divider_before {
@@ -299,7 +366,6 @@ priv fn context_menu_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                         let row_st = v.style(ui.Style {
                             overlay: true, radius: item_r, squircle: true, corners: .Squircle
                             bg: .Some(glass_pill_bg(t, selected))
-                            hover_bg: .Some(if it.disabled { ui.Color.clear() } else { glass_hover_bg(t) })
                             pressed_bg: .Some(if it.disabled { ui.Color.clear() } else { glass_pressed_bg(t) })
                         })
                         v.row("item:${it.id}", ui.Box {
@@ -315,6 +381,14 @@ priv fn context_menu_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                             v.decorative()
                         }
                         if !it.disabled { v.on_click(context_menu_msg(.Choose { id: it.id.clone() })) }
+                        v.on_input_masked(ui.InputMask.of(.Key).with(.Move)) { move ev =>
+                            match ev.kind {
+                                .Move if !selected => .Send(context_menu_msg(.Point { index: i }))
+                                .Key { key: .Enter | .Space, repeat: true } => .Take
+                                .Key { key: .Enter | .Space, .. } => .Send(context_menu_msg(.ConfirmCursor))
+                                _ => .Pass
+                            }
+                        }
                         v.describe_label(it.label)
                         v.describe(if it.disabled { ui.DISABLED } else { 0u8 }, "")
                     }

@@ -451,7 +451,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         if msg is .RestartService && s.offline && !s.restarting && !s.retrying && !s.online { s.restart_requested = true }
         return
     }
-    if msg is .Confirm { action } { handle_confirm(mut s, action); return }
+    if msg is .Confirm { action } { handle_confirm(mut s, action, mut cmds); return }
     if s.confirm.is_some() && !finishing_input(msg) { return }
     if msg is .CreateProject { action } { handle_creation(mut s, action, mut cmds); return }
     if s.creation.is_some() && !(msg is .Blur | .CancelMark | .Release) { return }

@@ -7,6 +7,7 @@ priv enum ConfirmAction {
 }
 
 priv struct ConfirmTarget {
+    cancel_focus: ui.Id = ui.Id.none()
     kind: str
     name: str = ""
     detail: str = ""
@@ -39,19 +40,25 @@ priv fn confirm_open(target: ConfirmTarget) -> Msg {
     .Confirm { action: .Open { target: target.clone() } }
 }
 
-priv fn handle_confirm(mut s: State, action: ConfirmAction) {
+priv fn handle_confirm(mut s: State, action: ConfirmAction, mut cmds: ui.Cmds<Msg>) {
     match action {
         .Open { target } => {
             if blocked(s) || composing(s.note) { return }
             s.confirm = .Some(target.clone())
+            if !target.cancel_focus.is_none() {
+                cmds.focus(ui.key("root").child("confirm-host").child("confirm").child("card").child("actions").child("cancel"))
+            }
         }
         .Cancel => {
+            let owner = if s.confirm is .Some(target) { target.cancel_focus } else { ui.Id.none() }
             s.confirm = .None
-            s.focus_on_open = true
+            if owner.is_none() { s.focus_on_open = true }
+            else { restore_menu_trigger(mut s, owner, mut cmds) }
         }
         .Accept => {
             let .Some(target) = s.confirm.clone() else { return }
             s.confirm = .None
+            if !target.cancel_focus.is_none() { s.focus_on_open = true }
             if target.request is .Some(req) {
                 if target.kind == "rewind" { accept_restore(mut s, req) }
                 else { chat_action(mut s, .Command { request: req }) }
@@ -86,10 +93,12 @@ priv fn confirm_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                     v.spacer("space", .Fill, .Hug)
                     bloodlineui.action(mut v, "cancel", "取消", t, bloodlineui.Action { kind: .Ghost }, .Confirm { action: .Cancel })
+                    if !target.cancel_focus.is_none() { ignore_activation_repeat(mut v) }
                     // Reserve Danger red strictly for irreversible deletion; reversible actions use Primary.
                     bloodlineui.action(mut v, "accept", target.confirm_label, t,
                         bloodlineui.Action { kind: if target.kind == "delete" { .Danger } else { .Primary } },
                         .Confirm { action: .Accept })
+                    if !target.cancel_focus.is_none() { ignore_activation_repeat(mut v) }
                 }
             }
         }

@@ -356,7 +356,7 @@ priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folde
             pad: ui.Insets { left: bloodlineui.SPACE_SM, right: 4.0 }, style: header_st
         }) { mut v =>
             let header = v.scope_id()
-            let hot = v.hover_within(header) || (s.hint.keyboard && (s.hint.owner == header.child("open") ||
+            let hot = v.hover_within(header) || s.context_menu.trigger == header.child("more") || (s.hint.keyboard && (s.hint.owner == header.child("open") ||
                 s.hint.owner == header.child("more") || s.hint.owner == header.child("new-in-project")))
             let ink = if hot { t.text } else { t.muted }
             let open_st = v.style(ui.Style {
@@ -386,15 +386,14 @@ priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folde
             v.row("more", ui.Box {
                 w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center
                 style: v.style(ui.Style {
-                    radius: 6.0, squircle: true, corners: .Squircle, bg: .Some(ui.Color.clear())
+                    radius: 6.0, squircle: true, corners: .Squircle, bg: .Some(ui.Color.clear()), focus_for: more_id
                     hover_bg: .Some(glass_hover_bg(t))
                     pressed_bg: .Some(glass_pressed_bg(t))
                 })
             }) { mut v =>
                 if hot { icons.icon(mut v, "glyph", .More, 14.0, t.muted) }
             }
-            context_menu_trigger_input(mut v, more_id, "项目操作，$name", proj_menu, blocked(s))
-            v.describe_label("项目操作，$name")
+            context_menu_trigger_input(s, mut v, more_id, "项目操作，$name", proj_menu)
         }
         if expanded {
             v.col("items", ui.Box { pad: ui.Insets { left: NAV_INDENT } }) { mut v =>

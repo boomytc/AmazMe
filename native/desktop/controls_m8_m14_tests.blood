@@ -1057,7 +1057,7 @@ test "narrow layout lint gate, hugging keycaps, non-overlay frost budget, scrim 
         s.note.focused = true
         act(mut s, context_menu_msg(.Open {
             target: .Session { id: "cm-1", folder: "/demo/AmazMe", title: "测试", branch: "main", pinned: false, archived: false, busy: false, readonly: false }
-            x: 100.0, y: 120.0
+            anchor: ui.Rect.new(100.0, 120.0, 0.0, 0.0)
         }))
         act(mut s, .Edit { key: .Escape, mods: ui.Mods {} })
         assert !s.context_menu.open && !s.rewind.open && s.focus_on_open

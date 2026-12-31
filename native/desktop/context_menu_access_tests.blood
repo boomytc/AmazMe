@@ -1,0 +1,196 @@
+namespace desktop
+
+test "project and session more actions open their own menus when activated without a pointer" {
+    let s = seeded_chat(agent.Session { id: "a", folder: "/demo", title: "工作" })
+    s.conversation.sessions = [agent.Session { id: "b", folder: "/demo", title: "其他", phase: "done" }]
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 620.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let project = ui.key("root").child("nav").child("chats-0-false").child("project:/demo")
+    let header = project.child("header").child("more")
+    let row = project.child("items").child("b")
+    let menu = ui.key("root").child("context-menu-host").child("backdrop").child("anchor").child("menu")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let pivot = box(scene, header)
+    scene.input(mut s, .Activate { id: header })
+    assert s.context_menu.open && s.context_menu.target is .Some(.Project { folder: "/demo", .. })
+    assert sidebar_button(scene, header, "项目操作，demo")
+    assert s.book.session == "a" && !blocked(s)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.context_menu.trigger == header
+    assert scene.focused() == menu.child("item:new")
+    assert s.context_menu.anchor == pivot
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert !s.context_menu.open && scene.focused() == header && scene.rect_of(header.child("glyph")).is_some()
+    scene.input(mut s, .Focus { id: row })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let more = row.child("more")
+    assert scene.rect_of(more).is_some()
+    scene.input(mut s, .Activate { id: more })
+    assert s.context_menu.open && s.context_menu.target is .Some(.Session { id: "b", .. })
+    assert sidebar_button(scene, more, "更多操作，其他")
+    assert s.book.session == "a" && !blocked(s)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.context_menu.trigger == more && s.context_menu.anchor == box(scene, more)
+    assert scene.focused() == menu.child("item:pin")
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == more && !s.context_menu.open && scene.rect_of(more.child("glyph")).is_some()
+    for key in [ui.KeyIn.Enter, .Space] {
+        scene.input(mut s, .Key { key })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.context_menu.open && s.context_menu.target is .Some(.Session { id: "b", .. })
+        scene.input(mut s, .Key { key: .Down })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.context_menu.cursor == 1 && scene.focused() == menu.child("item:rename")
+        scene.input(mut s, .Key { key: .Tab })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.context_menu.cursor == 2 && scene.focused() == menu.child("item:fork")
+        scene.input(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.context_menu.cursor == 1 && scene.focused() == menu.child("item:rename")
+        scene.input(mut s, .Key { key: .Escape })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert !s.context_menu.open && scene.focused() == more && !blocked(s)
+    }
+    let button = box(scene, more)
+    scene.input(mut s, .Down { x: button.x + 4.0, y: button.y + 4.0 })
+    assert s.context_menu.open && s.context_menu.trigger == more
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Down })
+    scene.input(mut s, .Up { x: button.x + 4.0, y: button.y + 4.0 })
+    assert s.context_menu.open && s.context_menu.cursor == 1 && s.context_menu.trigger == more
+    assert s.book.session == "a" && !blocked(s)
+}
+
+test "check runs have no session action or extra keyboard stop" {
+    let s = entered()
+    s.sessions = [am.Session { id: "run", folder: "/demo", note: "核对" }]
+    let scene = ui.Scene.open<Msg>(2048, 1120.0, 620.0)
+    defer scene.close()
+    let sh = ui.FakeShell {}
+    let row = ui.key("root").child("nav").child("list-0").child("run")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Focus { id: row })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == row && scene.rect_of(row.child("more")).is_none() && scene.a11y.node(row.child("more")).is_none()
+}
+
+test "Tab reaches session actions and holding Return or Space never chooses the first item" {
+    provide { ui.WindowHost } {
+        let win = ui.Window.open(1120.0, 620.0, "Sidebar actions", .Light, .Headless { scale: .Scale1x })
+        defer win.close()
+        assert win.is_open()
+        let s = seeded_chat(agent.Session { id: "a", folder: "/demo", title: "工作" })
+        s.conversation.sessions = [agent.Session { id: "b", folder: "/demo", title: "其他", phase: "done" }]
+        let scene = ui.Scene.open<Msg>(4096, 1120.0, 620.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let project = ui.key("root").child("nav").child("chats-0-false").child("project:/demo")
+        let row = project.child("items").child("b")
+        let more = row.child("more")
+        let _ = scene.step_host(s, mut win)
+        let title = box(scene, row.child("title"))
+        assert sidebar_button(scene, more, "更多操作，其他") && scene.rect_of(more.child("glyph")).is_none()
+        scene.input(mut s, .Focus { id: row })
+        let _ = scene.step_host(s, mut win)
+        scene.input(mut s, .Key { key: .Tab })
+        let _ = scene.step_host(s, mut win)
+        assert scene.focused() == more && scene.rect_of(more.child("glyph")).is_some() && box(scene, row.child("title")) == title
+        for key in [ui.engine.HOST_KEY_ENTER, ui.engine.HOST_KEY_SPACE] {
+            let press = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: key, b: 0, t_ns: 1 }
+            let _ = win.route_event(press, mut scene, mut s)
+            let _ = scene.step_host(s, mut win)
+            assert s.context_menu.open && s.context_menu.target is .Some(.Session { id: "b", .. })
+            let _ = win.route_event(ui.engine.HostEvent { mods: ui.engine.MOD_REPEAT, t_ns: 2, ..press }, mut scene, mut s)
+            let _ = scene.step_host(s, mut win)
+            assert s.context_menu.open && !blocked(s)
+            scene.input(mut s, .Key { key: .Escape })
+            let _ = scene.step_host(s, mut win)
+            assert !s.context_menu.open && scene.focused() == more
+        }
+        scene.input(mut s, .Key { key: .Enter })
+        let _ = scene.step_host(s, mut win)
+        scene.input(mut s, .Key { key: .Up })
+        let _ = scene.step_host(s, mut win)
+        scene.input(mut s, .Key { key: .Enter })
+        let _ = scene.step_host(s, mut win)
+        let _ = win.route_event(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: ui.engine.MOD_REPEAT,
+            a: ui.engine.HOST_KEY_ENTER, b: 0, t_ns: 3 }, mut scene, mut s)
+        assert s.confirm is .Some(c) && c.kind == "delete" && !blocked(s)
+        scene.input(mut s, .Key { key: .Escape })
+        let _ = scene.step_host(s, mut win)
+        let header = project.child("header").child("more")
+        s.start = true
+        scene.invalidate()
+        let _ = scene.step_host(s, mut win)
+        assert scene.a11y.node(header) is .Some(node) && node.flags & ui.DISABLED != 0u8
+        scene.input(mut s, .Activate { id: header })
+        assert !s.context_menu.open && s.book.session == "a"
+    }
+}
+
+test "cancelling a keyboard archive or delete returns to the same session action without visiting it" {
+    let s = sidebar_example()
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 620.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let row = ui.key("root").child("nav").child("chats-0-false").child("project:/demo/AmazMe").child("items").child("child")
+    let more = row.child("more")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    for kind in ["archive", "delete"] {
+        scene.input(mut s, .Activate { id: more })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.context_menu.open && s.context_menu.anchor == box(scene, more)
+        scene.input(mut s, .Key { key: .Up })
+        if kind == "archive" { scene.input(mut s, .Key { key: .Up }) }
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Key { key: .Enter })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert !s.context_menu.open && s.confirm is .Some(c) && c.kind == kind
+        assert scene.focused() == ui.key("root").child("confirm-host").child("confirm").child("card").child("actions").child("cancel")
+        assert !blocked(s) && s.book.session == "work"
+        scene.input(mut s, .Key { key: .Escape })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.confirm.is_none() && !blocked(s) && s.book.session == "work"
+        assert scene.focused() == more && !s.focus_on_open
+    }
+}
+
+test "a short window keeps the bottom session trigger visible and the hovered menu item owns Return" {
+    let s = seeded_chat(agent.Session { id: "selected", folder: "/demo", title: "整理" })
+    for i in 0..10 { s.conversation.sessions.push(agent.Session { id: "s$i", folder: "/demo", title: "第 $i 项", phase: "done" }) }
+    let scene = ui.Scene.open<Msg>(4096, 824.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let item = ui.key("root").child("nav").child("chats-0-false").child("project:/demo").child("items").child("s9").child("more")
+    let menu = ui.key("root").child("context-menu-host").child("backdrop").child("anchor").child("menu")
+    let trigger = box(scene, item)
+    assert trigger.y > 350.0 && trigger.y + trigger.h < 520.0
+    for keyboard in [true, false] {
+        if keyboard { scene.input(mut s, .Activate { id: item }) }
+        else { click(mut scene, mut s, item) }
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let card = box(scene, menu)
+        assert card.y + card.h <= trigger.y - 3.5 && card.y >= NAV_BAR_HEIGHT + 4.0
+        let .Some(i) = scene.slab.shown.find(menu) else { assert false; return }
+        let surface = scene.slab.shown.style[i]
+        assert surface.bg is .Some(ink) && ink.a == 1.0 && surface.glass == .Flat
+        hover_control(mut scene, mut s, menu.child("item:archive"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.context_menu.cursor == 3 && !blocked(s)
+        scene.input(mut s, .Key { key: .Enter })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.confirm is .Some(c) && c.kind == "archive" && s.conversation.plan.is_none()
+        assert scene.focused() == ui.key("root").child("confirm-host").child("confirm").child("card").child("actions").child("cancel")
+        scene.input(mut s, .Key { key: .Escape })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.book.session == "selected" && !s.context_menu.open && s.confirm.is_none()
+        assert scene.focused() == item
+    }
+}

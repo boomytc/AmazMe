@@ -200,6 +200,52 @@ def titlebar(bindir):
     print("ok • titlebar alignment, temporary sidebar shortcuts, saved width and draft focus in both sizes")
 
 
+def sidebar_actions(bindir):
+    """Keyboard menus must not change sessions or consume the active draft."""
+    with Lab(bindir) as lab:
+        for sid, title in (("home", "项目首页"), ("build", "构建检查"), ("assets", "资源排查")):
+            created = lab.ask("agent", flow=dict(op="create", id="init-" + sid, session=sid,
+                                                folder=str(lab.folder), title=title))["flow"]
+            assert created["status"] == "ok"
+        ui = Workbench(lab)
+        with ui.open("--session", "home", "--width", "1120", isolated=True):
+            project = "项目操作，" + lab.folder.name
+            more = "更多操作，构建检查"
+            ui.visible(project, more)
+            ui.act("type", "保留输入")
+            until(lambda: ui.drafts() == ["保留输入"], "retained draft")
+
+            def focus(title):
+                until(lambda: ui.info().get("focused", {}).get("title") == title, "menu focus " + title)
+
+            ui.act("press", project)
+            ui.visible("在访达中显示", "复制路径")
+            focus("新建会话")
+            ui.act("escape")
+            focus(project)
+            ui.act("press", more)
+            ui.visible("置顶", "重命名", "删除…")
+            focus("置顶")
+            ui.act("down")
+            focus("重命名")
+            ui.act("tab")
+            focus("新建分支")
+            ui.evidence("session-actions")
+            ui.act("down")
+            focus("归档")
+            ui.act("return")
+            ui.visible("归档会话", "取消")
+            ui.act("escape")
+            focus(more)
+            ui.act("return")
+            ui.visible("置顶", "删除…")
+            ui.act("escape")
+            focus(more)
+            assert json.loads(ui.book.read_text())["session"] == "home" and ui.drafts() == ["保留输入"]
+            assert {row["id"] for row in lab.agent("list")["sessions"]} == {"home", "build", "assets"}
+    print("ok • native project and session menus, keyboard traversal and focus after cancellation")
+
+
 def main(bindir):
     with Lab(bindir) as lab:
         workbench = Workbench(lab)
@@ -1164,6 +1210,7 @@ def icon_appearance(bindir):
 
 if __name__ == "__main__":
     titlebar(Path(sys.argv[1]))
+    sidebar_actions(Path(sys.argv[1]))
     side_panels(Path(sys.argv[1]))
     icon_appearance(Path(sys.argv[1]))
     main(Path(sys.argv[1]))

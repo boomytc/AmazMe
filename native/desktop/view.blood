@@ -95,7 +95,8 @@ priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Si
     let id = row.id
     let active = id == s.book.session
     let row_id = v.scope_id().child(id)
-    let hovered = v.hover_within(row_id) || (s.hint.keyboard && (s.hint.owner == row_id || s.hint.owner == row_id.child("more")))
+    let hovered = v.hover_within(row_id) || s.context_menu.trigger == row_id.child("more") ||
+        (s.hint.keyboard && (s.hint.owner == row_id || s.hint.owner == row_id.child("more")))
     let st = v.style(ui.Style {
         bg: .Some(if active { ui.Color.from_rgb(t.text, if t.dark { 0.015 } else { 0.065 }) } else { ui.Color.clear() })
         hover_bg: .Some(glass_hover_bg(t))
@@ -154,26 +155,26 @@ priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Si
                 color: .Some(bloodlineui.color(t.warning)), font: label_font, text_trim: .Cap
             }))
             v.decorative()
-        } else if !hovered && !age_text.is_empty() {
-            v.text_box("age", age_text, .Fixed { pt: age_width - gap }, .Fill, v.style(ui.Style {
-                color: .Some(bloodlineui.color(t.muted)), font: time_font, text_align: .Some(.Right), text_trim: .Cap
-            }))
-            v.decorative()
         }
-        if s.book.chat && hovered {
+        if s.book.chat {
             let more_id = v.scope_id().child("more")
             v.row("more", ui.Box {
-                w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center
+                w: .Fixed { pt: trailing - gap }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center
                 style: v.style(ui.Style {
-                    radius: 6.0, squircle: true, corners: .Squircle, bg: .Some(ui.Color.clear())
+                    radius: 6.0, squircle: true, corners: .Squircle, bg: .Some(ui.Color.clear()), focus_for: more_id
                     hover_bg: .Some(glass_hover_bg(t))
                     pressed_bg: .Some(glass_pressed_bg(t))
                 })
             }) { mut v =>
-                icons.icon(mut v, "glyph", .More, 13.0, t.muted)
+                if hovered { icons.icon(mut v, "glyph", .More, 13.0, t.muted) }
+                else if !age_text.is_empty() {
+                    v.text_box("age", age_text, .Fill, .Fill, v.style(ui.Style {
+                        color: .Some(bloodlineui.color(t.muted)), font: time_font, text_align: .Some(.Right), text_trim: .Cap
+                    }))
+                    v.decorative()
+                }
             }
-            context_menu_trigger_input(mut v, more_id, "更多操作，${row.title}", menu_target.clone(), blocked(s))
-            v.describe_label("更多操作，${row.title}")
+            context_menu_trigger_input(s, mut v, more_id, "更多操作，${row.title}", menu_target.clone())
         }
     }
     if !blocked(s) {
