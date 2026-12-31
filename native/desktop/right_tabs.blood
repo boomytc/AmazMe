@@ -1,0 +1,185 @@
+namespace desktop
+
+// Save the destinations, never the contents of a preview or a search.
+@derive(std.Json)
+priv struct RightTabs {
+    session: str
+    items: Vec<str> = []
+    active: str = "new"
+}
+
+priv fn tab_set(book: Book) -> RightTabs {
+    for tabs in book.right_tabs {
+        if tabs.session == book.session { return tabs.clone() }
+    }
+    RightTabs { session: book.session.clone() }
+}
+
+priv fn save_tabs(mut book: Book, move tabs: RightTabs) {
+    let session = tabs.session.clone()
+    book.right_tabs.retain(|row: RightTabs| -> bool { row.session != session })
+    if tabs.items.is_empty() { return }
+    if book.right_tabs.len() >= 64 { book.right_tabs = book.right_tabs.slice(1, book.right_tabs.len()) }
+    book.right_tabs.push(move tabs)
+}
+
+priv fn valid_tab(session: str, key: str) -> bool {
+    key == "overview" || key == "changes" || key == "activity" ||
+        (!session.is_empty() && key.starts_with("file:") && agent.relative_source(key[5..key.len()].clone()))
+}
+
+priv fn normalize_tabs(mut book: Book) {
+    let saved = std.mem.take(mut book.right_tabs)
+    for set in saved {
+        let clean = RightTabs { session: set.session.clone() }
+        for item in set.items {
+            if valid_tab(set.session, item) && !clean.items.contains(item) { clean.items.push(item.clone()) }
+        }
+        if clean.items.contains(set.active) { clean.active = set.active.clone() }
+        else if !clean.items.is_empty() { clean.active = clean.items[0].clone() }
+        save_tabs(mut book, move clean)
+    }
+    // Upgrade profiles that only stored a single visible pane.
+    if book.right_pane.is_empty() || book.right_pane == "new" { return }
+    let tabs = tab_set(book)
+    if tabs.items.is_empty() && valid_tab(book.session, book.right_pane) {
+        tabs.active = book.right_pane.clone()
+        tabs.items.push(book.right_pane.clone())
+        save_tabs(mut book, move tabs)
+    } else { book.right_pane = tabs.active.clone() }
+}
+
+priv fn switch_right_session(mut s: State) {
+    s.side_search = SideSearch {}
+    s.controls.synced_session = ""
+    if !s.book.right_pane.is_empty() { s.book.right_pane = tab_set(s.book).active }
+}
+
+priv fn toggle_right_pane(mut s: State) {
+    let next = if s.book.right_pane.is_empty() { tab_set(s.book).active } else { "" }
+    set_right_pane(mut s, next)
+}
+
+priv fn set_right_pane(mut s: State, tab: str) {
+    if !right_pane_available(s, s.conversation.viewport) || composing(s.note) || s.book.right_pane == tab { return }
+    if !tab.is_empty() && tab != "new" {
+        if !valid_tab(s.book.session, tab) { return }
+        let tabs = tab_set(s.book)
+        if !tabs.items.contains(tab) { tabs.items.push(tab.clone()) }
+        tabs.active = tab.clone()
+        save_tabs(mut s.book, move tabs)
+    }
+    let resize = tab.is_empty() || s.book.right_pane.is_empty()
+    s.side_search = SideSearch {}
+    s.book.right_pane = tab.clone()
+    load_right_pane(mut s)
+    s.dirty = true
+    if tab != "new" { s.focus_on_open = true }
+    if resize {
+        let w = s.conversation.viewport
+        rebuild_feed(mut s, w)
+    }
+}
+
+priv fn close_right_tab(mut s: State) {
+    let tabs = tab_set(s.book)
+    let active = s.book.right_pane.clone()
+    let index = for i in 0..tabs.items.len() { if tabs.items[i] == active { break i } } else { 0u64 }
+    tabs.items.retain(|tab: str| -> bool { tab != active })
+    let next = if tabs.items.is_empty() { "" }
+        else if active == "new" { tabs.active.clone() }
+        else { tabs.items[std.num.min(index, tabs.items.len()-1)].clone() }
+    save_tabs(mut s.book, move tabs)
+    set_right_pane(mut s, next)
+}
+
+priv fn tab_title(key: str) -> str {
+    match key {
+        "new" => "新标签页"
+        "overview" => "概览"
+        "changes" => "变更"
+        "activity" => "活动"
+        "list" => "文件"
+        "artifacts" => "成果"
+        "resources" => "技能"
+        _ => if key.starts_with("file:") { visible_name(project(key[5..key.len()].clone())) } else { "" }
+    }
+}
+
+priv fn tab_icon(key: str) -> icons.Symbol {
+    match key {
+        "new" => .Stack
+        "overview" => .Info
+        "changes" => .Diff
+        "activity" => .Clock
+        "list" => .Folder
+        "artifacts" => .Box
+        "resources" => .Book
+        _ => .File
+    }
+}
+
+priv fn right_switch(mut v: ui.View<Msg>, t: bloodlineui.Theme, open: bool) {
+    icon_button(mut v, "right-sidebar", .RightSidebar, if open { "收起右侧边栏" } else { "展开右侧边栏" }, t,
+        bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.ToggleRightPane, "⌘⇧\\")
+}
+
+priv fn right_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let tabs = tab_set(s.book)
+    let selected = s.book.right_pane
+    if !tabs.items.contains(selected) { tabs.items.push(selected.clone()) }
+    let count = tabs.items.len()
+    let at = for i in 0..count { if tabs.items[i] == selected { break i } } else { 0u64 }
+    let start = std.num.min(at.saturating_sub(1), count.saturating_sub(3))
+    let end = std.num.min(count, start + 3)
+    let icon = bloodlineui.Action { kind: .Ghost, height: 24.0 }
+    v.row("right-header", ui.Box {
+        align: .Center, gap: 3.0, h: .Fixed { pt: NAV_BAR_HEIGHT }
+        pad: ui.Insets { left: 6.0, right: NAV_PAD, top: HEADER_TOP, bottom: HEADER_TOP }
+    }) { mut v =>
+        if start > 0 {
+            icon_button(mut v, "earlier", .ChevronLeft, "前一个标签页", t, icon, .SetRightPane { tab: tabs.items[start-1].clone() })
+        }
+        for i in start..end {
+            let key = tabs.items[i]
+            let active = key == selected
+            let label = tab_title(key)
+            let full = if key.starts_with("file:") { visible_name(key[5..key.len()].clone()) } else { label.clone() }
+            let ink = if active { t.text } else { t.muted }
+            let id = "rt:$key"
+            let font = ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM }
+            let room = if count > 3 { 46.0f32 } else { 108.0f32 }
+            let title = nav_label(mut v, label, room, font)
+            let tab_w = if active { v.measure_text(title, font).ceil() + 42.0 } else { 30.0f32 }
+            v.row(id, ui.Box {
+                w: .Fixed { pt: tab_w }, h: .Fixed { pt: 25.0 }
+                align: .Center, justify: .Center, gap: 5.0
+                style: v.style(ui.Style {
+                    radius: row_radius(s), squircle: true, corners: .Squircle
+                    bg: .Some(if active { glass_pill_bg(t, true) } else { ui.Color.clear() })
+                    hover_bg: .Some(glass_hover_bg(t)), focus_for: v.scope_id().child(id)
+                })
+            }) { mut v =>
+                icons.icon(mut v, "icon", tab_icon(key), 15.0, ink)
+                if active {
+                    v.text_box("lbl", title, .Hug, .Hug, v.style(ui.Style {
+                        font, color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+                    }))
+                    v.decorative()
+                }
+            }
+            v.on_click(Msg.SetRightPane { tab: key.clone() })
+            v.describe_label(full)
+            v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "")
+            if !active || full != title { hint_for(mut v, full, t, id) }
+            if active { icon_button(mut v, "close-tab", .Close, "关闭当前标签页", t, icon, side_msg(.Close)) }
+        }
+        if end < count {
+            icon_button(mut v, "later", .ChevronRight, "后一个标签页", t, icon, .SetRightPane { tab: tabs.items[end].clone() })
+        }
+        icon_button(mut v, "new-tab", .Plus, "新建标签页", t,
+            bloodlineui.Action { disabled: selected == "new", ..icon }, .SetRightPane { tab: "new" }, "⌘T")
+        v.spacer("space", .Fill, .Hug)
+        right_switch(mut v, t, true)
+    }
+}

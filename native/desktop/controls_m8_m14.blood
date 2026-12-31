@@ -458,7 +458,9 @@ priv fn enqueue_balance_fetches(mut s: State) {
 
 priv fn load_right_pane(mut s: State) {
     if s.book.session.is_empty() { return }
-    if s.book.right_pane == "changes" {
+    if s.book.right_pane.starts_with("file:") {
+        load_side_file(mut s)
+    } else if s.book.right_pane == "changes" {
         s.controls.right_git_pending = true
         refresh_checkpoints(mut s)
     } else if s.book.right_pane == "activity" {
@@ -466,15 +468,6 @@ priv fn load_right_pane(mut s: State) {
             enqueue_control_rpc(mut s, agent.Request { op: op.clone(), session: s.book.session.clone() })
         }
     }
-}
-
-priv fn set_right_pane(mut s: State, tab: str) {
-    if !s.book.chat || composing(s.note) || s.book.right_pane == tab || !s.conversation.panel.is_empty() { return }
-    s.book.right_pane = tab.clone()
-    load_right_pane(mut s)
-    s.dirty = true
-    let w = s.conversation.viewport
-    rebuild_feed(mut s, w)
 }
 
 priv fn right_git_received(mut s: State, req: agent.Request, move reply: agent.Reply) {

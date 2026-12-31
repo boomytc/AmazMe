@@ -1,41 +1,16 @@
 namespace desktop
 
 priv fn right_sidebar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let tab = if s.book.right_pane.is_empty() { "overview" } else { s.book.right_pane.clone() }
+    let tab = s.book.right_pane
     v.col("right-pane", ui.Box {
         w: .Fixed { pt: RIGHT_SIDEBAR_WIDTH }, h: .Fill, gap: 0.0
         style: v.style(glass_right_sidebar_style(t))
     }) { mut v =>
-        v.row("right-header", ui.Box {
-            align: .Center, gap: 4.0, h: .Fixed { pt: NAV_BAR_HEIGHT }
-            pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: HEADER_TOP, bottom: HEADER_TOP }
-        }) { mut v =>
-            for item in [("overview", "概览"), ("changes", "变更"), ("activity", "活动")] {
-                let active = tab == item.0
-                v.row("rt:${item.0}", ui.Box {
-                    w: .Fill, h: .Fixed { pt: NAV_CONTROL }, align: .Center, justify: .Center
-                    pad: ui.Insets.xy(10.0, 0.0)
-                    style: v.style(ui.Style {
-                        radius: row_radius(s), squircle: true, corners: .Squircle
-                        bg: .Some(ui.Color.clear()), hover_bg: .Some(glass_hover_bg(t))
-                        pressed_bg: .Some(glass_pressed_bg(t))
-                        focus_for: v.scope_id().child("rt:${item.0}")
-                    })
-                }) { mut v =>
-                    v.text_box("lbl", item.1, .Fill, .Fixed { pt: 24.0 }, v.style(ui.Style {
-                        bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
-                        radius: row_radius(s), text_align: .Some(.Center)
-                        font: ui.Font { size_pt: 13.0, face: if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
-                        color: .Some(bloodlineui.color(if active { t.accent } else { t.muted })), text_trim: .Cap
-                    }))
-                }
-                v.on_click(Msg.SetRightPane { tab: item.0.clone() })
-                v.describe_label(item.1)
-                v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "")
-            }
-        }
+        right_header(s, mut v, t)
         bloodlineui.divider(mut v, "right-top-edge", t, false)
-        v.scroll("right-body:$tab", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        if tab == "new" { right_launcher(s, mut v, t); return }
+        if tab.starts_with("file:") { right_file(s, mut v, t); return }
+        v.scroll("right-body:$tab", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.all(18.0) }) { mut v =>
             match tab {
                 "changes" => right_changes_tab(s, mut v, t)
                 "activity" => right_activity_tab(s, mut v, t)
@@ -58,8 +33,7 @@ priv fn overview_value(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, labe
 }
 
 priv fn right_overview_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let card = v.style(glass_inner_card_style(s, t, false))
-    v.col("workspace-card", ui.Box { gap: 6.0, pad: ui.Insets.all(14.0), style: card }) { mut v =>
+    v.col("workspace-card", ui.Box { gap: 6.0 }) { mut v =>
         v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             icons.icon(mut v, "folder", .FolderOpen, 16.0, t.muted)
             let title = if s.book.folder.is_empty() { "尚未选择工作区" } else { "工作区位置" }
@@ -74,7 +48,8 @@ priv fn right_overview_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
         }
     }
     if s.book.folder.is_empty() { return }
-    v.col("session-card", ui.Box { gap: 4.0, pad: ui.Insets.all(14.0), style: card }) { mut v =>
+    bloodlineui.divider(mut v, "before-session-card", t, false)
+    v.col("session-card", ui.Box { gap: 4.0 }) { mut v =>
         if s.conversation.view is .Some(c) {
             section(mut v, "heading", "会话概况", t)
             overview_value(mut v, t, "phase", "状态", chat_phase(c))
@@ -89,7 +64,8 @@ priv fn right_overview_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
         } else { line(mut v, "loading", "正在恢复对话…", t.muted, 13.0, false) }
     }
     if s.conversation.view is .Some(c) && (!c.goal.is_empty() || !c.evidence.is_empty() || c.verified) {
-        v.col("goal-card", ui.Box { gap: 8.0, pad: ui.Insets.all(14.0), style: card }) { mut v =>
+        bloodlineui.divider(mut v, "before-goal-card", t, false)
+        v.col("goal-card", ui.Box { gap: 8.0 }) { mut v =>
             v.row("head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                 line(mut v, "title", if c.verified { "目标已复核" } else { "当前目标" }, if c.verified { t.success } else { t.text }, 13.5, true)
                 if !verified_link(s, c) {
@@ -119,7 +95,7 @@ priv fn right_changes_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         }
         return
     }
-    v.col("git-changes-card", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
+    v.col("git-changes-card", ui.Box { gap: 8.0 }) { mut v =>
         v.row("git-head", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
             let count = s.controls.right_git_entries.len()
             line(mut v, "title", if count > 0 { "Git 变更 · $count" } else { "Git 变更" }, t.text, 13.5, true)
@@ -175,8 +151,8 @@ priv fn right_changes_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         }
     }
     if !s.book.session.is_empty() {
-        v.col("checkpoints-card", ui.Box { gap: 6.0, pad: ui.Insets.all(12.0),
-            style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
+        bloodlineui.divider(mut v, "before-checkpoints-card", t, false)
+        v.col("checkpoints-card", ui.Box { gap: 6.0 }) { mut v =>
             v.row("cp-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                 line(mut v, "title", "文件检查点", t.text, 13.5, true)
                 icon_button(mut v, "refresh", .Refresh, "刷新检查点", t,
@@ -201,8 +177,7 @@ priv fn right_activity_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
         return
     }
     let m = s.context_monitor.metrics
-    // 1. Context & Cost Ring Card
-    v.col("usage-card", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
+    v.col("usage-card", ui.Box { gap: 8.0 }) { mut v =>
         v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             let fill_bps = std.num.min(m.fill_bps, 10_000)
             let frac = fill_bps.to_f32() / 10_000.0
@@ -227,9 +202,9 @@ priv fn right_activity_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
         let display_win = if active_win > 0 { active_win } else { m.context_window }
         body_text(mut v, "tokens", "${format_tokens_compact(m.context_tokens)} / ${format_tokens_compact(display_win)} · ${format_usd_micros(m.session_cost_micros)}", t)
     }
-    // 2. Active Subagents & Swarm Workers Card
     let sub_n = running_subagents_count(s)
-    v.col("subagents-card", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
+    bloodlineui.divider(mut v, "before-subagents-card", t, false)
+    v.col("subagents-card", ui.Box { gap: 8.0 }) { mut v =>
         v.row("sub-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             line(mut v, "title", "协作任务", t.text, 13.5, true)
             if ext_enabled(s, "amazme.swarm") {
@@ -249,7 +224,8 @@ priv fn right_activity_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
         }
     }
     if ext_enabled(s, "amazme.background-runner") {
-        v.col("bg-jobs-card", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
+        bloodlineui.divider(mut v, "before-bg-jobs-card", t, false)
+        v.col("bg-jobs-card", ui.Box { gap: 8.0 }) { mut v =>
             v.row("bg-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                 line(mut v, "title", "后台终端", t.text, 13.5, true)
                 icon_button(mut v, "refresh-bg", .Refresh, "刷新后台任务", t,
@@ -720,7 +696,8 @@ priv fn all_shortcuts() -> Vec<ShortcutItem> {
         ShortcutItem { category: "chat", title: "离线语音输入", desc: "开始或结束本机 16 kHz 语音转写", keys: "⌥ ⇧ V" }
         ShortcutItem { category: "nav", title: "打开项目目录", desc: "调用系统目录选择器切换工作区", keys: "⌘ O" }
         ShortcutItem { category: "nav", title: "收起 / 展开左侧栏", desc: "切换 256pt 左侧会话与项目导航栏", keys: "⌘ \\" }
-        ShortcutItem { category: "nav", title: "收起 / 展开右侧边栏", desc: "切换 320pt 右侧概览/变更/活动检查栏", keys: "⌘ ⇧ \\" }
+        ShortcutItem { category: "nav", title: "收起 / 展开右侧边栏", desc: "切换右侧标签栏，恢复当前会话的标签", keys: "⌘ ⇧ \\" }
+        ShortcutItem { category: "nav", title: "新建右侧标签页", desc: "搜索项目文件或打开视图", keys: "⌘ T" }
         ShortcutItem { category: "nav", title: "打开设置", desc: "进入全窗口 macOS 设置工作区", keys: "⌘ ," }
         ShortcutItem { category: "nav", title: "快捷键速查表", desc: "直接打开本页并检索所有快捷键", keys: "⌘ /" }
         ShortcutItem { category: "nav", title: "搜索侧栏会话", desc: "按标题或项目路径过滤会话列表", keys: "⌘ F" }

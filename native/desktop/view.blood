@@ -406,6 +406,15 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                 }
             }
         }
+        if right_pane_available(s, vw) && !show_right {
+            let layer = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
+            v.col("right-pin", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: layer }) { mut v =>
+                v.row("slot", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: NAV_BAR_HEIGHT }, align: .Center,
+                    pad: ui.Insets { left: vw - NAV_PAD - NAV_CONTROL, right: NAV_PAD }, style: layer }) { mut v =>
+                    right_switch(mut v, t, false)
+                }
+            }
+        }
         qa_index_overlay(s, mut v, t)
         popover_overlay(s, mut v, t)
         context_menu_overlay(s, mut v, t)
@@ -462,7 +471,10 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     if s.buffer.is_some() || connection_alert(s) || s.safety.closing || s.confirm.is_some() { return }
     let cmd = ui.Mods { cmd: true }
     v.key(.Char { ch: '\\' }, cmd, .ToggleSidebar)
-    if right_pane_available(s, vw) { v.key(.Char { ch: '\\' }, ui.Mods { cmd: true, shift: true }, .ToggleRightPane) }
+    if right_pane_available(s, vw) {
+        v.key(.Char { ch: 't' }, cmd, .SetRightPane { tab: "new" })
+        v.key(.Char { ch: '\\' }, ui.Mods { cmd: true, shift: true }, .ToggleRightPane)
+    }
     v.key(.Char { ch: 'o' }, cmd, .Pick)
     v.key(.Char { ch: 'n' }, cmd, .New)
     v.key(.Char { ch: 'r' }, cmd, if inspecting(s) { browse(.Refresh) } else { .Refresh })
@@ -483,7 +495,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
             v.key(.Char { ch: 'g' }, shifted, browse(.Open { tab: "git_status" }))
             v.key(.Char { ch: 'k' }, shifted, browse(.Open { tab: "resources" }))
             if inspecting(s) { v.key(.Escape, ui.Mods {}, browse(.Back)) }
-            else if !completing(s) && !composing(s.note) && !finding_text(s) && !s.context_menu.open {
+            else if !completing(s) && !composing(s.note) && !finding_text(s) && !s.context_menu.open && !s.side_search.focused {
                 v.key(.Escape, ui.Mods {}, control(.RewindEscape))
             }
         }

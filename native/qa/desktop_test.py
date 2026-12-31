@@ -49,6 +49,10 @@ class Workbench:
             centers = [float(r["midY"]) for r in rows if r["role"] == "AXButton" and
                        (r.get("title") or r.get("value")) == name]
             assert centers and all(abs(y - light) <= 0.5 for y in centers for light in lights), (name, centers, lights)
+        positions = [next(float(r["midX"]) for r in rows if r["role"] == "AXButton" and
+                          (r.get("title") or r.get("value")) == name) for name in buttons]
+        assert positions == sorted(positions), (buttons, positions)
+        return positions
 
     def labels(self):
         # Highlighted lines expose one AXGroup description for the whole
@@ -146,18 +150,22 @@ def titlebar(bindir):
     with Lab(bindir) as lab:
         ui = Workbench(lab)
         with ui.open("--folder", lab.folder, "--width", "1120", isolated=True):
-            ui.check_titlebar("收起侧栏", "搜索", "工作区", "展开右侧边栏")
+            closed = ui.check_titlebar("收起侧栏", "搜索", "工作区", "展开右侧边栏")
             ui.visible("切换工作区，当前 project")
             assert "打开项目" not in ui.labels()
             ui.act("press", "展开右侧边栏")
             ui.visible("概览", "变更")
-            ui.check_titlebar("收起侧栏", "工作区", "概览", "变更", "活动", "收起右侧边栏")
+            opened = ui.check_titlebar("收起侧栏", "工作区", "新标签页", "新建标签页", "收起右侧边栏")
+            assert abs(closed[-1] - opened[-1]) <= 0.5
+            ui.evidence("launcher")
+            ui.act("press", "概览")
+            ui.visible("工作区位置")
             assert ui.labels().count("收起右侧边栏") == 1
             assert "快捷工具" not in ui.labels()
             ui.act("press", "收起右侧边栏")
             until(lambda: "概览" not in ui.labels(), "one right sidebar toggle")
             ui.act("press", "展开右侧边栏")
-            ui.visible("概览")
+            ui.visible("概览", "工作区位置")
             ui.act("press", "收起侧栏")
             ui.visible("展开侧栏")
             ui.check_titlebar("展开侧栏", "工作区", "概览")
@@ -761,6 +769,7 @@ def task_controls(bindir):
             return result
 
         flow("create", id="create", folder=str(lab.folder), title="工作区检查")
+        (lab.folder / "sample.txt").write_text("preview marker\n")
         # Mark synthetic members running so no model work is dispatched.
         members = [{"name": name, "role": "reader", "status": "running"} for name in ("review", "verify")]
         flow("swarm_create", id="group", text=json.dumps(dict(swarm_id="review-team", members=members)))
@@ -770,10 +779,21 @@ def task_controls(bindir):
 
         ui = Workbench(lab)
         with ui.open("--session", "project", "--width", "1280", "--height", "760", isolated=True):
+            ui.act("type", "草稿")
+            until(lambda: ui.drafts() == ["草稿"], "main draft saved")
             ui.act("press", "展开右侧边栏")
+            ui.visible("新标签页")
+            ui.act("type", "sample")
+            ui.visible("sample.txt")
+            ui.act("return")
+            ui.visible("在工作区打开文件", "preview marker")
+            assert ui.drafts() == ["草稿"] and flow("show")["view"]["phase"] == "idle"
+            ui.act("press", "新建标签页")
             ui.act("press", "活动")
             group = "查看协作组 review-team，2 名成员，运行中"
             ui.visible(group, "查看日志 check-2")
+            ui.check_titlebar("收起侧栏", "工作区", "sample.txt", "活动", "新建标签页", "收起右侧边栏")
+            ui.evidence("three-columns")
             assert "1 个协作任务运行中" not in ui.labels()
             ui.act("press", "查看日志 check-2")
             ui.visible("output-2", "复制日志")

@@ -44,7 +44,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     spec.motion = if reduced_motion(s) { .Reduced } else { .Full }
     sh.window_with(ui.app.MAIN, "AmazMe", spec)
     let tick_ms = if s.icon_editor.picker.is_some() || s.conversation.scroll_target.is_some() { 16 }
-        else if s.busy || s.safety.wait_until != 0 { 24 }
+        else if s.busy || (s.side_search.pending.is_some() && right_pane_shown(s, s.conversation.viewport) && s.online) || s.safety.wait_until != 0 { 24 }
         else if running(s) { 100 }
         else { 350 }
     sh.every("service", std.time.millis(tick_ms), Msg.Tick)
@@ -410,7 +410,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
             if info.h != s.conversation.viewport_h { s.conversation.viewport_h = info.h }
             if info.w != s.conversation.viewport { rebuild_feed(mut s, info.w); runner.invalidate_all() }
             let _ = runner.with_window(ui.app.MAIN) { mut w =>
-                if s.conversation.search_focused { previous_cursor = ui.ImeCursor.inactive() }
+                if s.conversation.search_focused || s.side_search.focused { previous_cursor = ui.ImeCursor.inactive() }
                 if s.cancel_ime && w.set_ime_cursor(ui.ImeCursor.inactive()) {
                     s.cancel_ime = false
                     previous_cursor = ui.ImeCursor.inactive()

@@ -92,6 +92,7 @@ private func summary(_ item: AXUIElement) -> [String: String] {
            AXValueGetValue(size as! AXValue, .cgSize, &extent) {
             row["subrole"] = attribute(item, kAXSubroleAttribute) as? String
             row["midY"] = String(Double(point.y + extent.height / 2))
+            row["midX"] = String(Double(point.x + extent.width / 2))
         }
     }
     return row

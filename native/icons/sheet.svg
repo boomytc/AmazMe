@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1089" viewBox="0 0 1080 1089" color="#213047">
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1191" viewBox="0 0 1080 1191" color="#213047">
   <title>AmazMe</title>
-  <rect width="1080" height="1089" fill="#f7f9fc"/>
+  <rect width="1080" height="1191" fill="#f7f9fc"/>
   <g font-family="system-ui, sans-serif" font-size="12" text-anchor="middle" fill="#4b5d76">
     <g transform="translate(60 36)">
       <g transform="translate(-19.2 -19.2) scale(1.6)">
@@ -595,6 +595,12 @@
         <path id="Compress" stroke-width="1.8" d="M4.5 12H19.5M12 3V8.8M8.8 5.8L12 8.8L15.2 5.8M12 21V15.2M8.8 18.2L12 15.2L15.2 18.2" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>
       </g>
       <text y="39">Compress</text>
+    </g>
+    <g transform="translate(60 1128)">
+      <g transform="translate(-19.2 -19.2) scale(1.6)">
+        <path id="RightSidebar" stroke-width="1.8" d="M5 4H19Q21.5 4 21.5 6.5V17.5Q21.5 20 19 20H5Q2.5 20 2.5 17.5V6.5Q2.5 4 5 4ZM15 4.2V19.8M17.8 8H18.7M17.8 11H18.7" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text y="39">RightSidebar</text>
     </g>
   </g>
 </svg>

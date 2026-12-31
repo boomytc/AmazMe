@@ -250,10 +250,17 @@ test "left, main and right controls share the traffic light center and a continu
     let body = root.child("body")
     let header = body.child("header")
     assert scene.rect_of(root.child("right-pane")).is_none()
-    assert scene.rect_of(header.child("right-sidebar")).is_some()
+    let pin = root.child("right-pin").child("slot").child("right-sidebar")
+    let closed = box(scene, pin)
+    assert aligned(closed.x + closed.w, 1280.0 - NAV_PAD)
 
     // Open docked Right Sidebar via top nav bar button
-    click(mut scene, mut s, header.child("right-sidebar"))
+    click(mut scene, mut s, pin)
+    assert s.book.right_pane == "new"
+    let launcher = root.child("right-pane").child("launcher")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(launcher.child("search").child("query")).is_some()
+    click(mut scene, mut s, launcher.child("choices").child("open:overview"))
     assert s.book.right_pane == "overview"
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -284,10 +291,15 @@ test "left, main and right controls share the traffic light center and a continu
     assert aligned(right_nav.x, v_right.x + 1.0) && aligned(right_nav.x + right_nav.w, 1280.0)
 
     let b_left = box(scene, nav.child("top").child("new"))
-    let b_main = box(scene, header.child("right-sidebar"))
+    let b_main = box(scene, header.child("details"))
+    let switch_id = right_pane.child("right-header").child("right-sidebar")
+    let opened = box(scene, switch_id)
+    assert aligned(opened.x, closed.x) && aligned(opened.y, closed.y)
+    assert scene.rect_of(pin).is_none() && scene.rect_of(header.child("right-sidebar")).is_none()
     let b_right_tab = box(scene, right_pane.child("right-header").child("rt:overview"))
     assert scene.rect_of(right_pane.child("right-header").child("close-right")).is_none()
-    for b in [b_left, b_main, b_right_tab] {
+    assert aligned(b_right_tab.y + b_right_tab.h / 2.0, TRAFFIC_LIGHT_CENTER_Y)
+    for b in [b_left, b_main, opened] {
         assert aligned(b.y, HEADER_TOP) && aligned(b.h, NAV_CONTROL)
         assert aligned(b.y + b.h / 2.0, TRAFFIC_LIGHT_CENTER_Y)
     }
@@ -299,7 +311,9 @@ test "left, main and right controls share the traffic light center and a continu
     assert scene.rect_of(overview.child("session-card").child("branch")).is_some()
     assert scene.rect_of(overview.child("branch-card")).is_none()
 
-    click(mut scene, mut s, right_pane.child("right-header").child("rt:changes"))
+    click(mut scene, mut s, right_pane.child("right-header").child("new-tab"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, launcher.child("choices").child("open:changes"))
     assert s.book.right_pane == "changes" && s.controls.right_git_pending
     right_git_received(mut s, agent.Request { op: "inspect", session: "s-5tier", call: "git_status" }, agent.Reply {
         status: "ok", entries: [agent.Inspection { path: "native/desktop/panels.blood", status: " M" }]
@@ -310,7 +324,9 @@ test "left, main and right controls share the traffic light center and a continu
     assert scene.rect_of(right_pane.child("right-body:changes").child("checkpoints-card")).is_some()
 
     s.bg_terminals.jobs = [agent.BgJob { job_id: "bg-r1", sid: "s-5tier", cmd: "blood test", pid: 4040, status: "running", log_tail: "running..." }]
-    click(mut scene, mut s, right_pane.child("right-header").child("rt:activity"))
+    click(mut scene, mut s, right_pane.child("right-header").child("new-tab"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, launcher.child("choices").child("open:activity"))
     assert s.book.right_pane == "activity"
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -345,14 +361,14 @@ test "left, main and right controls share the traffic light center and a continu
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
 
     // 6. Close button & Cmd+Shift+\ toggle cleanly; narrow viewport (< 1080pt) auto-hides without crushing main pane
-    click(mut scene, mut s, header.child("right-sidebar"))
+    click(mut scene, mut s, switch_id)
     assert s.book.right_pane.is_empty()
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(right_pane).is_none()
 
     scene.input(mut s, .Key { key: .Char { ch: '\\' }, mods: ui.Mods { cmd: true, shift: true } })
-    assert s.book.right_pane == "overview"
+    assert s.book.right_pane == "activity" && tab_set(s.book).items.len() == 3
     let narrow = ui.Scene.open<Msg>(2048, 960.0, 720.0)
     defer narrow.close()
     narrow.prefer(.Instant)
@@ -372,13 +388,14 @@ test "right pane yields to full pages, restores the selected tab and does not du
     let root = ui.key("root")
     let header = root.child("body").child("header")
     let pane = root.child("right-pane")
-    act(mut s, .ToggleRightPane)
+    act(mut s, .SetRightPane { tab: "overview" })
     assert s.controls.pending_rpc.is_empty()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(header.child("activity")).is_some()
     let goal = pane.child("right-body:overview").child("goal-card")
     assert scene.rect_of(goal).is_some() && scene.rect_of(goal.child("reviews")).is_none()
-    click(mut scene, mut s, pane.child("right-header").child("rt:activity"))
+    act(mut s, .SetRightPane { tab: "activity" })
+    scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert s.controls.pending_rpc.len() == 3
     assert scene.rect_of(pane.child("right-body:activity").child("usage-card").child("head").child("timeline")).is_none()
@@ -397,6 +414,56 @@ test "right pane yields to full pages, restores the selected tab and does not du
     assert scene.rect_of(root.child("body").child("branches:visible").child("branches")).is_some()
 }
 
+test "right tabs survive collapse and reopen per session and never persist search text or file contents" {
+    let s = reading_demo()
+    act(mut s, .Typed { value: "正文草稿" })
+    act(mut s, .ToggleRightPane)
+    assert s.book.right_pane == "new"
+    act(mut s, side_msg(.Focus))
+    act(mut s, side_msg(.Search { query: "old" }))
+    let .Some(old) = s.side_search.pending.clone() else { assert false; return }
+    act(mut s, side_msg(.Search { query: "query-only" }))
+    let .Some(q) = s.side_search.pending.clone() else { assert false; return }
+    chat_received(mut s, old, s.revision, agent.Reply { status: "offline" }, 1)
+    assert s.online && s.side_search.pending == .Some(q.clone())
+    chat_received(mut s, q, s.revision, agent.Reply { status: "ok", entries: [
+        agent.Inspection { kind: "file", path: "../no" },
+        agent.Inspection { kind: "file", path: "src/one.blood" },
+        agent.Inspection { kind: "file", path: "src/two.blood" }
+    ] }, 2)
+    assert side_choices(s).len() == 2 && !can_post(s)
+    act(mut s, side_msg(.Next))
+    act(mut s, side_msg(.Accept))
+    assert s.book.right_pane == "file:src/two.blood"
+    let .Some(read) = s.side_search.pending.clone() else { assert false; return }
+    assert read.session == "s" && read.call == "read" && read.text.contains("src/two.blood")
+    chat_received(mut s, read, s.revision, agent.Reply { status: "ok", message: "file-only" }, 3)
+    assert s.side_search.preview.raw == "file-only" && s.note.doc.text() == "正文草稿"
+    act(mut s, .SetRightPane { tab: "overview" })
+    act(mut s, .SetRightPane { tab: "new" })
+    act(mut s, side_msg(.Close))
+    assert s.book.right_pane == "overview"
+    act(mut s, side_msg(.Close))
+    assert s.book.right_pane == "file:src/two.blood"
+    act(mut s, .ToggleRightPane)
+    let raw = std.json.encode(s.book)
+    assert !raw.contains("file-only") && !raw.contains("query-only")
+    let copy = new_state(std.json.decode<Book>(raw)?)
+    act(mut copy, .ToggleRightPane)
+    assert copy.book.right_pane == "file:src/two.blood"
+    navigate(mut copy, "other", "/demo")
+    assert copy.book.right_pane == "new" && copy.side_search.pending.is_none()
+    chat_received(mut copy, read, copy.revision, agent.Reply { status: "ok", message: "late" }, 4)
+    assert copy.side_search.preview.raw.is_empty()
+    act(mut copy, .SetRightPane { tab: "activity" })
+    navigate(mut copy, "s", "/demo")
+    assert copy.book.right_pane == "file:src/two.blood"
+    act(mut copy, side_msg(.Close))
+    assert copy.book.right_pane.is_empty()
+    act(mut copy, .ToggleRightPane)
+    assert copy.book.right_pane == "new"
+}
+
 test "archive folds survive reopening and short groups give space back to active conversations" {
     let s = reading_demo()
     let folders: Vec<str> = ["/demo"]
@@ -410,4 +477,91 @@ test "archive folds survive reopening and short groups give space back to active
     act(mut s, navigation(.FoldArchived { folder: "/demo" }))
     for _ in 0..30 { s.conversation.archived_sessions.push(one.clone()) }
     assert archived_list_height(s, folders.view_of(), 520.0) + 71.0 <= 260.0
+}
+
+test "side search owns Return and arrows while the draft and underlying conversation stay untouched" {
+    let s = seeded_dialogue_chat(agent.Session { id: "side", folder: "/demo", seq: 4, phase: "done" })
+    act(mut s, .Typed { value: "不要发送" })
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let root = ui.key("root")
+    let pane = root.child("right-pane")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, root.child("right-pin").child("slot").child("right-sidebar"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let field = pane.child("launcher").child("search").child("query")
+    assert scene.focused() == field
+    scene.input(mut s, .Commit { text: "测试", composed: true })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.side_search.query == "测试"
+    let .Some(q) = s.side_search.pending.clone() else { assert false; return }
+    chat_received(mut s, q, s.revision, agent.Reply { status: "ok", entries: [
+        agent.Inspection { kind: "file", path: "测试1.txt" },
+        agent.Inspection { kind: "file", path: "测试2.txt" }
+    ] }, 2)
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Down })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Enter })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.book.right_pane == "file:测试2.txt"
+    assert s.note.doc.text() == "不要发送" && s.conversation.plan.is_none()
+    assert scene.rect_of(root.child("body").child("dialogue")).is_some()
+    assert scene.rect_of(pane.child("file-tools").child("expand")).is_some()
+    click(mut scene, mut s, pane.child("file-tools").child("expand"))
+    assert inspecting(s) && s.inspector.preview.path == "测试2.txt"
+}
+
+test "crowded tab strip keeps the right switch fixed and Command T restores launcher focus" {
+    let s = reading_demo()
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let pane = ui.key("root").child("right-pane")
+    let header = pane.child("right-header")
+    for i in 0..6 { act(mut s, .SetRightPane { tab: "file:src/非常长的项目名称-$i.blood" }) }
+    act(mut s, .SetRightPane { tab: "file:src/非常长的项目名称-3.blood" })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(header.child("earlier")).is_some() && scene.rect_of(header.child("later")).is_some()
+    let toggle = box(scene, header.child("right-sidebar"))
+    assert aligned(toggle.x + toggle.w, 1120.0 - NAV_PAD)
+    let add = box(scene, header.child("new-tab"))
+    assert add.x + add.w <= toggle.x
+    scene.input(mut s, .Key { key: .Char { ch: 't' }, mods: ui.Mods { cmd: true } })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.book.right_pane == "new" && scene.focused() == pane.child("launcher").child("search").child("query")
+    scene.input(mut s, .Key { key: .Escape })
+    assert s.book.right_pane == "file:src/非常长的项目名称-3.blood"
+}
+
+test "reopening an identical side request rejects late replies and returning from checks reloads the file" {
+    let s = reading_demo()
+    let c = agent.Session { id: "s", folder: "/demo", seq: 102, phase: "done" }
+    act(mut s, .ToggleRightPane)
+    act(mut s, side_msg(.Search { query: "sample" }))
+    let .Some(first) = s.side_search.pending.clone() else { assert false; return }
+    act(mut s, side_msg(.Search { query: "" }))
+    act(mut s, side_msg(.Search { query: "sample" }))
+    let .Some(current) = s.side_search.pending.clone() else { assert false; return }
+    chat_received(mut s, first, s.revision, agent.Reply { status: "offline" }, 1)
+    assert s.online && s.side_search.pending == .Some(current.clone())
+    chat_received(mut s, current, s.revision, agent.Reply { status: "ok", entries: [
+        agent.Inspection { kind: "file", path: "sample.txt" }
+    ] }, 2)
+    act(mut s, side_msg(.Accept))
+    let .Some(read) = s.side_search.pending.clone() else { assert false; return }
+    act(mut s, .ToggleRightPane)
+    act(mut s, .ToggleRightPane)
+    chat_received(mut s, read, s.revision, agent.Reply { status: "ok", message: "old" }, 3)
+    assert s.side_search.pending.is_some() && s.side_search.preview.raw.is_empty()
+    act(mut s, .ChangeMode)
+    assert !s.book.chat && s.side_search.pending.is_none()
+    act(mut s, .ChangeMode)
+    receive_page(mut s, message_page(c, 85, 16, 0))
+    assert s.book.right_pane == "file:sample.txt"
+    assert s.side_search.pending is .Some(fresh) && fresh.call == "read" && fresh.session == c.id
 }

@@ -1,8 +1,8 @@
 namespace icons
 
-priv const ALL: [Symbol; 99] = [
+priv const ALL: [Symbol; 100] = [
     .Mark, .Folder, .FolderOpen, .FolderCode, .FolderCheck, .File, .Code, .Terminal, .Search, .SearchText,
-    .Settings, .Sun, .Moon, .Sidebar, .Plus, .NewChat, .Chat, .Stack, .Check, .ChevronRight,
+    .Settings, .Sun, .Moon, .Sidebar, .RightSidebar, .Plus, .NewChat, .Chat, .Stack, .Check, .ChevronRight,
     .ChevronDown, .ChevronLeft, .ChevronUp, .ArrowUp, .ArrowDown, .Send, .Stop, .Pause, .Play, .Retry,
     .Close, .Refresh, .Back, .Forward, .Archive, .Restore, .History, .Clock, .Branch, .Fork,
     .Merge, .Git, .Diff, .Undo, .Redo, .Edit, .Copy, .Quote, .Clip, .Link,

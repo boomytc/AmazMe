@@ -881,12 +881,17 @@ test "liquid glass optical calibration, whole-row provider accordion, active rig
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     act(mut s, Msg.ToggleRightPane)
+    assert s.book.right_pane == "new"
+    act(mut s, side_msg(.Choose { key: "overview" }))
     assert s.book.right_pane == "overview"
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let right_hdr = ui.key("root").child("right-pane").child("right-header")
     click(mut scene, mut s, right_hdr.child("rt:overview"))
     assert s.book.right_pane == "overview"
-    click(mut scene, mut s, right_hdr.child("rt:changes"))
+    click(mut scene, mut s, right_hdr.child("new-tab"))
+    act(mut s, side_msg(.Choose { key: "changes" }))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert s.book.right_pane == "changes"
     click(mut scene, mut s, right_hdr.child("rt:changes"))
     assert s.book.right_pane == "changes"

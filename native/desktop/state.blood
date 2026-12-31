@@ -36,6 +36,7 @@ priv struct Book {
     dark: bool = false
     sidebar_collapsed: bool = false
     right_pane: str = ""
+    right_tabs: Vec<RightTabs> = []
     archived_collapsed: Vec<str> = []
     goal_mode: bool = false
     command_enter: bool = false
@@ -64,7 +65,7 @@ priv enum Msg {
     Navigate { item: Destination }
     Detach { key: str, generation: u64 }
     RestartService, ChangeMode, Chat { cmd: ChatCmd }, Browse { action: Browse }
-    Tick, Focus, Blur, CancelMark, Release, Pick, Start, Stop { session: str, run: str }, Refresh, Theme, Sidebar, ToggleSidebar, ToggleRightPane, SetRightPane { tab: str }, New,
+    Tick, Focus, Blur, CancelMark, Release, Pick, Start, Stop { session: str, run: str }, Refresh, Theme, Sidebar, ToggleSidebar, ToggleRightPane, SetRightPane { tab: str }, Side { action: SideAction }, New,
     Visit { session: str, folder: str }
     Page { offset: u64 }, Sessions { offset: u64 }, Filter, Inspect { path: str }, Copy { value: str }
     Edit { key: ui.KeyIn, mods: ui.Mods }
@@ -102,6 +103,8 @@ priv struct State {
     book: Book
     conversation: Conversation = Conversation {}
     places: Vec<ReadingPlace> = []
+    side_search: SideSearch = SideSearch {}
+    side_ticket: u64 = 0
     navigation: Navigation = Navigation {}
     lookup: Lookup = Lookup {}
     inspector: Inspector = Inspector {}
@@ -189,6 +192,7 @@ priv fn new_state(move book: Book) -> State {
             book.icon.colors = IconColors {}
         }
     }
+    normalize_tabs(mut book)
     let note = editor(draft_for(book))
     State { note: move note, book: move book }
 }
@@ -479,7 +483,12 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 cmds.focus(ui.key("root").child("body").child("composer").child("note"))
             }
         }
-        .Focus => { s.note.focused = true; s.focus_on_open = false; s.conversation.search_focused = false }
+        .Focus => {
+            s.note.focused = true
+            s.focus_on_open = false
+            s.conversation.search_focused = false
+            s.side_search.focused = false
+        }
         .Blur | .CancelMark => {
             if composing(s.note) { s.cancel_ime = true }
             s.note.drag = false
@@ -516,7 +525,8 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 rebuild_feed(mut s, w)
             }
         }
-        .ToggleRightPane => set_right_pane(mut s, if s.book.right_pane.is_empty() { "overview" } else { "" })
+        .ToggleRightPane => toggle_right_pane(mut s)
+        .Side { action } => side_action(mut s, action)
         .SetRightPane { tab } => set_right_pane(mut s, tab)
         .Refresh => {
             if save_failed(s) { s.safety.due = 0; return }
@@ -579,6 +589,11 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.conversation.prompt_cursor = .None
             editing(mut s, key, mods)
         }
+    }
+    if (msg is .ToggleRightPane | .SetRightPane { .. } | .Side { action: .Search { query: "" } }) &&
+        s.book.right_pane == "new" && right_pane_shown(s, s.conversation.viewport) {
+        s.focus_on_open = false
+        cmds.focus(ui.key("root").child("right-pane").child("launcher").child("search").child("query"))
     }
     if msg is .Control { action: .ShowProviderForm { show: true } } {
         cmds.focus(ui.key("root").child("body").child("settings").child("add-custom-provider-card").child("r1").child("cp-id"))

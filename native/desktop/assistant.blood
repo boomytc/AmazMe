@@ -107,10 +107,9 @@ priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if s.conversation.view.is_some() && s.conversation.panel != "details" {
         icon_button(mut v, "details", .More, "会话管理", t, icon, chat(.Panel { name: "details" }))
     }
-    if right_pane_available(s, v.width()) {
-        let right_open = !s.book.right_pane.is_empty()
-        icon_button(mut v, "right-sidebar", .Layers, if right_open { "收起右侧边栏" } else { "展开右侧边栏" }, t,
-            bloodlineui.Action { selected: right_open, ..icon }, Msg.ToggleRightPane, "⌘⇧\\")
+    if right_pane_available(s, v.width()) && !right_pane_shown(s, v.width()) {
+        let reserve = NAV_CONTROL + NAV_PAD - body_padding_for(s, v.width())
+        if reserve > 0.0 { v.spacer("right-clearance", .Fixed { pt: reserve }, .Hug) }
     }
 }
 

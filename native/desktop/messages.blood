@@ -33,6 +33,8 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     if !s.book.session.is_empty() && s.due_view <= now {
         return .Some(chat_page_request(s))
     }
+    if right_pane_shown(s, s.conversation.viewport) && s.side_search.due <= now &&
+        s.side_search.pending is .Some(req) && req.session == s.book.session { return .Some(req.clone()) }
     if s.conversation.archive && s.conversation.archived_due <= now {
         return .Some(agent.Request { op: "list", expected: "archived", offset: s.conversation.archived_offset })
     }
@@ -72,6 +74,7 @@ priv fn apply_sidebar_ack(mut s: State, req: agent.Request, reply: agent.Reply) 
     let sid = req.session
     match req.op {
         "delete" => {
+            s.book.right_tabs.retain(|tabs: RightTabs| -> bool { tabs.session != sid })
             s.places.retain(|place: ReadingPlace| -> bool { place.session != sid })
             s.conversation.sessions.retain(|row: agent.Session| -> bool { row.id != sid })
             s.conversation.pinned.retain(|row: agent.Session| -> bool { row.id != sid })
@@ -133,6 +136,7 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
             for d in mut s.book.drafts { if d.key == p.key { d.key = p.previous.clone() } }
             if s.book.session == req.session {
                 s.book.session = ""
+                switch_right_session(mut s)
             }
         }
         s.notice = if req.op == "create" && !req.expected.is_empty() && reply.status == "conflict" {
@@ -379,7 +383,9 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     if evidence_op(req.op) { evidence_received(mut s, req, revision, move reply, now); return }
     if !s.book.chat { return }
     // Only a query belonging to the still-open palette can change connectivity.
-    let names = req.op == "inspect" && req.call == "find" && req.after != 0
+    let side = req.op == "inspect" && req.expected == "side"
+    if side && (revision != s.revision || req.session != s.book.session || !(s.side_search.pending is .Some(p) && req == p)) { return }
+    let names = !side && req.op == "inspect" && req.call == "find" && req.after != 0
     let catalog = req.op == "resources" && req.after != 0
     if (names || catalog) && (revision != s.revision || !(completion_request(s) is .Some(q) && q == req)) { return }
     if req.op == "queue" && !current_inbox(s, req, revision) { return }
@@ -401,6 +407,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     s.online = true
     s.connection = ""
     s.backoff = 0
+    if side { side_received(mut s, req, move reply); return }
     if names { mention_reply(mut s, req, revision, reply, now); return }
     if catalog { completion_reply(mut s, req, revision, reply); return }
     if req.op == "queue" { inbox_received(mut s, move reply, now); return }
