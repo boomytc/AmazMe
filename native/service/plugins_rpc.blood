@@ -958,6 +958,8 @@ priv fn handle_plugin_state_push(mut a: Assistant, req: agent.Request) -> agent.
         if (try v.raw()) is .Ok(bytes) {
             val_raw = (try std.text.from_utf8_slice(bytes)).ok() ?? "null"
         }
+    } else if topic == "usage.context" {
+        return agent.Reply { status: "invalid", message: "缺少用量快照。" }
     }
     // Session plugins only see the active editor when it belongs to their session.
     if topic == "composer.draft" {
@@ -972,13 +974,18 @@ priv fn handle_plugin_state_push(mut a: Assistant, req: agent.Request) -> agent.
         a.plugins.sup.host.editor_session = req.session.clone()
         a.plugins.sup.host.editor_text = move txt
     }
-    if !(try a.plugins.sup.publish_state(topic, val_raw)).is_ok() {
+    let published = try a.plugins.sup.publish_state(topic, val_raw, req.session)
+    if published is .Err(.Protocol) && (topic == "usage.context" || topic == "session.active") {
+        return agent.Reply { status: "invalid", message: "状态快照无效或与会话不匹配。" }
+    }
+    if !published.is_ok() {
         return agent.Reply { status: "error", message: "广播状态主题失败。" }
     }
     let rev = a.plugins.sup.host.state_revisions.lookup(topic) ?? 1
     let notified = 0u64
+    let publisher = Option.Some(req.session.clone())
     for proc in a.plugins.sup.processes.view_linear() {
-        if a.plugins.sup.host.subscribed(proc.key, proc.session_id, topic) { notified += 1 }
+        if a.plugins.sup.host.subscribed(proc.key, proc.session_id, topic, publisher) { notified += 1 }
     }
     agent.Reply {
         status: "ok"

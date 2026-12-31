@@ -215,7 +215,7 @@ One on-demand process per active session, reaped after idle timeout.
 | `render.message` | `{"sessionId": string, "customType": string, "message": object, "width": number, "expanded": boolean}` | `{"view": ViewNode \| null}` |
 
 ### Session Notifications
-- Host → Plugin `state.changed`: `{"topic": StateTopic, "revision": number, "value": any}`
+- Host → Plugin `state.changed`: `{"topic": StateTopic, "revision": number, "value": any, "sessionId"?: string}`
 - Host → Plugin `tool.cancel`: `{"sessionId": string, "toolCallId": string}`
 - Plugin → Host `tool.update`: `{"sessionId": string, "toolCallId": string, "partialResult": {"content": array, "details"?: any}}`
 
@@ -311,8 +311,8 @@ All Pi 1.12.0 lifecycle & mutating hooks are supported:
 | `ui.title` | `ui:views` | `{"title": string}` | `{"ok": true}` |
 | `ui.editor_text` | `ui:editor` | `{"action": "set" \| "get" \| "paste", "text"?: string}` | `{"text": string}` |
 | `ui.view_update` | `ui:views` | `{"sessionId"?: string, "slot": ViewSlot, "viewId": string, "parentRequestId"?: string, "placement"?: "aboveEditor" \| "belowEditor" \| "overlay" \| "inline", "title"?: string, "node": ViewNode \| null}` | `{"ok": true}` |
-| `state.subscribe` | `state:read` | `{"topics": [StateTopic...]}` | `{"subscribed": [StateTopic...], "snapshots": Record<StateTopic, any>}` |
-| `state.get` | `state:read` | `{"topic": StateTopic}` | `{"topic": StateTopic, "revision": number, "value": any}` |
+| `state.subscribe` | `state:read` | `{"topics": [StateTopic...]}` | `{"subscribed": [StateTopic...], "snapshots": Record<StateTopic, any>, "sessionId"?: string, "revisions"?: Record<string, number>}` |
+| `state.get` | `state:read` | `{"topic": StateTopic}` | `{"topic": StateTopic, "revision": number, "value": any, "sessionId"?: string}` |
 | `session.snapshot` | `session:read` | `{"sessionId": string}` | `SessionSnapshot` |
 | `session.append_entry` | `session:write` | `{"sessionId": string, "customType": string, "data"?: any}` | `{"entryId": string}` |
 | `session.append_usage` | `session:write` | `{"sessionId": string, "record": {"kind": string, "provider": string, "model": string, "usage": object, "note"?: string}}` | `{"ok": true}` |
@@ -350,9 +350,17 @@ All 7 canonical topics use the following JSON schemas in `state.changed` notific
 | `composer.draft` | `{"text": string, "intent"?: string, "session"?: string}` | Session facets mirror only their own active draft for `getEditorText()`. Other sessions receive no notification and read a `null` snapshot. Edits stay with the originating session. A service facet targets the active editor at dispatch. |
 | `session.active` | `{"sessionId": string, "session_id": string, "cwd": string, "folder": string, "branch"?: string, "sessionName": string, "title": string, "phase"?: string}` | **Incremental metadata update only.** Consumers MUST update metadata in-place without clearing `entries`/`labels`/`leafId` unless an explicit `entries` array is present. |
 | `run.status` | `{"isIdle": boolean, "active": boolean, "hasPendingMessages": boolean, "phase": string, "run"?: string, "turn"?: number, "used"?: number}` | `isIdle === !active`. |
-| `usage.context` | `{"tokens": number, "contextWindow": number, "context_window": number, "percent": number, "fill_bps": number, "session_cost_micros"?: number}` | `percent` is `0..100` (`fill_bps / 100`). |
+| `usage.context` | `{"tokens": number, "contextWindow": number, "context_window": number, "percent": number, "fill_bps": number, "session_cost_micros"?: number} \| null` | `percent` is `0..100` (`fill_bps / 100`). An explicit `null` clears usage. A measured `tokens: 0` is valid. |
 | `usage.balance` | `{"balances": object}` | Read-only provider balance snapshot. |
 | `theme` | `{"name": "dark" \| "light" \| string, "dark": boolean, "palette"?: string, "shape"?: string, "font"?: string}` | `name` is `"dark"` or `"light"` (matching Pi themes); `dark` mirrors boolean dark mode. |
+
+### Context usage ownership
+
+The desktop publishes `usage.context` for the session in `plugin_state_push.session`. A usage object must contain a nonnegative integer token count and fit within 4096 bytes. A session facet reads and receives only its own usage. Callback parameters cannot select another session. A service facet follows the last desktop `session.active` selection. A targeted background refresh leaves this selection unchanged. Selecting another session updates the service facet even when the token totals match.
+
+The host includes the usage owner in the outer `sessionId` of `state.get`, `state.changed` and subscriptions that include `usage.context`. The empty ID denotes no active selection. Subscription snapshots include `revisions["usage.context"]`. Within one host connection, ignore foreign owners in session facets and discard older or duplicate revisions. Older hosts may omit the owner and subscription revision. A delayed unversioned snapshot must never override a notification already received.
+
+Unknown or cleared usage reads as `null` and Pi's `ctx.getContextUsage()` returns `undefined`. Legacy hook context can supply usage until a scoped or versioned snapshot or notification takes precedence. Warm sessions retain independent snapshots until cleared, closed, or evicted from the bounded in-memory cache. A session ID reused after deletion starts with unknown usage.
 
 ---
 

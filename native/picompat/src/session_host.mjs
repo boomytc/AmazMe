@@ -61,7 +61,7 @@ export class SessionHost {
 		this.systemPrompt = "";
 		this.isIdle = true;
 		this.hasPendingMessages = false;
-		this.contextUsage = undefined;
+		this._resetContextUsage();
 
 		this.extensions = [];
 		this.runtime = null;
@@ -169,7 +169,7 @@ export class SessionHost {
 		this.systemPrompt = typeof params?.systemPrompt === "string" ? params.systemPrompt : "";
 		this.isIdle = true;
 		this.hasPendingMessages = false;
-		this.contextUsage = undefined;
+		this._resetContextUsage();
 		this.shutdownEmitted = false;
 		this.extensionErrors = [];
 
@@ -297,6 +297,7 @@ export class SessionHost {
 
 		// Subscribe best-effort to host read-only state topics so sync Pi getters stay live
 		if (this.peer && !this.peer.closed) {
+			const manager = this.sessionManager;
 			try {
 				const subRes = await this.peer.callHost("state.subscribe", {
 					topics: [
@@ -309,9 +310,9 @@ export class SessionHost {
 						"theme",
 					],
 				});
-				if (subRes?.snapshots && typeof subRes.snapshots === "object") {
+				if (manager === this.sessionManager && subRes?.snapshots && typeof subRes.snapshots === "object") {
 					for (const [topic, value] of Object.entries(subRes.snapshots)) {
-						this._handleStateChanged({ topic, value });
+						this._handleStateChanged({ topic, value, sessionId: subRes.sessionId, revision: subRes.revisions?.[topic] }, true);
 					}
 				}
 			} catch {
@@ -545,7 +546,7 @@ export class SessionHost {
 		});
 	}
 
-	_applyHookContext(context) {
+	_applyHookContext(context, sessionId) {
 		if (!context || typeof context !== "object") return;
 		if (typeof context.cwd === "string" && context.cwd.length > 0) this.cwd = context.cwd;
 		if (typeof context.projectTrusted === "boolean") this.projectTrusted = context.projectTrusted;
@@ -554,7 +555,10 @@ export class SessionHost {
 		if (typeof context.isIdle === "boolean") this.isIdle = context.isIdle;
 		if (typeof context.hasPendingMessages === "boolean") this.hasPendingMessages = context.hasPendingMessages;
 		if (typeof context.systemPrompt === "string") this.systemPrompt = context.systemPrompt;
-		if (context.contextUsage !== undefined) this.contextUsage = context.contextUsage ?? undefined;
+		if (context.contextUsage !== undefined && this.contextRevision < 0 && !this.contextScoped && !this.contextNotified
+			&& this._ownsUsage(context.contextUsage, sessionId, context.sessionId)) {
+			this.contextUsage = context.contextUsage ?? undefined;
+		}
 		if (context.sessionSnapshot) this.sessionManager?.applySnapshot(context.sessionSnapshot);
 	}
 
@@ -567,7 +571,7 @@ export class SessionHost {
 			throw new RpcError(ERROR_CODES.INVALID_PARAMS, "session.hook requires hook name");
 		}
 
-		this._applyHookContext(params?.context);
+		this._applyHookContext(params?.context, params?.sessionId);
 		const event = params?.event && typeof params.event === "object" ? structuredClone(params.event) : {};
 		event.type = hook;
 
@@ -949,7 +953,18 @@ export class SessionHost {
 		return { view };
 	}
 
-	_handleStateChanged(params) {
+	_resetContextUsage() {
+		this.contextUsage = undefined;
+		this.contextRevision = -1;
+		this.contextScoped = false;
+		this.contextNotified = false;
+	}
+
+	_ownsUsage(value, ...owners) {
+		return [...owners, value?.sessionId, value?.session_id, value?.session].every((id) => id === undefined || id === this.sessionId);
+	}
+
+	_handleStateChanged(params, snapshot = false) {
 		const { topic, value } = params ?? {};
 		switch (topic) {
 			case "model.selection":
@@ -1016,9 +1031,21 @@ export class SessionHost {
 					}
 				}
 				break;
-			case "usage.context":
-				if (value && typeof value === "object") {
-					const tokens = typeof value.tokens === "number" ? value.tokens : 0;
+			case "usage.context": {
+				// Older hosts omit owner and snapshot revision. Once scoped, never accept an unowned update.
+				const { sessionId, revision } = params;
+				if (sessionId === undefined && this.contextScoped) break;
+				if (!this._ownsUsage(value, sessionId)) break;
+				if (revision === undefined) {
+					if (this.contextRevision >= 0 || (snapshot && this.contextNotified)) break;
+				} else {
+					if (!Number.isSafeInteger(revision) || revision <= this.contextRevision) break;
+					this.contextRevision = revision;
+				}
+				if (sessionId !== undefined) this.contextScoped = true;
+				if (!snapshot) this.contextNotified = true;
+				if (Number.isSafeInteger(value?.tokens) && value.tokens >= 0) {
+					const tokens = value.tokens;
 					const contextWindow = typeof value.contextWindow === "number"
 						? value.contextWindow
 						: (typeof value.context_window === "number" ? value.context_window : 0);
@@ -1042,6 +1069,7 @@ export class SessionHost {
 					this.contextUsage = undefined;
 				}
 				break;
+			}
 			case "theme":
 				if (typeof value === "string") {
 					this.uiBridge?.createUIContext().setTheme(value);

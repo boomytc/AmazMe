@@ -1,0 +1,149 @@
+namespace service
+
+priv fn usage_push(mut a: Assistant, sid: str, value: str) -> agent.Reply needs { std.sys.Clock } {
+    handle_plugin_state_push(mut a, agent.Request {
+        op: "plugin_state_push", session: sid.clone(), text: "{\"topic\":\"usage.context\",\"value\":$value}"
+    })
+}
+
+priv fn read_usage_state(mut a: Assistant, sid: str, subscribe: bool = false)
+    -> str needs { std.sys.Process } {
+    let key = if sid.is_empty() { plugins.service_key("p") } else { plugins.session_key("p", sid) }
+    let method = if subscribe { "state.subscribe" } else { "state.get" }
+    let query = if subscribe { "{\"topics\":[\"usage.context\"],\"sessionId\":\"a\"}" }
+        else { "{\"topic\":\"usage.context\",\"sessionId\":\"a\"}" }
+    let result = a.plugins.sup.host.dispatch_callback("p", "owner", key, ["state:read"], method, query, sid)
+    let .Ok(text) = result else { return "failed" }
+    text.clone()
+}
+
+test "warm usage snapshots belong to the process session even with identical values and forged payload IDs" {
+    provide { std.sys.SystemEnv, std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let a = Assistant {
+            db: agentdb.open("/usage-owner.db")?, plugins: new_plugin_manager("/demo")
+            home: "/demo", bin: "", steps: Vec.new<Attempt>()
+        }
+        defer close_assistant(move a)
+        let left = "{\"tokens\":111,\"contextWindow\":128000}"
+        let right = "{\"tokens\":222,\"contextWindow\":128000}"
+        assert read_usage_state(mut a, "a", true).contains("\"usage.context\":null")
+        assert usage_push(mut a, "a", left).status == "ok"
+        assert read_usage_state(mut a, "a").contains("\"tokens\":111")
+        assert read_usage_state(mut a, "b").contains("\"value\":null")
+        assert read_usage_state(mut a, "b", true).contains("\"usage.context\":null")
+        assert usage_push(mut a, "b", right).status == "ok"
+        assert read_usage_state(mut a, "a").contains("\"tokens\":111")
+        assert read_usage_state(mut a, "b").contains("\"tokens\":222")
+        assert usage_push(mut a, "a", right).status == "ok"
+        assert usage_push(mut a, "b", "null").status == "ok"
+        assert read_usage_state(mut a, "a", true).contains("\"tokens\":222")
+        assert read_usage_state(mut a, "b").contains("\"value\":null")
+        for invalid in ["{}", "[]", "{\"tokens\":-1}", "{\"tokens\":null}", "{\"sessionId\":\"b\",\"tokens\":333}"] {
+            assert usage_push(mut a, "a", invalid).status == "invalid"
+        }
+        let missing = agent.Request { op: "plugin_state_push", session: "a", text: "{\"topic\":\"usage.context\"}" }
+        assert handle_plugin_state_push(mut a, missing).status == "invalid"
+        assert read_usage_state(mut a, "a").contains("\"tokens\":222")
+        assert usage_push(mut a, "a", "null").status == "ok"
+        assert read_usage_state(mut a, "a", true).contains("\"usage.context\":null")
+    }
+}
+
+priv fn usage_focus(mut a: Assistant, sid: str) -> agent.Reply needs { std.sys.Clock } {
+    let value = "{\"sessionId\":\"$sid\",\"session_id\":\"$sid\"}"
+    handle_plugin_state_push(mut a, agent.Request {
+        op: "plugin_state_push", session: sid.clone(), text: "{\"topic\":\"session.active\",\"value\":$value}"
+    })
+}
+
+priv fn service_mirrors(mut a: Assistant) -> str needs { std.sys.Process } {
+    let query = "{\"topics\":[\"session.active\",\"usage.context\"]}"
+    let result = a.plugins.sup.host.dispatch_callback(
+        "p", "owner", plugins.service_key("p"), ["state:read"], "state.subscribe", query, ""
+    )
+    let .Ok(text) = result else { return "failed" }
+    text.clone()
+}
+
+test "service usage follows desktop focus while warm sessions retain independent revisions" {
+    provide { std.sys.SystemEnv, std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let a = Assistant {
+            db: agentdb.open("/usage-focus.db")?, plugins: new_plugin_manager("/demo")
+            home: "/demo", bin: "", steps: Vec.new<Attempt>()
+        }
+        defer close_assistant(move a)
+        let service_key = plugins.service_key("p")
+        let focus = "{\"tokens\":0}"
+        let other = "{\"tokens\":222}"
+        assert read_usage_state(mut a, "", true).contains("\"usage.context\":null")
+        a.plugins.sup.publish_session_state("b", "session.active", "{\"sessionId\":\"b\",\"entries\":[]}")
+        assert service_mirrors(mut a).contains("\"session.active\":null")
+        assert usage_push(mut a, "a", focus).status == "ok"
+        assert read_usage_state(mut a, "").contains("\"value\":null")
+        assert usage_focus(mut a, "a").status == "ok"
+        let own = read_usage_state(mut a, "a")
+        let first = read_usage_state(mut a, "")
+        assert first.contains("\"tokens\":0") && first.contains("\"sessionId\":\"a\"")
+        let mismatch = agent.Request {
+            op: "plugin_state_push", session: "b", text: "{\"topic\":\"session.active\",\"value\":{\"sessionId\":\"a\"}}"
+        }
+        assert handle_plugin_state_push(mut a, mismatch).status == "invalid"
+        assert a.plugins.sup.host.subscribed(service_key, "", "usage.context", .Some("a"))
+        assert !a.plugins.sup.host.subscribed(service_key, "", "usage.context", .Some("b"))
+        assert usage_push(mut a, "b", other).status == "ok"
+        a.plugins.sup.publish_session_state("b", "session.active", "{\"sessionId\":\"b\",\"entries\":[]}")
+        assert service_mirrors(mut a).contains("\"session.active\":{\"sessionId\":\"a\"")
+        assert read_usage_state(mut a, "") == first
+        assert usage_focus(mut a, "b").status == "ok"
+        let second = service_mirrors(mut a)
+        assert second.contains("\"session.active\":{\"sessionId\":\"b\"") && second.contains("\"tokens\":222")
+        assert second.contains("\"revisions\":{\"usage.context\":4}")
+        assert read_usage_state(mut a, "a") == own
+        assert usage_focus(mut a, "c").status == "ok"
+        assert read_usage_state(mut a, "").contains("\"value\":null")
+        assert usage_focus(mut a, "a").status == "ok"
+        assert read_usage_state(mut a, "").contains("\"tokens\":0")
+        assert usage_focus(mut a, "").status == "ok"
+        assert usage_push(mut a, "", "null").status == "ok"
+        assert usage_push(mut a, "", focus).status == "invalid"
+        assert read_usage_state(mut a, "").contains("\"value\":null")
+        assert read_usage_state(mut a, "a") == own
+        assert a.plugins.sup.host.state_topics.lookup("usage.context").is_none()
+    }
+}
+
+test "bounded context snapshots clear on archive, deletion and session ID reuse" {
+    provide { std.sys.SystemEnv, std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc } {
+        let a = Assistant {
+            db: agentdb.open("/usage-lifetime.db")?, plugins: new_plugin_manager("/demo")
+            home: "/demo", bin: "", steps: Vec.new<Attempt>()
+        }
+        defer close_assistant(move a)
+        let start = agent.Request { op: "create", id: "open", session: "s", expected: agent.CHAT_ONLY }
+        assert command(mut a, start)?.status == "ok"
+        let known = "{\"tokens\":345}"
+        assert usage_focus(mut a, "s").status == "ok"
+        assert usage_push(mut a, "s", known).status == "ok"
+        for i in 0..plugins.MAX_USAGE_CONTEXTS {
+            assert usage_push(mut a, "x-$i", known).status == "ok"
+        }
+        assert a.plugins.sup.host.usage_contexts.len() == plugins.MAX_USAGE_CONTEXTS
+        assert read_usage_state(mut a, "x-0").contains("\"value\":null")
+        assert read_usage_state(mut a, "x-1").contains("\"tokens\":345")
+        assert read_usage_state(mut a, "").contains("\"tokens\":345")
+        assert command(mut a, agent.Request { op: "archive", id: "close", session: "s" })?.status == "ok"
+        assert read_usage_state(mut a, "").contains("\"value\":null")
+        assert service_mirrors(mut a).contains("\"session.active\":null")
+        assert read_usage_state(mut a, "s").contains("\"value\":null")
+        // A queued desktop report may reach the host after the old session closed.
+        assert usage_push(mut a, "s", known).status == "ok"
+        assert command(mut a, agent.Request { op: "restore", id: "back", session: "s" })?.status == "ok"
+        assert read_usage_state(mut a, "s").contains("\"value\":null")
+        assert usage_push(mut a, "s", known).status == "ok"
+        assert command(mut a, agent.Request { op: "delete", id: "drop", session: "s" })?.status == "ok"
+        assert read_usage_state(mut a, "s").contains("\"value\":null")
+        assert usage_push(mut a, "s", known).status == "ok"
+        assert command(mut a, agent.Request { id: "again", ..start.clone() })?.status == "ok"
+        assert read_usage_state(mut a, "s", true).contains("\"usage.context\":null")
+    }
+}

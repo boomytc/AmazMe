@@ -982,6 +982,10 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
 
     // Post-command plugin lifecycle & state broadcasts
     if reply.status == "ok" {
+        if effective_req.op == "create" || effective_req.op == "restore" ||
+            effective_req.op == "archive" || effective_req.op == "delete" {
+            a.plugins.sup.forget_usage(effective_req.session)
+        }
         if effective_req.op == "set_model" && !effective_req.session.is_empty() && reply.view is .Some(v) {
             let _ = run_session_lifecycle_hook(mut a, v.id, "model_select",
                 "{\"type\":\"model_select\",\"model\":{\"provider\":${std.json.encode(v.provider)},\"id\":${std.json.encode(v.model)}}}")?

@@ -1047,3 +1047,20 @@ test "sliders fit a right panel alone and in pairs with matching hit regions and
         assert reply.field("node_id")?.as_str()? == "next" && reply.field("value")?.as_f64()? == 0.0
     }
 }
+
+test "a desktop without an active session clears the usage mirror, while known zero keeps its owner" {
+    let s = seeded_chat(agent.Session { id: "work", folder: "/demo", seq: 1 })
+    s.online = true
+    s.plugin_ui.broadcast_armed = true
+    assert build_state_topic_json(s, "usage.context").contains("\"tokens\":0")
+    navigate(mut s, "", "/demo")
+    sync_plugin_state_broadcasts(mut s)
+    assert s.book.session.is_empty()
+    let found = false
+    for q in s.plugin_ui.pending_state_pushes {
+        if q.call != "usage.context" { continue }
+        assert q.session.is_empty() && q.text == "{\"topic\":\"usage.context\",\"value\":null}"
+        found = true
+    }
+    assert found
+}

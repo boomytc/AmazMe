@@ -200,6 +200,21 @@ pub struct SessionUsageMutation {
     pub record: providers.UsageRecord
 }
 
+pub const MAX_USAGE_CONTEXTS: u64 = 64
+
+@derive(Copy, Eq)
+priv enum StateAudience {
+    Subscribers
+    Service
+    Session
+}
+
+pub struct UsageContext {
+    pub session_id: str
+    pub revision: u64
+    pub value_json: str
+}
+
 priv fn usage_amount(doc: std.json.Cursor, key: str) -> u64 fails { std.json.Bad } {
     let .Some(value) = doc.get_field(key)? else { return 0 }
     if value.kind()? is .Null { return 0 }
@@ -243,6 +258,9 @@ pub struct HostRuntime {
     pub storage: Map<str, str> = Map.new()
     pub state_topics: Map<str, str> = Map.new()
     pub state_revisions: Map<str, u64> = Map.new()
+    pub usage_contexts: Vec<UsageContext> = []
+    pub active_usage_session: str = ""
+    pub active_usage_revision: u64 = 0
     pub subscriptions: Map<str, Vec<str>> = Map.new()
     pub notifications: Vec<RpcFrame> = []
     pub statuses: Map<str, str> = Map.new()
@@ -281,9 +299,16 @@ pub fn HostRuntime.new(instance_home: str) -> HostRuntime {
     HostRuntime { instance_home: instance_home.clone() }
 }
 
-pub fn HostRuntime.set_state(mut rt: HostRuntime, topic: str, value_json: str) -> u64 {
+priv fn HostRuntime.next_revision(mut rt: HostRuntime, topic: str) -> u64 {
     let rev = (rt.state_revisions.lookup(topic) ?? 0) + 1
     rt.state_revisions.insert(topic.clone(), rev)
+    rev
+}
+
+pub fn HostRuntime.set_state(mut rt: HostRuntime, topic: str, value_json: str) -> u64 {
+    // Usage has no global fallback. It must be published with a process owner.
+    if topic == "usage.context" { return 0 }
+    let rev = rt.next_revision(topic)
     rt.state_topics.insert(topic.clone(), value_json.clone())
     rev
 }
@@ -564,12 +589,35 @@ priv fn HostRuntime.handle_ui_view_update(mut rt: HostRuntime, plugin_id: str, o
 }
 
 // Use the supervisor's process identity, never a caller-provided sessionId.
-priv fn HostRuntime.state_visible(rt: HostRuntime, topic: str, session_id: str) -> bool {
+priv fn HostRuntime.usage_owner(rt: HostRuntime, session_id: str) -> str {
+    if session_id.is_empty() { rt.active_usage_session.clone() } else { session_id.clone() }
+}
+
+priv fn HostRuntime.state_visible(rt: HostRuntime, topic: str, session_id: str, owner: str = "") -> bool {
+    if topic == "usage.context" { return rt.usage_owner(session_id) == owner }
     topic != "composer.draft" || session_id.is_empty() || session_id == rt.editor_session
 }
 
-pub fn HostRuntime.subscribed(rt: HostRuntime, key: str, session_id: str, topic: str) -> bool {
-    rt.state_visible(topic, session_id) && (rt.subscriptions.lookup(key) ?? []).contains(topic)
+/// Omit publisher to check registration. An explicit empty ID denotes an unselected desktop.
+pub fn HostRuntime.subscribed(rt: HostRuntime, key: str, session_id: str, topic: str, publisher: Option<str> = .None) -> bool {
+    if !(rt.subscriptions.lookup(key) ?? []).contains(topic) { return false }
+    if topic == "usage.context" && publisher.is_none() { return true }
+    rt.state_visible(topic, session_id, publisher ?? "")
+}
+
+priv fn HostRuntime.state_snapshot(rt: HostRuntime, topic: str, session_id: str) -> (str, u64) {
+    if topic == "usage.context" {
+        let owner = rt.usage_owner(session_id)
+        let service = session_id.is_empty()
+        for c in rt.usage_contexts {
+            if c.session_id == owner {
+                return (c.value_json.clone(), if service { rt.active_usage_revision } else { c.revision })
+            }
+        }
+        return ("null", if service { rt.active_usage_revision } else { 0 })
+    }
+    let value = if rt.state_visible(topic, session_id) { rt.state_topics.lookup(topic) ?? "null" } else { "null" }
+    (value, rt.state_revisions.lookup(topic) ?? 0)
 }
 
 priv fn HostRuntime.handle_state_subscribe(mut rt: HostRuntime, process_key: str, doc: std.json.Cursor, session_id: str) -> Result<str, (i64, str)> {
@@ -593,11 +641,20 @@ priv fn HostRuntime.handle_state_subscribe(mut rt: HostRuntime, process_key: str
     w.end_array()
     w.key("snapshots")
     w.begin_object()
+    let usage_revision = 0u64
     for t in newly {
-        let snap = if rt.state_visible(t, session_id) { rt.state_topics.lookup(t) ?? "null" } else { "null" }
+        let (snap, rev) = rt.state_snapshot(t, session_id)
+        if t == "usage.context" { usage_revision = rev }
         w.field_raw(t, snap) catch { std.json.Bad { .. } => return .Err((ERR_INTERNAL, "corrupt state snapshot")) }
     }
     w.end_object()
+    if newly.contains("usage.context") {
+        w.field_str("sessionId", rt.usage_owner(session_id))
+        w.key("revisions")
+        w.begin_object()
+        w.field_u64("usage.context", usage_revision)
+        w.end_object()
+    }
     w.end_object()
     .Ok(std.json.Writer.finish(move w))
 }
@@ -605,11 +662,11 @@ priv fn HostRuntime.handle_state_subscribe(mut rt: HostRuntime, process_key: str
 priv fn HostRuntime.handle_state_get(rt: HostRuntime, doc: std.json.Cursor, session_id: str) -> Result<str, (i64, str)> {
     let topic = doc.str_or("topic", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad topic")) }
     if !valid_state_topic(topic) { return .Err((ERR_INVALID_PARAMS, "unknown state topic: $topic")) }
-    let rev = rt.state_revisions.lookup(topic) ?? 0
-    let val = if rt.state_visible(topic, session_id) { rt.state_topics.lookup(topic) ?? "null" } else { "null" }
+    let (val, rev) = rt.state_snapshot(topic, session_id)
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_str("topic", topic)
+    if topic == "usage.context" { w.field_str("sessionId", rt.usage_owner(session_id)) }
     w.field_u64("revision", rev)
     let _ = w.field_raw("value", val) catch { std.json.Bad { .. } => return .Err((ERR_INTERNAL, "bad state value")) }
     w.end_object()
@@ -1256,15 +1313,96 @@ pub fn PluginSupervisor.emit_contract_event(
     .Ok((move version, delivered))
 }
 
-/// Updates a read-only state topic and pushes `state.changed` notifications to subscribed plugins.
-pub fn PluginSupervisor.publish_state(mut rt: PluginSupervisor, topic: str, value_json: str)
+priv fn valid_scoped_state(topic: str, owner: str, value_json: str) -> bool {
+    if owner.len() > 96 { return false }
+    if value_json == "null" { return topic == "usage.context" || owner.is_empty() }
+    let doc = std.json.Cursor.new(value_json)
+    if !((try doc.kind()) is .Ok(.Object)) { return false }
+    if topic == "usage.context" {
+        if owner.is_empty() || value_json.len() > 4096 { return false }
+        let .Ok(.Some(tokens)) = try doc.get_field("tokens") else { return false }
+        if !(try tokens.as_u64()).is_ok() { return false }
+    }
+    for field in ["sessionId", "session_id", "session"] {
+        if !((try doc.str_or(field, owner)) is .Ok(id) && id == owner) { return false }
+    }
+    true
+}
+
+/// Clear live mirrors as well as the cache before a session ID can be reused.
+pub fn PluginSupervisor.forget_usage(mut rt: PluginSupervisor, owner: str) needs { std.sys.Clock } {
+    if owner.is_empty() { return }
+    let count = rt.host.usage_contexts.len()
+    rt.host.usage_contexts.retain(|c: UsageContext| -> bool { c.session_id != owner })
+    let active = rt.host.active_usage_session == owner
+    if count == rt.host.usage_contexts.len() && !active { return }
+    let rev = rt.host.next_revision("usage.context")
+    rt.notify_background("usage.context", "null", rev, owner, .Subscribers)
+    if active {
+        rt.host.active_usage_session = ""
+        rt.host.active_usage_revision = rev
+        let _ = rt.host.state_topics.remove("session.active")
+        let active_rev = rt.host.next_revision("session.active")
+        rt.notify_background("session.active", "null", active_rev, "", .Service)
+    }
+}
+
+// Prefer a cold session, even when a warm plugin has not published recently.
+priv fn PluginSupervisor.oldest_usage(rt: PluginSupervisor) -> str {
+    let fallback = ""
+    for c in rt.host.usage_contexts {
+        if c.session_id == rt.host.active_usage_session { continue }
+        if fallback.is_empty() { fallback = c.session_id.clone() }
+        let warm = for proc in rt.processes.view_linear() {
+            if proc.session_id == c.session_id { break true }
+        } else { false }
+        if !warm { return c.session_id.clone() }
+    }
+    fallback
+}
+
+/// Only desktop session.active publications select the service facet's usage mirror.
+/// Background session snapshots and updates from a second window preserve that selection.
+pub fn PluginSupervisor.publish_state(mut rt: PluginSupervisor, topic: str, value_json: str, owner: str = "")
     needs { std.sys.Clock } fails { TransportError }
 {
     if !valid_state_topic(topic) { fail .Protocol }
+    if (topic == "usage.context" || topic == "session.active") && !valid_scoped_state(topic, owner, value_json) {
+        fail .Protocol
+    }
+    if topic == "usage.context" {
+        rt.host.usage_contexts.retain(|c: UsageContext| -> bool { c.session_id != owner })
+        if !owner.is_empty() && rt.host.usage_contexts.len() >= MAX_USAGE_CONTEXTS {
+            let oldest = rt.oldest_usage()
+            rt.forget_usage(oldest)
+        }
+        let rev = rt.host.next_revision(topic)
+        if !owner.is_empty() {
+            rt.host.usage_contexts.push(UsageContext {
+                session_id: owner.clone(), revision: rev, value_json: value_json.clone()
+            })
+        }
+        if owner == rt.host.active_usage_session { rt.host.active_usage_revision = rev }
+        rt.notify_state(topic, value_json, rev, owner)?
+        return
+    }
     let rev = rt.host.set_state(topic, value_json)
+    rt.notify_state(topic, value_json, rev, owner)?
+    if topic == "session.active" && rt.host.active_usage_session != owner {
+        rt.host.active_usage_session = owner.clone()
+        rt.host.active_usage_revision = rt.host.next_revision("usage.context")
+        let (value, usage_rev) = rt.host.state_snapshot("usage.context", "")
+        rt.notify_state("usage.context", value, usage_rev, owner, .Service)?
+    }
+}
+
+priv fn PluginSupervisor.notify_state(
+    mut rt: PluginSupervisor, topic: str, value_json: str, rev: u64, owner: str, audience: StateAudience = .Subscribers
+) needs { std.sys.Clock } fails { TransportError } {
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_str("topic", topic)
+    if topic == "usage.context" { w.field_str("sessionId", owner) }
     w.field_u64("revision", rev)
     let clean = value_json.replace("\r", "").replace("\n", "")
     let _ = w.field_raw("value", if clean.is_empty() { "null" } else { clean }) catch {
@@ -1276,10 +1414,13 @@ pub fn PluginSupervisor.publish_state(mut rt: PluginSupervisor, topic: str, valu
         _ => fail .Protocol
     }
     let failed_keys = Vec.new<str>()
+    let publisher = Option.Some(owner.clone())
     let count = rt.processes.len_linear()
     for i in 0..count {
         let pv = rt.processes.view_linear()[i]
-        if rt.host.subscribed(pv.key, pv.session_id, topic) {
+        if audience == .Service && pv.facet != "service" { continue }
+        if audience == .Session && (pv.facet != "session" || pv.session_id != owner) { continue }
+        if rt.host.subscribed(pv.key, pv.session_id, topic, publisher) {
             let key = pv.key.clone()
             write_frame_to_child(mut rt.processes[i].child, frame, 2_000_000_000) catch {
                 TransportError.SpawnFailed | TransportError.IoError | TransportError.Protocol |
@@ -1296,6 +1437,14 @@ pub fn PluginSupervisor.publish_state(mut rt: PluginSupervisor, topic: str, valu
     }
 }
 
+priv fn PluginSupervisor.notify_background(
+    mut rt: PluginSupervisor, topic: str, value_json: str, rev: u64, owner: str, audience: StateAudience
+) needs { std.sys.Clock } {
+    if !(try rt.notify_state(topic, value_json, rev, owner, audience)).is_ok() {
+        rt.host.denied_callbacks.push("state.changed:encode_failed:$topic")
+    }
+}
+
 /// Pushes a targeted `state.changed` notification ONLY to running `session` facet processes
 /// belonging to `session_id` that subscribed to `topic` (e.g. fresh `session.active` snapshot
 /// pushed across multi-turn conversations so `amazme.pi-compat`'s `ctx.sessionManager` stays live).
@@ -1305,29 +1454,10 @@ pub fn PluginSupervisor.publish_session_state(
     topic: str,
     value_json: str,
 ) needs { std.sys.Clock } {
-    if session_id.is_empty() || !valid_state_topic(topic) { return }
-    let rev = rt.host.set_state(topic, value_json)
-    let w = std.json.Writer.new()
-    w.begin_object()
-    w.field_str("topic", topic)
-    w.field_u64("revision", rev)
-    let clean = value_json.replace("\r", "").replace("\n", "")
-    let _ = w.field_raw("value", if clean.is_empty() { "null" } else { clean }) catch {
-        std.json.Bad { .. } => return
-    }
-    w.end_object()
-    let params = std.json.Writer.finish(move w)
-    let .Some(frame) = (try encode_notification("state.changed", params)).ok() else { return }
-    let count = rt.processes.len_linear()
-    for i in 0..count {
-        let pv = rt.processes.view_linear()[i]
-        if pv.facet != "session" || pv.session_id != session_id { continue }
-        let key = pv.key.clone()
-        let subs = rt.host.subscriptions.lookup(key) ?? []
-        if subs.contains(topic) {
-            let _sent = (try write_frame_to_child(mut rt.processes[i].child, frame, 2_000_000_000)).is_ok()
-        }
-    }
+    if session_id.is_empty() || !valid_state_topic(topic) || topic == "usage.context" { return }
+    // The full session snapshot is cached by session ID. It cannot replace desktop focus.
+    let rev = if topic == "session.active" { rt.host.next_revision(topic) } else { rt.host.set_state(topic, value_json) }
+    rt.notify_background(topic, value_json, rev, session_id, .Session)
 }
 
 priv fn extract_json_str_field(json: str, field: str) -> str {
@@ -1809,6 +1939,7 @@ priv fn PluginSupervisor.remove_and_dispose(mut rt: PluginSupervisor, key: str, 
     }
     let old = std.mem.replace(mut rt.processes, move kept)
     dispose_all_processes(move old, reason)
+    if removed { let _ = rt.host.subscriptions.remove(key) }
     removed
 }
 
@@ -1825,7 +1956,6 @@ priv fn PluginSupervisor.isolate_crash(mut rt: PluginSupervisor, key: str, reaso
         session_id = v[idx].session_id.clone()
     }
     let _ = rt.remove_and_dispose(key, "crashed")
-    let _ = rt.host.subscriptions.remove(key)
     if !plugin_id.is_empty() {
         if facet == "service" {
             if rt.host.slots.clear_plugin(plugin_id) > 0 { rt.host.ui_dirty = true }
@@ -1865,7 +1995,6 @@ pub fn PluginSupervisor.stop_plugin(mut rt: PluginSupervisor, key: str, reason: 
     }
     let stopped = rt.remove_and_dispose(key, reason)
     if stopped {
-        let _ = rt.host.subscriptions.remove(key)
         if facet == "service" {
             if rt.host.slots.clear_plugin(plugin_id) > 0 { rt.host.ui_dirty = true }
             rt.host.contracts.unregister_plugin_exports(plugin_id)

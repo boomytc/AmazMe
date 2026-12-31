@@ -677,7 +677,7 @@ priv fn build_state_topic_json(s: State, topic: str) -> str {
             "{\"isIdle\":${if is_idle { "true" } else { "false" }},\"active\":${if active { "true" } else { "false" }},\"hasPendingMessages\":${if pending { "true" } else { "false" }},\"phase\":${std.json.encode(phase)},\"run\":${std.json.encode(run_id)},\"turn\":$turn,\"used\":$used}"
         }
         "usage.context" => {
-            if !s.context_monitor.context_known { return "null" }
+            if s.book.session.is_empty() || !s.context_monitor.context_known { return "null" }
             let m = s.context_monitor.metrics
             let pct_whole = m.fill_bps / 100
             let pct_frac = m.fill_bps % 100
