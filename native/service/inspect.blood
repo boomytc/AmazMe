@@ -356,7 +356,8 @@ priv fn begin_read(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>)
     if q.op == "test_provider" { return begin_probe(mut a, q, mut reader)? }
     if q.op == "fetch_balance" { return begin_balance(mut a, q, mut reader)? }
     if q.op == "inspect" && q.session.is_empty() {
-        let .Some(w) = mention_work(q) else { return inspection_error("请先打开有效的项目会话。") }
+        let work = if q.expected == "side" { draft_browse_work(q) } else { mention_work(q) }
+        let .Some(w) = move work else { return inspection_error("请重新选择项目目录。") }
         if project.authorize(w.folder, a.home) != w.root { return inspection_error("请重新选择项目目录。") }
         return start_reader(a, q, w, mut reader)
     }
@@ -463,6 +464,13 @@ priv fn end_read(mut a: Assistant, mut reader: Vec<Attempt>) -> Option<agent.Rep
         }
         let snap = providers.BalanceSnapshot { provider: w.provider.clone(), ok: false, error: err_code, fetched_at: now_ms }
         return .Some(agent.Reply { status: "ok", content: std.json.encode(snap), seq: st })
+    }
+    if w.run == "draft-preview" {
+        if project.authorize(w.folder, a.home) != w.root { return .Some(inspection_error("项目目录已变化，请重新选择。")) }
+        if state is .Finished && result is .Some(r) && !r.failed && r.inspection is .Some(view) {
+            return .Some(draft_preview(view))
+        }
+        return .Some(inspection_error("无法预览，请选择项目内无链接、不超过 1 MiB 的 UTF-8 文本文件。"))
     }
     if w.run == "mention" || w.run == "side" {
         if state is .Finished && result is .Some(r) && !r.failed && r.inspection is .Some(view) &&

@@ -1,5 +1,37 @@
 namespace service
 
+test "a local draft sidebar can only search names, list entries or preview the first text page" {
+    let q = agent.Request {
+        op: "inspect", call: "find", after: 3, folder: "/fixture", expected: "side", seal: "1:2",
+        text: std.json.encode(NameSearch { pattern: "入口" })
+    }
+    assert mention_work(q).is_none()
+    for scope in ["readonly", "approve", "approve_and_send"] { assert !remote_op_allowed(scope, q) }
+    let .Some(find) = draft_browse_work(q) else { assert false; return }
+    assert find.readonly && find.kind == "inspect" && find.run == "side" && find.root == q.seal
+    assert find.session.is_empty() && find.messages.is_empty() && find.checkout.is_none() && find.restore.is_none()
+    q.call = "list"
+    q.text = std.json.encode(NameSearch { path: "目录" })
+    assert draft_browse_work(q) is .Some(list) && list.run == "side"
+    q.call = "read"
+    assert draft_browse_work(q).is_none()
+    q.text = std.json.encode(NameSearch { path: "目录/入口", offset: 1, limit: 160 })
+    assert draft_browse_work(q) is .Some(read) && read.run == "draft-preview" && read.call is .Some(c) && c.name == "read"
+    for call in ["write", "grep", "expand", "resources", "git_status", "git_diff", "edit", "bash", "mcp_call"] {
+        assert draft_browse_work(agent.Request { call: call.clone(), ..q.clone() }).is_none()
+    }
+    for file in [".", "a/./b", "a/../b", "/etc/passwd", ".git/config", ".env", "../outside", "a//b"] {
+        let args = std.json.encode(NameSearch { path: file.clone(), offset: 1, limit: 160 })
+        assert draft_browse_work(agent.Request { text: args, ..q.clone() }).is_none()
+    }
+    assert draft_browse_work(agent.Request { after: 0, ..q.clone() }).is_none()
+    assert draft_browse_work(agent.Request { seal: "", ..q.clone() }).is_none()
+    assert draft_browse_work(agent.Request { id: "create", ..q.clone() }).is_none()
+    let page = draft_preview(agent.Reply { status: "ok", message: std.text.repeat("测", 30_000), seq: 12,
+        run: "private", content: "private", patch: "private", entries: [agent.Inspection { text: "private" }] })
+    assert page.more && page.message.len() == 65_535 && page.seq == 0 && !std.json.encode(page).contains("private")
+}
+
 test "mention before create accepts only the stamped name lookup and rebuilds the read-only worker" {
     let q = agent.Request {
         op: "inspect", call: "find", after: 5, folder: "/fixture", expected: "1:2"

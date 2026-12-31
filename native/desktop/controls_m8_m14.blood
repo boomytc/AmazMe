@@ -348,6 +348,7 @@ priv struct ControlState {
     right_git_summary: str = ""
     right_git_error: str = ""
     right_git_pending: bool = false
+    draft_tabs: Option<RightTabs> = .None
 }
 
 priv fn policy_mode_label(mode: str) -> str {
@@ -617,11 +618,12 @@ priv fn enqueue_balance_fetches(mut s: State, reason: providers.BalanceReason = 
 }
 
 priv fn load_right_pane(mut s: State) {
-    if s.book.session.is_empty() { return }
     if s.book.right_pane.starts_with("file:") {
         load_side_file(mut s)
     } else if s.book.right_pane == "list" {
         side_directory(mut s, ".")
+    } else if s.book.session.is_empty() {
+        return
     } else if s.book.right_pane == "changes" {
         s.controls.right_git_pending = true
     } else if s.book.right_pane == "activity" {

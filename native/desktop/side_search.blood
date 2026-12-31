@@ -27,6 +27,16 @@ priv enum SideAction {
 
 priv fn side_msg(move action: SideAction) -> Msg { .Side { action: move action } }
 
+priv fn draft_project_bound(book: Book) -> bool {
+    book.session.is_empty() && agent.project_root(book.folder) && mention_bound(book)
+}
+
+priv fn side_target(book: Book, req: agent.Request) -> bool {
+    if req.session != book.session { return false }
+    if !req.session.is_empty() { return true }
+    draft_project_bound(book) && req.folder == book.folder && req.seal == book.selection.root
+}
+
 priv struct SideChoice {
     key: str
     title: str
@@ -56,7 +66,8 @@ priv fn side_choices(s: State) -> Vec<SideChoice> {
     let out = Vec.new<SideChoice>()
     for key in ["changes", "activity", "overview", "list", "artifacts", "resources"] {
         if s.book.folder.is_empty() && key != "overview" { continue }
-        if s.book.session.is_empty() && (key == "artifacts" || key == "activity") { continue }
+        if s.book.session.is_empty() && (key == "artifacts" || key == "activity" ||
+            (key == "list" && !draft_project_bound(s.book))) { continue }
         let alias = match key {
             "changes" => "git diff"
             "list" => "files 文件夹"
@@ -66,7 +77,7 @@ priv fn side_choices(s: State) -> Vec<SideChoice> {
             _ => "项目"
         }
         if q.is_empty() || tab_title(key).contains(q) || key.starts_with(q) || alias.contains(q) {
-            let external = (key == "list" && s.book.session.is_empty()) || key == "artifacts" || key == "resources"
+            let external = key == "artifacts" || key == "resources"
             out.push(SideChoice { key: key.clone(), title: tab_title(key), external })
         }
     }
@@ -83,16 +94,26 @@ priv fn side_request(mut s: State, call: str, args: SearchArgs) {
 
 priv fn queue_side_inspection(mut s: State, call: str, move text: str) {
     s.side_ticket += 1
-    s.side_search.pending = .Some(agent.Request {
+    let req = agent.Request {
         op: "inspect", call: call.clone(), session: s.book.session.clone(), expected: "side",
         after: s.side_ticket, text: move text
-    })
+    }
+    if req.session.is_empty() {
+        if !draft_project_bound(s.book) || (call != "find" && call != "list" && call != "read") {
+            s.side_search.pending = .None
+            s.side_search.failure = "请重新选择项目目录。"
+            return
+        }
+        req.folder = s.book.folder.clone()
+        req.seal = s.book.selection.root.clone()
+    }
+    s.side_search.pending = .Some(move req)
 }
 
 priv fn query_side_files(mut s: State, query: str) {
     s.side_search = SideSearch { query: query.clone(), focused: s.side_search.focused }
     let q = query.trim()
-    if s.book.session.is_empty() || q.is_empty() { return }
+    if s.book.folder.is_empty() || q.is_empty() { return }
     if q.len() > 256 { s.side_search.failure = "文件搜索词上限为 256 字节"; return }
     s.side_search.due = std.perf.now_ns() + 150_000_000
     side_request(mut s, "find", SearchArgs { pattern: q })
@@ -100,7 +121,7 @@ priv fn query_side_files(mut s: State, query: str) {
 
 priv fn load_side_file(mut s: State) {
     let key = s.book.right_pane
-    if !key.starts_with("file:") || s.book.session.is_empty() { return }
+    if !key.starts_with("file:") { return }
     let path = key[5..key.len()].clone()
     if !mention_path(s.book.folder, path) {
         s.side_search.failure = "文件路径不可用，请重新选择。"
@@ -168,7 +189,7 @@ priv fn side_action(mut s: State, action: SideAction) {
             let parent = std.path.parent(dir) ?? "."
             side_directory(mut s, if parent.is_empty() { "." } else { parent.clone() })
         }
-        if action is .Expand && !blocked(s) {
+        if action is .Expand && !s.book.session.is_empty() && !blocked(s) {
             open_inspector(mut s, "list")
             if inspecting(s) && dir != "." { visit_directory(mut s, dir) }
         }
@@ -229,15 +250,17 @@ priv fn right_file(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             icon_button(mut v, "back", .Back, "返回变更列表", t, bloodlineui.Action { kind: .Ghost, height: 24.0 }, side_msg(.Back))
         }
         line(mut v, "path", title, t.muted, 12.0, false)
+        if title != path { hint_for(mut v, path, t, "path") }
         if s.side_search.mixed {
             icon_button(mut v, "layer", .Stack, if p.staged { "查看未暂存差异" } else { "查看已暂存差异" }, t,
                 bloodlineui.Action { kind: .Ghost, height: 24.0, selected: p.staged }, side_msg(.Layer))
         }
-        if title != path { hint_for(mut v, path, t, "path") }
         icon_button(mut v, "reload", .Refresh, "刷新预览", t,
             bloodlineui.Action { kind: .Ghost, height: 24.0, disabled: s.side_search.pending.is_some() }, side_msg(.Reload))
-        icon_button(mut v, "expand", .Expand, "在工作区打开文件", t,
-            bloodlineui.Action { kind: .Ghost, height: 24.0, disabled: blocked(s) }, side_msg(.Expand))
+        if !s.book.session.is_empty() {
+            icon_button(mut v, "expand", .Expand, "在工作区打开文件", t,
+                bloodlineui.Action { kind: .Ghost, height: 24.0, disabled: blocked(s) }, side_msg(.Expand))
+        }
     }
     v.scroll("preview:${p.path}", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)) }) }) { mut v =>
         let count = std.num.min(100u64, p.rows.len())
@@ -245,7 +268,9 @@ priv fn right_file(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         let message = if !s.side_search.failure.is_empty() { s.side_search.failure.clone() }
             else if s.side_search.pending.is_some() { "正在读取…" }
             else if count == 0 { if p.op == "git_diff" { "暂无差异" } else { "文件为空" } }
-            else if count < p.rows.len() || p.partial || p.next > 0 { "在工作区打开可继续阅读" }
+            else if count < p.rows.len() || p.partial || p.next > 0 {
+                if s.book.session.is_empty() { "仅预览部分内容" } else { "在工作区打开可继续阅读" }
+            }
             else { "" }
         if !message.is_empty() {
             v.col("note", ui.Box { pad: ui.Insets.all(12.0) }) { mut v =>

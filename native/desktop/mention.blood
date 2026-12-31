@@ -10,6 +10,10 @@ priv struct SelectedFolder {
 
 priv fn remember_folder(mut s: State, folder: str, root: str) {
     if s.book.selection.folder == folder && s.book.selection.root == root { return }
+    // Selecting a replacement at the same path does not trigger navigate().
+    if s.book.session.is_empty() && s.book.folder == folder && s.book.selection.folder == folder {
+        switch_right_session(mut s)
+    }
     s.book.selection = SelectedFolder { folder: folder.clone(), root: root.clone() }
     s.dirty = true
 }

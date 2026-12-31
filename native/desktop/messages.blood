@@ -35,7 +35,7 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
             call: s.child_preview.ticket.clone(), after: s.child_preview.seq })
     }
     if right_pane_shown(s, s.conversation.viewport) && s.side_search.due <= now &&
-        s.side_search.pending is .Some(req) && req.session == s.book.session { return .Some(req.clone()) }
+        s.side_search.pending is .Some(req) && side_target(s.book, req) { return .Some(req.clone()) }
     if s.conversation.archive && s.conversation.archived_due <= now {
         return .Some(agent.Request { op: "list", expected: "archived", offset: s.conversation.archived_offset })
     }
@@ -410,7 +410,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     }
     // Only a query belonging to the still-open palette can change connectivity.
     let side = req.op == "inspect" && req.expected == "side"
-    if side && (revision != s.revision || req.session != s.book.session || !(s.side_search.pending is .Some(p) && req == p)) { return }
+    if side && (revision != s.revision || !side_target(s.book, req) || !(s.side_search.pending is .Some(p) && req == p)) { return }
     let names = !side && req.op == "inspect" && req.call == "find" && req.after != 0
     let catalog = req.op == "resources" && req.after != 0
     if (names || catalog) && (revision != s.revision || !(completion_request(s) is .Some(q) && q == req)) { return }

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import sys
 
+from gateway_test import raw_rpc
 from service_test import Lab, until
 
 
@@ -39,6 +40,8 @@ def check(bindir):
 
         query = dict(op="inspect", folder=folder, expected=identity(root),
                      call="find", text=arguments("*"), after=1)
+        sidebar = dict(query, expected="side", seal=identity(root))
+        read = dict(sidebar, call="read", text=arguments("", path="代码/入口 范例.TXT", offset=1, limit=160))
         try:
             assert not ask(op="list")["sessions"]
             reply = lookup()
@@ -63,6 +66,34 @@ def check(bindir):
             link = lab.root / "directory-link"
             link.symlink_to(root)
             assert lookup(folder=str(link))["status"] == "error"
+            # The first-draft sidebar uses a separate, local-only request shape.
+            files = ask(**dict(sidebar, text=arguments("代码")))
+            assert [(r["kind"], r["path"]) for r in files["entries"]] == [("dir", "代码"), ("file", "代码/入口 范例.TXT")]
+            assert "DO-NOT-COPY" not in str(files)
+            listing = ask(**dict(sidebar, call="list", text=arguments("")))
+            paths = {r["path"] for r in listing["entries"]}
+            assert "代码" in paths and not paths.intersection({".env", ".git", "alias", "linked", "secret-link", "locked", "unreadable"})
+            sub = ask(**dict(sidebar, call="list", text=arguments("", path="代码")))
+            assert [r["path"] for r in sub["entries"]] == ["代码/入口 范例.TXT"]
+            page = ask(**read)
+            assert page["status"] == "ok" and page["message"] == "DO-NOT-COPY"
+            assert not page["run"] and not page["content"] and not page["entries"]
+            for scope in ("readonly", "approve", "approve_and_send"):
+                remote = raw_rpc(lab, dict(op="agent", flow=read), principal="web:viewer", scope=scope)
+                assert remote["status"] == "denied" and "DO-NOT-COPY" not in str(remote)
+            for invalid in (dict(seal="1:1"), dict(seal=""), dict(folder=str(link)), dict(after=0), dict(id="create"),
+                            dict(call="write"), dict(call="grep"), dict(call="git_status"), dict(call="bash"),
+                            dict(text=arguments("", path="first.txt", offset=2, limit=160)),
+                            dict(text=arguments("", path="first.txt", offset=1, limit=160, content="forged"))):
+                rejected = ask(**dict(read, **invalid))
+                assert rejected["status"] == "error" and "DO-NOT-COPY" not in str(rejected), invalid
+            for path in ("secret-link", "linked", "alias", "locked/sample", ".env", ".git/info", "unreadable",
+                         "second-中文.bin", "nested/instance/endpoint.json", "../outside", str(lab.secret)):
+                reject = ask(**dict(read, text=arguments("", path=path, offset=1, limit=160)))
+                assert reject["status"] == "error" and "DO-NOT-COPY" not in str(reject), path
+            for outside in (lab.home, lab.root, root / "nested/instance", root / ".git"):
+                assert ask(**dict(sidebar, folder=str(outside), seal=identity(outside)))["status"] == "error"
+            assert not ask(op="list")["sessions"]
             root.chmod(0)
             try:
                 assert lookup()["status"] == "error"
@@ -96,6 +127,7 @@ def check(bindir):
         root.mkdir()
         (root / "replacement").touch()
         assert lookup()["status"] == ask(**bound)["status"] == ask(**side)["status"] == "error"
+        assert ask(**read)["status"] == ask(**sidebar)["status"] == "error"
         assert not lookup()["entries"] and ask(op="show", session=sid) == before
         # A replay still acknowledges the original creation. A fresh request
         # may never bind a stale suggestion to a replacement directory.

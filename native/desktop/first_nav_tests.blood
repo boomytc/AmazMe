@@ -1,0 +1,118 @@
+namespace desktop
+
+test "an explicitly selected project supports keyboard search and read-only previews without creating a chat" {
+    let s = mention_demo()
+    act(mut s, .Typed { value: "尚未发送的草稿" })
+    let scene = ui.Scene.open<Msg>(8192, 1080.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let root = ui.key("root")
+    let pane = root.child("right-pane")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, root.child("right-pin").child("slot").child("right-sidebar"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let field = pane.child("launcher").child("search").child("query")
+    assert scene.focused() == field && s.book.right_pane == "new"
+    let .Some(bounds) = scene.rect_of(pane) else { assert false; return }
+    assert bounds.w == RIGHT_SIDEBAR_WIDTH && bounds.x + bounds.w <= 1080.0
+    scene.input(mut s, .Commit { text: "入口", composed: true })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let due = s.side_search.due
+    assert due > 0 && chat_request(s, due - 1).is_none()
+    let .Some(q) = chat_request(s, due) else { assert false; return }
+    assert q.call == "find" && q.op == "inspect" && q.session.is_empty() && q.expected == "side"
+    assert q.folder == "/demo" && q.seal == "1:42" && !q.text.contains("草稿")
+    assert std.json.decode<SearchArgs>(q.text)?.pattern == "入口"
+    let revision = s.revision
+    chat_received(mut s, q, revision, agent.Reply { status: "ok", entries: [
+        agent.Inspection { path: "目录/入口1.md" }, agent.Inspection { path: "../no" },
+        agent.Inspection { path: "目录/入口2.md" }, agent.Inspection { path: ".env" }
+    ] }, 2)
+    assert side_choices(s).len() == 2
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Down })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Enter })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.book.right_pane == "file:目录/入口2.md"
+    let .Some(read) = s.side_search.pending.clone() else { assert false; return }
+    assert read.call == "read" && read.seal == q.seal && read.after > q.after && read.folder == q.folder
+    assert std.json.decode<SearchArgs>(read.text)?.path == "目录/入口2.md"
+    chat_received(mut s, read, revision, agent.Reply { status: "ok", message: "first-preview-only" }, 3)
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let tools = pane.child("file-tools")
+    assert scene.rect_of(tools.child("expand")).is_none() && scene.rect_of(tools.child("reload")).is_some()
+    assert s.side_search.preview.raw == "first-preview-only" && s.side_search.preview.fragment.is_none()
+    act(mut s, side_msg(.Expand))
+    assert !blocked(s) && !inspecting(s) && s.book.session.is_empty()
+    assert !std.json.encode(s.book).contains("first-preview-only") && s.book.right_tabs.is_empty()
+    provide { std.sys.MemFs } {
+        assert write_book("/book.json", s.book) == .Clear
+        let .Some(saved) = load_book("/book.json") else { assert false; return }
+        assert saved.right_pane == "new" && !std.json.encode(saved).contains("入口2.md")
+        assert draft_for(saved) == "尚未发送的草稿"
+    }
+    click(mut scene, mut s, tools.child("reload"))
+    let .Some(reload) = s.side_search.pending.clone() else { assert false; return }
+    assert reload.after > read.after && s.side_search.preview.raw.is_empty()
+    chat_received(mut s, read, revision, agent.Reply { status: "ok", message: "late" }, 4)
+    assert s.side_search.pending == .Some(reload.clone()) && s.side_search.preview.raw.is_empty()
+    chat_received(mut s, reload, revision, agent.Reply { status: "error", message: "已变化" }, 5)
+    assert !s.side_search.failure.is_empty() && s.side_search.preview.raw.is_empty()
+    assert s.note.doc.text() == "尚未发送的草稿" && draft_for(s.book) == s.note.doc.text()
+    assert s.book.outgoing.is_none() && s.conversation.plan.is_none()
+}
+
+test "draft directory selection, closing tabs, project replacement and stale reads never escape the original binding" {
+    let s = mention_demo()
+    s.conversation.viewport = 1200.0
+    act(mut s, .ToggleRightPane)
+    let resources = for item in side_choices(s) {
+        if item.key == "resources" && item.external { break true }
+    } else { false }
+    assert resources
+    act(mut s, side_msg(.Choose { key: "list" }))
+    assert s.book.right_pane == "list" && !blocked(s)
+    let .Some(list) = s.side_search.pending.clone() else { assert false; return }
+    assert list.call == "list" && list.session.is_empty() && list.seal == "1:42"
+    let rev = s.revision
+    chat_received(mut s, list, rev, agent.Reply { status: "ok", entries: [
+        agent.Inspection { kind: "dir", path: "src" }, agent.Inspection { path: "../outside" }
+    ] }, 1)
+    act(mut s, side_msg(.Expand))
+    act(mut s, side_msg(.Entry { path: "src" }))
+    let .Some(child) = s.side_search.pending.clone() else { assert false; return }
+    assert std.json.decode<SearchArgs>(child.text)?.path == "src" && !blocked(s) && !inspecting(s)
+    chat_received(mut s, child, rev, agent.Reply { status: "ok", entries: [agent.Inspection { path: "src/item" }] }, 2)
+    act(mut s, .SetRightPane { tab: "file:src/other" })
+    assert s.book.right_pane == "list" && s.side_search.pending.is_none()
+    act(mut s, side_msg(.Entry { path: "src/item" }))
+    let .Some(read) = s.side_search.pending.clone() else { assert false; return }
+    act(mut s, .ToggleRightPane)
+    act(mut s, .ToggleRightPane)
+    assert s.book.right_pane == "file:src/item" && s.side_search.pending != .Some(read.clone())
+    let saved = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+    assert saved.book.right_pane == "new" && saved.side_search.pending.is_none()
+    let .Some(newer) = s.side_search.pending.clone() else { assert false; return }
+    remember_folder(mut s, "/demo", "1:99")
+    chat_received(mut s, newer, rev, agent.Reply { status: "ok", message: "stale" }, 3)
+    assert s.book.right_pane == "new" && s.side_search.pending.is_none()
+    assert s.side_search.preview.raw.is_empty() && s.controls.draft_tabs.is_none()
+    act(mut s, side_msg(.Search { query: "src" }))
+    let .Some(query) = s.side_search.pending.clone() else { assert false; return }
+    assert query.seal == "1:99"
+    chat_received(mut s, query, rev, agent.Reply { status: "ok", entries: [agent.Inspection { path: "src", kind: "dir" }] }, 4)
+    act(mut s, side_msg(.Accept))
+    assert s.book.right_pane == "list" && s.side_search.directory == "src" && !blocked(s)
+    act(mut s, side_msg(.Close))
+    act(mut s, .ToggleRightPane)
+    assert s.book.right_pane == "new"
+    navigate(mut s, "", "/other")
+    act(mut s, side_msg(.Search { query: "src" }))
+    assert s.side_search.pending.is_none() && !blocked(s)
+    chat_received(mut s, query, rev, agent.Reply { status: "offline" }, 5)
+    assert s.online && s.side_search.files.is_empty() && s.book.outgoing.is_none() && s.book.session.is_empty()
+}

@@ -105,7 +105,7 @@ priv fn right_launcher(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             })
         }) { mut v =>
             icons.icon(mut v, "icon", .Search, 16.0, t.muted)
-            let hint = if s.book.session.is_empty() { "搜索视图" } else { "搜索文件或视图" }
+            let hint = if s.book.folder.is_empty() { "搜索视图" } else { "搜索文件或视图" }
             v.field("query", hint, search.query, ui.FieldSpec { h: .Fixed { pt: 32.0 },
                 style: v.style(ui.Style {
                     font: ui.Font { size_pt: 13.5 }, color: .Some(bloodlineui.color(if empty { t.muted } else { t.text }))

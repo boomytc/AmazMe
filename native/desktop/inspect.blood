@@ -1,7 +1,7 @@
 namespace desktop
 
-/// File browsing is scoped to a session. Before creation, the service only
-/// accepts name lookups for the directory identity chosen in the desktop.
+/// The workspace is scoped to a session. Before creation, the selected
+/// directory supports @ names and a bounded read-only sidebar preview.
 @derive(std.Json)
 priv struct SearchArgs {
     path: str = "."

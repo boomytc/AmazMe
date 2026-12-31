@@ -15,6 +15,33 @@ priv fn tab_set(book: Book) -> RightTabs {
     RightTabs { session: book.session.clone() }
 }
 
+// Unsaved projects share an empty session id. Keep their file destinations
+// only until the selected project or its directory identity changes.
+priv fn visible_tabs(s: State) -> RightTabs {
+    if s.book.session.is_empty() && s.controls.draft_tabs is .Some(tabs) { return tabs.clone() }
+    tab_set(s.book)
+}
+
+priv fn update_tabs(mut s: State, move tabs: RightTabs) {
+    if s.book.session.is_empty() && (s.controls.draft_tabs.is_some() ||
+        tabs.active == "list" || tabs.active.starts_with("file:")) {
+        if tabs.items.is_empty() { tabs.active = "new" }
+        s.controls.draft_tabs = .Some(move tabs)
+    } else { save_tabs(mut s.book, move tabs) }
+}
+
+priv fn draft_tab(s: State, tab: str, tabs: RightTabs) -> bool {
+    if !draft_project_bound(s.book) { return false }
+    if tab == "list" { return true }
+    if !tab.starts_with("file:") || !mention_path(s.book.folder, tab[5..tab.len()]) { return false }
+    if tabs.items.contains(tab) { return true }
+    for file in s.side_search.files { if file.key == tab { return true } }
+    for item in s.side_search.listing {
+        if item.kind == "file" && item.path == tab[5..tab.len()] { return true }
+    }
+    false
+}
+
 priv fn save_tabs(mut book: Book, move tabs: RightTabs) {
     let session = tabs.session.clone()
     book.right_tabs.retain(|row: RightTabs| -> bool { row.session != session })
@@ -53,13 +80,14 @@ priv fn normalize_tabs(mut book: Book) {
 
 priv fn switch_right_session(mut s: State) {
     s.side_search = SideSearch {}
+    s.controls.draft_tabs = .None
     s.controls.synced_session = ""
     if !s.book.right_pane.is_empty() { s.book.right_pane = tab_set(s.book).active }
 }
 
 priv fn toggle_right_pane(mut s: State) {
     if temporary_sidebar(s) { close_composer_popovers(mut s); return }
-    let next = if s.book.right_pane.is_empty() { tab_set(s.book).active } else { "" }
+    let next = if s.book.right_pane.is_empty() { visible_tabs(s).active } else { "" }
     set_right_pane(mut s, next)
 }
 
@@ -68,12 +96,12 @@ priv fn set_right_pane(mut s: State, tab: str) {
     if showing_task(s) { close_composer_popovers(mut s) }
     if s.book.right_pane == tab { return }
     if !tab.is_empty() && tab != "new" {
-        if !valid_tab(s.book.session, tab) { return }
-        let tabs = tab_set(s.book)
+        let tabs = visible_tabs(s)
+        if !valid_tab(s.book.session, tab) && !draft_tab(s, tab, tabs) { return }
         if tab.starts_with("plugin:") && !tabs.items.contains(tab) && find_plugin_right_tab(s, tab).is_none() { return }
         if !tabs.items.contains(tab) { tabs.items.push(tab.clone()) }
         tabs.active = tab.clone()
-        save_tabs(mut s.book, move tabs)
+        update_tabs(mut s, move tabs)
     }
     let resize = tab.is_empty() || s.book.right_pane.is_empty()
     s.side_search = SideSearch {}
@@ -88,14 +116,14 @@ priv fn set_right_pane(mut s: State, tab: str) {
 }
 
 priv fn close_right_tab(mut s: State) {
-    let tabs = tab_set(s.book)
+    let tabs = visible_tabs(s)
     let active = s.book.right_pane.clone()
     let index = for i in 0..tabs.items.len() { if tabs.items[i] == active { break i } } else { 0u64 }
     tabs.items.retain(|tab: str| -> bool { tab != active })
     let next = if tabs.items.is_empty() { "" }
         else if active == "new" { tabs.active.clone() }
         else { tabs.items[std.num.min(index, tabs.items.len()-1)].clone() }
-    save_tabs(mut s.book, move tabs)
+    update_tabs(mut s, move tabs)
     set_right_pane(mut s, next)
 }
 
@@ -142,7 +170,7 @@ priv fn right_switch(mut v: ui.View<Msg>, t: bloodlineui.Theme, open: bool) {
 }
 
 priv fn right_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let tabs = tab_set(s.book)
+    let tabs = visible_tabs(s)
     let selected = s.book.right_pane
     if !tabs.items.contains(selected) { tabs.items.push(selected.clone()) }
     let count = tabs.items.len()

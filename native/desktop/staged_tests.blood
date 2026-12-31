@@ -1,5 +1,31 @@
 namespace desktop
 
+test "a mixed side diff keeps separate hover targets for its long path and layer switch" {
+    let s = seeded_dialogue_chat(agent.Session { id: "side", folder: "/demo", phase: "done", seq: 4 })
+    s.conversation.viewport = 1120.0
+    s.book.right_pane = "changes"
+    let path = "src/commands/目录/long-folder-name/long-original-file-name.blood"
+    s.side_search = SideSearch { mixed: true, preview: Preview { op: "git_diff", path: path.clone(), staged: true } }
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let tools = ui.key("root").child("right-pane").child("file-tools")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    for staged in [true, false] {
+        hover_control(mut scene, mut s, tools.child("path"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.hint.owner == tools.child("path") && s.hint.text == path
+        hover_control(mut scene, mut s, tools.child("layer"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.hint.owner == tools.child("layer")
+        assert s.hint.text == (if staged { "查看未暂存差异" } else { "查看已暂存差异" })
+        click(mut scene, mut s, tools.child("layer"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.side_search.preview.staged != staged && s.side_search.preview.path == path
+    }
+}
+
 test "Git status separates index and disk entries without offering conflicting or untracked paths as staged" {
     for code in ["D ", "A ", "M ", "T "] {
         let layers = git_layers(code)

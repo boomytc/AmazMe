@@ -36,7 +36,9 @@ priv fn waiting_for_receipt(b: Book) -> bool { b.pending.is_some() || b.outgoing
 // A directory-sync failure happens after publication. Keep that exact
 // ticket and retry durability. Rolling it back could later submit it twice.
 priv fn write_book(path: str, book: Book, limit: u64 = BOOK_LIMIT) -> SaveIssue needs { std.sys.Fs } {
-    let encoded = std.json.encode(book)
+    let encoded = if book.session.is_empty() && (book.right_pane == "list" || book.right_pane.starts_with("file:")) {
+        std.json.encode(Book { right_pane: "new", ..book.clone() })
+    } else { std.json.encode(book) }
     if encoded.len() > limit { return .Full }
     let staged = std.sys.AtomicFile.create(path, 0o600) catch { std.sys.IoError { .. } => return .Write }
     staged.write_all(std.bytes.of_str(encoded)) catch {

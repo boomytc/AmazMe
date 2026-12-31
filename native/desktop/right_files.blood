@@ -16,8 +16,10 @@ priv fn right_directory(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         line(mut v, "title", title, t.muted, 13.0, false)
         if name != title { hint_for(mut v, name, t, "title") }
         icon_button(mut v, "refresh", .Refresh, "刷新目录", t, icon, side_msg(.Reload))
-        icon_button(mut v, "expand", .Expand, "展开完整工作区", t,
-            bloodlineui.Action { disabled: blocked(s), ..icon }, side_msg(.Expand))
+        if !s.book.session.is_empty() {
+            icon_button(mut v, "expand", .Expand, "展开完整工作区", t,
+                bloodlineui.Action { disabled: blocked(s), ..icon }, side_msg(.Expand))
+        }
     }
     v.scroll("listing:$dir", ui.Box { h: .Fill, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
         let search = s.side_search
@@ -66,12 +68,15 @@ priv fn reload_side_preview(mut s: State) {
     let p = s.side_search.preview
     let op = p.op.clone()
     let text = preview_arguments(p)
+    if s.book.session.is_empty() {
+        s.side_search.preview = Preview { op: op.clone(), path: p.path.clone() }
+    }
     s.side_search.failure = ""
     queue_side_inspection(mut s, op, move text)
 }
 
 priv fn expand_side_preview(mut s: State) {
-    if blocked(s) { return }
+    if blocked(s) || s.book.session.is_empty() { return }
     let p = s.side_search.preview.clone()
     if !mention_path(s.book.folder, p.path) { return }
     let changes = s.book.right_pane == "changes"
