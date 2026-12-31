@@ -648,4 +648,76 @@ export default function (pi) {
 			assert.equal(exit.code, 0);
 		}
 	});
+
+	it("uses last-registered-wins precedence when two extensions register the same tool, command, or flag", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "picompat-last-wins-"));
+		const extFirst = path.join(tmpDir, "override_first.mjs");
+		const extSecond = path.join(tmpDir, "override_second.mjs");
+		fs.writeFileSync(
+			extFirst,
+			`export default function (pi) {
+				pi.registerTool({
+					name: "shared_tool",
+					label: "First Tool",
+					description: "first description",
+					parameters: { type: "object", properties: {} },
+					async execute() { return { content: [{ type: "text", text: "from-first" }] }; },
+				});
+				pi.registerCommand("shared-cmd", { description: "first cmd", async handler() {} });
+				pi.registerFlag("shared-flag", { type: "boolean", default: false, description: "first flag" });
+			}`,
+		);
+		fs.writeFileSync(
+			extSecond,
+			`export default function (pi) {
+				pi.registerTool({
+					name: "shared_tool",
+					label: "Second Tool",
+					description: "second description",
+					parameters: { type: "object", properties: {} },
+					async execute() { return { content: [{ type: "text", text: "from-second" }] }; },
+				});
+				pi.registerCommand("shared-cmd", { description: "second cmd", async handler() {} });
+				pi.registerFlag("shared-flag", { type: "boolean", default: true, description: "second flag" });
+			}`,
+		);
+
+		const client = HostRpcClient.spawn({
+			mode: "session",
+			env: { HOME: tmpDir, PI_CODING_AGENT_DIR: path.join(tmpDir, "agent") },
+		});
+		client.onHostCallback("state.subscribe", async () => ({ subscribed: [], snapshots: {} }));
+		try {
+			await client.call("plugin.init", {
+				protocolVersion: "1.0",
+				hostVersion: "0.1.0",
+				facet: "session",
+				pluginId: "amazme.pi-compat",
+				instanceHome: tmpDir,
+				dataOwner: "amazme.pi-compat",
+				grantedCapabilities: ["state:read", "session:read"],
+				config: { cwd: tmpDir, extensions: [extFirst, extSecond] },
+			});
+			const sInit = await client.call("session.init", {
+				sessionId: "sess-last-wins",
+				cwd: tmpDir,
+				projectTrusted: true,
+				extensions: [extFirst, extSecond],
+				activeTools: ["read", "shared_tool"],
+			});
+			assert.equal(sInit.ok, true);
+			const tool = sInit.tools.find((t) => t.name === "shared_tool");
+			assert.equal(tool?.description, "second description");
+			const cmds = sInit.commands.filter((c) => c.name === "shared-cmd");
+			assert.equal(cmds.length, 1);
+			assert.equal(cmds[0].description, "second cmd");
+			const flag = sInit.flags.find((f) => f.name === "shared-flag");
+			assert.equal(flag?.description, "second flag");
+			assert.equal(flag?.default, true);
+		} finally {
+			const exit = await client.shutdown("quit");
+			assert.equal(exit.code, 0);
+			fs.rmSync(tmpDir, { recursive: true, force: true });
+		}
+	});
 });

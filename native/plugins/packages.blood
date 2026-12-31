@@ -114,6 +114,7 @@ pub struct ProjectPackageDiscovery {
     pub trusted: bool = false
     pub candidate_dirs: Vec<str> = []
     pub discovered_extensions: Vec<str> = []
+    pub discovered_native_plugins: Vec<str> = []
     pub blocked_reason: str = ""
 }
 
@@ -1067,19 +1068,26 @@ pub fn discover_project_packages(instance_home: str, project_dir: str) -> Projec
     }
 
     let exts = Vec.new<str>()
+    let native_plugins = Vec.new<str>()
     for base in candidates {
         if (try discover_package_resources(base)) is .Ok(top) {
             for e in top.extensions {
                 if !exts.contains(e) { exts.push(e.clone()) }
             }
         }
-        // Also scan `<base>/packages/*` and `<base>/plugins/*`
+        // Also scan `<base>/packages/*` and `<base>/plugins/*` (Pi packages + native `amazme-plugin.json`)
         for sub in ["packages", "plugins"] {
             let sub_dir = std.path.join(base, sub)
             let items = std.sys.Fs.list(sub_dir) catch { std.sys.IoError { .. } => continue }
             for item in items {
                 if !(item.kind is .Dir) { continue }
                 let pkg_dir = std.path.join(sub_dir, item.name)
+                let manifest_file = std.path.join(pkg_dir, "amazme-plugin.json")
+                if std.sys.Fs.exists(manifest_file) catch { std.sys.IoError { .. } => false } {
+                    if !native_plugins.contains(pkg_dir) {
+                        native_plugins.push(pkg_dir.clone())
+                    }
+                }
                 if (try discover_package_resources(pkg_dir)) is .Ok(sub_manifest) {
                     for e in sub_manifest.extensions {
                         if !exts.contains(e) { exts.push(e.clone()) }
@@ -1094,6 +1102,7 @@ pub fn discover_project_packages(instance_home: str, project_dir: str) -> Projec
         trusted: true
         candidate_dirs: move candidates
         discovered_extensions: move exts
+        discovered_native_plugins: move native_plugins
         blocked_reason: ""
     }
 }

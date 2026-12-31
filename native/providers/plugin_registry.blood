@@ -50,7 +50,7 @@ pub fn builtin_plugin_registry(host_version: str = AMAZME_ENGINE_VERSION) -> Plu
     let reg = new_plugin_registry(host_version)
     for e in builtin_extensions() {
         let tools: Vec<str> = match e.id {
-            "amazme.filesystem" => ["read", "write", "edit", "grep", "find", "ls"]
+            "amazme.filesystem" => ["read", "write", "edit", "grep", "find", "list"]
             "amazme.git" => ["git_status", "git_diff", "rewind"]
             "amazme.background-runner" => ["bash", "bg_start", "bg_stop"]
             "amazme.swarm" => ["swarm"]
@@ -74,7 +74,7 @@ pub fn builtin_plugin_registry(host_version: str = AMAZME_ENGINE_VERSION) -> Plu
             toggleable: e.toggleable, enabled: e.enabled, healthy: e.healthy, trusted: e.trusted
         })
     }
-    for p in builtin_providers() {
+    for p in all_builtin_providers() {
         let caps = Vec.new<str>()
         caps.push("network:hosts")
         if p.auth_kind != "none_local" { caps.push("secrets:provider/${p.id}") }

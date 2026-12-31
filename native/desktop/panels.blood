@@ -1343,7 +1343,7 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                 }
             }
             v.row("protocol", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                for proto in ["openai_compat", "anthropic", "google-generative-ai"] {
+                for proto in ["openai_compat", "openai-responses", "anthropic", "google-generative-ai"] {
                     bloodlineui.action(mut v, "proto:$proto", provider_protocol_label(proto), t,
                         bloodlineui.Action { kind: .Ghost, height: 28.0, selected: s.controls.custom_prov_proto == proto },
                         control(.EditCustomProviderField { field: "protocol", value: proto.clone() }))
@@ -1509,12 +1509,42 @@ priv fn settings_agent_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme)
                     bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClearCrossProviderGrants))
             }
         }
+        let grant_candidates = Vec.new<str>()
+        if !s.controls.provider_catalog.is_empty() {
+            for c in s.controls.provider_catalog {
+                let pid = providers.canonical_provider_id(c.info.id)
+                if (provider_is_configured(s, pid) || c.info.auth_kind == "none_local") && !grant_candidates.contains(pid) {
+                    grant_candidates.push(move pid)
+                }
+            }
+        }
+        for g in s.model_picker.prefs.cross_provider_grants {
+            let pid = providers.canonical_provider_id(g)
+            if !pid.is_empty() && !grant_candidates.contains(pid) {
+                grant_candidates.push(move pid)
+            }
+        }
+        for p in providers.builtin_providers() {
+            if grant_candidates.len() >= 12 { break }
+            if provider_is_configured(s, p.id) && !grant_candidates.contains(p.id) {
+                grant_candidates.push(p.id.clone())
+            }
+        }
+        if grant_candidates.is_empty() {
+            for fallback in ["deepseek", "openai", "anthropic", "google", "openrouter", "ollama"] {
+                grant_candidates.push(fallback.clone())
+            }
+        }
         v.col("grants", ui.Box { gap: 6.0 }) { mut v =>
-            for pair in [("r1", ["deepseek", "openai", "anthropic"]), ("r2", ["google", "openrouter", "ollama"])] {
-                v.row(pair.0, ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    for pid in pair.1 {
+            let row_idx = 0u64
+            let idx = 0u64
+            while idx < grant_candidates.len() {
+                let end = std.num.min(idx + 3, grant_candidates.len())
+                v.row("r$row_idx", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    for k in idx..end {
+                        let pid = grant_candidates[k]
                         let granted = for g in s.model_picker.prefs.cross_provider_grants {
-                            if g == pid { break true }
+                            if providers.same_provider(g, pid) { break true }
                         } else { false }
                         icon_pill(mut v, "grant:$pid", if granted { .CheckCircle } else { .Circle },
                             key_provider_label(pid), t,
@@ -1522,6 +1552,8 @@ priv fn settings_agent_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme)
                             control(.ToggleCrossProviderGrant { provider: pid.clone() }))
                     }
                 }
+                idx = end
+                row_idx += 1
             }
         }
     }

@@ -57,6 +57,60 @@ priv fn begin_probe(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>
     let api = if !params.protocol.is_empty() { providers.canonical_api(params.protocol) } else { contract.info.api.clone() }
     let proto = if !params.protocol.is_empty() { params.protocol.clone() } else { contract.info.protocol.clone() }
     let base_url = if !params.base_url.is_empty() { params.base_url.clone() } else { contract.info.default_base_url.clone() }
+    let auth = resolve_provider_auth_live(mut a, contract.clone(), base_url)?
+
+    // Non-native API providers route probe via plugin `provider.refresh_models` instead of native `model` worker.
+    if !providers.is_native_api(api) {
+        let owner = a.plugins.provider_owners.lookup(prov) ?? ""
+        if owner.is_empty() && ensure_picompat_service(mut a)? {
+            owner = "amazme.pi-compat"
+        }
+        if owner.is_empty() {
+            return agent.Reply {
+                status: "ok"
+                content: std.json.encode(TestProviderResult {
+                    provider: prov, ok: false, error: "该供应商协议（$api）需要启用对应的插件或 Pi 兼容层。"
+                })
+            }
+        }
+        let pw = std.json.Writer.new()
+        pw.begin_object()
+        pw.field_str("provider", prov)
+        pw.field_object("auth") { mut f =>
+            if !auth.api_key.is_empty() { f.field_str("apiKey", auth.api_key) }
+            if !auth.headers.is_empty() {
+                f.key("headers")
+                f.begin_object()
+                for h in auth.headers { f.field_str(h.key, h.value) }
+                f.end_object()
+            }
+        }
+        pw.end_object()
+        let .Ok(raw_r) = try a.plugins.sup.call_service(owner, "provider.refresh_models", std.json.Writer.finish(move pw), 15_000_000_000) else {
+            return agent.Reply {
+                status: "ok"
+                content: std.json.encode(TestProviderResult { provider: prov, ok: false, error: "插件连接探测失败。" })
+            }
+        }
+        flush_plugin_host_mutations(mut a)?
+        let rdoc = std.json.Cursor.new(raw_r)
+        let models = Vec.new<str>()
+        if (try rdoc.get_field("models")) is .Ok(.Some(arr)) {
+            let iter = arr
+            while (try iter.next_elem()) is .Ok(.Some(m)) {
+                if (try m.opt_str("id")) is .Ok(.Some(mid)) && !mid.is_empty() {
+                    models.push(move mid)
+                }
+            }
+        }
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(TestProviderResult {
+                provider: prov, ok: true, status: 200, models: move models
+            })
+        }
+    }
+
     let probe_url = providers.provider_probe_endpoint_for(api, base_url)
     if probe_url.is_empty() {
         return agent.Reply {
@@ -64,7 +118,6 @@ priv fn begin_probe(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>
             content: std.json.encode(TestProviderResult { provider: prov, ok: false, error: "请先配置有效的 Base URL。" })
         }
     }
-    let auth = resolve_provider_auth_live(mut a, contract.clone(), base_url)?
     let is_local = contract.info.auth_kind == "none_local" || providers.is_local_provider(prov) ||
         providers.is_loopback_http_url(auth.base_url) || providers.is_loopback_http_url(probe_url)
     if !auth.ok && !is_local {
@@ -110,7 +163,15 @@ priv fn begin_balance(mut a: Assistant, q: agent.Request, mut reader: Vec<Attemp
         let uw = std.json.Writer.new()
         uw.begin_object()
         uw.field_str("provider", prov)
-        uw.field_object("auth") { mut f => if !auth.api_key.is_empty() { f.field_str("apiKey", auth.api_key) } }
+        uw.field_object("auth") { mut f =>
+            if !auth.api_key.is_empty() { f.field_str("apiKey", auth.api_key) }
+            if !auth.headers.is_empty() {
+                f.key("headers")
+                f.begin_object()
+                for h in auth.headers { f.field_str(h.key, h.value) }
+                f.end_object()
+            }
+        }
         uw.end_object()
         if (try a.plugins.sup.call_service(owner, "provider.usage", std.json.Writer.finish(move uw), 10_000_000_000)) is .Ok(raw_u) {
             flush_plugin_host_mutations(mut a)?
@@ -120,11 +181,28 @@ priv fn begin_balance(mut a: Assistant, q: agent.Request, mut reader: Vec<Attemp
                     let f = (try bv.as_f64()).ok() ?? 0.0
                     if f > 0.0 { (f * 1_000_000.0 + 0.5).to_u64() } else { 0u64 }
                 } else { 0u64 }
+                let used_micros = if (try doc.get_field("used")) is .Ok(.Some(uv)) {
+                    let f = (try uv.as_f64()).ok() ?? 0.0
+                    if f > 0.0 { (f * 1_000_000.0 + 0.5).to_u64() } else { 0u64 }
+                } else if (try doc.get_field("quotaUsed")) is .Ok(.Some(qv)) {
+                    (try qv.as_u64()).ok() ?? 0u64
+                } else { 0u64 }
+                let reset_at = if (try doc.get_field("resetAt")) is .Ok(.Some(rv)) {
+                    match (try rv.kind()) {
+                        .Ok(.Number) => (try rv.as_u64()).ok() ?? 0u64
+                        .Ok(.Str) => {
+                            let s = (try rv.as_str()).ok() ?? ""
+                            (try std.num.parse_u64(s.trim())).ok() ?? 0u64
+                        }
+                        _ => 0u64
+                    }
+                } else { 0u64 }
                 let cur = (try doc.str_or("currency", "USD")).ok() ?? "USD"
                 return agent.Reply {
                     status: "ok"
                     content: std.json.encode(providers.BalanceSnapshot {
                         provider: prov, ok: true, currency: cur, available_micros: avail_micros
+                        used_micros: used_micros, reset_at: reset_at
                         fetched_at: now_ms, source_quality: "extension"
                     })
                     seq: 200
@@ -133,8 +211,17 @@ priv fn begin_balance(mut a: Assistant, q: agent.Request, mut reader: Vec<Attemp
         }
     }
 
-    let bal_url = if contract_opt is .Some(c) && c.usage.supported && !c.usage.endpoint.is_empty() {
-        c.usage.endpoint.clone()
+    let contract = contract_opt ?? providers.ProviderContract { info: providers.ProviderInfo { id: prov.clone(), api: "openai-completions", protocol: "openai_compat" } }
+    if !providers.is_native_api(contract.info.api) {
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(providers.BalanceSnapshot {
+                provider: prov, ok: false, error: "unsupported", fetched_at: now_ms
+            })
+        }
+    }
+    let bal_url = if contract.usage.supported && !contract.usage.endpoint.is_empty() {
+        contract.usage.endpoint.clone()
     } else if providers.balance_endpoint(prov) is .Some(u) {
         u
     } else {
@@ -145,7 +232,6 @@ priv fn begin_balance(mut a: Assistant, q: agent.Request, mut reader: Vec<Attemp
             })
         }
     }
-    let contract = contract_opt ?? providers.ProviderContract { info: providers.ProviderInfo { id: prov.clone(), api: "openai-completions", protocol: "openai_compat" } }
     let auth = resolve_provider_auth_live(mut a, contract.clone())?
     if !auth.ok {
         return agent.Reply {
@@ -155,10 +241,13 @@ priv fn begin_balance(mut a: Assistant, q: agent.Request, mut reader: Vec<Attemp
             })
         }
     }
+    let allow_custom_https = contract.info.source == "models_json" ||
+        contract.info.source == "settings" || contract.info.source.starts_with("extension:") ||
+        prov.starts_with("custom") || contract.info.protocol == "custom"
     let packet = std.bytes.Bytes.new()
     packet.push_str(std.json.encode(Inference {
         api: contract.info.api.clone(), protocol: contract.info.protocol.clone(), mode: "balance"
-        url: bal_url, auth_header: auth.auth_header, headers: auth.headers, key: auth.api_key
+        url: bal_url, allow_custom_https, auth_header: auth.auth_header, headers: auth.headers, key: auth.api_key
     }))
     packet.push_byte(10)
     let w = agent.Work { kind: "balance", provider: prov.clone(), model: contract.info.api }

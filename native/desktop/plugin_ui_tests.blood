@@ -645,4 +645,35 @@ test "desktop wires plugin_shortcut_trigger, plugin_render_message ANSI output, 
     assert s.controls.pending_rpc[0].text.contains("\"from_owner\":\"old.owner\"")
     assert s.controls.pending_rpc[0].text.contains("\"to_owner\":\"new.owner\"")
     assert s.controls.pending_rpc[0].text.contains("\"overwrite\":false")
+
+    // 4. ToggleExtension refreshes extensions_list; project_trust_set reply refreshes project_trust_list(discover);
+    //    enqueue_balance_fetches dynamically discovers plugin providers with usage.supported!
+    s.controls.pending_rpc.clear()
+    act(mut s, control(.ToggleExtension { id: "amazme.reply-dock" }))
+    let saw_ext_refresh = for r in s.controls.pending_rpc {
+        if r.op == "extensions_list" { break true }
+    } else { false }
+    assert saw_ext_refresh
+
+    s.controls.pending_rpc.clear()
+    control_rpc_received(mut s, agent.Request { op: "project_trust_set" }, agent.Reply {
+        status: "ok"
+        content: std.json.encode(ProjectTrustRecord { project_root: "/demo/AmazMe", package_path: "*", trusted: true })
+    })
+    let saw_trust_discover = for r in s.controls.pending_rpc {
+        if r.op == "project_trust_list" && r.call == "discover" { break true }
+    } else { false }
+    assert saw_trust_discover
+
+    s.controls.pending_rpc.clear()
+    s.controls.provider_catalog = [providers.ProviderContract {
+        info: providers.ProviderInfo { id: "ref-cloud", name: "Reference Cloud" }
+        usage: providers.ProviderUsageSpec { supported: true, endpoint: "https://api.ref.example/usage" }
+    }]
+    s.controls.provider_configured.insert("ref-cloud", true)
+    enqueue_balance_fetches(mut s)
+    let saw_dynamic_bal = for r in s.controls.pending_rpc {
+        if r.op == "fetch_balance" && r.model == "ref-cloud" { break true }
+    } else { false }
+    assert saw_dynamic_bal
 }

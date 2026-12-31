@@ -353,13 +353,21 @@ test "package manager installs into instance pi-packages, imports Pi package lis
             assert untrusted.discovered_extensions.is_empty()
             assert !untrusted.blocked_reason.is_empty()
 
+            // Native project plugin under `.amazme/plugins/local-one/amazme-plugin.json` is also trust-gated!
+            std.sys.write_text("$project_dir/.amazme/plugins/local-one/amazme-plugin.json", """
+                {"id":"local.native","title":"Local Native","version":"1.0.0","engines":{"amazme":">=0.1.0"}}
+            """)?
+            let untrusted_native = discover_project_packages(instance_home, project_dir)
+            assert !untrusted_native.trusted && untrusted_native.discovered_native_plugins.is_empty()
+
             set_project_trust(instance_home, project_dir, true, 2000)?
             let trusted = discover_project_packages(instance_home, project_dir)
             assert trusted.trusted && trusted.discovered_extensions.len() == 2
+            assert trusted.discovered_native_plugins.len() == 1
 
             set_project_trust(instance_home, project_dir, false, 3000)?
             let revoked = discover_project_packages(instance_home, project_dir)
-            assert !revoked.trusted && revoked.discovered_extensions.is_empty()
+            assert !revoked.trusted && revoked.discovered_extensions.is_empty() && revoked.discovered_native_plugins.is_empty()
         }?
     }
 }

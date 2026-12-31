@@ -605,3 +605,69 @@ test "capability aliases and models.json loopback HTTP providers align across pa
     let auth2 = resolve_authorize(c2, .None, .None)
     assert auth2.ok && auth2.api_key == "sk-local-secret-token"
 }
+
+test "4-layer registry propagates fast_default, zdr_default, service_tier, and models.json baseUrl onto existing models" {
+    let parsed = parse_models_json("""
+    {
+      "providers": {
+        "openai": {
+          "baseUrl": "https://proxy.example.com/v1"
+        }
+      }
+    }
+    """)
+    assert parsed.ok
+    let reg = ProviderRegistry {
+        models_json: parsed.config
+        prefs: ModelPrefs { fast_default: true, zdr_default: true, providers: [] }
+    }
+    let .Some(openai) = lookup_provider_contract(reg, "openai") else { assert false; return }
+    assert openai.request_params.fast_mode && openai.request_params.zdr_required
+    assert openai.request_params.service_tier == "priority"
+    assert !openai.models.is_empty() && openai.models[0].base_url == "https://proxy.example.com/v1"
+}
+
+test "encode_openai_chat honors ModelCompat supports_store, requires_tool_result_name, and requires_non_null_assistant_content" {
+    let spec = ModelSpec {
+        id: "compat-test", name: "Compat Test", provider: "openai", api: "openai-completions"
+        protocol: "openai_compat", fast_eligible: true, zdr_supported: true
+    }
+    let msgs: Vec<TurnInput> = [
+        TurnInput { role: "user", text: "run tool" }
+        TurnInput { role: "assistant", text: "", calls: [agent.Call { id: "c1", name: "read", arguments: "{}" }] }
+        TurnInput { role: "tool", call_id: "c1", text: "file body" }
+    ]
+
+    // 1. supports_store: false omits `store` even when zdr_required is true;
+    //    requires_tool_result_name: true emits `name: "read"` on tool message;
+    //    requires_non_null_assistant_content: false emits `"content":null` on tool-call-only assistant message.
+    let enc1 = encode_request(RequestOptions {
+        model: spec.clone(), messages: msgs.clone(), zdr_required: true, fast_mode: true
+        base_url: "https://api.openai.com/v1"
+        compat: ModelCompat {
+            supports_store: .Some(false)
+            requires_tool_result_name: .Some(true)
+            requires_non_null_assistant_content: .Some(false)
+        }
+    })
+    assert enc1.ok
+    assert !enc1.body.contains("\"store\":")
+    assert enc1.body.contains("\"service_tier\":\"priority\"")
+    assert enc1.body.contains("\"name\":\"read\"")
+    assert enc1.body.contains("\"content\":null")
+
+    // 2. supports_store: true (default) emits `"store":false` under ZDR;
+    //    requires_non_null_assistant_content: true (default) emits `"content":""` (never null).
+    let enc2 = encode_request(RequestOptions {
+        model: spec, messages: msgs, zdr_required: true
+        base_url: "https://api.openai.com/v1"
+        compat: ModelCompat {
+            supports_store: .Some(true)
+            requires_tool_result_name: .Some(false)
+            requires_non_null_assistant_content: .Some(true)
+        }
+    })
+    assert enc2.ok
+    assert enc2.body.contains("\"store\":false")
+    assert !enc2.body.contains("\"content\":null")
+}

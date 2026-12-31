@@ -388,6 +388,9 @@ pub fn resolve_provider_contracts(reg: ProviderRegistry) -> Vec<ProviderContract
                     contracts[idx].models[mi].api = contracts[idx].info.api.clone()
                     contracts[idx].models[mi].protocol = contracts[idx].info.protocol.clone()
                 }
+                if !mp.base_url.is_empty() {
+                    contracts[idx].models[mi].base_url = mp.base_url.clone()
+                }
                 if !compat_is_empty(mp.compat) {
                     contracts[idx].models[mi].compat = merge_compat(contracts[idx].models[mi].compat, mp.compat)
                 }
@@ -399,6 +402,7 @@ pub fn resolve_provider_contracts(reg: ProviderRegistry) -> Vec<ProviderContract
                 let spec = m.clone()
                 spec.provider = pid.clone()
                 if spec.api.is_empty() { spec.api = contracts[idx].info.api.clone() }
+                if spec.base_url.is_empty() { spec.base_url = contracts[idx].info.default_base_url.clone() }
                 spec.protocol = legacy_protocol_for_api(pid, spec.api)
                 spec.compat = merge_compat(contracts[idx].info.compat, spec.compat)
                 spec.headers = merge_headers(contracts[idx].info.headers.view_of(), spec.headers.view_of())
@@ -440,6 +444,7 @@ pub fn resolve_provider_contracts(reg: ProviderRegistry) -> Vec<ProviderContract
                 let spec = m.clone()
                 spec.provider = pid.clone()
                 if spec.api.is_empty() { spec.api = api.clone() }
+                if spec.base_url.is_empty() { spec.base_url = mp.base_url.clone() }
                 spec.protocol = legacy_protocol_for_api(pid, spec.api)
                 spec.compat = merge_compat(mp.compat, spec.compat)
                 spec.headers = merge_headers(mp.headers.view_of(), spec.headers.view_of())
@@ -469,6 +474,25 @@ pub fn resolve_provider_contracts(reg: ProviderRegistry) -> Vec<ProviderContract
     }
 
     // Layer 4: User settings overrides (ModelPrefs)
+    // First apply global fast_default / zdr_default to every contract (even providers not listed in prefs.providers).
+    for ci in 0..contracts.len() {
+        let fast = contracts[ci].request_params.fast_mode || reg.prefs.fast_default
+        let zdr = contracts[ci].request_params.zdr_required || reg.prefs.zdr_default
+        let tier = if !contracts[ci].request_params.service_tier.is_empty() {
+            contracts[ci].request_params.service_tier.clone()
+        } else if fast {
+            "priority"
+        } else {
+            ""
+        }
+        contracts[ci].request_params = RequestParamsPolicy {
+            fast_mode: fast
+            service_tier: move tier
+            zdr_required: zdr
+            headers: contracts[ci].info.headers.clone()
+        }
+    }
+
     for cfg in reg.prefs.providers {
         if cfg.id.is_empty() { continue }
         let pid = canonical_provider_id(cfg.id)
@@ -506,8 +530,17 @@ pub fn resolve_provider_contracts(reg: ProviderRegistry) -> Vec<ProviderContract
             disabled_models: cfg.disabled_models.clone()
         }
         contracts[idx].model_overrides = cfg.overrides.clone()
+        let eff_fast = cfg.fast_mode || reg.prefs.fast_default
+        let eff_tier = if !contracts[idx].request_params.service_tier.is_empty() {
+            contracts[idx].request_params.service_tier.clone()
+        } else if eff_fast {
+            "priority"
+        } else {
+            ""
+        }
         contracts[idx].request_params = RequestParamsPolicy {
-            fast_mode: cfg.fast_mode || reg.prefs.fast_default
+            fast_mode: eff_fast
+            service_tier: move eff_tier
             zdr_required: cfg.zdr_required || reg.prefs.zdr_default
             headers: contracts[idx].info.headers.clone()
         }

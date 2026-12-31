@@ -596,6 +596,57 @@ priv fn register_installed_packages_into(mut a: Assistant, mut reg: providers.Pl
     }
 }
 
+priv fn attach_runtime_contribute(mut reg: providers.PluginRegistry, pid: str, kind: str, target_id: str) {
+    if pid.is_empty() || target_id.trim().is_empty() { return }
+    for i in 0..reg.plugins.len() {
+        if reg.plugins[i].manifest.id != pid { continue }
+        match kind {
+            "provider" => if !reg.plugins[i].manifest.contributes.providers.contains(target_id) {
+                reg.plugins[i].manifest.contributes.providers.push(target_id.clone())
+            }
+            "tool" => if !reg.plugins[i].manifest.contributes.tools.contains(target_id) {
+                reg.plugins[i].manifest.contributes.tools.push(target_id.clone())
+            }
+            "command" => if !reg.plugins[i].manifest.contributes.commands.contains(target_id) {
+                reg.plugins[i].manifest.contributes.commands.push(target_id.clone())
+            }
+            "message_renderer" => if !reg.plugins[i].manifest.contributes.message_renderers.contains(target_id) {
+                reg.plugins[i].manifest.contributes.message_renderers.push(target_id.clone())
+            }
+            _ => {}
+        }
+        return
+    }
+}
+
+/// Enriches registered plugin entries with live runtime contributions (`tools`, `providers`,
+/// `commands`, `message_renderers`) from `PluginManager` so Pi packages and dynamic plugins
+/// without static `amazme-plugin.json` declarations still surface accurate `覆盖内置` / `已被覆盖` badges.
+priv fn enrich_registry_runtime_contributes(a: Assistant, sid: str, mut reg: providers.PluginRegistry) {
+    for prov_id in a.plugins.provider_owners.keys_view() {
+        if a.plugins.provider_owners.lookup(prov_id) is .Some(owner) {
+            attach_runtime_contribute(mut reg, owner, "provider", prov_id)
+        }
+    }
+    let session_ids = Vec.new<str>()
+    if !sid.is_empty() {
+        session_ids.push(sid.clone())
+    } else {
+        for k in a.plugins.session_tools.keys_view() { session_ids.push(k.clone()) }
+    }
+    for s_id in session_ids {
+        for tb in a.plugins.session_tools.lookup(s_id) ?? [] {
+            attach_runtime_contribute(mut reg, tb.plugin_id, "tool", tb.spec.name)
+        }
+        for cb in a.plugins.session_commands.lookup(s_id) ?? [] {
+            attach_runtime_contribute(mut reg, cb.plugin_id, "command", cb.spec.name)
+        }
+        for rb in a.plugins.session_renderers.lookup(s_id) ?? [] {
+            attach_runtime_contribute(mut reg, rb.plugin_id, "message_renderer", rb.custom_type)
+        }
+    }
+}
+
 priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Reply
     needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error }
 {
@@ -610,9 +661,25 @@ priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Re
         std.json.Bad { .. } => providers.ExtensionPrefs {}
     }
 
-    // Build unified registry: built-in modules + built-in providers + installed native plugins + Pi packages.
+    // Build unified registry: built-in modules + all 50 built-in providers + installed native plugins + Pi packages + trusted project native plugins.
     let reg = providers.builtin_plugin_registry()
     register_installed_packages_into(mut a, mut reg)?
+    if !req.session.is_empty() {
+        if agentdb.project(mut a.db, req.session)? is .Some(binding) {
+            let proj_native = collect_trusted_project_native_plugins(mut a, binding.0, providers.ExtensionPrefs {})?
+            for ppkg in proj_native {
+                let parsed = providers.parse_amazme_plugin_manifest(ppkg.manifest_json, ppkg.install_path, reg.host_version)
+                if parsed.ok {
+                    let _ = providers.register_plugin_entry(mut reg, providers.RegisteredPlugin {
+                        manifest: parsed.manifest, source: "plugin", category: "external"
+                        toggleable: true, enabled: true, healthy: true, trusted: true
+                        package_source: ppkg.source_spec.clone()
+                    })
+                }
+            }
+        }
+    }
+    enrich_registry_runtime_contributes(a, req.session, mut reg)
     providers.apply_registry_prefs(mut reg, ext_prefs)
     let entries = providers.snapshot_registry_entries(reg)
     let seen = Set.new<str>()
@@ -1111,10 +1178,12 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
             tools = if w.root == agent.CHAT_ONLY { [] } else { effective_tools_for_session(a, w, names.view_of()) }
         }
 
+        let eff_service_tier = if w.kind == "compact" { "" } else { contract.request_params.service_tier.clone() }
         let encoded = providers.encode_request(providers.RequestOptions {
             model: spec.clone(), system: system.clone(), messages: turns.clone(), tools: tools.clone()
             thinking: if w.kind == "compact" { "off" } else { w.thinking.clone() }
             fast_mode: if w.kind == "compact" { false } else { w.fast_mode || contract.request_params.fast_mode }
+            existing_service_tier: eff_service_tier.clone()
             zdr_required: zdr_req, base_url: auth.base_url.clone()
             max_output: if w.kind == "compact" && w.max_output == 0 { 2048 } else { w.max_output }
             headers: extra_headers.clone(), auth_header: auth.auth_header
@@ -1132,7 +1201,7 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
             let target_plugin = if !custom_owner.is_empty() { custom_owner } else { "amazme.pi-compat" }
             let stream_auth = auth.clone()
             stream_auth.headers = encoded.headers.clone()
-            if !start_plugin_stream_request(mut a, w, target_plugin, spec, stream_auth, system, turns, tools)? {
+            if !start_plugin_stream_request(mut a, w, target_plugin, spec, stream_auth, system, turns, tools, eff_service_tier)? {
                 let _ = agentdb.complete(mut a.db, w, local_failure("无法启动非原生供应商流式进程 ($target_plugin)。请检查 Node >= 22.19 或插件状态。"), wall())?
             }
             return

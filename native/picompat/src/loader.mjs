@@ -218,8 +218,8 @@ export async function loadPiExtensions({
  */
 export function summarizeExtensions(extensions, builtinToolNames = BUILTIN_TOOL_NAMES) {
 	const toolsByName = new Map();
-	const commands = [];
-	const shortcuts = [];
+	const commandsByName = new Map();
+	const shortcutsByKey = new Map();
 	const flagsByName = new Map();
 	const hooksSet = new Set();
 	const messageRenderersSet = new Set();
@@ -229,48 +229,46 @@ export function summarizeExtensions(extensions, builtinToolNames = BUILTIN_TOOL_
 			hooksSet.add(eventName);
 		}
 
+		// Last-registered-wins (matching Pi ExtensionRunner and AmazMe service override precedence).
 		for (const [toolName, reg] of ext.tools.entries()) {
-			if (!toolsByName.has(toolName)) {
-				const def = reg.definition;
-				toolsByName.set(toolName, {
-					name: def.name,
-					label: def.label ?? def.name,
-					description: def.description ?? "",
-					parameters: def.parameters ?? { type: "object", properties: {} },
-					promptSnippet: def.promptSnippet ?? "",
-					promptGuidelines: Array.isArray(def.promptGuidelines) ? [...def.promptGuidelines] : [],
-					exposure: def.exposure ?? "direct",
-					defaultActive: def.defaultActive !== undefined ? Boolean(def.defaultActive) : undefined,
-					executionMode: def.executionMode,
-					annotations: def.annotations,
-					overridesBuiltin: builtinToolNames.has(def.name),
-				});
-			}
+			const def = reg.definition;
+			toolsByName.set(toolName, {
+				name: def.name,
+				label: def.label ?? def.name,
+				description: def.description ?? "",
+				parameters: def.parameters ?? { type: "object", properties: {} },
+				promptSnippet: def.promptSnippet ?? "",
+				promptGuidelines: Array.isArray(def.promptGuidelines) ? [...def.promptGuidelines] : [],
+				exposure: def.exposure ?? "direct",
+				defaultActive: def.defaultActive !== undefined ? Boolean(def.defaultActive) : undefined,
+				executionMode: def.executionMode,
+				annotations: def.annotations,
+				overridesBuiltin: builtinToolNames.has(def.name),
+			});
 		}
 
 		for (const cmd of ext.commands.values()) {
-			commands.push({
+			commandsByName.set(cmd.name, {
 				name: cmd.name,
 				description: cmd.description ?? "",
 			});
 		}
 
 		for (const [key, sc] of ext.shortcuts.entries()) {
-			shortcuts.push({
-				key: String(key),
+			const k = String(key);
+			shortcutsByKey.set(k, {
+				key: k,
 				description: sc.description ?? "",
 			});
 		}
 
 		for (const [name, flag] of ext.flags.entries()) {
-			if (!flagsByName.has(name)) {
-				flagsByName.set(name, {
-					name: flag.name,
-					type: flag.type,
-					default: flag.default,
-					description: flag.description ?? "",
-				});
-			}
+			flagsByName.set(name, {
+				name: flag.name,
+				type: flag.type,
+				default: flag.default,
+				description: flag.description ?? "",
+			});
 		}
 
 		for (const customType of ext.messageRenderers.keys()) {
@@ -280,8 +278,8 @@ export function summarizeExtensions(extensions, builtinToolNames = BUILTIN_TOOL_
 
 	return {
 		tools: [...toolsByName.values()],
-		commands,
-		shortcuts,
+		commands: [...commandsByName.values()],
+		shortcuts: [...shortcutsByKey.values()],
 		flags: [...flagsByName.values()],
 		hooks: [...hooksSet.values()],
 		messageRenderers: [...messageRenderersSet.values()],

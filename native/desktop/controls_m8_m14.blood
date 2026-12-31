@@ -580,7 +580,21 @@ priv fn model_is_disabled(prefs: providers.ModelPrefs, provider: str, model_id: 
 }
 
 priv fn enqueue_balance_fetches(mut s: State) {
-    let candidates = ["deepseek", "openrouter", "moonshotai-cn", "minimax-cn"]
+    let candidates = Vec.new<str>()
+    if !s.controls.provider_catalog.is_empty() {
+        for c in s.controls.provider_catalog {
+            let pid = providers.canonical_provider_id(c.info.id)
+            if (c.usage.supported || providers.balance_endpoint(pid).is_some()) && !candidates.contains(pid) {
+                candidates.push(move pid)
+            }
+        }
+    } else {
+        for p in providers.all_builtin_providers() {
+            if (!p.balance_url.is_empty() || providers.balance_endpoint(p.id).is_some()) && !candidates.contains(p.id) {
+                candidates.push(p.id.clone())
+            }
+        }
+    }
     let queued = false
     for prov in candidates {
         if provider_is_configured(s, prov) {
@@ -1133,6 +1147,11 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 s.ext_manager.project_trust.trusted = rec.trusted
                 s.controls.status_line = if rec.trusted { "已信任当前项目的本地扩展包" } else { "已取消当前项目扩展包信任" }
                 enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+                if !s.book.folder.is_empty() {
+                    enqueue_control_rpc(mut s, agent.Request {
+                        op: "project_trust_list", folder: s.book.folder.clone(), call: "discover"
+                    })
+                }
             }
         }
         "picompat_config" => {
@@ -1802,6 +1821,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             enqueue_control_rpc(mut s, agent.Request {
                 op: "set_prefs", id: rid, expected: "extensions", text: std.json.encode(s.ext_manager.prefs)
             })
+            enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
             enqueue_provider_catalog_refresh(mut s)
         }
         .EditPackageSource { source } => {

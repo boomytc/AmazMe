@@ -745,6 +745,40 @@ priv fn collect_enabled_pi_extensions(mut a: Assistant, project_dir: str = "") -
     move exts
 }
 
+/// Discovers native `amazme-plugin.json` plugins under trusted `<project_dir>/.amazme/plugins/`.
+/// Strictly gated by project trust: returns empty when project is untrusted.
+priv fn collect_trusted_project_native_plugins(
+    mut a: Assistant,
+    project_dir: str,
+    ext_prefs: providers.ExtensionPrefs,
+) -> Vec<agentdb.InstalledPackageRecord> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let out = Vec.new<agentdb.InstalledPackageRecord>()
+    if project_dir.trim().is_empty() { return move out }
+    let norm = std.path.normalize(project_dir)
+    let db_trusted = agentdb.is_project_package_trusted(mut a.db, norm, "*")?
+    if db_trusted && !plugins.is_project_trusted(a.home, norm) {
+        let _synced = (try plugins.set_project_trust(a.home, norm, true, 0)).is_ok()
+    }
+    let disc = plugins.discover_project_packages(a.home, norm)
+    if !disc.trusted { return move out }
+    for pdir in disc.discovered_native_plugins {
+        let mpath = std.path.join(pdir, providers.PLUGIN_MANIFEST_FILENAME)
+        let raw = std.sys.Fs.read_text(mpath) catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
+        let parsed = providers.parse_amazme_plugin_manifest(raw, pdir, providers.AMAZME_ENGINE_VERSION)
+        if !parsed.ok || parsed.manifest.id.is_empty() { continue }
+        let m = parsed.manifest
+        if !providers.is_extension_enabled_with_default(ext_prefs, m.id, m.default_enabled) { continue }
+        out.push(agentdb.InstalledPackageRecord {
+            id: m.id.clone(), kind: "plugin"
+            title: if m.title.is_empty() { m.id.clone() } else { m.title.clone() }
+            version: m.version.clone(), source_spec: "project:$pdir", install_path: pdir.clone()
+            data_owner: providers.effective_data_owner(m), manifest_json: move raw
+            enabled: true, trusted: true
+        })
+    }
+    move out
+}
+
 priv fn register_service_provider_descriptor(mut pm: PluginManager, plugin_id: str, desc: plugins.ProviderDescriptor) {
     if desc.id.trim().is_empty() { return }
     let entry = descriptor_to_extension_provider(plugin_id, desc)
@@ -949,6 +983,25 @@ priv fn ensure_session_plugins(mut a: Assistant, sid: str, cwd: str)
         if build_external_plugin_spec(pkg, "session") is .Some(spec) {
             want_ids.push(pkg.id.clone())
             specs.push(move spec)
+        }
+    }
+    // Also discover and load trusted project-local native plugins under `<project>/.amazme/plugins/`
+    let proj_native = collect_trusted_project_native_plugins(mut a, cwd, ext_prefs)?
+    for ppkg in proj_native {
+        if !a.plugins.sup.is_running(plugins.service_key(ppkg.id)) {
+            if build_external_plugin_spec(ppkg, "service") is .Some(svc_spec) {
+                hydrate_owner_storage(mut a, svc_spec.data_owner)?
+                if (try a.plugins.sup.start_service(svc_spec, 15_000_000_000)).is_ok() {
+                    flush_plugin_host_mutations(mut a)?
+                    collect_service_providers_from(mut a, ppkg.id)?
+                }
+            }
+        }
+        if !want_ids.contains(ppkg.id) {
+            if build_external_plugin_spec(ppkg, "session") is .Some(spec) {
+                want_ids.push(ppkg.id.clone())
+                specs.push(move spec)
+            }
         }
     }
     if !pi_exts.is_empty() {
@@ -2080,6 +2133,7 @@ priv fn start_plugin_stream_request(
     system: str,
     turns: Vec<providers.TurnInput>,
     tools: Vec<providers.ToolSpec>,
+    service_tier: str = "",
 ) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
     if owner_plugin == "amazme.pi-compat" {
         if !ensure_picompat_service(mut a)? { return false }
@@ -2148,6 +2202,7 @@ priv fn start_plugin_stream_request(
         if !auth.base_url.is_empty() { of.field_str("baseUrl", auth.base_url) }
         if !w.thinking.is_empty() && w.thinking != "off" { of.field_str("reasoning", w.thinking) }
         if w.max_output > 0 { of.field_u64("maxTokens", w.max_output) }
+        if !service_tier.is_empty() { of.field_str("serviceTier", service_tier) }
         of.field_str("sessionId", w.session)
         if !auth.headers.is_empty() {
             of.key("headers")

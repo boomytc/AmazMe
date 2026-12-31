@@ -395,6 +395,14 @@ priv fn encode_openai_chat(
     if include_usage {
         out.field_object("stream_options") { mut f => f.field_bool("include_usage", true) }
     }
+    if opts.zdr_required && (compat.supports_store ?? true) {
+        out.field_bool("store", false)
+    }
+    if !opts.existing_service_tier.is_empty() {
+        out.field_str("service_tier", opts.existing_service_tier)
+    } else if opts.fast_mode && opts.model.fast_eligible {
+        out.field_str("service_tier", "priority")
+    }
 
     let thinking_fmt = if compat.thinking_format == "reasoning_effort" { "openai" } else { compat.thinking_format.clone() }
     let supports_effort = compat.supports_reasoning_effort ?? (thinking_fmt == "openai" || thinking_fmt == "openrouter" || thinking_fmt == "")
@@ -488,6 +496,18 @@ priv fn encode_openai_chat(
 
     let req_reasoning_field = compat.requires_reasoning_content_on_assistant_messages ?? (thinking_fmt == "deepseek")
     let use_dev_role = (compat.supports_developer_role ?? false) && opts.model.supports_reasoning
+    let req_tool_name = compat.requires_tool_result_name ?? false
+    let non_null_asst = compat.requires_non_null_assistant_content ?? true
+    let call_names = Map.new<str, str>()
+    if req_tool_name {
+        for msg in opts.messages {
+            for c in msg.calls {
+                if !c.id.is_empty() && !c.name.is_empty() {
+                    call_names.insert(c.id.clone(), c.name.clone())
+                }
+            }
+        }
+    }
 
     out.key("messages")
     out.begin_array()
@@ -516,6 +536,9 @@ priv fn encode_openai_chat(
                 out.end_object()
             }
             out.end_array()
+        } else if m.role == "assistant" && m.text.is_empty() && !m.calls.is_empty() && !non_null_asst {
+            out.key("content")
+            out.null()
         } else {
             out.field_str("content", m.text)
         }
@@ -524,6 +547,14 @@ priv fn encode_openai_chat(
         }
         if m.role == "tool" && !m.call_id.is_empty() {
             out.field_str("tool_call_id", m.call_id)
+            if req_tool_name {
+                let tname = if !m.tool_name.is_empty() {
+                    m.tool_name.clone()
+                } else {
+                    call_names.lookup(m.call_id) ?? "tool"
+                }
+                out.field_str("name", tname)
+            }
         }
         if m.role == "assistant" && !m.calls.is_empty() {
             out.key("tool_calls")
@@ -573,7 +604,7 @@ priv fn encode_openai_chat(
 
 priv fn encode_openai_responses(
     opts: RequestOptions,
-    _compat: ModelCompat,
+    compat: ModelCompat,
     url: str,
     move headers: Vec<KeyPair>,
     auth_header: bool,
@@ -584,6 +615,9 @@ priv fn encode_openai_responses(
     out.field_str("model", opts.model.id)
     out.field_u64("max_output_tokens", max_out)
     out.field_bool("stream", true)
+    if opts.zdr_required && (compat.supports_store ?? true) {
+        out.field_bool("store", false)
+    }
     if !opts.system.is_empty() {
         out.field_str("instructions", opts.system)
     }

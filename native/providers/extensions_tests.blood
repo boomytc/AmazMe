@@ -119,7 +119,10 @@ test "parse_amazme_plugin_manifest validates unified manifest schema, defaults, 
 test "unified plugin registry routes versioned contracts and tracks Pi-style override and restore semantics" {
     let reg = builtin_plugin_registry()
     assert active_contribution_owner(reg, "tool", "read") == .Some("amazme.filesystem")
+    assert active_contribution_owner(reg, "tool", "list") == .Some("amazme.filesystem")
+    assert active_contribution_owner(reg, "tool", "ls").is_none()
     assert active_contribution_owner(reg, "provider", "openai") == .Some("provider.openai")
+    assert active_contribution_owner(reg, "provider", "groq") == .Some("provider.groq")
 
     // Register an external plugin that overrides built-in `read` tool and `openai` provider, and exports contract v1.2.0.
     let ext_v1 = PluginManifest {
