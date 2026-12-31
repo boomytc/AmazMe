@@ -17,7 +17,7 @@ test "swarm panel renders one group action, heterogeneous members, repair counts
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    let p = ui.key("root").child("popover-host").child("backdrop").child("anchor").child("swarm-panel")
+    let p = ui.key("root").child("right-pane").child("swarm-panel")
     assert scene.rect_of(p.child("header")).is_some()
     assert scene.rect_of(p.child("board").child("member:author-1")).is_some()
     assert scene.rect_of(p.child("board").child("post:1")).is_some()
@@ -65,5 +65,5 @@ test "the group board follows the service cursor and stays inside a short window
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let p = popover_anchor().child("swarm-panel")
     assert box(scene, p).y >= NAV_BAR_HEIGHT
-    assert box(scene, p.child("ops")).y + 28.0 <= box(scene, ui.key("root").child("body").child("composer")).y
+    assert box(scene, p.child("ops")).y + 28.0 <= 520.0 && box(scene, p).x == 600.0 - RIGHT_SIDEBAR_WIDTH - 12.0
 }

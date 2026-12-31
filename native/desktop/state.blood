@@ -37,6 +37,8 @@ priv struct Book {
     sidebar_collapsed: bool = false
     right_pane: str = ""
     right_tabs: Vec<RightTabs> = []
+    collapsed: Vec<str> = []
+    pinned_collapsed: bool = false
     archived_collapsed: Vec<str> = []
     goal_mode: bool = false
     command_enter: bool = false
@@ -89,7 +91,6 @@ priv struct State {
     model_picker: ModelPickerState = ModelPickerState {}
     context_monitor: ContextMonitorState = ContextMonitorState {}
     media_preview: MediaPreviewState = MediaPreviewState {}
-    input_prediction: InputPredictionState = InputPredictionState {}
     dismissed_question: Option<agent.Question> = .None
     file_picker: FilePickerState = FilePickerState {}
     rewind: RewindTimelineState = RewindTimelineState {}
@@ -106,6 +107,7 @@ priv struct State {
     book: Book
     conversation: Conversation = Conversation {}
     places: Vec<ReadingPlace> = []
+    child_preview: ChildPreview = ChildPreview {}
     side_search: SideSearch = SideSearch {}
     side_ticket: u64 = 0
     navigation: Navigation = Navigation {}
@@ -415,6 +417,12 @@ priv fn editing(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
 }
 
 priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let before = temporary_sidebar(s)
+    handle_input(mut s, msg, mut cmds)
+    sync_detail_width(mut s, before)
+}
+
+priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.pick.origin != 0 && !(msg is .Tick | .Hint { .. } | .Chat { cmd: .Scroll { .. } } | .PickText { .. }) { s.pick = ReplyPick {} }
     if msg is .Draft { action } { draft_action(mut s, action); return }
     if s.safety.closing && !finishing_input(msg) { return }
@@ -480,7 +488,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.conversation.focus_search && s.book.chat && s.conversation.searching {
                 cmds.focus(ui.key("root").child("nav").child("search").child("query"))
                 s.conversation.focus_search = false
-            } else if s.focus_on_open && !finding_text(s) && !s.book.folder.is_empty() && !s.nav && !inspecting(s) && !showing_trail(s) && !showing_graph(s) {
+            } else if s.focus_on_open && !finding_text(s) && !s.book.folder.is_empty() && !s.nav && !inspecting(s) && !showing_graph(s) {
                 s.focus_on_open = false
                 s.note.focused = true
                 cmds.focus(ui.key("root").child("body").child("composer").child("note"))
@@ -547,11 +555,9 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Copy { value } => s.copy = value.clone()
         .Typed { value } => {
             s.conversation.prompt_cursor = .None
-            s.input_prediction.suggestion = ""
             add_text(mut s, value)
         }
         .Compose { text, stamp } => {
-            s.input_prediction.suggestion = ""
             if composing(s.note) && text.is_empty() { s.note.preedit_end = stamp }
             s.note.marked = text.clone()
         }
@@ -572,17 +578,6 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 return
             }
             if slash_key(mut s, key, mods, mut cmds) { return }
-            if !composing(s.note) && s.book.chat && s.book.intent == "send" && s.note.doc.len() == 0 &&
-                !s.input_prediction.suggestion.is_empty() && !mods.cmd && !mods.ctrl && !mods.opt {
-                if key is .Tab | .Right {
-                    control_action(mut s, .AcceptPrediction)
-                    return
-                }
-                if key is .Escape {
-                    control_action(mut s, .DismissPrediction)
-                    return
-                }
-            }
             if key is .Escape && !composing(s.note) && s.book.chat && !inspecting(s) && !finding_text(s) &&
                 !in_settings(s) && s.buffer.is_none() && !connection_alert(s) && !s.safety.closing && s.confirm.is_none() {
                 control_action(mut s, .RewindEscape)

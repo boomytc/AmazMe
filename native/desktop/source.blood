@@ -29,15 +29,19 @@ priv struct Preview {
     offset: f32 = 0.0
 }
 
-priv fn load_preview(mut s: State) {
-    let p = s.inspector.preview
-    if p.op == "artifact" { reload_delivery(mut s); return }
-    if p.op == "preview" { let id = s.inspector.history.showing; show_patch(mut s, id); return }
-    let body = if p.op == "read" {
+priv fn preview_arguments(p: Preview) -> str {
+    if p.op == "read" {
         std.json.encode(SearchArgs { path: p.path.clone(), offset: p.first, limit: FILE_BATCH })
     } else {
         std.json.encode(DiffArgs { path: p.path.clone(), staged: if p.staged { .Some(true) } else { .None } })
     }
+}
+
+priv fn load_preview(mut s: State) {
+    let p = s.inspector.preview
+    if p.op == "artifact" { reload_delivery(mut s); return }
+    if p.op == "preview" { let id = s.inspector.history.showing; show_patch(mut s, id); return }
+    let body = preview_arguments(p)
     let op = p.op.clone()
     request_inspection(mut s, op, move body)
 }

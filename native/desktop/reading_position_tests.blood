@@ -226,13 +226,11 @@ test "return visits re-fetch displaced and paged messages with current controls 
     }
 }
 
-test "pending actions bypass saved history and a new scroll interrupts a long jump" {
+test "pending actions bypass saved history even after manual scrolling" {
     let s = reading_demo()
     s.conversation.viewport_h = 520.0
-    act(mut s, navigation(.JumpTurn { seq: 85 }))
     assert s.conversation.scroll <= transcript_height(s, 520.0, s.conversation.viewport)
     act(mut s, chat(.Scroll { y: 9.0, bottom: false }))
-    assert !step_scroll(mut s)
     navigate(mut s, "other", "/demo")
     direct_request(mut s, Reminder { session: "s", run: "r", phase: "question" }, "/demo")
     let c = agent.Session { id: "s", run: "r", folder: "/demo", seq: 141, phase: "question",

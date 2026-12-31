@@ -37,11 +37,11 @@ test "sidebar shares its title band, keeps native window controls clear and need
         assert header.y + header.h / 2.0 == TRAFFIC_LIGHT_CENTER_Y
         let top_edge = box(scene, nav.child("top-edge"))
         assert top_edge.y == NAV_BAR_HEIGHT && top_edge.h == 1.0
-        assert band.y == top_edge.y + top_edge.h + 6.0 && band.h == 32.0
+        assert band.y == box(scene, nav.child("chats-0-false").child("projects")).y + 34.0 + bloodlineui.SPACE_XS && band.h == 32.0
         assert scene.rect_of(nav.child("device")).is_none() && scene.rect_of(top.child("brand")).is_none()
         let ax = scene.a11y.curr.name_bytes()
         assert std.bytes.find(ax, 0, ax.len(), std.bytes.of_str("本机已连接")) == ax.len()
-        for k in ["pick", "find", "new"] {
+        for k in ["pick", "find"] {
             let button = box(scene, top.child(k))
             assert button.y >= HEADER_TOP && button.w == NAV_CONTROL && button.h == NAV_CONTROL
             assert aligned(button.y + button.h/2.0, header.y + header.h/2.0)
@@ -50,7 +50,8 @@ test "sidebar shares its title band, keeps native window controls clear and need
         else { assert sidebar_button(scene, top.child("collapse-nav"), "收起侧栏") }
         assert sidebar_button(scene, top.child("pick"), "打开项目")
         assert sidebar_button(scene, top.child("find"), "搜索")
-        assert sidebar_button(scene, top.child("new"), "新建对话")
+        assert sidebar_button(scene, nav.child("create").child("new"), "新建对话")
+        assert box(scene, nav.child("create").child("new")).w == box(scene, nav).w - 2.0 * NAV_PAD
         let manage = nav.child("manage")
         assert sidebar_button(scene, manage.child("pending"), "待处理") && sidebar_button(scene, manage.child("prefs"), "设置")
         assert box(scene, nav.child("manage-edge")).h == 1.0
@@ -117,7 +118,7 @@ test "project and chat names cannot masquerade as the new conversation or settin
     let folder = nav.child("chats-0-false").child("project:/demo/设置")
     assert sidebar_button(scene, folder.child("header").child("open"), "项目，设置")
     assert sidebar_button(scene, folder.child("items").child("a"), "会话，新建对话")
-    assert sidebar_button(scene, nav.child("top").child("new"), "新建对话")
+    assert sidebar_button(scene, nav.child("create").child("new"), "新建对话")
     assert sidebar_button(scene, nav.child("manage").child("prefs"), "设置")
 }
 
@@ -290,7 +291,7 @@ test "left, main and right controls share the traffic light center and a continu
     assert aligned(main_bar.x + main_bar.w, v_right.x) && aligned(v_right.w, 1.0)
     assert aligned(right_nav.x, v_right.x + 1.0) && aligned(right_nav.x + right_nav.w, 1280.0)
 
-    let b_left = box(scene, nav.child("top").child("new"))
+    let b_left = box(scene, nav.child("top").child("find"))
     let b_main = box(scene, header.child("details"))
     let switch_id = right_pane.child("right-header").child("right-sidebar")
     let opened = box(scene, switch_id)
@@ -321,7 +322,7 @@ test "left, main and right controls share the traffic light center and a continu
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(right_pane.child("right-body:changes").child("git-changes-card").child("gf:0")).is_some()
-    assert scene.rect_of(right_pane.child("right-body:changes").child("checkpoints-card")).is_some()
+    assert scene.rect_of(right_pane.child("right-body:changes").child("checkpoints-card")).is_none()
 
     s.bg_terminals.jobs = [agent.BgJob { job_id: "bg-r1", sid: "s-5tier", cmd: "blood test", pid: 4040, status: "running", log_tail: "running..." }]
     click(mut scene, mut s, right_pane.child("right-header").child("new-tab"))
@@ -331,7 +332,7 @@ test "left, main and right controls share the traffic light center and a continu
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(right_pane.child("right-body:activity").child("usage-card")).is_some()
-    assert scene.rect_of(right_pane.child("right-body:activity").child("subagents-card")).is_some()
+    assert scene.rect_of(right_pane.child("right-body:activity").child("subagents-card")).is_none()
     let jobs = right_pane.child("right-body:activity").child("bg-jobs-card")
     assert scene.rect_of(jobs.child("bg:bg-r1").child("open")).is_some()
     assert scene.rect_of(body.child("running-tasks-bar")).is_none()
@@ -350,7 +351,7 @@ test "left, main and right controls share the traffic light center and a continu
     let pinned_el = nav.child("chats-0-false").child("pinned")
     assert scene.rect_of(pinned_el.child("items").child("p-1")).is_some()
     click(mut scene, mut s, pinned_el.child("header"))
-    assert s.navigation.pinned_collapsed
+    assert s.book.pinned_collapsed
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(pinned_el.child("items")).is_none()
@@ -401,12 +402,17 @@ test "right pane yields to full pages, restores the selected tab and does not du
     assert scene.rect_of(pane.child("right-body:activity").child("usage-card").child("head").child("timeline")).is_none()
     click(mut scene, mut s, header.child("details"))
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    assert s.conversation.panel == "details" && s.book.right_pane == "activity"
-    assert scene.rect_of(pane).is_none() && scene.rect_of(header.child("right-sidebar")).is_none()
-    assert scene.rect_of(header.child("details")).is_none()
-    assert scene.rect_of(root.child("body").child("details:visible").child("branches")).is_none()
-    click(mut scene, mut s, root.child("body").child("panel-title").child("close"))
+    assert s.conversation.panel.is_empty() && s.book.right_pane == "details"
+    let tools = pane.child("session-tools")
+    let edit = tools.child("details:visible").child("edit")
+    assert scene.rect_of(edit.child("delete")).is_some() && box(scene, edit.child("delete")).x + 32.0 <= 1280.0
+    let composer = root.child("body").child("composer")
+    let before = box(scene, composer)
+    assert scene.rect_of(edit.child("timeline")).is_none()
+    assert scene.rect_of(header.child("timeline")).is_none() && scene.rect_of(edit.child("rewind")).is_none()
+    click(mut scene, mut s, pane.child("right-header").child("close-tab"))
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert box(scene, composer) == before
     assert scene.rect_of(pane.child("right-body:activity")).is_some()
     click(mut scene, mut s, header.child("project").child("branch"))
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -564,4 +570,81 @@ test "reopening an identical side request rejects late replies and returning fro
     receive_page(mut s, message_page(c, 85, 16, 0))
     assert s.book.right_pane == "file:sample.txt"
     assert s.side_search.pending is .Some(fresh) && fresh.call == "read" && fresh.session == c.id
+}
+
+test "child inspection keeps the parent and composer in place, ignores late responses and follows the latest reply" {
+    for docked in [false, true] {
+        let s = grouped_reply(1280.0)
+        s.conversation.waiting_on = [agent.Session {
+            id: "child", parent: "parent", folder: "/demo", phase: "generating", title: "核对文件"
+        }]
+        if docked { act(mut s, .SetRightPane { tab: "activity" }) }
+        act(mut s, .Typed { value: "未发送草稿" })
+        s.controls.pending_rpc.clear()
+        s.due_view = 800
+        rebuild_feed(mut s, 1280.0)
+        s.conversation.due_config = 800
+        let scene = ui.Scene.open<Msg>(4096, 1280.0, 760.0)
+        defer scene.close()
+        let sh = ui.FakeShell {}
+        scene.prefer(.Instant)
+        let root = ui.key("root")
+        let body = root.child("body")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let before = box(scene, body.child("dialogue"))
+        let input = box(scene, body.child("composer"))
+        let open = control(.InspectSubagent { id: "child" })
+        act(mut s, open)
+        let .Some(stale) = chat_request(s, 1) else { assert false; return }
+        assert stale.op == "show" && stale.session == "child"
+        act(mut s, control(.ClosePopovers))
+        act(mut s, open)
+        let .Some(req) = chat_request(s, 2) else { assert false; return }
+        assert req.call != stale.call
+        let rev = s.revision
+        chat_received(mut s, stale, rev, agent.Reply { status: "missing" }, 3)
+        assert !s.child_preview.finished
+        chat_received(mut s, req, rev, agent.Reply {
+            status: "ok", view: .Some(agent.Session { id: "child", parent: "parent", phase: "done", seq: 8 })
+            messages: [agent.Message { role: "assistant", text: "已核对" }]
+        }, 4)
+        assert s.child_preview.body == "已核对" && s.child_preview.finished
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let host = root.child("right-pane")
+        let card = host.child("child-preview")
+        assert box(scene, card).x >= 1280.0 - RIGHT_SIDEBAR_WIDTH - 12.0
+        let during = box(scene, body.child("composer"))
+        assert during.x + during.w <= box(scene, card).x && input.y == during.y
+        if docked { assert before == box(scene, body.child("dialogue")) && input == during }
+        assert s.book.session == "parent" && s.conversation.messages.len() == 4 && s.note.doc.text() == "未发送草稿"
+        click(mut scene, mut s, card.child("bar").child("close"))
+        assert !showing_task(s) && s.book.session == "parent"
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert before == box(scene, body.child("dialogue")) && input == box(scene, body.child("composer"))
+        act(mut s, open)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, card.child("visit"))
+        assert s.book.session == "child" && !showing_task(s) && s.conversation.waiting_on.is_empty()
+    }
+}
+
+test "side directory handles nested paths and discards a previous listing after navigating up" {
+    let s = grouped_reply(1280.0)
+    act(mut s, .SetRightPane { tab: "new" })
+    act(mut s, side_msg(.Choose { key: "list" }))
+    assert s.book.right_pane == "list" && !inspecting(s)
+    let .Some(first) = s.side_search.pending.clone() else { assert false; return }
+    let rev = s.revision
+    chat_received(mut s, first, rev, agent.Reply { status: "ok", entries: [
+        agent.Inspection { kind: "dir", path: "src" }, agent.Inspection { kind: "file", path: "../secret" }
+    ] }, 1)
+    assert s.side_search.listing.len() == 1
+    act(mut s, side_msg(.Entry { path: "src" }))
+    let .Some(child) = s.side_search.pending.clone() else { assert false; return }
+    assert child.call == "list" && std.json.decode<SearchArgs>(child.text)?.path == "src"
+    act(mut s, side_msg(.Back))
+    chat_received(mut s, child, rev, agent.Reply { status: "missing" }, 2)
+    assert s.side_search.directory == "." && s.side_search.failure.is_empty() && s.side_search.pending.is_some()
 }

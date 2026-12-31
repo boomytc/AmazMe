@@ -23,7 +23,6 @@ priv enum ChatCmd {
     ChooseAnswer { at: u64, index: u64 }
     FillPlan, Parallel { n: u64 }, TaskInfo { key: str }
     OpenTask { run: str, key: str }
-    Events { step: str }, Detail { seq: u64 }
     Intent { name: str, at: u64 = 0 }
     Queue { run: str, steer: bool }
     Command { request: agent.Request }
@@ -45,7 +44,6 @@ priv enum ChatCmd {
 priv struct Conversation {
     view: Option<agent.Session> = .None
     history: HistoryPages = HistoryPages {}
-    trail: Trail = Trail {}
     board: Board = Board {}
     inbox: Inbox = Inbox {}
     audit: Acceptance = Acceptance {}
@@ -64,7 +62,6 @@ priv struct Conversation {
     feed: Transcript = Transcript {}
     tracker: TrackerTimer = TrackerTimer {}
     prompt_cursor: Option<u64> = .None
-    scroll_target: Option<f32> = .None
     viewport: f32 = 1120.0
     viewport_h: f32 = 760.0
     due_config: u64 = 0
@@ -104,11 +101,13 @@ priv fn reset_conversation(mut s: State) {
     s.lookup = Lookup {}
     s.inspector = Inspector {}
     s.conversation.history = HistoryPages {}
-    s.conversation.trail = Trail {}
     s.conversation.board = Board {}
     s.conversation.inbox = Inbox {}
     s.conversation.audit = Acceptance {}
     s.conversation.view = .None
+    s.conversation.waiting_on.clear()
+    s.conversation.stamps.clear()
+    s.conversation.work_open = ""
     s.conversation.messages.clear()
     s.conversation.documents.clear()
     s.conversation.branches.clear()
@@ -116,7 +115,6 @@ priv fn reset_conversation(mut s: State) {
     s.conversation.feed = Transcript {}
     s.conversation.tracker = TrackerTimer {}
     s.conversation.prompt_cursor = .None
-    s.conversation.scroll_target = .None
     s.conversation.tail = true
     s.conversation.mark = .None
     s.conversation.scroll = 0.0
@@ -198,7 +196,7 @@ priv fn current_review(s: State, c: agent.Session, call: agent.Call) -> bool {
 
 priv fn writable(s: State) -> bool {
     if save_failed(s) || showing_inbox(s) || s.conversation.panel == "authors" || in_settings(s) || showing_evidence(s) { return false }
-    if !s.book.chat || inspecting(s) || showing_trail(s) || showing_graph(s) || s.conversation.search_focused || s.side_search.focused || !s.online || blocked(s) || composing(s.note) || s.book.folder.is_empty() { return false }
+    if !s.book.chat || inspecting(s) || showing_graph(s) || s.conversation.search_focused || s.side_search.focused || !s.online || blocked(s) || composing(s.note) || s.book.folder.is_empty() { return false }
     if s.book.session.is_empty() { return true }
     s.conversation.view is .Some(c) && !c.archived && !c.readonly && !s.conversation.stale && c.id == s.book.session && c.branch == s.book.branch
 }
@@ -347,8 +345,6 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         .Find { value } => search_for(mut s, value)
         .BranchName { value } => name_branch(mut s, value)
         .FocusSummary => s.conversation.search_focused = false
-        .Events { step } => trail_page(mut s, step)
-        .Detail { seq } => s.conversation.trail.selected = if s.conversation.trail.selected == seq { 0 } else { seq }
         .OpenTask { run, key } => open_task(mut s, run, key)
         .TaskInfo { key } => if showing_graph(s) {
             s.conversation.board.selected = if s.conversation.board.selected == key { "" } else { key.clone() }
@@ -367,7 +363,6 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
             if showing_inbox(s) || name == "queue" { reset_inbox(mut s) }
             s.nav = false
             s.conversation.panel = if s.conversation.panel == name { "" } else { name.clone() }
-            if showing_trail(s) { trail_page(mut s, "refresh") }
             if showing_graph(s) { s.conversation.board.due = 0; s.conversation.board.pinned = "" }
             if s.conversation.panel == "settings" { s.conversation.due_config = 0 }
             if s.conversation.panel.is_empty() { s.focus_on_open = true }
@@ -377,14 +372,12 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         .Work { key, y } => {
             s.conversation.work_open = if s.conversation.work_open == key { "" } else { key.clone() }
             s.conversation.mark = .None
-            s.conversation.scroll_target = .None
             s.conversation.scroll = y
             s.conversation.tail = false
             let width = s.conversation.viewport
             rebuild_feed(mut s, width)
         }
         .Expand { id, part, y } => {
-            s.conversation.scroll_target = .None
             s.conversation.tool_part = part.clone()
             s.conversation.tool_page = 0
             s.conversation.mark = .None
@@ -397,7 +390,6 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         .Scroll { y, bottom } => {
             if bottom && s.conversation.history.held { latest_chat(mut s); return }
             s.conversation.mark = .None
-            s.conversation.scroll_target = .None
             s.conversation.scroll = y
             s.conversation.tail = bottom
         }

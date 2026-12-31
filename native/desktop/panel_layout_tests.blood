@@ -63,14 +63,16 @@ test "session toolbar keeps its actions aligned and preserves unsent drafts" {
         let body = ui.key("root").child("body")
         let panel = body.child("details:parent")
         let row = panel.child("edit")
-        let first = box(scene, row.child("timeline"))
+        let first = box(scene, row.child("handoff"))
         let compact = box(scene, row.child("compact"))
         let last = box(scene, row.child("archive"))
         assert first.x + first.w < compact.x && compact.x + compact.w < last.x
         assert aligned(first.y+first.h/2.0, compact.y+compact.h/2.0) && aligned(first.y, last.y)
         assert last.x + last.w <= width - body_padding(width) + 1.0
-        click(mut scene, mut s, row.child("timeline"))
-        assert s.conversation.panel == "timeline" && s.note.doc.text() == "保留的草稿"
+        click(mut scene, mut s, row.child("handoff"))
+        assert s.book.intent == "handoff"
+        act(mut s, chat(.Intent { name: "send" }))
+        assert s.note.doc.text() == "保留的草稿"
         assert s.conversation.plan.is_none() && s.book.outgoing.is_none() && s.note.clip.is_none()
     }
 }

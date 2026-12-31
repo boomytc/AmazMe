@@ -136,7 +136,7 @@ test "bell clears in archive and attention views when pinned attention resolves,
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(ui.key("root").child("nav").child("chats-0-false").child("project:/work/overflow").child("items").child("ov")).is_some()
-    // Historical branch view keeps pin state, omits branch in pin command, and timeline labels pin/unpin in Chinese.
+    // Historical branch view keeps pin state, omits branch in pin command.
     let hist = agent.Session { id: "pw", folder: "/work/demo", title: "紧急审批", branch: "alt", pinned: 100, seq: 7,
         readonly: true, detail: "正在查看其他分支。" }
     s.book.session = "pw"
@@ -152,6 +152,4 @@ test "bell clears in archive and attention views when pinned attention resolves,
     chat_received(mut s, sent, s.revision, agent.Reply { status: "ok", seq: 8,
         view: .Some(agent.Session { branch: "main", pinned: 0, seq: 8, ..pin_wait.clone() }) }, 9)
     assert s.conversation.view is .Some(cur) && cur.branch == "alt" && cur.pinned == 0 && cur.readonly
-    assert event_title(agent.Activity { kind: "pin" }) == "固定会话"
-    assert event_title(agent.Activity { kind: "unpin" }) == "取消固定"
 }

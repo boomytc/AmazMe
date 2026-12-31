@@ -13,9 +13,6 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     }
     if next_control_rpc(s) is .Some(ctrl) { return .Some(ctrl) }
     if finding_text(s) && s.lookup.pending is .Some(query) { return .Some(query.clone()) }
-    if showing_trail(s) && s.conversation.trail.pending {
-        return .Some(agent.Request { op: "timeline", session: s.book.session.clone(), after: s.conversation.trail.after })
-    }
     if inspecting(s) && s.inspector.pending is .Some(query) { return .Some(query.clone()) }
     if !s.slash.mention && completion_request(s, now) is .Some(query) { return .Some(query.clone()) }
     if inbox_query(s, now) is .Some(q) { return .Some(q.clone()) }
@@ -32,6 +29,10 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     }
     if !s.book.session.is_empty() && s.due_view <= now {
         return .Some(chat_page_request(s))
+    }
+    if !s.child_preview.id.is_empty() && !s.child_preview.finished && s.child_preview.due <= now && conversation_page(s) {
+        return .Some(agent.Request { op: "show", expected: "side-child", session: s.child_preview.id.clone(),
+            call: s.child_preview.ticket.clone(), after: s.child_preview.seq })
     }
     if right_pane_shown(s, s.conversation.viewport) && s.side_search.due <= now &&
         s.side_search.pending is .Some(req) && req.session == s.book.session { return .Some(req.clone()) }
@@ -201,7 +202,6 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
     if showing_graph(s) { s.conversation.board.due = 0 }
     s.conversation.reviewing = ""
     s.conversation.stale = true
-    s.conversation.scroll_target = .None
     s.conversation.tail = true
     s.conversation.history = HistoryPages {}
     s.offset = 0
@@ -306,10 +306,6 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
             s.conversation.board.graph = .None
         }
     }
-    if showing_trail(s) && !s.conversation.trail.more && current.seq > s.conversation.trail.cursor &&
-        !(s.conversation.view is .Some(old) && old.phase == "generating" && current.phase == "generating") {
-        s.conversation.trail.pending = true
-    }
     if current.branch != s.book.branch {
         remember_place(mut s)
         s.slash = Slash {}
@@ -317,7 +313,6 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
         s.book.branch = current.branch.clone()
         s.note = editor(draft_for(s.book))
         s.conversation.prompt_cursor = .None
-        s.conversation.scroll_target = .None
         s.focus_on_open = true
         s.conversation.tail = true
         s.conversation.mark = .None
@@ -381,7 +376,6 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
         s.conversation.tail = s.conversation.mark.is_none()
     }
     sync_conversation_row(mut s)
-    refresh_input_prediction(mut s)
     resume_request(mut s)
 }
 
@@ -389,6 +383,10 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     s.busy = false
     if evidence_op(req.op) { evidence_received(mut s, req, revision, move reply, now); return }
     if !s.book.chat { return }
+    if req.op == "show" && req.expected == "side-child" {
+        if revision == s.revision { child_received(mut s, req, move reply, now) }
+        return
+    }
     // Only a query belonging to the still-open palette can change connectivity.
     let side = req.op == "inspect" && req.expected == "side"
     if side && (revision != s.revision || req.session != s.book.session || !(s.side_search.pending is .Some(p) && req == p)) { return }
@@ -420,9 +418,13 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     if req.op == "queue" { inbox_received(mut s, move reply, now); return }
     if req.op == "usage" { usage_response(mut s, req, revision, reply); return }
     if finding { lookup_received(mut s, req, move reply); return }
-    if req.op == "timeline" { trail_update(mut s, req, revision, move reply); return }
     if req.op == "graph" { graph_received(mut s, req, revision, move reply, now); return }
-    if is_control_rpc_op(req.op) { control_rpc_received(mut s, req, move reply); return }
+    if is_control_rpc_op(req.op) {
+        let before = temporary_sidebar(s)
+        control_rpc_received(mut s, req, move reply)
+        sync_detail_width(mut s, before)
+        return
+    }
     if req.op == "inspect" && req.call == "git_status" && !inspecting(s) {
         right_git_received(mut s, req, move reply)
         return
@@ -507,7 +509,6 @@ priv fn apply_notice(mut s: State, n: wire.Notice) {
             if n.session_seq == 0 || !(s.conversation.view is .Some(c) && c.seq >= n.session_seq) {
                 s.due_view = 0
             }
-            if showing_trail(s) { s.conversation.trail.pending = true }
         }
         if showing_graph(s) { s.conversation.board.due = 0 }
     } else {

@@ -136,7 +136,16 @@ test "changes sidebar and explorer share Git targets and return to the same file
         scene.invalidate()
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         click(mut scene, mut s, card.child("gf:$i"))
-        let preview = s.inspector.preview.clone()
+        let preview = s.side_search.preview.clone()
+        assert !inspecting(s) && s.book.right_pane == "changes"
+        if i == 0 {
+            act(mut s, side_msg(.Layer))
+            assert s.side_search.preview.staged
+            act(mut s, side_msg(.Layer))
+            assert !s.side_search.preview.staged
+        }
+        act(mut s, side_msg(.Expand))
+        assert inspecting(s) && s.inspector.preview.path == preview.path
         assert preview.path == entries[i].path && preview.staged == (i == 1) && preview.deleted == (i == 1)
         assert preview.op == (if i == 2 { "read" } else { "git_diff" })
         act(mut s, browse(.Back))
@@ -150,6 +159,8 @@ test "changes sidebar and explorer share Git targets and return to the same file
         assert s.inspector.preview.op == preview.op && s.inspector.preview.staged == preview.staged
         assert s.inspector.preview.path == preview.path && s.inspector.preview.deleted == preview.deleted
         act(mut s, browse(.Close))
+        act(mut s, side_msg(.Back))
+        assert s.side_search.preview.op.is_empty()
     }
     act(mut s, browse(.GitEntry { session: "other", path: "mixed", status: "MM" }))
     assert !inspecting(s)

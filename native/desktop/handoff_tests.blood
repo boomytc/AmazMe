@@ -1,46 +1,5 @@
 namespace desktop
 
-test "timeline uses server cursors across omitted events, including an empty tail and old records" {
-    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", seq: 650, branch: "main", phase: "done", used: 400,
-        goal: "确认存储", verified: true, context_note: "最近的上下文省略了更早的消息" })
-    act(mut s, .Typed { value: "留在原分支" })
-    act(mut s, chat(.Panel { name: "timeline" }))
-    let .Some(first) = chat_request(s, 0) else { assert false; return }
-    assert first.op == "timeline" && first.after == 0
-    let rev = s.revision
-    let records: Vec<agent.Activity> = [
-        agent.Activity { seq: 1, kind: "create", legacy: true },
-        agent.Activity { seq: 125, kind: "completed", phase: "done", branch: "main", attempt: 2, work: "model",
-            at: 1_700_000_000_000, state: "settled", input: 320, output: 80, usage_known: true, context_bytes: 1920 }
-    ]
-    chat_received(mut s, first, rev, agent.Reply { status: "ok", timeline: records.clone(), more: true, seq: 125 }, 1)
-    let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
-    scene.prefer(.Instant)
-    let sh = ui.FakeShell {}
-    let body = ui.key("root").child("body")
-    let list = body.child("trail:s:0")
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    assert scene.rect_of(body.child("composer")).is_none()
-    assert scene.rect_of(body.child("notice")).is_some()
-    click(mut scene, mut s, list.child("event:125"))
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    assert s.conversation.trail.selected == 125 && scene.rect_of(list.child("detail:125")).is_some()
-    assert event_usage(records[0]).is_empty()
-    assert event_usage(records[1]).contains("320") && stamp(records[1].at, true).contains("UTC")
-    click(mut scene, mut s, body.child("navigation").child("next"))
-    let .Some(next) = chat_request(s, 0) else { assert false; return }
-    assert next.after == 125 && next.op == "timeline"
-    let fresh = s.revision
-    chat_received(mut s, first, rev, agent.Reply { status: "ok", seq: 300 }, 1)
-    assert s.conversation.trail.pending
-    chat_received(mut s, next, fresh, agent.Reply { status: "ok", seq: 650 }, 2)
-    assert !s.conversation.trail.pending && !s.conversation.trail.more && s.conversation.trail.cursor == 650
-    act(mut s, chat(.Events { step: "previous" }))
-    assert chat_request(s, 1) is .Some(q) && q.after == 0
-    act(mut s, chat(.Panel { name: "" }))
-    assert s.note.doc.text() == "留在原分支"
-}
-
 test "handoff releases only its own name and human summary, preserves the source draft and never starts a model" {
     let c = agent.Session { id: "s", folder: "/demo", branch: "main", seq: 10, phase: "done" }
     let s = seeded_chat(c.clone())
@@ -83,9 +42,9 @@ test "handoff uses a separately focused branch field, Enter moves to the summary
     let sh = ui.FakeShell {}
     let body = ui.key("root").child("body")
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, body.child("header").child("timeline"))
+    click(mut scene, mut s, body.child("header").child("details"))
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, body.child("trace-links").child("handoff"))
+    click(mut scene, mut s, body.child("details:s").child("edit").child("handoff"))
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let field = body.child("handoff").child("destination").child("branch")
     click(mut scene, mut s, field)

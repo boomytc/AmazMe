@@ -134,8 +134,6 @@ priv fn usage_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     let m = s.context_monitor.metrics
                     body_text(mut v, "usage", "输入 ${token_number(c.input)} · 输出 ${token_number(c.output)} · 估算 ${format_usd_micros(m.session_cost_micros)}", t)
                 }
-                icon_button(mut v, "timeline", .History, "查看用量时间线", t,
-                    bloodlineui.Action { kind: .Ghost, height: 28.0 }, chat(.Panel { name: "timeline" }))
             }
         }
     }

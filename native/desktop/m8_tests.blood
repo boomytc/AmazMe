@@ -88,17 +88,7 @@ test "media preview has zero footprint when empty, deduplicates hashes, supports
     assert media.items.len() == 1 && media.lightbox_index == .Some(0)
 }
 
-test "input prediction respects IME, menu, non-empty composer and dismiss state" {
-    let pred = InputPredictionState {}
-    let ok_guard = providers.PredictGuard { stable_ms: 350, reply_age_ms: 2000, has_assistant_reply: true }
-    assert offer_prediction(mut pred, ok_guard, 5, "运行回归测试并核对结果")
-    // IME active blocks accept so key is never stolen.
-    let ime_guard = providers.PredictGuard { ime_composing: true, stable_ms: 350, reply_age_ms: 2000, has_assistant_reply: true }
-    assert accept_prediction(mut pred, ime_guard).is_none()
-    assert accept_prediction(mut pred, ok_guard) == .Some("运行回归测试并核对结果")
-    dismiss_prediction(mut pred, 6)
-    assert !offer_prediction(mut pred, ok_guard, 6, "不会重复弹出")
-
+test "image headers and fenced view extraction" {
     // Pure Blood PNG/GIF header dimension parser & fenced amazme-view extraction.
     let png: Vec<u8> = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x02, 0x80, 0, 0, 0x01, 0xE0]
     let (mime, w, h) = parse_image_header(png.view_of())
@@ -233,7 +223,7 @@ test "empty bound session renders greeting with workspace switcher and welcome s
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let welcome = ui.key("root").child("body").child("welcome")
     assert scene.rect_of(welcome).is_some()
-    assert scene.rect_of(welcome.child("actions").child("row-1").child("draft")).is_some()
+    assert scene.rect_of(welcome.child("actions")).is_none()
     let pill = welcome.child("intro").child("workspace-pill")
     assert scene.rect_of(pill.child("model-tag")).is_none()
     assert !s.picking

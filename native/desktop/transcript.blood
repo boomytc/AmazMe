@@ -566,7 +566,8 @@ priv fn rebuild_feed(mut s: State, width: f32) {
                     if i == group.answer {
                         let here = inline_tasks && chat.view is .Some(c) && c.run == m.run &&
                             !m.run.is_empty() && group.end == chat.messages.len() && chat.preview.source.is_empty()
-                        assistant_segments(mut feed, chat.documents[i], m, available, here, reply_stamp(chat, i).sent_ms)
+                        let stamp = reply_stamp(chat, i)
+                        assistant_segments(mut feed, chat.documents[i], m, available, here, stamp.sent_ms, stamp.checkpoint)
                     } else if details {
                         append_markdown(mut feed, chat.documents[i], available, false, true)
                     }

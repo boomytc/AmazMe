@@ -2,7 +2,7 @@ namespace desktop
 
 priv enum ControlAction {
     Icon { action: IconAction }
-    // M8–M14 Settings Shell, Providers Manager, Media Attachments & Input Prediction
+    // M8–M14 Settings Shell, Providers Manager, Media Attachments
     SelectSettingsTab { tab: str }
     OpenModelSettings
     OpenShortcutsSettings
@@ -14,7 +14,6 @@ priv enum ControlAction {
     SetFollowupMode { mode: str }
     ToggleAutoTitle
     SetTitleModel { model: str }
-    SetPredictionModel { model: str }
     ToggleVoiceProofread
     SetGitBranchPrefix { prefix: str }
     ToggleWorktreeDefault
@@ -63,9 +62,6 @@ priv enum ControlAction {
     CloseLightbox
     ZoomLightbox { delta: i64 }
     StepLightbox { delta: i64 }
-    AcceptPrediction
-    DismissPrediction
-    TogglePrediction
     // M13 Offline Voice Input Controls
     ToggleVoice
     CancelVoice
@@ -115,7 +111,7 @@ priv enum ControlAction {
     OpenSwarmIntegrate
     // Running Subagents & Background Processes Contextual Popover
     ToggleRunningTasks
-    InspectSubagent { id: str, folder: str }
+    InspectSubagent { id: str }
     InspectBgJob { job_id: str }
     StopSubagent { id: str, run: str }
     // M13 Theme Studio & Extensions
@@ -139,7 +135,6 @@ priv struct UiPrefs {
     shape: str = "standard"
     font: str = "system"
     custom_palettes: Vec<CustomPalette> = []
-    prediction_enabled: bool = true
     voice_proofread: bool = false
     followup_mode: str = "queue"
     git_branch_prefix: str = "amazme/"
@@ -291,7 +286,7 @@ priv fn close_composer_popovers(mut s: State) {
     s.controls.running_tasks_open = false
     s.rewind.open = false
     s.rewind.selected_turn = 0
-    s.rewind.esc_count = 0
+    s.child_preview = ChildPreview {}
     s.bg_terminals.selected = ""
     close_swarm(mut s.swarm_panel)
 }
@@ -351,7 +346,6 @@ priv fn ui_prefs_from(s: State) -> UiPrefs {
         shape: s.theme_studio.shape.clone()
         font: s.theme_studio.font.clone()
         custom_palettes: s.theme_studio.custom_palettes.clone()
-        prediction_enabled: s.input_prediction.enabled
         voice_proofread: s.voice.proofread_enabled
         followup_mode: s.controls.ui_prefs.followup_mode.clone()
         git_branch_prefix: s.controls.ui_prefs.git_branch_prefix.clone()
@@ -366,11 +360,6 @@ priv fn ext_enabled(s: State, id: str) -> bool {
 }
 
 priv fn sync_extension_runtime(mut s: State) {
-    let pred_on = ext_enabled(s, "amazme.input-prediction")
-    if s.input_prediction.enabled != pred_on {
-        s.input_prediction.enabled = pred_on
-        if !pred_on { s.input_prediction.suggestion = "" }
-    }
     if !ext_enabled(s, "amazme.context-monitor") && s.context_monitor.open {
         s.context_monitor.open = false
         s.context_monitor.quota.visible = false
@@ -389,8 +378,6 @@ priv fn sync_extension_runtime(mut s: State) {
 priv fn apply_ui_prefs(mut s: State, p: UiPrefs) {
     s.theme_studio.custom_palettes = p.custom_palettes.clone()
     let _ = select_theme_axis(mut s.theme_studio, p.palette, p.shape, p.font)
-    s.input_prediction.enabled = p.prediction_enabled && ext_enabled(s, "amazme.input-prediction")
-    if !s.input_prediction.enabled { s.input_prediction.suggestion = "" }
     s.voice.proofread_enabled = p.voice_proofread
     s.controls.ui_prefs = p.clone()
 }
@@ -460,9 +447,10 @@ priv fn load_right_pane(mut s: State) {
     if s.book.session.is_empty() { return }
     if s.book.right_pane.starts_with("file:") {
         load_side_file(mut s)
+    } else if s.book.right_pane == "list" {
+        side_directory(mut s, ".")
     } else if s.book.right_pane == "changes" {
         s.controls.right_git_pending = true
-        refresh_checkpoints(mut s)
     } else if s.book.right_pane == "activity" {
         for op in ["usage_detail", "bg_jobs", "swarm_list"] {
             enqueue_control_rpc(mut s, agent.Request { op: op.clone(), session: s.book.session.clone() })
@@ -551,15 +539,15 @@ priv fn pending_model_switch(s: State) -> bool {
 priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent.Reply) {
     pop_matching_rpc(mut s, req)
     if !req.session.is_empty() && req.session != s.book.session { return }
+    if req.op == "checkpoints" && (!s.rewind.open || req.at != s.rewind.selected_turn ||
+        req.call != s.rewind.run || req.branch != s.book.branch) { return }
     if reply.status != "ok" {
         if req.op == "checkpoints" {
             s.rewind.error = "无法读取检查点，请刷新后重试。"
             s.rewind.checkpoints.clear()
-            s.rewind.selected_turn = 0
         }
         if req.op == "rewind" {
             s.notice = if reply.message.is_empty() { "文件恢复未完成，请检查工作区。" } else { reply.message.clone() }
-            refresh_checkpoints(mut s)
         }
         if req.op == "bg_read" { s.notice = "暂时无法读取后台进程日志。" }
         if req.op == "swarm_cancel" || req.op == "bg_stop" {
@@ -785,18 +773,20 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             }
         }
         "checkpoints" => {
-            if decode_opt<Vec<agent.Checkpoint>>(reply.content) is .Some(cps) {
+            if decode_opt<Vec<agent.Checkpoint>>(reply.content) is .Some(cps) && cps.len() == 1 &&
+                cps[0].sid == req.session && cps[0].turn == req.at && cps[0].branch == req.branch && cps[0].run == req.call {
                 s.rewind.error = ""
                 s.rewind.checkpoints = move cps
             } else {
                 s.rewind.error = "无法读取检查点，请刷新后重试。"
                 s.rewind.checkpoints.clear()
             }
-            if checkpoint_index(s.rewind, s.rewind.selected_turn).is_none() { s.rewind.selected_turn = 0 }
         }
         "rewind" => {
             confirm_action(mut s, .FilesRestored, std.perf.now_ns())
-            refresh_checkpoints(mut s)
+            for item in mut s.conversation.stamps { if item.checkpoint == req.at { item.checkpoint = 0 } }
+            let width = s.conversation.viewport
+            rebuild_feed(mut s, width)
             if s.book.right_pane == "changes" { s.controls.right_git_pending = true }
         }
         "session_refs" => {
@@ -1040,10 +1030,6 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .SetTitleModel { model } => {
             s.model_picker.prefs.title_model = model.clone()
             save_model_prefs(mut s, "title")
-        }
-        .SetPredictionModel { model } => {
-            s.model_picker.prefs.prediction_model = model.clone()
-            save_model_prefs(mut s, "predm")
         }
         .ToggleVoiceProofread => {
             s.voice.proofread_enabled = !s.voice.proofread_enabled
@@ -1318,9 +1304,6 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 }
             }
             sync_extension_runtime(mut s)
-            if id == "amazme.input-prediction" {
-                save_ui_prefs(mut s)
-            }
             let rid = next_control_id(mut s, "ext")
             enqueue_control_rpc(mut s, agent.Request {
                 op: "set_prefs", id: rid, expected: "extensions", text: std.json.encode(s.ext_manager.prefs)
@@ -1347,39 +1330,6 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 s.media_preview.lightbox_index = .Some(next.to_u64())
                 s.media_preview.zoom_pct = 100
             }
-        }
-        .AcceptPrediction => {
-            let guard = providers.PredictGuard {
-                composer_empty: s.note.doc.len() == 0, stable_ms: 350, reply_age_ms: 1000
-                has_assistant_reply: true, ime_composing: composing(s.note), menu_open: completing(s)
-            }
-            if accept_prediction(mut s.input_prediction, guard) is .Some(text) {
-                add_text(mut s, text)
-                remember(mut s)
-            }
-        }
-        .DismissPrediction => {
-            let seq = if s.conversation.view is .Some(c) { c.seq } else { 0u64 }
-            dismiss_prediction(mut s.input_prediction, seq)
-        }
-        .TogglePrediction => {
-            let next = !s.input_prediction.enabled
-            s.input_prediction.enabled = next
-            if !next { s.input_prediction.suggestion = "" }
-            if ext_enabled(s, "amazme.input-prediction") != next {
-                let _ = providers.toggle_extension_enabled(mut s.ext_manager.prefs, "amazme.input-prediction")
-                for e in mut s.ext_manager.entries {
-                    if extension_entry_id(e) == "amazme.input-prediction" && e.toggleable {
-                        e.enabled = next
-                        break
-                    }
-                }
-                let rid = next_control_id(mut s, "ext")
-                enqueue_control_rpc(mut s, agent.Request {
-                    op: "set_prefs", id: rid, expected: "extensions", text: std.json.encode(s.ext_manager.prefs)
-                })
-            }
-            save_ui_prefs(mut s)
         }
         .ToggleVoice => {
             if s.voice.phase == .Idle {
@@ -1638,20 +1588,10 @@ priv fn control_action(mut s: State, action: ControlAction) {
             if s.context_monitor.open { toggle_context_monitor(mut s.context_monitor); s.focus_on_open = true; return }
             if s.controls.policy_open { s.controls.policy_open = false; s.focus_on_open = true; return }
             if s.controls.running_tasks_open { s.controls.running_tasks_open = false; s.focus_on_open = true; return }
-            if s.rewind.open {
-                let _ = tap_rewind_escape(mut s.rewind, 0)
-                s.focus_on_open = !s.rewind.open
-                return
-            }
-            if !s.bg_terminals.selected.is_empty() { s.bg_terminals.selected = ""; s.focus_on_open = true; return }
-            if !s.swarm_panel.selected.is_empty() { close_swarm(mut s.swarm_panel); s.focus_on_open = true; return }
+            if showing_task(s) { close_composer_popovers(mut s); s.focus_on_open = true; return }
             if show_quick_replies(s, s.conversation.viewport) && s.conversation.view is .Some(c) {
                 s.dismissed_question = c.question.clone()
-                s.rewind.esc_count = 0
                 return
-            }
-            if !s.book.session.is_empty() && s.confirm.is_none() && tap_rewind_escape(mut s.rewind, std.perf.now_ns() / 1_000_000) {
-                open_rewind(mut s, 0)
             }
         }
         .OpenRewind { turn } => open_rewind(mut s, turn)
@@ -1709,10 +1649,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 }
             }
         }
-        .InspectSubagent { id, folder } => {
-            s.controls.running_tasks_open = false
-            if !id.is_empty() { navigate(mut s, id, folder) }
-        }
+        .InspectSubagent { id } => open_child_preview(mut s, id)
         .InspectBgJob { job_id } => {
             if !ext_enabled(s, "amazme.background-runner") || s.book.session.is_empty() ||
                 bg_index(s.bg_terminals, job_id).is_none() { return }
@@ -2020,17 +1957,11 @@ priv fn inline_strip_height(s: State, width: f32, height: f32) -> f32 {
     if running_tasks_count(s) > 0 && s.conversation.feed.task_y.is_none() && !activity_visible(s, width) { total += 24.0 + gap }
     if show_quick_replies(s, width) { total += REPLY_HEIGHT + gap }
     if !s.media_preview.items.is_empty() { total += 40.0 + gap }
-    if showing_prediction(s) { total += 34.0 + gap }
     total
 }
 
 priv fn composer_popover_bottom(s: State, width: f32, height: f32) -> f32 {
     BODY_BOTTOM + composer_height(s, width) + inline_strip_height(s, width, height) + 8.0
-}
-
-priv fn task_list_height(s: State, width: f32, height: f32, content: f32, chrome: f32) -> f32 {
-    let room = height - NAV_BAR_HEIGHT - 12.0 - composer_popover_bottom(s, width, height) - chrome
-    std.f32.max(34.0, std.f32.min(std.f32.min(360.0, room), content))
 }
 
 priv fn child_task_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: agent.Session) {
@@ -2049,7 +1980,7 @@ priv fn child_task_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
                 bloodlineui.text(mut v, "meta", chat_phase(row), t, bloodlineui.Text { size: 11.5, muted: true })
             }
         }
-        v.on_click(control(.InspectSubagent { id: row.id.clone(), folder: row.folder.clone() }))
+        v.on_click(control(.InspectSubagent { id: row.id.clone() }))
         v.describe_label("查看子任务 $label")
         if agent.active(row) {
             icon_button(mut v, "stop", .Stop, "停止子任务 $label", t,
@@ -2096,7 +2027,6 @@ priv fn composer_inline_strips(s: State, mut v: ui.View<Msg>, t: bloodlineui.The
     reply_dock_view(s, mut v, t)
     media_preview_strip(s.media_preview, mut v, t)
     voice_bar_view(s, s.voice, mut v, t)
-    prediction_bar_view(s, mut v, t)
 }
 
 priv fn has_open_popover(s: State) -> bool {
@@ -2104,7 +2034,7 @@ priv fn has_open_popover(s: State) -> bool {
         s.buffer.is_some() || s.confirm.is_some() || connection_alert(s) || s.safety.closing { return false }
     s.model_picker.open || s.context_monitor.open || s.controls.policy_open ||
         (s.controls.running_tasks_open && running_tasks_count(s) > 0) ||
-        s.rewind.open || !s.bg_terminals.selected.is_empty() || !s.swarm_panel.selected.is_empty()
+        showing_task(s)
 }
 
 /// Root zero-width floating overlay host for all composer popovers.
@@ -2113,21 +2043,23 @@ priv fn popover_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if !has_open_popover(s) { return }
     let vw = v.width()
     let vh = v.height()
+    let detail = showing_task(s)
+    if detail && right_pane_shown(s, vw) { return }
     let col_left = body_origin_for(s, vw)
     let col_right = col_left + content_width_for(s, vw)
     let right_aligned = s.context_monitor.open
-    let card_w = if s.model_picker.open { model_picker_card_width(vw) }
+    let card_w = if detail { RIGHT_SIDEBAR_WIDTH } else if s.model_picker.open { model_picker_card_width(vw) }
         else if s.context_monitor.open { context_monitor_card_width(vw) }
         else if s.controls.policy_open { std.f32.min(340.0, std.f32.max(280.0, vw - 24.0)) }
         else if s.controls.running_tasks_open { std.f32.min(356.0, std.f32.max(296.0, vw - 24.0)) }
         else { std.f32.min(440.0, std.f32.max(300.0, vw - 24.0)) }
-    let raw_x = if s.model_picker.open { col_left + MESSAGE_INSET - bloodlineui.CONTROL_INSET }
+    let raw_x = if detail { vw - card_w - 12.0 } else if s.model_picker.open { col_left + MESSAGE_INSET - bloodlineui.CONTROL_INSET }
         else if s.controls.running_tasks_open && s.conversation.feed.task_y.is_some() { col_left + MESSAGE_INSET }
         else if right_aligned { col_right - card_w }
         else if s.controls.policy_open { col_left + 120.0 }
         else { col_left }
     let anchor_x = std.f32.max(12.0, std.f32.min(vw - card_w - 12.0, raw_x))
-    let bottom_y = if s.model_picker.open { MODEL_POPOVER_BOTTOM }
+    let bottom_y = if detail { 12.0f32 } else if s.model_picker.open { MODEL_POPOVER_BOTTOM }
         else if s.controls.running_tasks_open { task_layout(s, vw, vh).bottom }
         else { composer_popover_bottom(s, vw, vh) }
     let host_st = v.style(ui.Style { overlay: true, transition: .Snap })
@@ -2153,9 +2085,7 @@ priv fn popover_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 else if s.context_monitor.open { context_monitor_view(s, mut v, t) }
                 else if s.controls.policy_open { policy_panel_view(s, mut v, t, true) }
                 else if s.controls.running_tasks_open && running_tasks_count(s) > 0 { running_tasks_popover_view(s, mut v, t) }
-                else if s.rewind.open { rewind_panel_view(s, mut v, t) }
-                else if !s.bg_terminals.selected.is_empty() { bg_terminal_view(s, s.bg_terminals, mut v, t) }
-                else if !s.swarm_panel.selected.is_empty() { swarm_panel_view(s, s.swarm_panel, mut v, t) }
+                else if detail { task_detail(s, mut v, t) }
             }
         }
     }

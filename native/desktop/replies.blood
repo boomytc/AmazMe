@@ -224,3 +224,10 @@ priv fn task_children(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         if sidebar_child(s, row) { child_task_row(s, mut v, t, row) }
     }
 }
+
+priv fn stamp(ms: u64, date: bool) -> str {
+    if ms == 0 || ms > 9_223_372_036_854 { return "—" }
+    let ts = std.time.Timestamp { ns: (ms * 1_000_000).to_i64() }
+    let iso = std.time.format_rfc3339(ts)
+    if date { "${iso[0..10]} ${iso[11..19]} UTC" } else { iso[11..19].clone() }
+}

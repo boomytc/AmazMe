@@ -1,0 +1,105 @@
+namespace desktop
+
+// A child preview never enters the parent's history, draft or reading state.
+priv struct ChildPreview {
+    id: str = ""
+    folder: str = ""
+    title: str = ""
+    phase: str = ""
+    body: str = ""
+    ticket: str = ""
+    seq: u64 = 0
+    due: u64 = 0
+    finished: bool = false
+}
+
+priv fn open_child_preview(mut s: State, id: str) {
+    let .Some(row) = find_sidebar_session(s, id) else { return }
+    if s.book.session.is_empty() || row.parent != s.book.session || composing(s.note) { return }
+    close_composer_popovers(mut s)
+    s.side_ticket += 1
+    s.child_preview = ChildPreview {
+        id: id.clone(), folder: row.folder.clone(), title: visible_name(row.title)
+        phase: chat_phase(row), ticket: "${s.side_ticket}"
+    }
+}
+
+priv fn child_received(mut s: State, req: agent.Request, move reply: agent.Reply, now: u64) {
+    if req.session != s.child_preview.id || req.call != s.child_preview.ticket || req.after != s.child_preview.seq { return }
+    s.child_preview.due = now + 1_500_000_000
+    if reply.status == "unchanged" { return }
+    if reply.status == "ok" && reply.view is .Some(c) && c.id == req.session && c.parent == s.book.session {
+        s.child_preview.phase = chat_phase(c)
+        s.child_preview.seq = c.seq
+        s.child_preview.finished = !agent.active(c) && c.phase != "unknown"
+        let body = c.preview.clone()
+        if body.trim().is_empty() {
+            for msg in reply.messages {
+                if msg.role == "assistant" && !msg.text.trim().is_empty() { body = msg.text.clone() }
+            }
+        }
+        s.child_preview.body = if body.trim().is_empty() { c.detail.clone() } else { move body }
+        return
+    }
+    s.child_preview.finished = true
+    s.child_preview.phase = "读取失败"
+    s.child_preview.body = if reply.status == "ok" { "子任务已不可用" } else { problem(reply) }
+}
+
+priv fn showing_task(s: State) -> bool {
+    s.rewind.open || !s.child_preview.id.is_empty() || !s.bg_terminals.selected.is_empty() || !s.swarm_panel.selected.is_empty()
+}
+
+priv fn task_detail(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if s.rewind.open { rewind_panel_view(s, mut v, t); return }
+    if !s.bg_terminals.selected.is_empty() { bg_terminal_view(s, s.bg_terminals, mut v, t); return }
+    if !s.swarm_panel.selected.is_empty() { swarm_panel_view(s, s.swarm_panel, mut v, t); return }
+    let child = s.child_preview
+    let title = if child.title.is_empty() { "子任务" } else { child.title.clone() }
+    v.col("child-preview", ui.Box {
+        w: .Fixed { pt: RIGHT_SIDEBAR_WIDTH }, h: .Fill, gap: 10.0, pad: ui.Insets.all(14.0)
+        style: v.style(task_detail_style(s, t, v.width()))
+    }) { mut v =>
+        v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
+        v.row("bar", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            icons.icon(mut v, "icon", .Team, 15.0, t.muted)
+            line(mut v, "title", nav_label(mut v, title, 222.0, ui.Font { size_pt: 14.0 }, true), t.text, 13.5, true)
+            hint_for(mut v, title, t, "title")
+            icon_button(mut v, "close", .Close, "关闭子任务预览", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
+        }
+        line(mut v, "phase", child.phase, t.muted, 12.5, false)
+        v.scroll("reply:${child.id}", ui.Box { h: .Fill }) { mut v =>
+            let at = 0u64
+            let i = 0u64
+            while at < child.body.len() && i < 200 {
+                let text = reading_line(child.body, 39, mut at)
+                v.text_box("line:$i", text, .Fill, .Fixed { pt: 21.0 }, v.style(ui.Style {
+                    color: .Some(bloodlineui.color(t.text)), font: ui.Font { size_pt: 13.0 }, text_trim: .Cap
+                }))
+                i += 1
+            }
+            if at < child.body.len() { body_text(mut v, "more", "打开子会话可查看完整回复", t) }
+            if i == 0 { body_text(mut v, "empty", if child.finished { "暂无回复" } else { "等待回复…" }, t) }
+        }
+        icon_pill(mut v, "visit", .Expand, "打开子会话", t,
+            bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: blocked(s) },
+            Msg.Visit { session: child.id.clone(), folder: child.folder.clone() })
+    }
+}
+
+priv fn task_detail_style(s: State, t: bloodlineui.Theme, width: f32) -> ui.Style {
+    if right_pane_shown(s, width) { ui.Style {} } else { solid_popover_style(s, t) }
+}
+
+// Transient details have no saved tab. Restore the source position when
+// the first opens or the last disappears (including an asynchronous exit).
+priv fn temporary_sidebar(s: State) -> bool {
+    s.book.right_pane.is_empty() && right_pane_requested(s, s.conversation.viewport)
+}
+
+priv fn sync_detail_width(mut s: State, before: bool) {
+    if before == temporary_sidebar(s) { return }
+    let width = s.conversation.viewport
+    rebuild_feed(mut s, width)
+}

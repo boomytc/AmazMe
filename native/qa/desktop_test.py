@@ -4,13 +4,14 @@
 The helper refuses a PID or executable mismatch and stops when focus leaves
 the window. It never selects an input source or accesses the system clipboard.
 """
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -304,6 +305,7 @@ def workspace(bindir):
             assert not ui.drafts()
             ui.visible("工作区")
             ui.act("press", "工作区")
+            ui.act("press", "展开完整工作区")
             ui.visible("技能")
             ui.act("press", "技能")
             ui.visible("/skill:review", "/prompt:解释")
@@ -382,6 +384,7 @@ def authors(bindir):
             (dest / source.name).write_text("updated in author copy\n")
             ui.visible("工作区", "会话管理")
             ui.act("press", "工作区")
+            ui.act("press", "展开完整工作区")
             ui.visible("Git 变更")
             ui.act("press", "Git 变更")
             ui.visible("查看未暂存差异，answer.txt")
@@ -489,14 +492,7 @@ def navigation(bindir):
         ui = Workbench(lab)
         with ui.open("--folder", lab.folder):
             ui.visible("工作区")
-            if "规划多步任务" in ui.labels():
-                ui.act("press", "规划多步任务")
-                ui.visible("填入项目分析示例")
-                ui.act("press", "填入项目分析示例")
-                until(lambda: any("layout" in text for text in ui.drafts()), "plan draft saved")
-                ui.evidence("plan-editor")
-                ui.act("press", "返回对话")
-                assert not lab.ctl("agent", flow={"op": "list"})["flow"]["sessions"]
+            assert not {"规划多步任务", "梳理项目架构", "定位并修复问题"}.intersection(ui.labels())
             ui.act("press", "工作区")
             ui.visible("目录", "返回对话")
             ui.act("press", "返回对话")
@@ -549,7 +545,7 @@ def navigation(bindir):
             until(lambda: ui.note() == "普通正文\n", "explicit submit only")
         items = lab.ctl("agent", flow={"op": "list"})["flow"]["sessions"]
         assert len(items) == 1 and items[0]["turn"] == 0 and items[0]["phase"] == "idle"
-        print("ok • plan draft, pending filter, branches, key setup cancellation and send preference")
+        print("ok • minimal welcome, pending filter, branches, key setup cancellation and send preference")
 
 
 def composer_menu(bindir):
@@ -661,10 +657,10 @@ def restart(bindir):
         ui = Workbench(lab)
         try:
             with ui.open("--session", "resume"):
-                ui.visible("时间线")
-                ui.act("press", "时间线")
+                ui.visible("会话管理")
+                ui.act("press", "会话管理")
                 ui.visible("交接")
-                ui.evidence("timeline")
+                ui.evidence("session-management")
                 ui.act("press", "交接")
                 ui.visible("交接到新分支")
                 ui.act("type", "next")
@@ -781,6 +777,13 @@ def task_controls(bindir):
         with ui.open("--session", "project", "--width", "1280", "--height", "760", isolated=True):
             ui.act("type", "草稿")
             until(lambda: ui.drafts() == ["草稿"], "main draft saved")
+            project = "项目，" + lab.folder.name
+            ui.visible(project, "会话，工作区检查")
+            ui.act("press", project)
+            until(lambda: "会话，工作区检查" not in ui.labels(), "fold active project")
+            assert ui.drafts() == ["草稿"] and json.loads(ui.book.read_text())["session"] == "project"
+            ui.act("press", project)
+            ui.visible("会话，工作区检查")
             ui.act("press", "展开右侧边栏")
             ui.visible("新标签页")
             ui.act("type", "sample")
@@ -796,7 +799,9 @@ def task_controls(bindir):
             ui.evidence("three-columns")
             assert "1 个协作任务运行中" not in ui.labels()
             ui.act("press", "查看日志 check-2")
-            ui.visible("output-2", "复制日志")
+            ui.visible("output-2", "复制日志", "收起右侧边栏")
+            assert ui.drafts() == ["草稿"] and json.loads(ui.book.read_text())["session"] == "project"
+            ui.evidence("side-log")
             assert "output-1" not in ui.labels() and "接管后台终端" not in ui.labels()
             ui.act("escape")
             ui.act("press", "收起右侧边栏")
@@ -816,7 +821,7 @@ def task_controls(bindir):
 
 
 def interactive_controls(bindir):
-    """Real foreground macOS window clicks & double-Esc driving live async service RPCs (M8–M14)."""
+    """Real foreground macOS window clicks & message restore driving live async service RPCs (M8–M14)."""
     from rewind_test import git, snapshot_tree
 
     with Lab(bindir) as lab:
@@ -831,8 +836,13 @@ def interactive_controls(bindir):
         source.write_text("updated\n")
         last = snapshot_tree(repo, lab.root / "review.idx", "refs/amazme-rewind/m8m14/1")
         assert lab.ask("agent", flow=dict(op="create", id="c-ctl", session="m8m14", folder=str(repo), title="原生控件联调"))["flow"]["status"] == "ok"
+        # Attach the synthetic file change to an offline reply in this disposable lab.
+        msg = dict(seq=1, role="assistant", run="fixture", text="已更新文件")
+        with closing(sqlite3.connect(lab.home / "conversations.sqlite")) as db, db:
+            db.execute("INSERT INTO messages VALUES(?,?,?)", ("m8m14", 1, json.dumps(msg)))
+            db.execute("INSERT INTO history VALUES(?,?,?)", ("m8m14", "main", 1))
         cp = {
-            "sid": "m8m14", "turn": 1, "branch": "main", "start_tree": first, "end_tree": last,
+            "run": "fixture", "sid": "m8m14", "turn": 1, "branch": "main", "start_tree": first, "end_tree": last,
             "ref_name": "refs/amazme-rewind/m8m14/1",
             "files": [{"path": "first.txt", "status": "M", "added": 1, "removed": 1}],
             "diff_preview": git(repo, "diff-tree", "-p", first, last)
@@ -887,30 +897,25 @@ def interactive_controls(bindir):
             assert all("精简模式" not in t for t in ui.labels()), "compact mode toggle must not exist in context monitor"
             ui.act("press", "关闭")
 
-            # 3. Double-Esc opens Rewind Timeline & loads real checkpoint from service!
+            # Only the affected message offers a restore. Escape must never open a history page.
             ui.act("escape")
             ui.act("escape")
-            ui.visible("回退时间线", "查看第 1 轮文件变更")
-            assert not {"回退到此", "仅对话", "对话与代码", "撤销本轮"}.intersection(ui.labels())
-            ui.act("press", "查看第 1 轮文件变更")
-            ui.visible("恢复本轮文件…", "+updated")
-            ui.act("press", "恢复本轮文件…")
+            ui.visible("回退文件更改")
+            assert not {"时间线", "回退时间线", "文件检查点"}.intersection(ui.labels())
+            ui.act("press", "回退文件更改")
+            ui.visible("恢复文件…", "+updated")
+            ui.act("press", "恢复文件…")
             ui.visible("确认恢复", "取消")
             ui.act("press", "取消")
-            ui.visible("恢复本轮文件…")
+            ui.visible("恢复文件…")
             assert source.read_text() == "updated\n"
-            ui.act("press", "恢复本轮文件…")
+            ui.act("press", "恢复文件…")
             ui.visible("确认恢复")
             ui.act("press", "确认恢复")
             until(lambda: source.read_text() == "original\n", "only the confirmed restore wrote files")
             assert git(repo, "write-tree") == index_before
-            ui.act("press", "会话管理")
-            ui.visible("回退时间线")
-            ui.act("press", "回退时间线")
-            ui.visible("已恢复", "查看第 1 轮文件变更")
-            ui.act("escape")
-            ui.act("press", "返回对话")
-            until(lambda: "回退时间线" not in ui.labels(), "back to the composer")
+            until(lambda: "回退文件更改" not in ui.labels(), "restored action retired")
+            assert json.loads(lab.ask("agent", flow=dict(op="checkpoints", session="m8m14"))["flow"]["content"])[0]["backup_tree"]
 
             # 4. Open Composer Policy popover -> click 工作区自动 & 即时撤销 -> verify real service policy + audit!
             ui.visible("确认")
@@ -975,7 +980,7 @@ def interactive_controls(bindir):
                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                     return s.connect_ex(("127.0.0.1", port)) != 0
             until(port_closed, "gateway stopped listening on loopback port")
-    print("ok • foreground macOS window clicks & double-Esc drove real service RPCs and live gateway lifecycle")
+    print("ok • message-scoped file restore, foreground service controls and gateway lifecycle")
 
 
 def icon_appearance(bindir):

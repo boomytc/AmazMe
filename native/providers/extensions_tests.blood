@@ -2,7 +2,8 @@ namespace providers
 
 test "builtin extension registry has unique ids, valid extension points and toggleable lifecycle" {
     let items = builtin_extensions()
-    assert items.len() >= 10
+    assert !items.is_empty()
+    for item in items { assert item.id != "amazme.input-prediction" }
     let seen = Set.new<str>()
     for item in items {
         assert !item.id.is_empty() && !item.name.is_empty() && !item.extension_points.is_empty()
@@ -10,15 +11,15 @@ test "builtin extension registry has unique ids, valid extension points and togg
         for ep in item.extension_points { assert valid_extension_point(ep) }
     }
     let prefs = ExtensionPrefs {}
-    assert is_extension_enabled(prefs, "amazme.input-prediction")
-    assert !toggle_extension_enabled(mut prefs, "amazme.input-prediction")
-    assert !is_extension_enabled(prefs, "amazme.input-prediction")
+    assert is_extension_enabled(prefs, "amazme.reply-dock")
+    assert !toggle_extension_enabled(mut prefs, "amazme.reply-dock")
+    assert !is_extension_enabled(prefs, "amazme.reply-dock")
     // Core non-toggleable modules stay enabled even if listed in disabled_ids.
     prefs.disabled_ids.push("amazme.filesystem")
     let applied = apply_extension_prefs(items, prefs)
     for e in applied {
         if e.id == "amazme.filesystem" { assert e.enabled }
-        if e.id == "amazme.input-prediction" { assert !e.enabled }
+        if e.id == "amazme.reply-dock" { assert !e.enabled }
     }
 }
 

@@ -48,7 +48,7 @@ priv fn right_pane_available(s: State, width: f32) -> bool {
 }
 
 priv fn right_pane_requested(s: State, width: f32) -> bool {
-    s.book.chat && width >= RIGHT_BREAKPOINT && !s.book.right_pane.is_empty()
+    s.book.chat && width >= RIGHT_BREAKPOINT && (!s.book.right_pane.is_empty() || showing_task(s))
 }
 
 priv fn right_pane_shown(s: State, width: f32) -> bool {

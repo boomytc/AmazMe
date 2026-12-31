@@ -25,6 +25,7 @@ priv fn save_tabs(mut book: Book, move tabs: RightTabs) {
 
 priv fn valid_tab(session: str, key: str) -> bool {
     key == "overview" || key == "changes" || key == "activity" ||
+        (!session.is_empty() && (key == "list" || key == "details")) ||
         (!session.is_empty() && key.starts_with("file:") && agent.relative_source(key[5..key.len()].clone()))
 }
 
@@ -56,12 +57,15 @@ priv fn switch_right_session(mut s: State) {
 }
 
 priv fn toggle_right_pane(mut s: State) {
+    if temporary_sidebar(s) { close_composer_popovers(mut s); return }
     let next = if s.book.right_pane.is_empty() { tab_set(s.book).active } else { "" }
     set_right_pane(mut s, next)
 }
 
 priv fn set_right_pane(mut s: State, tab: str) {
-    if !right_pane_available(s, s.conversation.viewport) || composing(s.note) || s.book.right_pane == tab { return }
+    if !right_pane_available(s, s.conversation.viewport) || composing(s.note) { return }
+    if showing_task(s) { close_composer_popovers(mut s) }
+    if s.book.right_pane == tab { return }
     if !tab.is_empty() && tab != "new" {
         if !valid_tab(s.book.session, tab) { return }
         let tabs = tab_set(s.book)
@@ -100,6 +104,7 @@ priv fn tab_title(key: str) -> str {
         "changes" => "变更"
         "activity" => "活动"
         "list" => "文件"
+        "details" => "管理"
         "artifacts" => "成果"
         "resources" => "技能"
         _ => if key.starts_with("file:") { visible_name(project(key[5..key.len()].clone())) } else { "" }
@@ -113,10 +118,18 @@ priv fn tab_icon(key: str) -> icons.Symbol {
         "changes" => .Diff
         "activity" => .Clock
         "list" => .Folder
+        "details" => .More
         "artifacts" => .Box
         "resources" => .Book
         _ => .File
     }
+}
+
+priv fn auxiliary(s: State, width: f32, key: str) -> Msg {
+    if !s.book.session.is_empty() && right_pane_available(s, width) {
+        return .SetRightPane { tab: key.clone() }
+    }
+    if key == "list" { browse(.Open {}) } else { chat(.Panel { name: key.clone() }) }
 }
 
 priv fn right_switch(mut v: ui.View<Msg>, t: bloodlineui.Theme, open: bool) {

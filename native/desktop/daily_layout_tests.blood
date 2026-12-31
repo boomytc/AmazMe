@@ -110,7 +110,7 @@ test "the native drag region stays clear and a resting conversation uses no stat
         assert strip.y == 0.0 && strip.h == NAV_BAR_HEIGHT && strip.y + strip.h / 2.0 == TRAFFIC_LIGHT_CENTER_Y
         let title = box(scene, head.child("project").child("title"))
         assert title.w > 45.0 && title.y + title.h <= strip.y + strip.h
-        for button in ["timeline", "files", "details"] {
+        for button in ["files", "details"] {
             let hit = box(scene, head.child(button))
             assert hit.y >= HEADER_TOP && hit.x + hit.w <= strip.x + strip.w
             assert aligned(hit.y + hit.h / 2.0, title.y + title.h / 2.0)
@@ -184,7 +184,7 @@ test "running controls and verified goals fit the title strip and preserve the r
         let label = box(scene, head.child("project").child("title"))
         assert label.w > 42.0 && scene.rect_of(body.child("status")).is_none()
         let edge = label.x + label.w
-        for name in ["activity", "older", "pause", "timeline", "files", "details"] {
+        for name in ["activity", "older", "pause", "files", "details"] {
             let hit = box(scene, head.child(name))
             assert hit.y >= HEADER_TOP && hit.x >= edge && aligned(label.y + label.h/2.0, hit.y + hit.h/2.0)
             edge = hit.x + hit.w
@@ -204,7 +204,7 @@ test "running controls and verified goals fit the title strip and preserve the r
     }
 }
 
-test "wide windows center the reading column at 760-800pt and Tab accepts input prediction in note" {
+test "wide windows center the reading column at 760-800pt without unsolicited suggestions" {
     let c = agent.Session { id: "wide-1", folder: "/demo", title: "宽屏居中", phase: "done", seq: 2 }
     let s = seeded_chat(c.clone())
     install_chat(mut s, agent.Reply {
@@ -214,8 +214,6 @@ test "wide windows center the reading column at 760-800pt and Tab accepts input 
             agent.Message { seq: 2, role: "assistant", text: "正文与输入栏保持 780pt 居中。" }
         ]
     })
-    s.input_prediction.enabled = true
-    s.input_prediction.suggestion = "运行离线回归测试"
     let scene = ui.Scene.open<Msg>(2048, 1440.0, 820.0)
     defer scene.close()
     scene.prefer(.Instant)
@@ -226,15 +224,11 @@ test "wide windows center the reading column at 760-800pt and Tab accepts input 
     let list = box(scene, body.child("dialogue"))
     assert comp.w >= 760.0 && comp.w <= 800.0
     assert aligned(comp.x, list.x) && aligned(comp.w, list.w)
-    // Focusing note and pressing Tab accepts active input prediction!
-    let note = body.child("composer").child("note")
-    click(mut scene, mut s, note)
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    scene.input(mut s, .Key { key: .Tab })
-    assert s.note.doc.text() == "运行离线回归测试" && s.input_prediction.suggestion.is_empty()
+    assert scene.rect_of(body.child("prediction-bar")).is_none()
+    assert s.note.doc.len() == 0
 }
 
-test "project shortcuts share the composer edges even with both sidebars and a long project name" {
+test "project chooser stays within the composer edges even with both sidebars and a long project name" {
     for width in [600.0f32, 824.0f32, 1080.0f32, 1460.0f32] {
         let s = chat_demo()
         s.book.folder.push(std.text.repeat("工作区-project", 18))
@@ -252,14 +246,7 @@ test "project shortcuts share the composer edges even with both sidebars and a l
         assert send.x + send.w <= composer.x + composer.w
         let pill = box(scene, welcome.child("intro").child("workspace-pill"))
         assert pill.x >= composer.x && pill.x + pill.w <= composer.x + composer.w
-        for pair in [("row-1", "draft", "changes"), ("row-2", "debug", "plan-card")] {
-            let row = welcome.child("actions").child(pair.0)
-            let left = box(scene, row.child(pair.1))
-            let right = box(scene, row.child(pair.2))
-            assert aligned(left.x, composer.x) && aligned(right.x + right.w, composer.x + composer.w)
-            assert aligned(left.y, right.y) && aligned(left.w, right.w)
-            assert left.y + left.h <= composer.y
-        }
+        assert scene.rect_of(welcome.child("actions")).is_none()
     }
 }
 
@@ -286,7 +273,7 @@ test "one folder chooser follows the visible surface through onboarding, navigat
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         assert scene.rect_of(pick).is_none() && scene.rect_of(switcher).is_some()
         assert scene.rect_of(welcome.child("emblem")).is_none()
-        assert scene.rect_of(actions.child("row-1").child("draft").child("text").child("summary")).is_some()
+        assert scene.rect_of(actions).is_none()
         if width < BREAKPOINT {
             click(mut scene, mut s, body.child("header").child("nav"))
             let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -328,7 +315,7 @@ test "switching sidebars rewraps the complete question, answer, and code inside 
             if mode == "right" { act(mut s, .ToggleSidebar) }
             if mode == "behind" {
                 act(mut s, chat(.Panel { name: "details" }))
-                assert !right_pane_shown(s, 1120.0) && !show_qa_index(s, 1120.0)
+                assert !right_pane_shown(s, 1120.0)
                 rebuild_feed(mut s, 1120.0)
                 act(mut s, chat(.Panel { name: "" }))
             }
@@ -340,8 +327,7 @@ test "switching sidebars rewraps the complete question, answer, and code inside 
             let bubble = box(scene, body.child("dialogue").child("row:0").child("bubble"))
             assert aligned(bubble.x + bubble.w, column.x + column.w - MESSAGE_INSET)
             assert bubble.w <= bubble_limit(column.w) + 1.0
-            let index = box(scene, rail)
-            assert index.x >= sidebar_span(s, 1120.0) && index.x + index.w <= column.x
+            assert scene.rect_of(rail).is_none()
             let .Some(parts) = s.conversation.feed.rows[0].bubble else { assert false; return }
             assert std.text.join(parts.lines, "") == prompt
             for text in parts.lines {
@@ -362,7 +348,7 @@ test "switching sidebars rewraps the complete question, answer, and code inside 
             assert shown == prose && sample == code
         }
         s.book.intent = "answer"
-        assert !show_qa_index(s, 1120.0) && !right_pane_available(s, 1120.0)
+        assert !right_pane_available(s, 1120.0)
     }
 }
 
@@ -401,17 +387,17 @@ test "composer keeps follow-up controls and the stop button in bounds for wide m
                 let steer = box(scene, controls.child("steer"))
                 let queue = box(scene, controls.child("queue"))
                 let stop = box(scene, controls.child("start"))
-                let detail = box(scene, controls.child("model").child("detail"))
+                let detail = controls.child("model").child("detail")
                 let caret = box(scene, controls.child("model").child("caret"))
                 let label = box(scene, controls.child("model").child("lbl"))
-                assert detail.w > 18.0 && label.w > 25.0 && caret.x + caret.w <= model.x + model.w
+                assert label.w > 25.0 && caret.x + caret.w <= model.x + model.w
                 let policy_name = box(scene, controls.child("policy-pill").child("lbl"))
                 assert steer.w >= 46.0 && queue.w >= 46.0
                 assert policy_name.w + 0.5 >= win.measure_text("确认", 13.5, ui.FACE_MEDIUM, "")
-                let suffix = if custom {
-                    if width == 1080.0 || width == 1098.0 { "中 · ZDR" } else { "· medium · ZDR" }
-                } else { "· off" }
-                assert aligned(detail.w, win.measure_text(suffix, 13.0, ui.FACE_REGULAR, ""))
+                if custom {
+                    let suffix = if width == 1080.0 || width == 1098.0 { "中 · ZDR" } else { "· medium · ZDR" }
+                    assert aligned(box(scene, detail).w, win.measure_text(suffix, 13.0, ui.FACE_REGULAR, ""))
+                } else { assert scene.rect_of(detail).is_none() }
                 assert model.x + model.w <= policy.x && policy.x + policy.w <= steer.x
                 assert steer.x + steer.w <= queue.x && queue.x + queue.w <= stop.x
                 assert stop.x + stop.w <= bar.x + bar.w - 9.0 && stop.w >= 35.0

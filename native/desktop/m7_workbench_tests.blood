@@ -186,83 +186,16 @@ test "empty composer Up/Down recalls current session prompts without hijacking n
     assert s.note.doc.text() == "第二条提问补充"
 }
 
-test "wide-window Q&A index renders ticks, hover previews, reduced-motion jump and per-branch bookmarks" {
-    let c = agent.Session { id: "s", folder: "/demo", branch: "main", seq: 10, phase: "done" }
-    let s = seeded_chat(c.clone())
-    s.width = 1180.0
-    s.height = 520.0
-    s.conversation.viewport = 1180.0
-    let long_reply = std.text.repeat("详细分析说明段落。\n\n", 30)
-    install_chat(mut s, agent.Reply { view: .Some(c.clone()), messages: [
-        agent.Message { seq: 1, role: "user", text: "如何排查并发锁？" }
-        agent.Message { seq: 2, role: "assistant", text: long_reply.clone() }
-        agent.Message { seq: 3, role: "user", text: "如何验证恢复路径？" }
-        agent.Message { seq: 4, role: "assistant", text: "先构造强杀并重启服务。" }
-    ] })
-    let turns = qa_turns(s)
-    assert turns.len() == 2 && turns[0].seq == 1 && turns[1].seq == 3
-    assert turns[1].y > turns[0].y + 100.0
-    assert qa_tick_hint(turns[1]).contains("如何验证恢复路径？") && qa_tick_hint(turns[1]).contains("先构造强杀并重启服务。")
-
-    // Narrow window hides the left-side index rail; wide window displays it without shifting dialogue/composer.
-    assert !show_qa_index(s, 824.0) && show_qa_index(s, 1180.0)
-    let scene = ui.Scene.open<Msg>(4096, 1180.0, 520.0)
+test "opening and saving a workspace retains legacy bookmarks without a transcript overlay" {
+    let s = grouped_reply(1280.0)
+    s.book.bookmarks = [TurnBookmark { session: "parent", branch: "main", seq: 1 }]
+    let scene = ui.Scene.open<Msg>(2048, 1280.0, 720.0)
     defer scene.close()
-    scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    let rail = ui.key("root").child("qa-index-host").child("qa-index-anchor").child("qa-index")
-    assert scene.rect_of(rail.child("ticks").child("tick:1")).is_some()
-    assert scene.rect_of(rail.child("ticks").child("tick:3")).is_some()
-    let body = ui.key("root").child("body")
-    assert aligned(box(scene, body.child("dialogue")).x, box(scene, body.child("composer")).x)
-
-    // Full motion starts smooth scroll animation; reduced motion jumps instantly.
-    s.book.reduced_motion = false
-    act(mut s, navigation(.JumpTurn { seq: 1 }))
-    assert s.conversation.scroll_target is .Some(t) && t == 0.0
-    assert step_scroll(mut s)
-    s.book.reduced_motion = true
-    act(mut s, navigation(.JumpTurn { seq: 3 }))
-    assert s.conversation.scroll_target.is_none() && s.conversation.scroll > 0.0
-
-    // Clicking bookmark button toggles current turn bookmark; per-branch bookmark isolation holds.
-    act(mut s, navigation(.ToggleBookmark { seq: 3 }))
-    assert is_bookmarked(s.book, "s", "main", 3) && !is_bookmarked(s.book, "s", "alt", 3)
-    s.book.branch = "alt"
-    assert !qa_turns(s)[1].bookmarked
-    act(mut s, navigation(.ToggleBookmark { seq: 1 }))
-    assert is_bookmarked(s.book, "s", "alt", 1) && is_bookmarked(s.book, "s", "main", 3)
-
-    // Rail stays strictly inside left body padding (no overlap with body content) and hides over file editor.
-    let rail_box = box(scene, rail)
-    assert rail_box.x >= SIDEBAR_WIDTH + 1.0 && rail_box.x + rail_box.w <= body_origin(1180.0)
-    // Live resized viewport_h drives scroll clamp (smaller viewport => larger max_scroll).
-    s.conversation.viewport_h = 420.0
-    s.book.reduced_motion = true
-    act(mut s, navigation(.JumpTurn { seq: 3 }))
-    let scroll_short = s.conversation.scroll
-    s.conversation.viewport_h = 900.0
-    act(mut s, navigation(.JumpTurn { seq: 3 }))
-    assert s.conversation.scroll <= scroll_short
-    // Opening a file buffer hides Q&A index immediately.
-    s.buffer = .Some(FileBuffer {
-        source: LocalEdit {
-            target: FileTarget { session: "s", branch: "main", root: "1:1", path: "a.txt" }
-            expected: "sha256:0", text: "hi"
-        }
-        field: editor("hi"), epoch: 1, crlf: false
-    })
-    assert !show_qa_index(s, 1180.0)
-    s.buffer = .None
-
-    // Wide overlay rail must not block clicking sidebar items on the left.
-    let other = agent.Session { id: "s2", folder: "/demo", title: "另一个会话", phase: "done", seq: 2 }
-    s.conversation.sessions = [c.clone(), other.clone()]
-    scene.invalidate()
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, ui.key("root").child("nav").child("chats-0-false").child("project:/demo").child("items").child("s2"))
-    assert s.book.session == "s2"
+    assert scene.rect_of(ui.key("root").child("qa-index-host")).is_none()
+    let saved = std.json.decode<Book>(std.json.encode(s.book))?
+    assert saved.bookmarks == s.book.bookmarks
 }
 
 test "service disconnect during confirm dialog never deadlocks connection modal, and archived dock keeps active list live with paging" {

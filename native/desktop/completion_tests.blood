@@ -190,11 +190,12 @@ test "quick slash commands wire model, thinking, settings, new, archive, rewind 
     assert s.model_picker.open && s.model_picker.layer == "effort"
     act(mut s, control(.ClosePopovers))
 
-    act(mut s, .Typed { value: "/rewind" })
-    assert s.slash.rows[0].shortcut == "Esc×2"
-    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
-    assert s.rewind.open
-    act(mut s, control(.ClosePopovers))
+    for name in ["/timeline", "/rewind"] {
+        act(mut s, .Typed { value: name.clone() })
+        for row in s.slash.rows { assert row.name != name }
+        s.note = editor("")
+        s.slash = Slash {}
+    }
 
     act(mut s, .Typed { value: "/archive" })
     act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })

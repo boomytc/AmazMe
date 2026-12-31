@@ -43,6 +43,11 @@ test "workspace glyphs share centers and hits across both themes at and around t
         assert box(scene, commands.child("start")) == send
         click(mut scene, mut s, open)
         let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+        if width >= RIGHT_BREAKPOINT {
+            assert !inspecting(s) && s.book.right_pane == "list"
+            click(mut scene, mut s, ui.key("root").child("right-pane").child("directory").child("expand"))
+            let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+        }
         let tabs = body.child("file-tabs")
         let left = box(scene, tabs.child("list"))
         let x = left.x

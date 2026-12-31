@@ -19,14 +19,20 @@ def check(bindir):
         lab.agent("create", str(lab.folder), "--session", sid)
         chat = "不应成为文件内容"
 
-        def edit(first):
+        def edit(first, *, docked=True):
             ui.visible("工作区")
             ui.act("press", "工作区")
-            ui.visible("first.txt")
-            rows = [r for r in ui.info()["ax"] if r["role"] == "AXButton"]
-            label, = [r.get("title") or r.get("value") for r in rows
-                      if "first.txt" in (r.get("title") or r.get("value") or "")]
-            ui.act("press", label)
+            if docked:
+                ui.visible("预览文件，first.txt")
+                ui.act("press", "预览文件，first.txt")
+                ui.visible("在工作区打开文件")
+                ui.act("press", "在工作区打开文件")
+            else:
+                ui.visible("first.txt")
+                rows = [r for r in ui.info()["ax"] if r["role"] == "AXButton"]
+                label, = [r.get("title") or r.get("value") for r in rows
+                          if "first.txt" in (r.get("title") or r.get("value") or "")]
+                ui.act("press", label)
             action = "编辑文件" if first else "继续编辑"
             ui.visible(action)
             ui.act("press", action)
@@ -48,7 +54,7 @@ def check(bindir):
             assert ui.note() == "" and ui.drafts() == []
             ui.act("type", chat)
             until(lambda: ui.drafts() == [chat], "chat draft")
-            edit(True)
+            edit(True, docked=False)
             assert ui.note() == "原文\n第二行\n"
             ui.act("select-all")
             ui.act("type", "替换为中文")

@@ -1,0 +1,86 @@
+namespace desktop
+
+priv fn side_directory(mut s: State, path: str) {
+    if path != "." && !mention_path(s.book.folder, path) { return }
+    s.side_search = SideSearch { directory: path.clone() }
+    side_request(mut s, "list", SearchArgs { path: path.clone() })
+}
+
+priv fn right_directory(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let dir = s.side_search.directory
+    let name = visible_name(if dir == "." { project(s.book.folder) } else { dir.clone() })
+    let icon = bloodlineui.Action { kind: .Ghost, height: 24.0 }
+    v.row("directory", ui.Box { h: .Fixed { pt: 38.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        if dir != "." { icon_button(mut v, "up", .Back, "上级目录", t, icon, side_msg(.Back)) }
+        let title = nav_label(mut v, name, 192.0, ui.Font { size_pt: 13.0 })
+        line(mut v, "title", title, t.muted, 13.0, false)
+        if name != title { hint_for(mut v, name, t, "title") }
+        icon_button(mut v, "refresh", .Refresh, "刷新目录", t, icon, side_msg(.Reload))
+        icon_button(mut v, "expand", .Expand, "展开完整工作区", t,
+            bloodlineui.Action { disabled: blocked(s), ..icon }, side_msg(.Expand))
+    }
+    v.scroll("listing:$dir", ui.Box { h: .Fill, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+        let search = s.side_search
+        if search.pending.is_some() { body_text(mut v, "waiting", "正在读取…", t); return }
+        if !search.failure.is_empty() { body_text(mut v, "error", search.failure, t); return }
+        for item in search.listing {
+            let folder = item.kind == "dir"
+            let label = visible_name(project(item.path))
+            let key = "entry:${item.path}"
+            let title = nav_label(mut v, label, 252.0, ui.Font { size_pt: 13.0 })
+            v.row(key, ui.Box { h: .Fixed { pt: 29.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0),
+                style: v.style(ui.Style { radius: row_radius(s), hover_bg: .Some(glass_hover_bg(t)),
+                    pressed_bg: .Some(glass_pressed_bg(t)), focus_for: v.scope_id().child(key) }) }) { mut v =>
+                icons.icon(mut v, "icon", if folder { .Folder } else { .File }, 15.0, t.muted)
+                line(mut v, "title", title, t.text, 13.0, false)
+                v.decorative()
+            }
+            v.on_click(side_msg(.Entry { path: item.path.clone() }))
+            v.describe_label(if folder { "打开目录，$label" } else { "预览文件，$label" })
+            if title != label { hint_for(mut v, label, t, key) }
+        }
+        if search.partial { body_text(mut v, "more", "仅显示部分条目", t) }
+        else if search.listing.is_empty() { body_text(mut v, "empty", "目录为空", t) }
+    }
+}
+
+priv fn side_git_entry(mut s: State, path: str, status: str) {
+    if path.ends_with("/") {
+        let dir = path[0..path.len()-1].clone()
+        if !mention_path(s.book.folder, dir) { return }
+        set_right_pane(mut s, "list")
+        side_directory(mut s, dir)
+        return
+    }
+    if !mention_path(s.book.folder, path) { return }
+    let layers = git_layers(status)
+    s.side_search = SideSearch { mixed: layers.working && layers.staged,
+        preview: if layers.staged || layers.working {
+            Preview { op: "git_diff", path: path.clone(), staged: !layers.working, deleted: layers.deleted }
+        } else { Preview { op: "read", path: path.clone() } }
+    }
+    reload_side_preview(mut s)
+}
+
+priv fn reload_side_preview(mut s: State) {
+    let p = s.side_search.preview
+    let op = p.op.clone()
+    let text = preview_arguments(p)
+    s.side_search.failure = ""
+    queue_side_inspection(mut s, op, move text)
+}
+
+priv fn expand_side_preview(mut s: State) {
+    if blocked(s) { return }
+    let p = s.side_search.preview.clone()
+    if !mention_path(s.book.folder, p.path) { return }
+    let changes = s.book.right_pane == "changes"
+    open_inspector(mut s, if changes { "git_status" } else { "list" })
+    if !inspecting(s) { return }
+    if changes {
+        s.inspector.summary = s.controls.right_git_summary.clone()
+        merge_entries(mut s.inspector, s.controls.right_git_entries.view_of())
+    }
+    s.inspector.preview = p
+    load_preview(mut s)
+}

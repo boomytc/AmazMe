@@ -39,10 +39,11 @@ priv fn slash_pick(mut s: State, generation: u64, name: str, mut cmds: ui.Cmds<M
     }
     match name {
         "/skills" => open_inspector(mut s, "resources")
-        "/files" => open_inspector(mut s, "list")
+        "/files" => if right_pane_available(s, s.conversation.viewport) && !s.book.session.is_empty() {
+            set_right_pane(mut s, "list")
+        } else { open_inspector(mut s, "list") }
         "/changes" => open_inspector(mut s, "changes")
         "/history" => lookup_action(mut s, .Open, mut cmds)
-        "/timeline" => chat_action(mut s, .Panel { name: "timeline" })
         "/branches" => chat_action(mut s, .Panel { name: "branches" })
         "/model" => {
             control_action(mut s, .ToggleModelPicker)
@@ -77,9 +78,6 @@ priv fn slash_pick(mut s: State, generation: u64, name: str, mut cmds: ui.Cmds<M
                     request: .Some(agent.Request { op: "archive", session: c.id.clone(), branch: c.branch.clone() })
                 })
             }
-        }
-        "/rewind" => {
-            control_action(mut s, .OpenRewind { turn: 0 })
         }
         "/clear" => {
             let focused = s.note.focused

@@ -45,3 +45,41 @@ test "v10 schema persists checkpoints, enforces cross-session reference boundari
         }
     }
 }
+
+test "message restore follows a single run across tool rounds and never reuses another prompt or branch" {
+    provide { std.sys.MemFs } {
+        let store = open("/message-restore.db", 1000)?
+        defer close(move store)
+        let _ = request(mut store, agent.Request { op: "create", id: "create", session: "s", folder: "/proj" }, 1000, "root")?
+        let work = agent.Work { session: "s", run: "first", branch: "main", turn: 1 }
+        let (first, before) = checkpoint_target(mut store, work)?
+        assert first == 1 && before.is_empty()
+        record_auto_checkpoint(mut store, agent.Checkpoint {
+            sid: "s", turn: first, branch: "main", run: "first", start_tree: "a", end_tree: "b"
+        }, 1001)?
+        work.turn = 3
+        let (same, start) = checkpoint_target(mut store, work)?
+        assert same == first && start == "a"
+        work.run = "second"
+        work.turn = 1
+        let (next, other) = checkpoint_target(mut store, work)?
+        assert next != first && other.is_empty()
+        record_auto_checkpoint(mut store, agent.Checkpoint {
+            sid: "s", turn: next, branch: "main", run: "second", start_tree: "b", end_tree: "c"
+        }, 1002)?
+        let messages: Vec<agent.Message> = [
+            agent.Message { seq: 1, role: "user", run: "first", text: "one" }
+            agent.Message { seq: 2, role: "assistant", run: "first", text: "done" }
+            agent.Message { seq: 3, role: "assistant", run: "second", text: "done" }
+        ]
+        let stamps = stamp_replies(mut store.db, "s", "main", messages)?
+        assert stamps[0].checkpoint == 0 && stamps[1].checkpoint == first && stamps[2].checkpoint == next
+        let fork = stamp_replies(mut store.db, "s", "other", messages)?
+        assert fork[1].checkpoint == 0 && fork[2].checkpoint == 0
+        let q = agent.Request { op: "checkpoints", session: "s", call: "first", at: first, branch: "main" }
+        let response = request(mut store, q, 1003)?
+        assert response.content.contains("first") && !response.content.contains("second")
+        q.at = next
+        assert request(mut store, q, 1004)?.content == "[]"
+    }
+}

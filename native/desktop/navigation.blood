@@ -10,16 +10,11 @@ priv enum Destination {
     Attention, QuickReview, SendPreference { command: bool }
     TaskTrackerPreference { enabled: bool }
     ReducedMotionPreference { enabled: bool }
-    JumpTurn { seq: u64 }
-    ToggleBookmark { seq: u64 }
-    Starter { text: str }
 }
 
 priv struct Reminder { session: str, run: str, phase: str }
 
 priv struct Navigation {
-    collapsed: Vec<str> = []
-    pinned_collapsed: bool = false
     attention: bool = false
     pending_known: bool = false
     pending_count: u64 = 0
@@ -50,12 +45,14 @@ priv fn filter_attention(mut s: State, enabled: bool) {
 }
 
 priv fn folded(s: State, folder: str) -> bool {
-    for key in s.navigation.collapsed { if key == folder { return true } }
+    for key in s.book.collapsed { if key == folder { return true } }
     false
 }
 
 priv fn expand_group(mut s: State, folder: str) {
-    s.navigation.collapsed.retain(|key: str| -> bool { key != folder })
+    if !folded(s, folder) { return }
+    s.dirty = true
+    s.book.collapsed.retain(|key: str| -> bool { key != folder })
 }
 
 priv fn archived_folded(s: State, folder: str) -> bool {
@@ -123,7 +120,7 @@ priv fn direct_request(mut s: State, move target: Reminder, folder: str) {
     else { latest_chat(mut s); s.conversation.stale = true; s.due_view = 0 }
 }
 
-priv fn point_to(mut s: State, item: Destination, mut cmds: ui.Cmds<Msg>) {
+priv fn point_to(mut s: State, item: Destination, mut _cmds: ui.Cmds<Msg>) {
     if !s.book.chat { return }
     if item is .SendPreference { command } {
         s.book.command_enter = command
@@ -141,21 +138,16 @@ priv fn point_to(mut s: State, item: Destination, mut cmds: ui.Cmds<Msg>) {
     }
     if item is .ReducedMotionPreference { enabled } {
         s.book.reduced_motion = enabled
-        if enabled { s.conversation.scroll_target = .None }
         s.dirty = true
-        return
-    }
-    if item is .JumpTurn { seq } {
-        jump_to_turn(mut s, seq)
-        return
-    }
-    if item is .ToggleBookmark { seq } {
-        toggle_bookmark(mut s, seq)
         return
     }
     if item is .Fold { folder } {
         if folded(s, folder) { expand_group(mut s, folder) }
-        else { s.navigation.collapsed.push(folder.clone()) }
+        else {
+            if s.book.collapsed.len() >= 256 { s.book.collapsed = s.book.collapsed.slice(1, s.book.collapsed.len()) }
+            s.book.collapsed.push(folder.clone())
+        }
+        s.dirty = true
         return
     }
     if item is .FoldArchived { folder } {
@@ -171,7 +163,8 @@ priv fn point_to(mut s: State, item: Destination, mut cmds: ui.Cmds<Msg>) {
         return
     }
     if item is .FoldPinned {
-        s.navigation.pinned_collapsed = !s.navigation.pinned_collapsed
+        s.book.pinned_collapsed = !s.book.pinned_collapsed
+        s.dirty = true
         return
     }
     if composing(s.note) || blocked(s) { return }
@@ -213,12 +206,6 @@ priv fn point_to(mut s: State, item: Destination, mut cmds: ui.Cmds<Msg>) {
             navigate(mut s, "", folder)
             s.nav = false
             s.focus_on_open = true
-        }
-        .Starter { text } => {
-            if !s.book.session.is_empty() || s.book.folder.is_empty() || s.note.doc.len() != 0 { return }
-            add_text(mut s, text)
-            remember(mut s)
-            cmds.focus(ui.key("root").child("body").child("composer").child("note"))
         }
         _ => {}
     }
@@ -263,11 +250,11 @@ priv fn project_title_for(s: State, folder: str) -> str {
     project_title(folder, combined.view_of())
 }
 
-priv fn nav_label(mut v: ui.View<Msg>, name: str, room: f32, font: ui.Font) -> str {
+priv fn nav_label(mut v: ui.View<Msg>, name: str, room: f32, font: ui.Font, tail: bool = false) -> str {
     if v.measure_text(name, font) <= room { return name.clone() }
     let cap = std.f32.max(5.0, room / 7.3).to_u64()
     loop {
-        let label = ui.tokens.fit(name, cap, .Middle)
+        let label = ui.tokens.fit(name, cap, if tail { .Right } else { .Middle })
         if cap <= 5 || v.measure_text(label, font) <= room { return label }
         cap -= 1
     }
@@ -292,8 +279,7 @@ priv fn chat_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
 }
 
 priv fn pinned_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let expanded = !s.navigation.pinned_collapsed
-    let count = s.conversation.pinned.len()
+    let expanded = !s.book.pinned_collapsed
     v.col("pinned", ui.Box {}) { mut v =>
         let header_st = v.style(ui.Style {
             radius: row_radius(s), squircle: true, corners: .Squircle
@@ -305,8 +291,7 @@ priv fn pinned_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             align: .Center, gap: 6.0, h: .Fixed { pt: 28.0 }
             pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0), style: header_st
         }) { mut v =>
-            icons.icon(mut v, "type", .Bookmark, 13.0, t.muted)
-            line(mut v, "title", "置顶 ($count)", t.muted, 12.0, true)
+            line(mut v, "title", "已固定", t.muted, 12.0, true)
             v.describe_heading()
             icons.icon(mut v, "chevron", if expanded { .ChevronDown } else { .ChevronRight }, 13.0, t.muted)
         }
@@ -314,7 +299,7 @@ priv fn pinned_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         v.describe_label(if expanded { "折叠置顶会话" } else { "展开置顶会话" })
         v.describe(if expanded { ui.EXPANDED } else { 0u8 }, "")
         if expanded {
-            v.col("items", ui.Box { pad: ui.Insets { left: NAV_INDENT } }) { mut v =>
+            v.col("items", ui.Box {}) { mut v =>
                 for c in s.conversation.pinned { chat_row(s, mut v, t, c, true) }
             }
         }
@@ -322,56 +307,53 @@ priv fn pinned_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 }
 
 priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folder: str) {
-    let active = folder == s.book.folder
     let expanded = !folded(s, folder)
     let name = visible_name(project_title_for(s, folder))
-    let font = ui.Font { size_pt: bloodlineui.BODY_SIZE, face: ui.FACE_SEMIBOLD }
-    let room = nav_space(v.width()) - (if active { 2.0f32 } else { 3.0f32 }) * 24.0 - 2.0 * bloodlineui.SPACE_SM - 16.0 - 12.0
-    let group = nav_label(mut v, name, std.f32.max(36.0, room - 2.0), font)
+    let font = theme_font(s, 13.5, false)
+    let room = nav_space(v.width()) - 2.0 * 24.0 - bloodlineui.SPACE_SM - 31.0
+    let group = nav_label(mut v, name, room, font)
     let waiting = for c in s.conversation.sessions {
         if !shown_pinned(s, c.id) && c.folder == folder && needs_attention(c) { break true }
     } else { false }
-    let current = active && !expanded
     let proj_menu = ContextMenuTarget.Project { folder: folder.clone(), name: name.clone(), expanded }
     let header_st = v.style(ui.Style {
         radius: row_radius(s), squircle: true, corners: .Squircle
-        bg: .Some(glass_pill_bg(t, current))
+        bg: .Some(ui.Color.clear())
         hover_bg: .Some(glass_hover_bg(t))
         pressed_bg: .Some(glass_pressed_bg(t))
-        border_w: if current { 0.75 } else { 0.0 }
-        border: .Some(if current { glass_hairline(t) } else { ui.Color.clear() })
     })
     v.col("project:$folder", ui.Box {}) { mut v =>
         v.row("header", ui.Box {
             align: .Center, h: .Fixed { pt: 32.0 }, gap: 2.0
             pad: ui.Insets { left: bloodlineui.SPACE_SM, right: 4.0 }, style: header_st
         }) { mut v =>
-            let ink = if current { t.accent } else { t.text }
+            let header = v.scope_id()
+            let hot = v.hover_within(header) || (s.hint.keyboard && (s.hint.owner == header.child("open") ||
+                s.hint.owner == header.child("more") || s.hint.owner == header.child("new-in-project")))
+            let ink = if hot { t.text } else { t.muted }
             let open_st = v.style(ui.Style {
                 radius: 6.0, focus_for: v.scope_id().child("open")
                 bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
             })
             v.row("open", ui.Box { align: .Center, gap: 6.0, h: .Fill, style: open_st }) { mut v =>
-                icons.icon(mut v, "type", if waiting && !expanded { .Bell } else if expanded { .FolderOpen } else { .Folder },
-                    15.0, if waiting && !expanded { t.warning } else if active { t.text } else { t.muted })
+                icons.icon(mut v, "type", if hot { if expanded { .ChevronDown } else { .ChevronRight } }
+                    else if waiting && !expanded { .Bell } else if expanded { .FolderOpen } else { .Folder },
+                    15.0, if waiting && !expanded { t.warning } else { ink })
                 v.text_box("title", group, .Fill, .Fill, v.style(ui.Style {
                     font, color: .Some(bloodlineui.color(ink)), text_trim: .Cap
                 }))
                 v.decorative()
             }
-            if !blocked(s) {
-                v.on_click(navigation(.Project { folder: folder.clone() }))
-            }
+            let toggle = navigation(.Fold { folder: folder.clone() })
+            v.on_click(toggle.clone())
+            v.on_key(if expanded { .Left } else { .Right }, ui.Mods {}, move toggle)
             v.describe_label("项目，$name")
-            v.describe(ui.SELECTABLE | (if current { ui.SELECTED } else { 0u8 }) |
-                (if blocked(s) { ui.DISABLED } else { 0u8 }), visible_name(folder))
+            v.describe(if expanded { ui.EXPANDED } else { 0u8 }, visible_name(folder))
             let hint = if waiting { "待处理  ·  ${visible_name(folder)}" } else { visible_name(folder) }
             hint_with_context_menu(mut v, v.scope_id().child("open"), hint, proj_menu.clone(), !blocked(s))
-            if !active {
-                icon_button(mut v, "new-in-project", .PlusSmall, "在 $name 中新建对话", t,
-                    bloodlineui.Action { height: 24.0, kind: .Ghost, disabled: blocked(s) },
-                    navigation(.NewInProject { folder: folder.clone() }))
-            }
+            icon_button(mut v, "new-in-project", .PlusSmall, "在 $name 中新建对话", t,
+                bloodlineui.Action { height: 24.0, kind: .Ghost, disabled: blocked(s) },
+                navigation(.NewInProject { folder: folder.clone() }), "", hot)
             let more_id = v.scope_id().child("more")
             v.row("more", ui.Box {
                 w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center
@@ -381,16 +363,10 @@ priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folde
                     pressed_bg: .Some(glass_pressed_bg(t))
                 })
             }) { mut v =>
-                icons.icon(mut v, "glyph", .More, 14.0, t.muted)
+                if hot { icons.icon(mut v, "glyph", .More, 14.0, t.muted) }
             }
             context_menu_trigger_input(mut v, more_id, "项目操作，$name", proj_menu, blocked(s))
             v.describe_label("项目操作，$name")
-            let toggle = navigation(.Fold { folder: folder.clone() })
-            let label = if expanded { "折叠 $name" } else { "展开 $name" }
-            icon_button(mut v, "toggle", if expanded { .ChevronDown } else { .ChevronRight }, label, t,
-                bloodlineui.Action { height: 24.0, kind: .Ghost }, toggle.clone())
-            v.describe(if expanded { ui.EXPANDED } else { 0u8 }, "")
-            v.on_key(if expanded { .Left } else { .Right }, ui.Mods {}, move toggle)
         }
         if expanded {
             v.col("items", ui.Box { pad: ui.Insets { left: NAV_INDENT } }) { mut v =>
@@ -415,6 +391,13 @@ priv fn project_list(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         if shown_pinned(s, c.id) { continue }
         let found = for key in seen { if key == c.folder { break true } } else { false }
         if found { continue }
+        if seen.is_empty() {
+            v.row("projects", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center,
+                pad: ui.Insets { left: bloodlineui.SPACE_SM, top: 6.0 } }) { mut v =>
+                line(mut v, "title", "项目", t.muted, 12.0, true)
+                v.describe_heading()
+            }
+        }
         seen.push(c.folder.clone())
         project_group(s, mut v, t, c.folder)
     }

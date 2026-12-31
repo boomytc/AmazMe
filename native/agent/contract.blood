@@ -136,6 +136,7 @@ pub struct Session {
 
 @derive(Copy, std.Json, Eq)
 pub struct ReplyStamp {
+    pub checkpoint: u64 = 0
     pub seq: u64
     pub sent_ms: u64 = 0
     pub worked_ms: u64 = 0

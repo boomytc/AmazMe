@@ -89,7 +89,7 @@ priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             icon_button(mut v, "update-files", .Refresh, "刷新", t, icon, browse(.Refresh))
         }
         let review = s.inspector.prior_panel == "review" && s.conversation.view is .Some(c) && c.pending is .Some(p) && current_review(s, c, p)
-        icon_button(mut v, "close-files", .Back, if review { "返回审批" } else if s.inspector.prior_panel == "timeline" { "返回时间线" } else { "返回对话" }, t, icon, browse(.Close))
+        icon_button(mut v, "close-files", .Back, if review { "返回审批" } else { "返回对话" }, t, icon, browse(.Close))
         return
     }
     if in_settings(s) { return }
@@ -98,14 +98,12 @@ priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         if !c.plan.is_empty() && c.plan == c.run {
             icon_button(mut v, "graph", .Graph, "任务图", t, icon, chat(.Panel { name: "graph" }))
         }
-        let usage = if c.used > 0 { "⌘⇧T  ·  ${c.used} tokens  ·  第 ${c.turn} 轮" } else { "⌘⇧T" }
-        icon_button(mut v, "timeline", .Clock, "时间线", t, bloodlineui.Action { selected: showing_trail(s), ..icon }, chat(.Panel { name: "timeline" }), usage)
     }
     if !s.book.folder.is_empty() {
-        icon_button(mut v, "files", .FolderCode, "工作区", t, bloodlineui.Action { selected: inspecting(s), disabled: blocked(s), ..icon }, browse(.Open {}))
+        icon_button(mut v, "files", .FolderCode, "工作区", t, bloodlineui.Action { selected: inspecting(s), disabled: blocked(s), ..icon }, auxiliary(s, v.width(), "list"))
     }
     if s.conversation.view.is_some() && s.conversation.panel != "details" {
-        icon_button(mut v, "details", .More, "会话管理", t, icon, chat(.Panel { name: "details" }))
+        icon_button(mut v, "details", .More, "会话管理", t, icon, auxiliary(s, v.width(), "details"))
     }
     if right_pane_available(s, v.width()) && !right_pane_shown(s, v.width()) {
         let reserve = NAV_CONTROL + NAV_PAD - body_padding_for(s, v.width())
@@ -244,7 +242,8 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         if !in_ime {
             room -= 2.0 * TRIGGER_PAD + POLICY_ICON + TRIGGER_CARET + 2.0 * TRIGGER_GAP + v.measure_text(pol_label, TRIGGER_FONT).ceil() + gap
         }
-        if send_options { room -= 2.0 * (bloodlineui.CONTROL_HEIGHT + gap) }
+        if send_options { room -= bloodlineui.CONTROL_HEIGHT + gap }
+        if send_options && s.book.goal_mode { room -= bloodlineui.CONTROL_HEIGHT + gap }
         for show in [voice, context, in_ime, detach] {
             if show { room -= bloodlineui.CONTROL_HEIGHT + gap }
         }
@@ -256,7 +255,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         let effort = if model_ready && spec.thinking_levels.len() > 1 { s.model_picker.selected_thinking.clone() } else { "" }
         let detail = if model_ready && s.model_picker.zdr_required {
             if effort.is_empty() { "ZDR" } else { "$effort · ZDR" }
-        } else { effort.clone() }
+        } else if effort == "off" { "" } else { effort.clone() }
         composer_dropdown_trigger(s, mut v, "model", model_lbl, s.model_picker.open,
             if model_ready { t.text } else { t.warning }, bloodlineui.CONTROL_INSET, TRIGGER_PAD, t, control(.ToggleModelPicker),
             .None, model_ready && s.model_picker.fast_mode && spec.fast_eligible, detail, room)
@@ -273,10 +272,11 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
             if send_options {
                 icon_button(mut v, "attach-image", .Plus, "附带图片", t,
                     bloodlineui.Action { kind: .Ghost, disabled: pending }, control(.PickImage))
-                let goal_on = s.book.goal_mode
-                icon_button(mut v, "goal-toggle", .Target, if goal_on { "目标验证：已开启" } else { "目标验证模式" }, t,
-                    bloodlineui.Action { kind: .Ghost, selected: goal_on, disabled: pending }, chat(.ToggleGoalMode),
-                    if goal_on { "发送后自动启用目标复核" } else { "点击开启目标复核" })
+                if s.book.goal_mode {
+                    icon_button(mut v, "goal-toggle", .Target, "目标验证：已开启", t,
+                        bloodlineui.Action { kind: .Ghost, selected: true, disabled: pending }, chat(.ToggleGoalMode),
+                        "关闭目标复核")
+                }
             }
         }
     }
@@ -347,7 +347,6 @@ priv fn conversation(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if s.book.intent == "plan" && s.conversation.view.is_none() { task_editor(s, mut v, t); return }
     if s.conversation.view is .Some(c) {
         if showing_inbox(s) { inbox_panel(s, mut v, t, c); return }
-        if showing_trail(s) { timeline(s, mut v, t, c); return }
         if showing_graph(s) { graph_panel(s, mut v, t, c); return }
         if showing_evidence(s) { acceptance_panel(s, mut v, t); return }
         if s.conversation.panel == "authors" { author_list(s, mut v, t, c); return }

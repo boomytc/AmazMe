@@ -56,13 +56,20 @@ priv fn save_checkpoint(mut db: bsqlite.Database, req: agent.Request, now: u64)
     agent.Reply { status: "ok", content: ref_name }
 }
 
-pub fn checkpoint_start_tree(mut store: Store, sid: str, turn: u64) -> Option<str>
+// Model turns restart at each prompt. A file restore belongs to the whole
+// run, including writes separated by multiple model/tool exchanges.
+pub fn checkpoint_target(mut store: Store, w: agent.Work) -> (u64, str)
     needs { std.sys.Fs } fails { bsqlite.Error } {
-    if turn == 0 { return .None }
-    let rows = store.db.query_params("SELECT start_tree FROM checkpoints WHERE sid=? AND turn=?",
-        [text(sid), num(turn)])?
-    if rows.is_empty() { return .None }
-    .Some(cell(rows, 0, 0)?)
+    let rows = store.db.query_params("""
+        SELECT turn, start_tree, branch, COALESCE(json_extract(summary,'$.run'),''), backup_tree
+        FROM checkpoints WHERE sid=? ORDER BY turn DESC LIMIT 1
+        """, [text(w.session)])?
+    if rows.is_empty() { return (1u64, "") }
+    let last = integer(rows, 0, 0)?
+    if !w.run.is_empty() && cell(rows, 0, 2)? == w.branch && cell(rows, 0, 3)? == w.run && cell(rows, 0, 4)?.is_empty() {
+        return (last, cell(rows, 0, 1)?)
+    }
+    (last + 1, "")
 }
 
 pub enum RewindPlan {
@@ -149,8 +156,12 @@ priv fn list_checkpoints(mut db: bsqlite.Database, req: agent.Request, now: u64)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     let state = load(mut db, req.session)?
     if state.view.seq == 0 { return refusal("missing") }
-    let rows = db.query_params("SELECT summary FROM checkpoints WHERE sid=? ORDER BY turn DESC LIMIT 64",
-        [text(req.session)])?
+    let rows = if req.at == 0 {
+        db.query_params("SELECT summary FROM checkpoints WHERE sid=? ORDER BY turn DESC LIMIT 64", [text(req.session)])?
+    } else {
+        db.query_params("SELECT summary FROM checkpoints WHERE sid=? AND turn=? AND branch=? AND json_extract(summary,'$.run')=?",
+            [text(req.session),num(req.at),text(req.branch),text(req.call)])?
+    }
     let out = Vec.new<agent.Checkpoint>()
     for i in 0..rows.len() {
         let raw = cell(rows, i, 0)?

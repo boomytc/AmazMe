@@ -8,6 +8,7 @@ priv const FOOTER_HEIGHT: f32 = 30.0
 priv const USER_FOOTER_HEIGHT: f32 = 28.0
 
 priv struct MessageActions {
+    checkpoint: u64 = 0
     sent_ms: u64 = 0
     text: str
     seq: u64 = 0
@@ -45,7 +46,7 @@ priv fn request_segment(mut feed: Transcript, m: agent.Message, width: f32, expa
         message: .Some(MessageActions { text: m.text.clone(), seq: m.seq }) })
 }
 
-priv fn assistant_segments(mut feed: Transcript, doc: Document, m: agent.Message, width: f32, show_tasks: bool = false, sent_ms: u64 = 0) {
+priv fn assistant_segments(mut feed: Transcript, doc: Document, m: agent.Message, width: f32, show_tasks: bool = false, sent_ms: u64 = 0, checkpoint: u64 = 0) {
     gap(mut feed, bloodlineui.SPACE_XS)
     let at = feed.rows.len()
     append_markdown(mut feed, doc, width, false, true)
@@ -53,7 +54,7 @@ priv fn assistant_segments(mut feed: Transcript, doc: Document, m: agent.Message
     if show_tasks { task_segment(mut feed) }
     gap(mut feed, 7.0)
     segment(mut feed, Segment { kind: "turn-footer", height: FOOTER_HEIGHT,
-        message: .Some(MessageActions { text: m.text.clone(), sent_ms, seq: if m.calls.is_empty() { m.seq } else { 0 } }) })
+        message: .Some(MessageActions { text: m.text.clone(), sent_ms, checkpoint, seq: if m.calls.is_empty() { m.seq } else { 0 } }) })
 }
 
 priv fn ghost_icon_action(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: str,
@@ -92,6 +93,10 @@ priv fn turn_footer_row(s: State, mut v: ui.View<Msg>, key: str, row: Segment, t
         if can_fork && action.seq > 0 {
             ghost_icon_action(mut v, "fork", .Fork, "从此分支", t,
                 chat(.Intent { name: "fork", at: action.seq }), "从这里创建分支")
+        }
+        if action.checkpoint != 0 && s.conversation.view is .Some(c) && !c.readonly && !c.archived {
+            ghost_icon_action(mut v, "restore-files", .Undo, "回退文件更改", t,
+                control(.OpenRewind { turn: action.checkpoint }), "预览并恢复这条回复修改的文件")
         }
         if !right_align && action.sent_ms > 0 && s.wall_ms > 0 {
             let age = relative_age_label(action.sent_ms, s.wall_ms)

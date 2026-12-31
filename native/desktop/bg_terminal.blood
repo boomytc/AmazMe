@@ -46,7 +46,7 @@ priv fn bg_task_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, job: ag
 priv fn bg_terminal_view(s: State, panel: BgTerminalPanel, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let .Some(index) = bg_index(panel, panel.selected) else { return }
     let job = panel.jobs[index]
-    let card_w = std.f32.min(440.0, std.f32.max(300.0, v.width() - 24.0))
+    let card_w = RIGHT_SIDEBAR_WIDTH
     let pending = control_request_pending(s, "bg_read", job.job_id)
     let lines = Vec.new<str>()
     let at = 0u64
@@ -56,10 +56,9 @@ priv fn bg_terminal_view(s: State, panel: BgTerminalPanel, mut v: ui.View<Msg>, 
     }
     if at < job.log_tail.len() { lines.push("… 可复制已读取的日志查看其余内容") }
     if lines.is_empty() { lines.push(if pending { "正在读取…" } else { "暂无输出" }) }
-    let list_h = task_list_height(s, v.width(), v.height(), lines.len().to_f32() * 18.0 + 16.0, 100.0)
     v.col("bg-terminals", ui.Box {
-        w: .Fixed { pt: card_w }, gap: 8.0, pad: ui.Insets.all(12.0)
-        style: v.style(solid_popover_style(s, t))
+        w: .Fixed { pt: card_w }, h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0)
+        style: v.style(task_detail_style(s, t, v.width()))
     }) { mut v =>
         v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
         v.row("bar", ui.Box { gap: 6.0, align: .Center }) { mut v =>
@@ -72,7 +71,7 @@ priv fn bg_terminal_view(s: State, panel: BgTerminalPanel, mut v: ui.View<Msg>, 
                 bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
         }
         v.scroll("log:${job.job_id}", ui.Box {
-            h: .Fixed { pt: list_h }, pad: ui.Insets.all(8.0)
+            h: .Fill, pad: ui.Insets.all(8.0)
             style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.from_rgb(t.text, 0.045)) })
         }) { mut v =>
             let ink = v.style(ui.Style {

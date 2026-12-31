@@ -95,13 +95,11 @@ priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Si
     let id = row.id
     let active = id == s.book.session
     let row_id = v.scope_id().child(id)
-    let hovered = v.hover_within(row_id)
+    let hovered = v.hover_within(row_id) || (s.hint.keyboard && (s.hint.owner == row_id || s.hint.owner == row_id.child("more")))
     let st = v.style(ui.Style {
-        bg: .Some(glass_pill_bg(t, active))
+        bg: .Some(if active { ui.Color.from_rgb(t.text, if t.dark { 0.015 } else { 0.065 }) } else { ui.Color.clear() })
         hover_bg: .Some(glass_hover_bg(t))
         pressed_bg: .Some(glass_pressed_bg(t))
-        border_w: if active { 0.75 } else { 0.0 }
-        border: .Some(if active { glass_hairline(t) } else { ui.Color.clear() })
         radius: row_radius(s), squircle: true, corners: .Squircle, focus_for: row_id
     })
     let badge = if row.pending { match row.phase {
@@ -117,16 +115,16 @@ priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Si
     let label_font = ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM }
     let time_font = tabular_font(11.0, false)
     let badge_width = if badge.is_empty() { 0.0f32 } else { std.f32.max(26.0, v.measure_text(badge, label_font).ceil()) + gap }
-    let indent = if s.book.chat && !filtering(s) { NAV_INDENT } else { 0.0f32 }
+    let indent = if s.book.chat && !filtering(s) && !row.pinned { NAV_INDENT } else { 0.0f32 }
     let active_tasks = active && s.book.chat && running_tasks_count(s) > 0
     let state = row.member || active_tasks || (!row.phase.is_empty() && row.phase != "done" && row.phase != "idle" && !row.pending)
-    let show_age = s.book.chat && !state && badge.is_empty() && row.updated > 0 && !hovered
+    let show_age = s.book.chat && !state && badge.is_empty() && row.updated > 0
     let age_text = if show_age { relative_age_label(row.updated, s.wall_ms) } else { "" }
     let age_width = if age_text.is_empty() { 0.0f32 } else { std.f32.max(18.0, v.measure_text(age_text, time_font).ceil()) + gap }
-    let more_slot = if s.book.chat && hovered { 22.0f32 + gap } else { 0.0f32 }
+    let trailing = if s.book.chat { std.f32.max(age_width, 22.0 + gap) } else { 0.0f32 }
     let draft_width = if row.draft { dot_slot + gap } else { 0.0f32 }
-    let room = nav_space(v.width()) - indent - 2.0 * bloodlineui.SPACE_SM - badge_width - draft_width - age_width - more_slot - (if state { dot_slot + gap } else { 0.0f32 })
-    let title = nav_label(mut v, row.title, std.f32.max(28.0, room - 2.0), font)
+    let room = nav_space(v.width()) - indent - 2.0 * bloodlineui.SPACE_SM - badge_width - draft_width - trailing - (if state { dot_slot + gap } else { 0.0f32 })
+    let title = nav_label(mut v, row.title, std.f32.max(28.0, room - 2.0), font, true)
     let menu_target = ContextMenuTarget.Session {
         id: id.clone(), folder: row.folder.clone(), title: row.title.clone()
         branch: row.branch.clone(), pinned: row.pinned, archived: row.archived
@@ -156,7 +154,7 @@ priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Si
                 color: .Some(bloodlineui.color(t.warning)), font: label_font, text_trim: .Cap
             }))
             v.decorative()
-        } else if !age_text.is_empty() {
+        } else if !hovered && !age_text.is_empty() {
             v.text_box("age", age_text, .Fixed { pt: age_width - gap }, .Fill, v.style(ui.Style {
                 color: .Some(bloodlineui.color(t.muted)), font: time_font, text_align: .Some(.Right), text_trim: .Cap
             }))
@@ -230,13 +228,34 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
                 icon_button(mut v, "theme", if s.book.dark { .Sun } else { .Moon }, if s.book.dark { "浅色" } else { "深色" }, t,
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.Theme)
             }
-            if !s.book.folder.is_empty() && !s.book.session.is_empty() {
-                icon_button(mut v, "new", .NewChat, if s.book.chat { "新建对话" } else { "新建检查" }, t,
+            if !s.book.chat && !s.book.folder.is_empty() && !s.book.session.is_empty() {
+                icon_button(mut v, "new", .NewChat, "新建检查", t,
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, disabled: blocked(s) }, Msg.New, "⌘N")
             }
         }
         bloodlineui.divider(mut v, "top-edge", t, false)
         if s.book.chat {
+            if !s.book.folder.is_empty() {
+                v.col("create", ui.Box { pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: 8.0 } }) { mut v =>
+                    let owner = v.scope_id().child("new")
+                    let ink = if blocked(s) { t.muted } else { t.text }
+                    v.row("new", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0,
+                        pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0), style: v.style(ui.Style {
+                            radius: row_radius(s), squircle: true, corners: .Squircle, focus_for: owner
+                            bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.005 } else { 0.025 })), hover_bg: .Some(glass_hover_bg(t))
+                            border_w: 0.75, border: .Some(glass_hairline(t))
+                            pressed_bg: .Some(glass_pressed_bg(t))
+                        }) }) { mut v =>
+                        icons.icon(mut v, "glyph", .Plus, 16.0, ink)
+                        line(mut v, "title", "新建对话", ink, 13.5, false)
+                        v.decorative()
+                    }
+                    v.on_click(Msg.New)
+                    v.describe_label("新建对话")
+                    v.describe(if blocked(s) { ui.DISABLED } else { 0u8 }, "")
+                    hint_target(mut v, owner, "新建对话", "⌘N")
+                }
+            }
             if s.conversation.searching { search_field(s, mut v, t) }
             chat_sessions(s, mut v, t)
         } else { check_sessions(s, mut v, t) }
@@ -252,6 +271,9 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
                 gap: bloodlineui.SPACE_XS, align: .Center, h: .Fixed { pt: NAV_CONTROL + 14.0 }
                 pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: 7.0, bottom: 7.0 }
             }) { mut v =>
+                icon_pill(mut v, "prefs", .Settings, "设置", t,
+                    bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: in_settings(s) }, chat(.Panel { name: "settings" }), "⌘,")
+                v.spacer("space", .Fill, .Hug)
                 let waiting = has_attention(s)
                 icon_button(mut v, "pending", .Bell, "待处理", if waiting { bloodlineui.Theme { text: t.warning, ..t } } else { t },
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: s.navigation.attention }, navigation(.Attention), "⌘⇧A")
@@ -263,12 +285,7 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
                     selected: s.conversation.archive }, chat(.Archive))
                 if s.navigation.attention {
                     line(mut v, "filter", "待处理", t.muted, 13.0, false)
-                } else { v.spacer("space", .Fill, .Hug) }
-                icon_button(mut v, "theme-quick", if s.book.dark { .Sun } else { .Moon },
-                    if s.book.dark { "切换浅色主题" } else { "切换深色主题" }, t,
-                    bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.Theme)
-                icon_button(mut v, "prefs", .Settings, "设置", t,
-                    bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: in_settings(s) }, chat(.Panel { name: "settings" }), "⌘,")
+                }
             }
         }
     }
@@ -345,12 +362,11 @@ priv fn composer(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }
     let active = running(s)
     let busy = s.book.pending.is_some()
-    let predict_active = s.book.chat && s.book.intent == "send" && s.note.doc.len() == 0 && !s.input_prediction.suggestion.is_empty()
     v.col("composer", ui.Box { h: .Fixed { pt: composer_height(s, v.width()) }, pad: COMPOSER_INSETS, gap: bloodlineui.SPACE_XS,
         style: v.style(glass_composer_style(s, t, s.note.focused)) }) { mut v =>
         let width = draft_width_for(s, v.width())
         draw_note(s.note, mut v, t, width, if s.book.chat { "对话输入" } else { "检查备注" },
-            if s.book.chat { prompt_hint(s.book) } else { "添加检查备注（可选）" }, completing(s), predict_active)
+            if s.book.chat { prompt_hint(s.book) } else { "添加检查备注（可选）" }, completing(s))
         let gap = if content_width_for(s, v.width()) < 560.0 { bloodlineui.SPACE_XS } else { bloodlineui.SPACE_SM }
         v.row("commands", ui.Box { gap, align: .Center }) { mut v =>
             if s.book.chat { chat_controls(s, mut v, t, gap) }
@@ -413,7 +429,6 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                 }
             }
         }
-        qa_index_overlay(s, mut v, t)
         popover_overlay(s, mut v, t)
         context_menu_overlay(s, mut v, t)
         if s.safety.closing { draft_dialog(s, mut v, t) }
@@ -457,7 +472,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                 }
                 else if s.view is .Some(view) && view.phase != "idle" { report(s, mut v, t, view) }
                 else { welcome(s, mut v, t) }
-                if !s.book.folder.is_empty() && !inspecting(s) && !showing_trail(s) && !showing_graph(s) &&
+                if !s.book.folder.is_empty() && !inspecting(s) && !showing_graph(s) &&
                     s.conversation.panel != "authors" && !in_settings(s) && !showing_evidence(s) { composer(s, mut v, t) }
             }
         }
@@ -481,7 +496,6 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         if can_post(s) { v.key(.Enter, cmd, .Start) }
         if s.conversation.view.is_some() {
             v.key(.Char { ch: 'b' }, cmd, chat(.Panel { name: "branches" }))
-            v.key(.Char { ch: 't' }, ui.Mods { cmd: true, shift: true }, chat(.Panel { name: "timeline" }))
         }
         if !s.book.folder.is_empty() {
             let shifted = ui.Mods { cmd: true, shift: true }

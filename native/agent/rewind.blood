@@ -21,6 +21,7 @@ pub struct TurnFileChange {
 
 @derive(std.Json, Eq)
 pub struct Checkpoint {
+    @std.Json(omit_empty: true) pub run: str = ""
     pub sid: str = ""
     pub turn: u64 = 0
     pub branch: str = "main"

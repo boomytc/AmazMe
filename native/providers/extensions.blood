@@ -158,10 +158,6 @@ pub fn builtin_extensions() -> Vec<ExtensionManifest> {
             summary: "上下文窗口占比、缓存命中、费用与官方账户余额监测", extension_points: ["composer", "popover"], toggleable: true
         }
         ExtensionManifest {
-            id: "amazme.input-prediction", name: "空框输入预测", version: "1.0.0", source: "builtin", category: "composer"
-            summary: "回复完成后在空输入框提示下一步建议，按 Tab 采纳", extension_points: ["composer"], toggleable: true
-        }
-        ExtensionManifest {
             id: "amazme.reply-dock", name: "快捷答复", version: "1.0.0", source: "builtin", category: "composer"
             summary: "在输入框上方直接发送简短选项，保留当前草稿", extension_points: ["composer"], toggleable: true
         }

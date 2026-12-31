@@ -43,7 +43,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     spec.theme = if s.book.dark { .Dark } else { .Light }
     spec.motion = if reduced_motion(s) { .Reduced } else { .Full }
     sh.window_with(ui.app.MAIN, "AmazMe", spec)
-    let tick_ms = if s.icon_editor.picker.is_some() || s.conversation.scroll_target.is_some() { 16 }
+    let tick_ms = if s.icon_editor.picker.is_some() { 16 }
         else if s.busy || (s.side_search.pending.is_some() && right_pane_shown(s, s.conversation.viewport) && s.online) || s.safety.wait_until != 0 { 24 }
         else if running(s) { 100 }
         else { 350 }
@@ -424,7 +424,6 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         if tick_replies(mut s, now, wall_ms) { runner.invalidate_all() }
         if expire_feedback(mut s, now) { runner.invalidate_all() }
         if sync_tracker_timer(mut s, now) { runner.invalidate_all() }
-        if step_scroll(mut s) { runner.invalidate_all() }
         while move signals.try_recv() is .Ok(ev) {
             match move ev {
                 .Connected { seq } => watch_connected(mut s, seq)

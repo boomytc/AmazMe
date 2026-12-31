@@ -12,7 +12,7 @@ test "group disclosure uses the keyboard and is independent of visiting a projec
     let sh = ui.FakeShell {}
     let groups = ui.key("root").child("nav").child("chats-0-false")
     let first = groups.child("project:/build/common/demo")
-    let toggle = first.child("header").child("toggle")
+    let toggle = first.child("header").child("open")
     let item = first.child("items").child("a")
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(item).is_some()
@@ -25,6 +25,11 @@ test "group disclosure uses the keyboard and is independent of visiting a projec
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert !folded(s, a.folder) && scene.rect_of(item).is_some()
     click(mut scene, mut s, groups.child("project:/test/common/demo").child("header").child("open"))
+    assert folded(s, b.folder) && s.book.session == "a" && s.note.doc.text() == "主项目草稿"
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, groups.child("project:/test/common/demo").child("header").child("open"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, groups.child("project:/test/common/demo").child("items").child("b"))
     assert s.book.session == "b" && s.book.folder == "/test/common/demo"
     navigate(mut s, "a", a.folder)
     assert s.note.doc.text() == "主项目草稿"
@@ -83,7 +88,7 @@ test "a changed run disarms the pending destination, a question opens the conver
     assert s.conversation.panel.is_empty() && !s.nav && s.conversation.plan.is_none()
 }
 
-test "the first project offers local tools without a model and the example only fills an empty draft" {
+test "the first project offers local tools without a model and no canned messages" {
     let s = chat_demo()
     s.book.folder = ""
     s.conversation.configured = false
@@ -106,11 +111,7 @@ test "the first project offers local tools without a model and the example only 
     s.conversation.configured = true
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, actions.child("row-1").child("draft"))
-    let initial = draft_for(s.book)
-    assert !initial.is_empty() && s.note.doc.text() == initial && s.conversation.plan.is_none()
-    act(mut s, navigation(.Starter { text: "替换" }))
-    assert s.note.doc.text() == initial && s.book.outgoing.is_none()
+    assert scene.rect_of(actions).is_none() && s.note.doc.len() == 0 && s.conversation.plan.is_none()
 }
 
 test "branch destinations remain aligned with the composer at every sidebar width" {

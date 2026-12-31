@@ -962,7 +962,7 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.Pr
     }
     let before_tree = ""
     if is_writable_tool(w) {
-        let turn_n = if w.turn == 0 { 1u64 } else { w.turn }
+        let (turn_n, _) = agentdb.checkpoint_target(mut a.db, w)?
         let idx_path = "${a.home}/rewind-pre-${w.session}-${w.attempt}"
         let ref_pre = "refs/amazme-rewind/${w.session}/${turn_n}-pre"
         before_tree = command.capture_rewind_tree(w.folder, idx_path, ref_pre) ?? ""
@@ -1153,17 +1153,17 @@ priv fn poll_steps(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.
             let now_ms = wall()
             let _ = agentdb.complete(mut a.db, w, r, now_ms)?
             if !before_tree.is_empty() && !r.failed {
-                let turn_n = if w.turn == 0 { 1u64 } else { w.turn }
+                let (turn_n, prior) = agentdb.checkpoint_target(mut a.db, w)?
                 let idx_post = "${a.home}/rewind-post-${w.session}-${w.attempt}"
                 let ref_post = "refs/amazme-rewind/${w.session}/${turn_n}"
                 if command.capture_rewind_tree(w.folder, idx_post, ref_post) is .Some(end_tree) {
-                    let start_tree = agentdb.checkpoint_start_tree(mut a.db, w.session, turn_n)? ?? before_tree
+                    let start_tree = if prior.is_empty() { before_tree.clone() } else { prior.clone() }
                     if end_tree != start_tree {
                         let diff_raw = command.rewind_tree_diff(w.folder, start_tree, end_tree) ?? ""
                         let files = command.parse_diff_files(diff_raw)
                         let diff_preview = agent.clamp_diff_preview(diff_raw)
                         agentdb.record_auto_checkpoint(mut a.db, agent.Checkpoint {
-                            sid: w.session.clone(), turn: turn_n, branch: w.branch.clone()
+                            sid: w.session.clone(), turn: turn_n, branch: w.branch.clone(), run: w.run.clone()
                             start_tree, end_tree, ref_name: ref_post, files, diff_preview
                             created: now_ms, previewed_at: now_ms
                         }, now_ms)?
