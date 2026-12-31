@@ -1,0 +1,69 @@
+namespace desktop
+
+test "a small nonempty context never claims zero usage or a completely free window" {
+    let mon = ContextMonitorState { sampled: true, metrics: providers.ContextMetrics { context_window: 1_000_000 } }
+    assert context_ring_label(mon) == "0%" && context_tooltip(mon).contains("剩余 100%")
+    mon.metrics.context_tokens = 1
+    assert context_ring_label(mon) == "<1%" && context_tooltip(mon).contains("剩余 >99%")
+    mon.metrics.context_tokens = 1956
+    mon.metrics.fill_bps = 19
+    assert context_ring_label(mon) == "<1%" && context_tooltip(mon).contains("1,956 / 1,000,000")
+    mon.metrics.context_tokens = 10_000
+    mon.metrics.fill_bps = 100
+    assert context_ring_label(mon) == "1%" && context_tooltip(mon).contains("剩余 99%")
+    mon.metrics.context_tokens = 999_999
+    mon.metrics.fill_bps = 9999
+    assert context_ring_label(mon) == ">99%" && context_tooltip(mon).contains("剩余 <1%")
+    mon.metrics.context_tokens = 1_000_000
+    mon.metrics.fill_bps = 10_000
+    assert context_ring_label(mon) == "100%" && context_tooltip(mon).contains("剩余 0%")
+}
+
+test "scope arrows and tab stay inside the context popover and preserve the insertion point" {
+    for width in [600.0f32,1120.0f32] {
+        let s = chat_demo()
+        s.conversation.viewport = width
+        s.conversation.viewport_h = 520.0
+        let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let body = ui.key("root").child("body").child("composer")
+        let editor = body.child("note")
+        let cm = popover_anchor().child("context-monitor")
+        let head = cm.child("ring-bar")
+        let scopes = cm.child("scopes")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, editor)
+        scene.input(mut s, .Commit { text: "草稿", composed: false })
+        scene.input(mut s, .Key { key: .Left })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, body.child("commands").child("ctx-ring"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.context_monitor.open && scene.focused() == scopes.child("sc:session")
+        hover_control(mut scene, mut s, scopes.child("sc:session"))
+        assert s.hint.text.is_empty()
+        let pending = s.controls.pending_rpc.clone()
+        for name in ["turn", "context", "session"] {
+            scene.input(mut s, .Key { key: .Left })
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            assert s.context_monitor.scope == name && scene.focused() == scopes.child("sc:$name")
+        }
+        scene.input(mut s, .Key { key: .Right })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.context_monitor.scope == "context"
+        for target in [head.child("compact"),head.child("refresh"),head.child("close"),scopes.child("sc:context")] {
+            scene.input(mut s, .Key { key: .Tab })
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            assert scene.focused() == target
+        }
+        scene.input(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == head.child("close") && s.controls.pending_rpc == pending
+        scene.input(mut s, .Key { key: .Escape })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert !s.context_monitor.open && scene.focused() == editor
+        scene.input(mut s, .Commit { text: "原", composed: false })
+        assert s.note.doc.text() == "草原稿" && s.conversation.plan.is_none()
+    }
+}

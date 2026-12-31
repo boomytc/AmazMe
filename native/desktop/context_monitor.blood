@@ -24,15 +24,47 @@ priv fn toggle_context_monitor(mut mon: ContextMonitorState) {
     mon.quota.visible = mon.open
 }
 
+@derive(Copy, Eq)
+priv enum ContextTarget { Selected, Compact, Refresh, Close }
+
+priv fn focus_context(mon: ContextMonitorState, target: ContextTarget, mut cmds: ui.Cmds<Msg>) {
+    if !mon.open { return }
+    let panel = ui.key("root").child("popover-host").child("backdrop").child("anchor").child("context-monitor")
+    let head = panel.child("ring-bar")
+    let item = match target {
+        .Selected => panel.child("scopes").child("sc:${mon.scope}")
+        .Compact => head.child("compact")
+        .Refresh => head.child("refresh")
+        .Close => head.child("close")
+    }
+    cmds.focus(item)
+}
+
+// One tab stop for the scope group. Arrows change the breakdown without
+// requesting a new sample or moving the insertion point behind the panel.
+priv fn context_tabs(mut v: ui.View<Msg>, back: ContextTarget, next: ContextTarget) {
+    v.on_key(.Tab, ui.Mods {}, .ContextFocus { target: next })
+    v.on_key(.Tab, ui.Mods { shift: true }, .ContextFocus { target: back })
+}
+
+priv fn context_shares(mon: ContextMonitorState) -> (str, str) {
+    let m = mon.metrics
+    if m.context_tokens == 0 && m.fill_bps == 0 { return ("0%", "100%") }
+    if m.fill_bps < 100 { return ("<1%", ">99%") }
+    if m.fill_bps >= 10_000 { return ("100%", "0%") }
+    if m.fill_bps > 9_900 { return (">99%", "<1%") }
+    let pct = m.fill_bps / 100
+    ("${pct}%", "${100 - pct}%")
+}
+
 priv fn context_ring_label(mon: ContextMonitorState) -> str {
-    let pct = mon.metrics.fill_bps / 100
-    "${pct}%"
+    context_shares(mon).0
 }
 
 priv fn context_ring_ink(mon: ContextMonitorState, t: bloodlineui.Theme) -> u32 {
     if mon.metrics.fill_bps >= 9_000 { t.danger }
     else if mon.metrics.warning { t.warning }
-    else if mon.metrics.fill_bps > 0 { t.accent }
+    else if mon.metrics.context_tokens > 0 || mon.metrics.fill_bps > 0 { t.accent }
     else { t.muted }
 }
 
@@ -95,12 +127,11 @@ priv fn balance_source_badge(quality: str) -> str {
 }
 
 priv fn context_tooltip(mon: ContextMonitorState) -> str {
-    let pct = mon.metrics.fill_bps / 100
-    let left = 100u64.saturating_sub(pct)
+    let (used_pct, left) = context_shares(mon)
     let used = token_number(mon.metrics.context_tokens)
     let total = token_number(mon.metrics.context_window)
     let source = if mon.sampled { "上下文窗口" } else { "上下文估算" }
-    "$source · ${pct}% 已用（剩余 ${left}%）· $used / $total"
+    "$source · 已用 $used_pct（剩余 $left） · $used / $total"
 }
 
 /// Quiet 18x18 circular progress ring trigger inside the composer footer (no noisy `0%` text).
@@ -126,7 +157,7 @@ priv fn context_ring_trigger(mon: ContextMonitorState, mut v: ui.View<Msg>, t: b
             let tau = 6.2831853f32
             let start = -1.5707963f32
             c.arc(center, 6.5, 0.0, tau, ui.canvas.StrokeStyle { width: 2.0, ink: track_color })
-            if fill_bps > 0 {
+            if fill_bps > 0 || mon.metrics.context_tokens > 0 {
                 let sweep = std.f32.max(0.28, frac * tau)
                 c.arc(center, 6.5, start, start + sweep, ui.canvas.StrokeStyle { width: 2.2, ink: ring_color })
             }
@@ -168,25 +199,37 @@ priv fn context_capacity_row(mut v: ui.View<Msg>, key: str, label: str, tokens: 
 priv fn scope_tile(mut v: ui.View<Msg>, key: str, label: str, total: u64, active: bool, t: bloodlineui.Theme, scope_id: str, note: str = "") {
     let st = v.style(ui.Style {
         overlay: true, radius: 10.0, squircle: true, corners: .Squircle
-        bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
+        focus_for: v.scope_id().child(key), bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
         hover_bg: .Some(if active { glass_accent_fill(t) } else { glass_hover_bg(t) })
         border_w: if active { 0.75 } else { 0.0 }, border: .Some(glass_accent_border(t))
     })
+    let digits = token_number(total)
+    let font = tabular_font(14.0, true)
+    let room = (context_monitor_card_width(v.width()) - 28.0 - 12.0) / 3.0 - 20.0
+    let fits = v.measure_text(digits, font) <= room
     v.col(key, ui.Box { w: .Fill, gap: 2.0, pad: ui.Insets.xy(10.0, 5.0), style: st }) { mut v =>
         v.text_box("lbl", label, .Fill, .Hug, v.style(ui.Style {
             overlay: true, font: ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM }
             color: .Some(bloodlineui.color(if active { t.accent } else { t.muted })), text_trim: .Cap
         }))
-        v.text_box("num", format_tokens_compact(total), .Fill, .Hug, v.style(ui.Style {
-            overlay: true, font: tabular_font(14.0, true)
+        v.text_box("num", if fits { digits.clone() } else { format_tokens_compact(total) }, .Fill, .Hug, v.style(ui.Style {
+            overlay: true, font
             color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
         }))
     }
     v.on_click(control(.SelectContextScope { scope: scope_id.clone() }))
-    let exact = "$label ${token_number(total)} tokens$note"
+    let (prev, next) = match scope_id {
+        "context" => ("session", "turn")
+        "turn" => ("context", "session")
+        _ => ("turn", "context")
+    }
+    v.on_key(.Left, ui.Mods {}, control(.SelectContextScope { scope: prev }))
+    v.on_key(.Right, ui.Mods {}, control(.SelectContextScope { scope: next }))
+    context_tabs(mut v, .Close, .Compact)
+    let exact = "$label $digits tokens$note"
     v.describe_label(exact)
     v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), exact)
-    hint_for(mut v, exact, t, key)
+    if !fits || !note.is_empty() { hint_for(mut v, exact, t, key) }
 }
 
 priv fn ratio_stack_bar(mut v: ui.View<Msg>, key: str, width: f32,
@@ -219,12 +262,12 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
     let spec = active_model_spec(s.model_picker)
     let m = mon.metrics
     let warn = m.warning
-    let pct = m.fill_bps / 100
+    let left = context_shares(mon).1
     let hit_pct = m.cache_hit_bps / 100
     let card_w = context_monitor_card_width(v.width())
     let surface = popover_surface(t)
     let bar_w = card_w - 28.0
-    let fill_w = if m.fill_bps == 0 { 0.0f32 }
+    let fill_w = if m.fill_bps == 0 && m.context_tokens == 0 { 0.0f32 }
         else { std.f32.max(4.0, bar_w * (std.num.min(m.fill_bps, 10_000).to_f32() / 10_000.0)) }
     let cache_read_ink = t.success
     let cache_write_ink = t.accent
@@ -262,10 +305,13 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
             icon_button(mut v, "compact", .Compress, "一键压缩上下文", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.CompactContext),
                 "保留最近轮次与改动文件")
+            context_tabs(mut v, .Selected, .Refresh)
             icon_button(mut v, "refresh", .Refresh, "刷新用量", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RefreshContext))
+            context_tabs(mut v, .Compact, .Close)
             icon_button(mut v, "close", .Close, "关闭", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
+            context_tabs(mut v, .Refresh, .Selected)
         }
         // 2. Quarter-notched context occupancy bar (25% / 50% / 75% notch marks)
         v.col("meter-wrap", ui.Box { gap: 5.0 }) { mut v =>
@@ -300,7 +346,7 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                         overlay: true, font: tabular_font(11.5, false)
                         color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                     }))
-                v.text_box("left", "剩余 ${100u64.saturating_sub(pct)}%", .Hug, .Hug, v.style(ui.Style {
+                v.text_box("left", "剩余 $left", .Hug, .Hug, v.style(ui.Style {
                     overlay: true, font: tabular_font(11.5, false)
                     color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                 }))
