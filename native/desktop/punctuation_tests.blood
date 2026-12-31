@@ -1,0 +1,80 @@
+namespace desktop
+
+test "Chinese and Latin Command punctuation toggle the same panes and preserve normal commits" {
+    for localized in [false, true] {
+        let s = seeded_chat(agent.Session { id: "a", folder: "/demo", seq: 3, phase: "done" })
+        s.conversation.viewport = 1120.0
+        let scene = ui.Scene.open<Msg>(4096, 1120.0, 660.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let field = ui.key("root").child("body").child("composer").child("note")
+        scene.input(mut s, .Focus { id: field })
+        scene.input(mut s, .Commit { text: "，、。", composed: true })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let slash = if localized { 0x3001u32 } else { '\\' }
+        let comma = if localized { 0xff0cu32 } else { ',' }
+        assert s.note.doc.text() == "，、。" && !s.book.sidebar_collapsed && s.book.right_pane.is_empty()
+        scene.input(mut s, .Key { key: .Char { ch: slash }, mods: ui.Mods { cmd: true } })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.book.sidebar_collapsed && s.book.right_pane.is_empty()
+        scene.input(mut s, .Key { key: .Char { ch: slash }, mods: ui.Mods { cmd: true, shift: true } })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert !s.book.right_pane.is_empty() && s.book.sidebar_collapsed
+        scene.input(mut s, .Key { key: .Char { ch: comma }, mods: ui.Mods { cmd: true } })
+        assert in_settings(s) && s.note.doc.text() == "，、。" && !blocked(s)
+    }
+}
+
+test "the localized stop shortcut respects marked text and binds the current run" {
+    let dots: Vec<u32> = ['.', 0x3002u32]
+    for dot in dots {
+        let s = seeded_chat(agent.Session { id: "a", folder: "/demo", seq: 3, phase: "generating", run: "active" })
+        let scene = ui.Scene.open<Msg>(4096, 1120.0, 660.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        act(mut s, .Compose { text: "zhong", stamp: 100_000_000 })
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Key { key: .Char { ch: dot }, mods: ui.Mods { cmd: true } })
+        assert composing(s.note) && !blocked(s)
+        act(mut s, .CancelMark)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Key { key: .Char { ch: dot }, mods: ui.Mods { cmd: true } })
+        assert s.conversation.plan is .Some(q) && q.op == "stop" && q.session == "a" && q.expected == "active"
+    }
+}
+
+test "an application menu request respects the current modal scope, IME and saved text" {
+    let s = chat_demo()
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 660.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    act(mut s, .Typed { value: "保留、。" })
+    act(mut s, .Compose { text: "ni", stamp: 10 })
+    route_settings(mut scene, mut s)
+    assert composing(s.note) && !in_settings(s)
+    act(mut s, .CancelMark)
+    s.model_picker.open = true
+    route_settings(mut scene, mut s)
+    assert !in_settings(s) && s.model_picker.open
+    s.model_picker.open = false
+    s.switcher.open = true
+    route_settings(mut scene, mut s)
+    assert !in_settings(s) && s.switcher.open
+    s.switcher.open = false
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    route_settings(mut scene, mut s)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert in_settings(s) && draft_for(s.book) == "保留、。" && !blocked(s)
+    route_settings(mut scene, mut s)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert !in_settings(s) && s.note.doc.text() == "保留、。" && !blocked(s)
+}

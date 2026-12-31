@@ -504,10 +504,10 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     if s.buffer.is_some() || connection_alert(s) || s.safety.closing || s.confirm.is_some() || s.creation.is_some() ||
         has_plugin_dialog(s) || s.switcher.open || showing_plugin_terminal(s) { return }
     let cmd = ui.Mods { cmd: true }
-    v.key(.Char { ch: '\\' }, cmd, .ToggleSidebar)
+    punctuation_command(mut v, '\\', .ToggleSidebar)
     if right_pane_available(s, vw) {
         v.key(.Char { ch: 't' }, cmd, .SetRightPane { tab: "new" })
-        v.key(.Char { ch: '\\' }, ui.Mods { cmd: true, shift: true }, .ToggleRightPane)
+        punctuation_command(mut v, '\\', .ToggleRightPane, true)
     }
     v.key(.Char { ch: 'o' }, cmd, .Pick)
     v.key(.Char { ch: 'n' }, cmd, .New)
@@ -537,7 +537,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         }
         v.key(.Char { ch: 'a' }, ui.Mods { cmd: true, shift: true }, navigation(.QuickReview))
         v.key(.Char { ch: 'f' }, cmd, chat(.Search))
-        v.key(.Char { ch: ',' }, cmd, chat(.Panel { name: "settings" }))
+        if settings_available(s) { punctuation_command(mut v, ',', chat(.Panel { name: "settings" })) }
         v.key(.Char { ch: '/' }, cmd, control(.OpenShortcutsSettings))
         if in_set && !(s.setup.stage is .Confirm) {
             if compact && s.nav {
@@ -553,7 +553,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
             }
         }
         if s.conversation.view is .Some(c) && agent.active(c) && !composing(s.note) {
-            v.key(.Char { ch: '.' }, cmd, command(c, "stop"))
+            punctuation_command(mut v, '.', command(c, "stop"))
         }
         // Dispatch active session plugin shortcuts (`plugin_shortcut_trigger`)
         let reserved = false
@@ -570,6 +570,6 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         }
     } else if can_start(s) { v.key(.Enter, cmd, .Start) }
     if !s.book.chat && s.view is .Some(view) && am.active(view) && !composing(s.note) {
-        v.key(.Char { ch: '.' }, cmd, .Stop { session: view.id.clone(), run: view.run.clone() })
+        punctuation_command(mut v, '.', .Stop { session: view.id.clone(), run: view.run.clone() })
     }
 }

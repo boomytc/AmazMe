@@ -5,7 +5,7 @@ Package {
     ffi: Ffi {
         symbols: ["amazme_icon_*", "amazme_display_*"]
         macos: Link {
-            c_sources: ["icon_host.m", "display_host.m"]
+            c_sources: ["icon_host.m", "display_host.m", "app_menu.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
             frameworks: ["AppKit"]
         }

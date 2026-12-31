@@ -215,6 +215,9 @@ case "close":
           let button = element(window, kAXCloseButtonAttribute) else { stop("no AX close button") }
     requireFocus()
     guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { stop("AX close failed") }
+case "cmd-comma": send(43, .maskCommand)
+case "cmd-backslash": send(42, .maskCommand)
+case "cmd-shift-backslash": send(42, [.maskCommand, .maskShift])
 case "cmd-return": send(36, .maskCommand)
 case "cmd-z": send(6, .maskCommand)
 case "cmd-shift-z": send(6, [.maskCommand, .maskShift])

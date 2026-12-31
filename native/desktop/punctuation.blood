@@ -1,0 +1,29 @@
+namespace desktop
+
+// AppKit supplies the unshifted key in the current input source. Chinese
+// punctuation and the corresponding Latin key should reach the same command.
+// Leave plain commits and marked text with their focused editor.
+priv fn punctuation_command(mut v: ui.View<Msg>, key: u32, move msg: Msg, shift: bool = false) {
+    let mods = ui.Mods { cmd: true, shift }
+    let localized = match key {
+        '\\' => 0x3001u32 // 、
+        ',' => 0xff0cu32 // ，
+        '.' => 0x3002u32 // 。
+        _ => key
+    }
+    if localized != key { v.key(.Char { ch: localized }, mods, msg.clone()) }
+    v.key(.Char { ch: key }, mods, move msg)
+}
+
+priv fn settings_available(s: State) -> bool {
+    s.book.chat && !composing(s.note) && !s.context_menu.open &&
+        s.buffer.is_none() && !connection_alert(s) && !s.safety.closing && s.confirm.is_none() &&
+        s.creation.is_none() && !has_plugin_dialog(s) && !s.switcher.open && !showing_plugin_terminal(s) && !has_open_popover(s)
+}
+
+// Menu clicks share the hotkey's modal scope, routing and draft protection.
+priv fn route_settings(mut scene: ui.Scene<Msg>, mut s: State) {
+    if settings_available(s) {
+        scene.input(mut s, .Key { key: .Char { ch: ',' }, mods: ui.Mods { cmd: true } })
+    }
+}

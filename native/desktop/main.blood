@@ -412,6 +412,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
     let previous_cursor = ui.ImeCursor.inactive()
     let _ = apply_display_options(mut s, DisplayHost.flags())
     defer DisplayHost.close()
+    defer DisplayHost.close_menu()
     // Sample the notification cache only on the existing service tick, even when
     // a modal sheet is intercepting normal input. No new wakeup or redraw timer.
     let tick = false
@@ -437,6 +438,10 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
             if info.w != s.conversation.viewport { rebuild_feed(mut s, info.w); runner.invalidate_all() }
             if runner.find_slot(ui.app.MAIN) is .Some(ix) && runner.take_slot(ix) is .Some(win) {
                 defer runner.restore_slot(ix, move win)
+                if DisplayHost.settings(if settings_available(s) { 1u32 } else { 0u32 }) != 0 {
+                    route_settings(mut win.session.scene, mut s)
+                    win.session.invalidate()
+                }
                 if s.conversation.search_focused || s.side_search.focused || s.switcher.open { previous_cursor = ui.ImeCursor.inactive() }
                 if s.cancel_ime && win.sh.set_ime_cursor(ui.ImeCursor.inactive()) {
                     s.cancel_ime = false

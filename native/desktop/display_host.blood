@@ -1,6 +1,8 @@
 namespace desktop
 
 priv extern service DisplayHost {
+    fn settings(enabled: u32) -> u32 = "amazme_display_settings"
+    fn close_menu() = "amazme_display_close_menu"
     fn flags() -> u32 = "amazme_display_flags"
     fn close() = "amazme_display_close"
 }
