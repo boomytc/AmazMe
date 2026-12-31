@@ -66,9 +66,73 @@ priv fn hint_for(mut v: ui.View<Msg>, text: str, _t: bloodlineui.Theme, key: str
     hint_target(mut v, owner, text, "")
 }
 
+// Measure shaped prefixes in order. A wide glyph affects just the line
+// it belongs to, and the host can resolve the candidates in one batch.
+priv fn hint_line(mut v: ui.View<Msg>, text: str, inner: f32, font: ui.Font, mut at: u64) -> str {
+    let from = at
+    let last_break = from
+    for _ in 0..160 {
+        if at >= text.len() { break }
+        let next = step(text, at, true, .Grapheme)
+        if next <= at { at = text.len(); break }
+        let width = v.measure_text(text[from..next], font)
+        if width > inner - 1.0 {
+            // Unmeasured joined emoji can be several times wider in the
+            // fallback pass. Queue adjacent candidates for the same frame.
+            let ahead = next
+            for _ in 0..10 {
+                if ahead >= text.len() { break }
+                ahead = step(text, ahead, true, .Grapheme)
+                let _ = v.measure_text(text[from..ahead], font)
+            }
+            if at == from { at = next; return "…" }
+            if last_break > from { at = last_break }
+            break
+        }
+        let initial = text.byte(at)
+        let alpha = (initial >= 'a' && initial <= 'z') || (initial >= 'A' && initial <= 'Z')
+        let glyph = text[at..next]
+        if width > inner * 0.70 && (glyph == "（" || glyph == "「" || glyph == "【" || glyph == "(" ||
+            (at > from && text.byte(at-1) >= 128 && alpha)) { last_break = at }
+        at = next
+        let last = text.byte(at - 1)
+        if width >= inner * 0.70 && (last == ' ' || last == '/' || last == '-' || last == '_') { last_break = at }
+    }
+    text[from..at].trim()
+}
+
+// Keep short pieces of metadata together. Explicit lines and facts that fit
+// on their own should not be split by the largest glyph in the whole hint.
+priv fn hint_rows(mut v: ui.View<Msg>, text: str, inner: f32, font: ui.Font) -> Vec<str> {
+    let hard = text.contains("\n") || text.contains("\r")
+    if !hard && v.measure_text(text, font) <= inner { return [text.clone()] }
+    let grouped = !hard && text.contains(" · ") && text.split(" · ").len() <= 4
+    let body = if grouped { text.replace(" · ", "\n") } else { text.clone() }
+    let rows = Vec.new<str>()
+    let more = for part in body.lines() {
+        if rows.len() == 4 { break true }
+        if v.measure_text(part, font) <= inner { rows.push(part.clone()); continue }
+        let at = 0u64
+        while at < part.len() && rows.len() < 4 {
+            let line = hint_line(mut v, part, inner, font, mut at)
+            if !line.is_empty() { rows.push(move line) }
+        }
+        if at < part.len() { break true }
+    } else { false }
+    if more {
+        let tail = rows[3]
+        let end = tail.len()
+        while end > 0 && v.measure_text("${tail[0..end]}…", font) > inner {
+            end = step(tail, end, false, .Grapheme)
+        }
+        rows[3] = "${tail[0..end]}…"
+    }
+    move rows
+}
+
 // First child of the full-window zero-gap root row. The zero-width column owns no layout
 // space. Its unclipped child paints in the overlay pass, outside any scroller or editor.
-priv fn hint_overlay(s: HintState, mut v: ui.View<Msg>, t: bloodlineui.Theme, opaque: bool) {
+priv fn hint_overlay(s: HintState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if s.text.is_empty() || s.viewport.w != v.width() || s.viewport.h != v.height() { return }
     if !s.keyboard && !v.hover_within(s.owner) { return }
     let r = s.anchor
@@ -79,17 +143,11 @@ priv fn hint_overlay(s: HintState, mut v: ui.View<Msg>, t: bloodlineui.Theme, op
     let gap = 6.0f32
     let room = std.f32.min(w - 2.0 * gap, 336.0)
     if room < 38.0 { return }
-    let lines: Vec<str> = []
-    let width = v.measure_text(s.text, font).ceil() + 18.0
-    if width > room || s.text.contains("\n") {
-        let at = 0u64
-        let columns = std.f32.max(2.0, (room - 18.0) / reading_unit(s.text)).to_u64()
-        while at < s.text.len() && lines.len() < 4 {
-            lines.push(reading_line(s.text, columns, mut at))
-        }
-        if at < s.text.len() { lines[lines.len() - 1].push("…") }
-        width = room
-    } else { lines.push(s.text.clone()) }
+    let lines = hint_rows(mut v, s.text, room - 18.0, font)
+    if lines.is_empty() { return }
+    let width = 18.0f32
+    for line in lines { width = std.f32.max(width, v.measure_text(line, font).ceil() + 18.0) }
+    width = std.f32.min(room, width)
     let height = 8.0 + 18.0 * lines.len().to_f32()
     if h < height + 2.0 * gap { return }
     let x = std.f32.max(gap, std.f32.min(w - width - gap, r.x + (r.w - width) / 2.0))
@@ -99,7 +157,7 @@ priv fn hint_overlay(s: HintState, mut v: ui.View<Msg>, t: bloodlineui.Theme, op
     let layer = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
     v.col("hint-layer", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: layer }) { mut v =>
         v.col("anchor", ui.Box { w: .Fixed { pt: w }, h: .Fill, pad: ui.Insets { left: x, top: y }, style: layer }) { mut v =>
-            v.col("bubble", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: v.style(glass_tooltip_style(t, opaque)) }) { mut v =>
+            v.col("bubble", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: v.style(tooltip_style(t)) }) { mut v =>
                 let ink = v.style(ui.Style {
                     overlay: true, blocks_input: false, transition: .Snap,
                     color: .Some(bloodlineui.color(t.panel)), font, text_trim: .Cap, text_align: .Some(.Center)

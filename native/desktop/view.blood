@@ -448,7 +448,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         else if s.switcher.open && switch_allowed(s) { switcher_view(s, mut v, t) }
         else if showing_plugin_terminal(s) { plugin_terminal_overlay(s, mut v, t) }
         else if s.feedback is .Some(item) { feedback_overlay(item, mut v, t, s.host_reduced_transparency) }
-        else { hint_overlay(s.hint, mut v, t, s.host_reduced_transparency) }
+        else { hint_overlay(s.hint, mut v, t) }
         if s.buffer is .Some(b) { file_page(s, b, mut v, t); return }
         if show_side {
             if in_set { settings_rail(s, mut v, t, compact) }

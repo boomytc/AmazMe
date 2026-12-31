@@ -407,17 +407,16 @@ priv fn glass_dialog_style(s: State, t: bloodlineui.Theme) -> ui.Style {
     })
 }
 
-/// Unified Liquid Glass pill surface for non-blocking hover tooltips.
-priv fn glass_tooltip_style(t: bloodlineui.Theme, opaque: bool) -> ui.Style {
-    display_surface(opaque, ui.Style {
+// A tooltip may cover another number or line of text, even on a
+// translucent parent. Its compact surface must mask those glyphs fully.
+priv fn tooltip_style(t: bloodlineui.Theme) -> ui.Style {
+    let fill = bloodlineui.color(t.text).mix_srgb(bloodlineui.color(t.panel), 0.09)
+    ui.Style {
         overlay: true, blocks_input: false, transition: .Snap
         radius: 8.0, squircle: true, corners: .Squircle
-        glass: .Pill, frost: 0.78
-        glass_rim: .Some(glass_rim_for(t, true, true))
-        bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.92 } else { 0.88 }))
-        pad: ui.Insets.xy(8.0, 4.0)
-        shadow_blur: 12.0, shadow_dy: 3.0, shadow_alpha: if t.dark { 0.34 } else { 0.18 }
-    })
+        bg: .Some(fill), pad: ui.Insets.xy(8.0, 4.0)
+        shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: if t.dark { 0.30 } else { 0.14 }
+    }
 }
 
 /// Unified Liquid Glass completion menu surface (/ slash commands & @ mentions, non-frosted QUAD_GLASS).

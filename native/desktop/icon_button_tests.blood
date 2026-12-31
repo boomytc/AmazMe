@@ -11,7 +11,7 @@ impl ui.App<Msg> for HintExample {
     fn draw(s: HintExample, mut v: ui.View<Msg>) {
         let t = bloodlineui.theme(s.dark)
         v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
-            hint_overlay(s.hint, mut v, t, false)
+            hint_overlay(s.hint, mut v, t)
             v.col("content", ui.Box { h: .Fill }) { mut v =>
                 icon_button(mut v, "find", .Search, "搜索", t, bloodlineui.Action { kind: .Ghost }, .Theme, "⌘F")
                 v.on_key(.Char { ch: 'k' }, ui.Mods {}, .Sidebar)
@@ -133,6 +133,10 @@ test "icon buttons scroll and edge placement" {
         scene.input(mut s, .Move { x: lower.x + 5.0, y: lower.y + 5.0 })
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         let tip = box(scene, tip_id())
+        let .Some(at) = scene.slab.shown.find(tip_id()) else { assert false; return }
+        let surface = scene.slab.shown.style[at]
+        assert surface.bg is .Some(ink) && ink.a == 1.0 && surface.glass == .Flat
+        assert !surface.blocks_input && surface.overlay && surface.shadow_blur > 0.0
         assert tip.x + tip.w <= width - 6.0 && tip.y + tip.h <= lower.y - 6.0
         scene.input(mut s, .Move { x: 9.0, y: lower.y + 5.0 })
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -179,4 +183,68 @@ test "icon buttons wrap guidance, discard an obsolete anchor and clear on theme 
     scene.input(mut s, .Up { x: next.x + 6.0, y: next.y + 6.0 })
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert s.hits == 1 && s.dark && scene.rect_of(tip_id()).is_none()
+}
+
+test "multiline hints hug their longest line and keep a scoped value with its label" {
+    for guidance in ["短键\n⌘F", "目录检查 · 检查范围 12 份 · 完成时间 2 秒 · 涉及项目 5 个"] {
+        let s = HintExample { guidance: guidance.clone() }
+        let scene = ui.Scene.open<Msg>(256, 320.0, 320.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let owner = ui.key("root").child("content").child("row").child("right")
+        let area = box(scene, owner)
+        scene.input(mut s, .Move { x: area.x + 5.0, y: area.y + 6.0 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let tip = box(scene, tip_id())
+        assert tip.h >= 44.0 && tip.w < 308.0
+        if guidance.contains("\n") { assert tip.w < 160.0 && tip.h == 44.0 }
+        assert tip.x >= 6.0 && tip.x + tip.w <= 314.0 && tip.y + tip.h <= area.y - 6.0
+    }
+}
+
+priv fn tip_rows(scene: ui.Scene<Msg>) -> Vec<str> {
+    let rows = Vec.new<str>()
+    let decl = scene.slab.v.decl
+    for i in 0..4 {
+        let .Some(ix) = decl.find(tip_id().child("description:$i")) else { break }
+        let at = decl.text_at[ix.to_u64()].to_u64()
+        let end = at + decl.text_len[ix.to_u64()].to_u64()
+        let text = decl.bytes.to_str_range(at, end) catch { std.Malformed { .. } => { assert false; return [] } }
+        rows.push(move text)
+    }
+    move rows
+}
+
+test "native hint lines preserve a long file name, shaped punctuation and joined emoji on first hover" {
+    provide { ui.WindowHost } {
+        let path = "/Workspace/Interface/Design/Sources/Views/Editor/Keyboard/Navigation/Controller/ToolbarActions/ThreadAction.swift"
+        for value in [path, std.text.repeat("中aWidget订单（99%）", 5),
+            std.text.repeat("✈️✨家人👩‍👩‍👧‍👦", 8), std.text.repeat("꧁字", 18), std.text.repeat("W", 200)] {
+            let s = HintExample { guidance: value.clone() }
+            let win = ui.Window.open(600.0, 360.0, "Hints", .Light, .Headless { scale: .Scale1x })
+            defer win.close()
+            let scene = ui.Scene.open<Msg>(1024, 600.0, 360.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let _ = scene.step_host(s, mut win)
+            let area = box(scene, ui.key("root").child("content").child("row").child("right"))
+            scene.input(mut s, .Move { x: area.x + 5.0, y: area.y + 6.0 })
+            let _ = scene.step_host(s, mut win)
+            let first = tip_rows(scene)
+            let bounds = box(scene, tip_id())
+            assert first.len() >= 2 && first.len() <= 4 && bounds.w <= 336.0
+            let content = ""
+            for row in first {
+                assert !row.starts_with("）") && !row.ends_with("（")
+                content.push(row)
+            }
+            if value.starts_with("W") { assert content.ends_with("…") && first.len() == 4 }
+            else { assert content.replace(" ", "") == "搜索会话$value" }
+            scene.invalidate()
+            let _ = scene.step_host(s, mut win)
+            assert tip_rows(scene) == first && box(scene, tip_id()) == bounds
+        }
+    }
 }

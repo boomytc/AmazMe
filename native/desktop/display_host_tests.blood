@@ -18,9 +18,9 @@ test "system motion and transparency apply independently before the first frame"
                     assert style.overlay && style.blocks_input && style.radius > 0.0 && style.border_w > 0.0
                     assert style.animate == !calm && style.fade_enter == !calm && (style.enter_dy == 0.0) == calm
                 }
-                let tip = glass_tooltip_style(t, s.host_reduced_transparency)
-                assert tip.overlay && !tip.blocks_input
-                for style in [popover, menu, dialog, tip, glass_sidebar_style(s, t), glass_right_sidebar_style(s, t),
+                let tip = tooltip_style(t)
+                assert tip.overlay && !tip.blocks_input && tip.bg is .Some(bg) && bg.a == 1.0
+                for style in [popover, menu, dialog, glass_sidebar_style(s, t), glass_right_sidebar_style(s, t),
                     glass_composer_style(s, t, true), glass_slash_style(s, t)] {
                     assert style.bg is .Some(ink) && (ink.a == 1.0) == opaque
                     if opaque {
