@@ -785,6 +785,14 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
         if req.call.is_empty() || agentdb.bg_job_owner(mut a.db, req.call)? != .Some(req.session.clone()) {
             return agent.Reply { status: "missing", message: "未找到当前会话的后台终端作业。" }
         }
+        if !req.session.is_empty() && !req.text.trim().is_empty() {
+            if run_user_bash_hook(mut a, req.session, req.text.trim())? is .Some((out, code)) {
+                return agent.Reply {
+                    status: "ok"
+                    content: "{\"ok\":true,\"handled_by_plugin\":true,\"output\":${std.json.encode(out)},\"exitCode\":$code}"
+                }
+            }
+        }
         if a.runner.is_empty() {
             return agent.Reply { status: "conflict", message: "后台终端进程已退出。" }
         }
@@ -832,6 +840,16 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
                 })?
             }
         }
+        // Check `user_bash` hook for Pi-style `!<command>` direct shell invocations
+        if trimmed.starts_with("!") && trimmed.len() > 1 {
+            let bash_cmd = trimmed[1..trimmed.len()].trim()
+            if run_user_bash_hook(mut a, req.session, bash_cmd)? is .Some((out, code)) {
+                return agent.Reply {
+                    status: "ok", message: "handled_by_plugin"
+                    content: "{\"handled\":true,\"output\":${std.json.encode(out)},\"exitCode\":$code}"
+                }
+            }
+        }
         // Run `input` hook (`continue` | `transform` | `handled`)
         let (action, next_text) = run_input_hook(mut a, req.session, req.text)?
         if action == "handled" {
@@ -876,6 +894,13 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
             let mod_json = std.json.encode(v.model)
             let val = "{\"provider\":${std.json.encode(v.provider)},\"id\":$mod_json,\"model\":$mod_json,\"thinking\":${std.json.encode(v.thinking)}}"
             let _pub_ok = (try a.plugins.sup.publish_state("model.selection", val)).is_ok()
+        } else if (effective_req.op == "rename" || effective_req.op == "goal" ||
+            effective_req.op == "pin" || effective_req.op == "unpin" || effective_req.op == "restore") &&
+            !effective_req.session.is_empty()
+        {
+            let title_s = if reply.view is .Some(v) { v.title.clone() } else { effective_req.title.clone() }
+            let _ = run_session_lifecycle_hook(mut a, effective_req.session, "session_info_changed",
+                "{\"type\":\"session_info_changed\",\"op\":${std.json.encode(effective_req.op)},\"name\":${std.json.encode(title_s)}}")?
         } else if (effective_req.op == "delete" || effective_req.op == "archive") && !effective_req.session.is_empty() {
             let _ = run_session_lifecycle_hook(mut a, effective_req.session, "session_shutdown", "{\"type\":\"session_shutdown\"}")?
             let active_pids = a.plugins.session_plugins.lookup(effective_req.session) ?? []
@@ -1157,6 +1182,38 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
     continue_tool_work_after_eval(mut a, w, agent.Call {}, ToolCallEvaluation {})?
 }
 
+priv fn capture_before_tree(mut a: Assistant, w: agent.Work) -> str
+    needs { std.sys.Fs, std.sys.Process } fails { bsqlite.Error }
+{
+    if !is_writable_tool(w) { return "" }
+    let (turn_n, _) = agentdb.checkpoint_target(mut a.db, w)?
+    let idx_path = "${a.home}/rewind-pre-${w.session}-${w.attempt}"
+    let ref_pre = "refs/amazme-rewind/${w.session}/${turn_n}-pre"
+    command.capture_rewind_tree(w.folder, idx_path, ref_pre) ?? ""
+}
+
+priv fn record_after_tree_checkpoint(mut a: Assistant, w: agent.Work, before_tree: str, now_ms: u64)
+    needs { std.sys.Fs, std.sys.Process } fails { bsqlite.Error }
+{
+    if before_tree.is_empty() { return }
+    let (turn_n, prior) = agentdb.checkpoint_target(mut a.db, w)?
+    let idx_post = "${a.home}/rewind-post-${w.session}-${w.attempt}"
+    let ref_post = "refs/amazme-rewind/${w.session}/${turn_n}"
+    if command.capture_rewind_tree(w.folder, idx_post, ref_post) is .Some(end_tree) {
+        let start_tree = if prior.is_empty() { before_tree.clone() } else { prior.clone() }
+        if end_tree != start_tree {
+            let diff_raw = command.rewind_tree_diff(w.folder, start_tree, end_tree) ?? ""
+            let files = command.parse_diff_files(diff_raw)
+            let diff_preview = agent.clamp_diff_preview(diff_raw)
+            agentdb.record_auto_checkpoint(mut a.db, agent.Checkpoint {
+                sid: w.session.clone(), turn: turn_n, branch: w.branch.clone(), run: w.run.clone()
+                start_tree, end_tree, ref_name: ref_post, files, diff_preview
+                created: now_ms, previewed_at: now_ms
+            }, now_ms)?
+        }
+    }
+}
+
 priv fn continue_tool_work_after_eval(mut a: Assistant, move w: agent.Work, c0: agent.Call, eval: ToolCallEvaluation)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error }
 {
@@ -1165,7 +1222,13 @@ priv fn continue_tool_work_after_eval(mut a: Assistant, move w: agent.Work, c0: 
     if (w.kind == "prepare" || w.kind == "tool") && w.call.is_some() {
         if eval.blocked {
             let _ = a.plugins.evaluated_tool_calls.remove("${w.session}:${c0.id}")
-            let _ = agentdb.complete(mut a.db, w, local_failure("Tool blocked by plugin (${eval.block_plugin}): ${eval.block_reason}"), wall())?
+            let now_ms = wall()
+            let _ = agentdb.complete(mut a.db, w, local_failure("Tool blocked by plugin (${eval.block_plugin}): ${eval.block_reason}"), now_ms)?
+            if eval.terminate && !w.run.is_empty() {
+                let _ = agentdb.request(mut a.db, agent.Request {
+                    op: "stop", id: "plugin-term-${w.session}-${w.attempt}", session: w.session.clone(), expected: w.run.clone()
+                }, now_ms)?
+            }
             a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })
             a.wake = true
             a.check = true
@@ -1202,7 +1265,9 @@ priv fn continue_tool_work_after_eval(mut a: Assistant, move w: agent.Work, c0: 
                 return
             }
             if w.kind == "tool" {
-                if !begin_plugin_tool_exec(mut a, w, binding, c1) {
+                // Preserve Codex rewind checkpoint capture when a plugin overrides a built-in mutating tool!
+                let before_tree = capture_before_tree(mut a, w)?
+                if !begin_plugin_tool_exec(mut a, w, binding, c1, before_tree)? {
                     let _ = agentdb.complete(mut a.db, w, local_failure("插件工具 ${c1.name} 启动执行失败。"), wall())?
                     a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })
                     a.wake = true
@@ -1214,9 +1279,15 @@ priv fn continue_tool_work_after_eval(mut a: Assistant, move w: agent.Work, c0: 
     }
 
     if is_bg_tool(w) {
+        if w.kind == "tool" && w.call is .Some(c) {
+            run_tool_execution_hook(mut a, w, c, "tool_execution_start")?
+        }
         if run_bg_tool(mut a, w)? is .Some(res) {
             let final_res = if w.kind == "tool" && w.call is .Some(c) {
-                run_tool_result_hooks(mut a, w, c, res)?
+                let hooked = run_tool_result_hooks(mut a, w, c, res)?
+                run_tool_execution_hook(mut a, w, c, "tool_execution_end",
+                    "{\"isError\":${if hooked.failed { "true" } else { "false" }}}")?
+                move hooked
             } else { res }
             let now_ms = wall()
             let _ = agentdb.complete(mut a.db, w, final_res, now_ms)?
@@ -1238,13 +1309,10 @@ priv fn continue_tool_work_after_eval(mut a: Assistant, move w: agent.Work, c0: 
         let _ = agentdb.complete(mut a.db, w, local_failure(error), wall())?
         return
     }
-    let before_tree = ""
-    if is_writable_tool(w) {
-        let (turn_n, _) = agentdb.checkpoint_target(mut a.db, w)?
-        let idx_path = "${a.home}/rewind-pre-${w.session}-${w.attempt}"
-        let ref_pre = "refs/amazme-rewind/${w.session}/${turn_n}-pre"
-        before_tree = command.capture_rewind_tree(w.folder, idx_path, ref_pre) ?? ""
+    if w.kind == "tool" && w.call is .Some(c) {
+        run_tool_execution_hook(mut a, w, c, "tool_execution_start")?
     }
+    let before_tree = capture_before_tree(mut a, w)?
     let step = spawn_step(a.bin, a.home, w, move input) catch {
         std.sys.IoError { .. } => {
             let _ = agentdb.complete(mut a.db, w, local_failure("无法启动工作进程，请检查原生产物。"), wall())?
@@ -1403,7 +1471,7 @@ priv fn poll_bg_waits(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.s
     }
 }
 
-priv fn poll_steps(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.Process }
+priv fn poll_steps(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process }
     fails { bsqlite.Error } {
     poll_bg_waits(mut a)?
     let i = 0u64
@@ -1434,12 +1502,26 @@ priv fn poll_steps(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.
         if phase is .Finished && result is .Some(r) {
             let now_ms = wall()
             let final_r = if w.kind == "tool" && w.call is .Some(c) {
-                run_tool_result_hooks(mut a, w, c, r)?
+                let hooked = run_tool_result_hooks(mut a, w, c, r)?
+                run_tool_execution_hook(mut a, w, c, "tool_execution_end",
+                    "{\"isError\":${if hooked.failed { "true" } else { "false" }}}")?
+                move hooked
             } else { r }
-            if w.kind == "model" {
-                run_model_post_hooks(mut a, w, final_r)?
-            }
+            let wants_cont = if w.kind == "model" {
+                run_model_post_hooks(mut a, w, mut final_r)?
+            } else { false }
             let _ = agentdb.complete(mut a.db, w, final_r, now_ms)?
+            if w.kind == "model" {
+                maybe_continue_after_turn_end(mut a, w, wants_cont)?
+            } else if w.kind == "compact" && !w.session.is_empty() {
+                if final_r.failed {
+                    let _ = run_session_lifecycle_hook(mut a, w.session, "session_compact_failed",
+                        "{\"type\":\"session_compact_failed\",\"error\":${std.json.encode(final_r.detail)}}")?
+                } else {
+                    let _ = run_session_lifecycle_hook(mut a, w.session, "session_compact",
+                        "{\"type\":\"session_compact\",\"summary\":${std.json.encode(final_r.text)}}")?
+                }
+            }
             if !w.session.is_empty() && a.plugins.session_plugins.lookup(w.session).is_some() {
                 let _ = project_session_snapshot_json(mut a, w.session)?
             }
@@ -1449,24 +1531,15 @@ priv fn poll_steps(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.
                 }, now_ms)?
             }
             if !before_tree.is_empty() && !final_r.failed {
-                let (turn_n, prior) = agentdb.checkpoint_target(mut a.db, w)?
-                let idx_post = "${a.home}/rewind-post-${w.session}-${w.attempt}"
-                let ref_post = "refs/amazme-rewind/${w.session}/${turn_n}"
-                if command.capture_rewind_tree(w.folder, idx_post, ref_post) is .Some(end_tree) {
-                    let start_tree = if prior.is_empty() { before_tree.clone() } else { prior.clone() }
-                    if end_tree != start_tree {
-                        let diff_raw = command.rewind_tree_diff(w.folder, start_tree, end_tree) ?? ""
-                        let files = command.parse_diff_files(diff_raw)
-                        let diff_preview = agent.clamp_diff_preview(diff_raw)
-                        agentdb.record_auto_checkpoint(mut a.db, agent.Checkpoint {
-                            sid: w.session.clone(), turn: turn_n, branch: w.branch.clone(), run: w.run.clone()
-                            start_tree, end_tree, ref_name: ref_post, files, diff_preview
-                            created: now_ms, previewed_at: now_ms
-                        }, now_ms)?
-                    }
-                }
+                record_after_tree_checkpoint(mut a, w, before_tree, now_ms)?
             }
         } else {
+            if w.kind == "tool" && w.call is .Some(c) {
+                run_tool_execution_hook(mut a, w, c, "tool_execution_end", "{\"isError\":true}")?
+            } else if w.kind == "compact" && !w.session.is_empty() {
+                let _ = run_session_lifecycle_hook(mut a, w.session, "session_compact_failed",
+                    "{\"type\":\"session_compact_failed\",\"error\":\"interrupted\"}")?
+            }
             let _ = agentdb.interrupt(mut a.db, w, wall())?
         }
         let sid = if w.readonly { "" } else { w.session.clone() }

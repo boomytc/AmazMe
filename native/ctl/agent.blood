@@ -47,6 +47,7 @@ priv const AGENT_HELP: str = """
       ctl agent switch SID NAME [--from SOURCE]
       ctl agent archive|restore|pin|unpin SID
       ctl agent take SID INDEX TEXT --branch NAME --draft-version N [--run RUN]
+      ctl agent migrate_owner FROM_OWNER TO_OWNER [--overwrite]
       ctl agent request 'JSON'
     写命令可以加 --id KEY。正文、--reason 或 JSON 参数为 - 时从标准输入读取。
     plan 接受 JSON 数组，或每行一项「编号 | 标题 | 依赖编号（逗号分隔，可留空） | 任务」。
@@ -147,6 +148,20 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
         r.text = if args.len == 1 { "24h" } else { args[1].clone() }
         if agent.period_hours(r.text).is_none() { return .None }
         return .Some(move r)
+    }
+    if r.op == "migrate_owner" {
+        if args.len < 3 || args.len > 4 { return .None }
+        let src = args[1].trim()
+        let dst = args[2].trim()
+        if src.is_empty() || dst.is_empty() || src == dst { return .None }
+        let overwrite = if args.len == 4 {
+            if args[3] != "--overwrite" { return .None }
+            true
+        } else { false }
+        return .Some(agent.Request {
+            op: "plugin_migrate_owner"
+            text: "{\"from_owner\":${std.json.encode(src)},\"to_owner\":${std.json.encode(dst)},\"overwrite\":${if overwrite { "true" } else { "false" }}}"
+        })
     }
     let n = match r.op {
         "status" | "list" => 1u64
@@ -250,7 +265,8 @@ priv fn agent_request(args: [str]) -> Option<agent.Request> needs { std.sys.Stdi
             move body
         } else { args[1].clone() }
         let req = std.json.decode<agent.Request>(raw) catch { std.json.Bad { .. } => return .None }
-        if writes(req.op) && (req.id.is_empty() || req.session.is_empty()) { return .None }
+        let needs_session = req.op != "plugin_migrate_owner"
+        if writes(req.op) && (req.id.is_empty() || (needs_session && req.session.is_empty())) { return .None }
         return .Some(move req)
     }
     let .Some(r) = parse_agent(args) else { return .None }
@@ -291,7 +307,8 @@ priv fn assistant(args: [str]) -> u8
     if writes(req.op) {
         if req.op == "create" && req.session.is_empty() { req.session = client.new_id() }
         if req.id.is_empty() { req.id = client.new_id() }
-        if req.session.is_empty() || req.id.is_empty() { return 1 }
+        let needs_session = req.op != "plugin_migrate_owner"
+        if (needs_session && req.session.is_empty()) || req.id.is_empty() { return 1 }
     }
     let watch = req.op == "watch"
     // One unconditional read establishes whether an initial cursor is already
@@ -322,4 +339,13 @@ priv fn assistant(args: [str]) -> u8
         first = false
         std.sys.Clock.sleep(std.time.millis(160))
     }
+}
+
+test "ctl agent migrate_owner parses safe and overwrite forms and rejects identical owners" {
+    assert parse_agent(["migrate_owner", "old.owner", "old.owner"]).is_none()
+    assert parse_agent(["migrate_owner", "old.owner"]).is_none()
+    let .Some(r1) = parse_agent(["migrate_owner", "old.owner", "new.owner"]) else { assert false; return }
+    assert r1.op == "plugin_migrate_owner" && r1.text.contains("\"overwrite\":false")
+    let .Some(r2) = parse_agent(["migrate_owner", "old.owner", "new.owner", "--overwrite"]) else { assert false; return }
+    assert r2.op == "plugin_migrate_owner" && r2.text.contains("\"overwrite\":true")
 }

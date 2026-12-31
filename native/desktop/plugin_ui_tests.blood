@@ -593,3 +593,56 @@ test "4-layer provider catalog, models.json management card, and OAuth pending_a
     } else { false }
     assert queued_refresh
 }
+
+test "desktop wires plugin_shortcut_trigger, plugin_render_message ANSI output, and plugin_migrate_owner" {
+    let sh = ui.FakeShell {}
+    let s = plugin_demo_state()
+    s.controls.pending_rpc.clear()
+
+    // 1. Shortcut parser & TriggerShortcut -> plugin_shortcut_trigger RPC
+    assert parse_plugin_shortcut_spec("ctrl+shift+r") is .Some((.Char { ch: 'r' }, m)) && m.ctrl && m.shift && !m.cmd
+    assert parse_plugin_shortcut_spec("cmd+k") is .Some((.Char { ch: 'k' }, m2)) && m2.cmd && !m2.ctrl
+    assert parse_plugin_shortcut_spec("bad+mod+x").is_none()
+
+    // 2. plugin_views_list populates shortcuts & triggers plugin_render_message for matching custom_type
+    apply_plugin_views_payload(mut s, PluginViewsPayload {
+        revision: 1
+        shortcuts: [PluginShortcutEntry { plugin_id: "acme.ext", key: "ctrl+shift+r", description: "Run" }]
+        message_renderers: ["acme_card"]
+        custom_messages: [PluginCustomMessageEntry {
+            id: "ce-42", sid: "plug-s1", custom_type: "acme_card", data: "{\"content\":\"hello\"}"
+        }]
+    })
+    let render_req_opt: Option<agent.Request> = for r in s.controls.pending_rpc {
+        if r.op == "plugin_render_message" && r.call == "ce-42" { break .Some(r.clone()) }
+    } else { .None }
+    assert render_req_opt is .Some(rreq) && rreq.text.contains("acme_card")
+    // Reply with an ANSI panel ViewNode and verify transcript renders it cleanly!
+    control_rpc_received(mut s, render_req_opt ?? agent.Request {}, agent.Reply {
+        status: "ok"
+        content: "{\"view\":{\"kind\":\"ansi_panel\",\"id\":\"cm-ansi\",\"cols\":32,\"rows\":2,\"lines\":[\"\\u001b[32mCUSTOM OK\\u001b[0m\",\"line 2\"]}}"
+    })
+    assert has_rendered_custom_messages(s) && plugin_custom_messages_height(s) > 0.0
+
+    s.controls.pending_rpc.clear()
+    act(mut s, plugin_ui(.TriggerShortcut { key: "ctrl+shift+r" }))
+    assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].op == "plugin_shortcut_trigger"
+    assert s.controls.pending_rpc[0].text.contains("ctrl+shift+r")
+
+    // Render dialogue scene with rendered custom message ANSI card
+    let scene = ui.Scene.open<Msg>(4096, 1024.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(ui.key("root").child("body").child("plugin-custom-messages")).is_some()
+
+    // 3. Safe data_owner migration RPC (`plugin_migrate_owner`)
+    s.controls.pending_rpc.clear()
+    act(mut s, control(.EditMigrateOwner { field: "from", value: "old.owner" }))
+    act(mut s, control(.EditMigrateOwner { field: "to", value: "new.owner" }))
+    act(mut s, control(.MigratePluginOwner { overwrite: false }))
+    assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].op == "plugin_migrate_owner"
+    assert s.controls.pending_rpc[0].text.contains("\"from_owner\":\"old.owner\"")
+    assert s.controls.pending_rpc[0].text.contains("\"to_owner\":\"new.owner\"")
+    assert s.controls.pending_rpc[0].text.contains("\"overwrite\":false")
+}

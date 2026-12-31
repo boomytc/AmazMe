@@ -77,6 +77,8 @@ priv enum ControlAction {
     RefreshPiCompatConfig
     EditPiCompatNodePath { path: str }
     SavePiCompatNodePath
+    EditMigrateOwner { field: str, value: str }
+    MigratePluginOwner { overwrite: bool }
     // Right Sidebar Inline Git
     RefreshRightGit
     PickImage
@@ -469,7 +471,8 @@ priv fn is_control_rpc_op(op: str) -> bool {
         "provider_refresh_models" | "provider_oauth_login" | "provider_oauth_refresh" |
         "provider_models_json" | "picompat_config" |
         "plugin_views_list" | "plugin_ui_event" | "plugin_dialog_pending" |
-        "plugin_dialog_reply" | "plugin_state_push" | "plugin_contract_call" => true
+        "plugin_dialog_reply" | "plugin_state_push" | "plugin_contract_call" |
+        "plugin_shortcut_trigger" | "plugin_render_message" | "plugin_migrate_owner" => true
         _ => false
     }
 }
@@ -1281,9 +1284,22 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 apply_plugin_dialogs_payload(mut s, payload)
             }
         }
-        "plugin_ui_event" | "plugin_dialog_reply" => {
+        "plugin_ui_event" | "plugin_dialog_reply" | "plugin_shortcut_trigger" => {
             s.plugin_ui.views_dirty = true
             s.plugin_ui.dialogs_dirty = true
+        }
+        "plugin_render_message" => {
+            apply_plugin_render_message_reply(mut s, req.call, reply.content)
+        }
+        "plugin_migrate_owner" => {
+            if reply.status == "conflict" {
+                s.controls.status_line = if reply.message.is_empty() { "数据归属迁移冲突，未执行覆盖。" } else { reply.message.clone() }
+            } else {
+                s.ext_manager.migrate_from = ""
+                s.ext_manager.migrate_to = ""
+                s.controls.status_line = "已完成插件 data_owner 数据迁移"
+                enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+            }
         }
         "plugin_state_push" | "plugin_contract_call" => {}
         _ => {}
@@ -1869,6 +1885,21 @@ priv fn control_action(mut s: State, action: ControlAction) {
             let p = s.ext_manager.node_path_draft.trim()
             let body = "{\"action\":\"set\",\"node_path\":${std.json.encode(p)}}"
             enqueue_control_rpc(mut s, agent.Request { op: "picompat_config", text: move body })
+        }
+        .EditMigrateOwner { field, value } => {
+            if field == "from" { s.ext_manager.migrate_from = value.clone() }
+            else if field == "to" { s.ext_manager.migrate_to = value.clone() }
+        }
+        .MigratePluginOwner { overwrite } => {
+            let src = s.ext_manager.migrate_from.trim()
+            let dst = s.ext_manager.migrate_to.trim()
+            if src.is_empty() || dst.is_empty() || src == dst {
+                s.controls.status_line = "请填写两个不同的 data_owner 标识。"
+                return
+            }
+            let rid = next_control_id(mut s, "pmig")
+            let body = "{\"from_owner\":${std.json.encode(src)},\"to_owner\":${std.json.encode(dst)},\"overwrite\":${if overwrite { "true" } else { "false" }}}"
+            enqueue_control_rpc(mut s, agent.Request { op: "plugin_migrate_owner", id: rid, text: move body })
         }
         .RefreshRightGit => {
             if !s.book.session.is_empty() {

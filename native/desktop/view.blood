@@ -553,6 +553,14 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         if s.conversation.view is .Some(c) && agent.active(c) && !composing(s.note) {
             v.key(.Char { ch: '.' }, cmd, command(c, "stop"))
         }
+        // Dispatch active session plugin shortcuts (`plugin_shortcut_trigger`)
+        if !in_settings(s) && s.plugin_ui.focused_ansi_key.is_empty() && !s.plugin_ui.shortcuts.is_empty() {
+            for sc in s.plugin_ui.shortcuts {
+                if parse_plugin_shortcut_spec(sc.key) is .Some((pk, pmods)) {
+                    v.key(pk, pmods, plugin_ui(.TriggerShortcut { key: sc.key.clone() }))
+                }
+            }
+        }
     } else if can_start(s) { v.key(.Enter, cmd, .Start) }
     if !s.book.chat && s.view is .Some(view) && am.active(view) && !composing(s.note) {
         v.key(.Char { ch: '.' }, cmd, .Stop { session: view.id.clone(), run: view.run.clone() })

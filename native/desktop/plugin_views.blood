@@ -39,6 +39,24 @@ priv struct PluginEditorAction {
 }
 
 @derive(std.Json, Eq)
+priv struct PluginShortcutEntry {
+    plugin_id: str = ""
+    key: str = ""
+    description: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct PluginCustomMessageEntry {
+    id: str = ""
+    sid: str = ""
+    parent_id: str = ""
+    custom_type: str = ""
+    data: str = ""
+    created: u64 = 0
+    seq: u64 = 0
+}
+
+@derive(std.Json, Eq)
 priv struct PluginViewsPayload {
     revision: u64 = 0
     views: Vec<PluginSlotEntry> = []
@@ -46,6 +64,9 @@ priv struct PluginViewsPayload {
     notifications: Vec<PluginNotification> = []
     window_title: str = ""
     editor_actions: Vec<PluginEditorAction> = []
+    shortcuts: Vec<PluginShortcutEntry> = []
+    message_renderers: Vec<str> = []
+    custom_messages: Vec<PluginCustomMessageEntry> = []
 }
 
 @derive(std.Json, Eq)
@@ -104,6 +125,7 @@ priv enum PluginUiAction {
     DialogSelect { index: u64 }
     DialogEdit { value: str }
     DialogReply { dialog_id: str, cancelled: bool, confirmed: bool, value: str }
+    TriggerShortcut { key: str }
     RefreshViews
 }
 
@@ -113,6 +135,11 @@ priv struct PluginUiState {
     statuses: Vec<PluginStatusEntry> = []
     notifications: Vec<PluginNotification> = []
     window_title: str = ""
+    shortcuts: Vec<PluginShortcutEntry> = []
+    message_renderers: Vec<str> = []
+    custom_messages: Vec<PluginCustomMessageEntry> = []
+    rendered_messages: Map<str, plugins.ViewNode> = Map.new<str, plugins.ViewNode>()
+    requested_renders: Set<str> = Set.new<str>()
     dialogs: Vec<PluginDialogRequest> = []
     active_dialog_id: str = ""
     dialog_input_draft: str = ""
@@ -317,6 +344,14 @@ priv fn plugin_ui_action(mut s: State, action: PluginUiAction) {
             })
             if s.plugin_ui.dialogs.is_empty() { s.focus_on_open = true }
         }
+        .TriggerShortcut { key } => {
+            if key.trim().is_empty() || s.book.session.is_empty() { return }
+            let id = next_control_id(mut s, "pshort")
+            let body = "{\"key\":${std.json.encode(key.trim())}}"
+            enqueue_control_rpc(mut s, agent.Request {
+                op: "plugin_shortcut_trigger", id, session: s.book.session.clone(), text: move body
+            })
+        }
         .RefreshViews => {
             s.plugin_ui.views_dirty = true
             s.plugin_ui.dialogs_dirty = true
@@ -340,12 +375,28 @@ priv fn sync_active_dialog_draft(mut s: State) {
     }
 }
 
-/// Apply a `plugin_views_list` payload idempotently (monotonic dedup for notifications & editor_actions).
+/// Apply a `plugin_views_list` payload idempotently (monotonic dedup for notifications & editor_actions),
+/// sync registered session shortcuts & custom message renderers, and request `plugin_render_message`
+/// for any unrendered custom entries matching an active message renderer.
 priv fn apply_plugin_views_payload(mut s: State, payload: PluginViewsPayload) {
     s.plugin_ui.revision = payload.revision
     s.plugin_ui.views = payload.views.clone()
     s.plugin_ui.statuses = payload.statuses.clone()
     s.plugin_ui.window_title = payload.window_title.clone()
+    s.plugin_ui.shortcuts = payload.shortcuts.clone()
+    s.plugin_ui.message_renderers = payload.message_renderers.clone()
+    s.plugin_ui.custom_messages = payload.custom_messages.clone()
+    for ce in payload.custom_messages {
+        if ce.id.is_empty() || !s.plugin_ui.message_renderers.contains(ce.custom_type) { continue }
+        let rkey = "${s.book.session}:${ce.id}"
+        if s.plugin_ui.requested_renders.contains(rkey) { continue }
+        let _ = s.plugin_ui.requested_renders.insert(rkey)
+        let msg_raw = if ce.data.trim().starts_with("{") { ce.data.trim() } else { "{\"content\":${std.json.encode(ce.data)}}" }
+        let body = "{\"custom_type\":${std.json.encode(ce.custom_type)},\"message\":$msg_raw,\"width\":80,\"expanded\":true}"
+        enqueue_control_rpc(mut s, agent.Request {
+            op: "plugin_render_message", session: s.book.session.clone(), call: ce.id.clone(), text: move body
+        })
+    }
     for n in payload.notifications {
         if n.id == 0 || n.id <= s.plugin_ui.last_seen_notif_id { continue }
         s.plugin_ui.last_seen_notif_id = n.id
@@ -373,6 +424,113 @@ priv fn apply_plugin_views_payload(mut s: State, payload: PluginViewsPayload) {
 priv fn apply_plugin_dialogs_payload(mut s: State, payload: PluginDialogsPayload) {
     s.plugin_ui.dialogs = payload.dialogs.clone()
     sync_active_dialog_draft(mut s)
+}
+
+/// Parses a `plugin_render_message` response `{"view": ViewNode | null}` and caches the ViewNode by entry id.
+priv fn apply_plugin_render_message_reply(mut s: State, entry_id: str, raw: str) {
+    if entry_id.is_empty() { return }
+    let doc = std.json.Cursor.new(raw)
+    if (try doc.get_field("view")) is .Ok(.Some(v)) {
+        if !((try v.kind()) is .Ok(.Null)) {
+            if (try v.raw()) is .Ok(bytes) {
+                if (try std.text.from_utf8_slice(bytes)) is .Ok(vstr) {
+                    let node_opt: Option<plugins.ViewNode> = try plugins.parse_view_node_json(vstr)
+                    if node_opt is .Some(node) {
+                        s.plugin_ui.rendered_messages.insert(entry_id.clone(), move node)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Parses a Pi/AmazMe plugin shortcut spec (e.g. `"ctrl+shift+r"`, `"cmd+k"`, `"alt+enter"`) into BloodlineUI key + mods.
+priv fn parse_plugin_shortcut_spec(spec: str) -> Option<(ui.KeyIn, ui.Mods)> {
+    let raw = std.text.lower(spec.trim())
+    if raw.is_empty() { return .None }
+    let parts = raw.split("+")
+    if parts.is_empty() { return .None }
+    let mods = ui.Mods {}
+    for i in 0..(parts.len() - 1) {
+        match parts[i].trim() {
+            "cmd" | "meta" | "super" => mods.cmd = true
+            "ctrl" | "control" => mods.ctrl = true
+            "alt" | "opt" | "option" => mods.opt = true
+            "shift" => mods.shift = true
+            _ => return .None
+        }
+    }
+    let key_part = parts[parts.len() - 1].trim()
+    let key_opt: Option<ui.KeyIn> = match key_part {
+        "enter" | "return" => .Some(.Enter)
+        "escape" | "esc" => .Some(.Escape)
+        "tab" => .Some(.Tab)
+        "space" => .Some(.Space)
+        "up" => .Some(.Up)
+        "down" => .Some(.Down)
+        "left" => .Some(.Left)
+        "right" => .Some(.Right)
+        _ => {
+            if key_part.len() == 1 {
+                let b = key_part.byte(0)
+                if b >= 32 && b <= 126 {
+                    let found: Option<ui.KeyIn> = .None
+                    for ch in std.text.chars(key_part) {
+                        found = .Some(.Char { ch })
+                        break
+                    }
+                    found
+                } else { .None }
+            } else { .None }
+        }
+    }
+    let .Some(k) = key_opt else { return .None }
+    .Some((k, mods))
+}
+
+priv fn has_rendered_custom_messages(s: State) -> bool {
+    for ce in s.plugin_ui.custom_messages {
+        if s.plugin_ui.rendered_messages.lookup(ce.id).is_some() { return true }
+    }
+    false
+}
+
+priv fn plugin_custom_messages_height(s: State) -> f32 {
+    let total = 0.0f32
+    let shown = 0u64
+    for ce in s.plugin_ui.custom_messages {
+        let .Some(node) = s.plugin_ui.rendered_messages.lookup(ce.id) else { continue }
+        if shown > 0 { total += 6.0 }
+        shown += 1
+        if node.kind == "ansi_panel" {
+            let rows = std.num.min(std.num.max(node.lines.len(), 1u64), 20u64)
+            total += std.f32.min(rows.to_f32() * ANSI_ROW_H + 36.0, 220.0)
+        } else {
+            total += 48.0
+        }
+    }
+    total
+}
+
+priv fn render_plugin_custom_messages(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, avail_w: f32) {
+    if !has_rendered_custom_messages(s) { return }
+    v.col("plugin-custom-messages", ui.Box { gap: 6.0 }) { mut v =>
+        for i in 0..s.plugin_ui.custom_messages.len() {
+            let ce = s.plugin_ui.custom_messages[i]
+            let .Some(node) = s.plugin_ui.rendered_messages.lookup(ce.id) else { continue }
+            let synth = PluginSlotEntry {
+                plugin_id: "renderer.${ce.custom_type}", session_id: s.book.session.clone()
+                slot: "message.foot", view_id: ce.id.clone(), title: ce.custom_type.clone(), node: node.clone()
+            }
+            v.col("cmsg:$i", ui.Box {
+                gap: 4.0, pad: ui.Insets.xy(10.0, 8.0)
+                style: v.style(glass_inner_card_style(s, t, false))
+            }) { mut v =>
+                line(mut v, "ctype", ce.custom_type, t.muted, 11.0, true)
+                render_plugin_node(s, synth, node, "node", 0, mut v, t, avail_w - 20.0)
+            }
+        }
+    }
 }
 
 // ============================================================================

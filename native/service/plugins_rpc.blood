@@ -128,6 +128,13 @@ priv struct PluginStatusWire {
 }
 
 @derive(std.Json, Eq)
+priv struct PluginShortcutWire {
+    plugin_id: str = ""
+    key: str = ""
+    description: str = ""
+}
+
+@derive(std.Json, Eq)
 priv struct PluginViewsListResp {
     revision: u64 = 0
     views: Vec<SlotViewWire> = []
@@ -135,6 +142,9 @@ priv struct PluginViewsListResp {
     notifications: Vec<PluginNotifyItem> = []
     window_title: str = ""
     editor_actions: Vec<PluginEditorAction> = []
+    shortcuts: Vec<PluginShortcutWire> = []
+    message_renderers: Vec<str> = []
+    custom_messages: Vec<agentdb.SessionCustomEntry> = []
 }
 
 @derive(std.Json, Copy, Eq)
@@ -580,6 +590,35 @@ priv fn handle_plugin_views_list(mut a: Assistant, req: agent.Request) -> agent.
             statuses.push(PluginStatusWire { key: k.clone(), text: v })
         }
     }
+    let shortcuts = Vec.new<PluginShortcutWire>()
+    let renderers = Vec.new<str>()
+    let custom_messages = Vec.new<agentdb.SessionCustomEntry>()
+    if !req.session.is_empty() {
+        for sc in a.plugins.session_shortcuts.lookup(req.session) ?? [] {
+            if !sc.spec.key.trim().is_empty() {
+                shortcuts.push(PluginShortcutWire {
+                    plugin_id: sc.plugin_id.clone(), key: sc.spec.key.trim(), description: sc.spec.description.clone()
+                })
+            }
+        }
+        for r in a.plugins.session_renderers.lookup(req.session) ?? [] {
+            if !r.custom_type.trim().is_empty() && !renderers.contains(r.custom_type) {
+                renderers.push(r.custom_type.clone())
+            }
+        }
+        if !renderers.is_empty() {
+            let entries = agentdb.list_custom_entries(mut a.db, req.session)?
+            for ce in entries {
+                if renderers.contains(ce.custom_type) {
+                    custom_messages.push(ce.clone())
+                }
+            }
+            if custom_messages.len() > 24 {
+                let n = custom_messages.len()
+                custom_messages = custom_messages.slice(n - 24, n)
+            }
+        }
+    }
     agent.Reply {
         status: "ok"
         content: std.json.encode(PluginViewsListResp {
@@ -589,6 +628,9 @@ priv fn handle_plugin_views_list(mut a: Assistant, req: agent.Request) -> agent.
             notifications: a.plugins.notifications.clone()
             window_title: a.plugins.sup.host.window_title.clone()
             editor_actions: a.plugins.editor_actions.clone()
+            shortcuts: move shortcuts
+            message_renderers: move renderers
+            custom_messages: move custom_messages
         })
     }
 }

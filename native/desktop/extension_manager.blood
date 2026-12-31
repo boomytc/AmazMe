@@ -135,6 +135,9 @@ priv struct ExtensionManagerState {
     // Pi-Compat Node (>= 22.19) config
     picompat: PiCompatConfigPayload = PiCompatConfigPayload {}
     node_path_draft: str = ""
+    // Safe data_owner migration inputs
+    migrate_from: str = ""
+    migrate_to: str = ""
 }
 
 priv fn extension_entry_id(e: ExtensionEntry) -> str {
@@ -572,10 +575,33 @@ priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.V
                 }
             }
         }
-        // Pi Package Installer, Pi Import, Project Trust & Node Runtime Config
+        // Pi Package Installer, Pi Import, Project Trust, Node Runtime & Data Owner Migration
         pi_package_installer_card(s, mgr, mut v, t)
         project_trust_card(s, mgr, mut v, t)
         picompat_node_card(s, mgr, mut v, t)
+        v.col("plugin-owner-migrate", ui.Box {
+            gap: 8.0, pad: ui.Insets.xy(16.0, 12.0)
+            style: v.style(glass_inner_card_style(s, t, false))
+        }) { mut v =>
+            line(mut v, "title", "插件数据归属迁移（data_owner）", t.text, 13.5, true)
+            line(mut v, "desc", "将旧插件 data_owner 下的 KV 与表数据原子迁移到新归属（默认禁止覆盖冲突键）。", t.muted, 11.5, false)
+            v.row("fields", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.field("from", "源 data_owner（如 old.plugin）", mgr.migrate_from,
+                    ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
+                        control(.EditMigrateOwner { field: "from", value: move value })
+                    }
+                v.field("to", "目标 data_owner（如 new.plugin）", mgr.migrate_to,
+                    ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
+                        control(.EditMigrateOwner { field: "to", value: move value })
+                    }
+                bloodlineui.action(mut v, "migrate-btn", "安全迁移", t,
+                    bloodlineui.Action {
+                        kind: .Secondary, height: 30.0
+                        disabled: mgr.migrate_from.trim().is_empty() || mgr.migrate_to.trim().is_empty()
+                    },
+                    control(.MigratePluginOwner { overwrite: false }))
+            }
+        }
         // Unified Plugin Runtime & Pi Packages Directory Card (isolated to current AmazMe instance)
         let pi_reveal = if !mgr.pi_packages_dir.is_empty() {
             if mgr.pi_packages_dir_exists { mgr.pi_packages_dir.clone() }
