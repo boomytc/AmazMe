@@ -136,7 +136,7 @@ test "branch destinations remain aligned with the composer at every sidebar widt
         let note = box(scene, input.child("note"))
         let model = box(scene, input.child("commands").child("model"))
         let folder = box(scene, branch.child("folder"))
-        let start = box(scene, input.child("commands").child("start"))
+        let start = box(scene, input.child("commands").child(run_control(s, "send", true)))
         assert aligned(title.x, area.x) && aligned(title.w, area.w)
         let insert = box(scene, input.child("commands").child("attach-image"))
         assert aligned(note.x, insert.x) && aligned(insert.x + bloodlineui.CONTROL_INSET, area.x + MESSAGE_INSET)

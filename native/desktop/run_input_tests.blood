@@ -1,0 +1,120 @@
+namespace desktop
+
+priv fn run_fixture(action: str) -> agent.Session {
+    let phase = match action {
+        "send" => "done"
+        "retry" => "failed"
+        "signal" | "continue" => "paused"
+        _ => "generating"
+    }
+    agent.Session { id: "s", folder: "/demo", phase: phase.clone(), run: "A", seq: 4, budget: 4096, rounds: 24,
+        pause_id: if phase == "paused" { "p1" } else { "" } }
+}
+
+priv fn run_button(s: State, role: str) -> ui.Id {
+    let body = ui.key("root").child("body")
+    let parent = if role == "pause" || role == "retry" { body.child("header") }
+        else { body.child("composer").child("commands") }
+    let uses_draft = role == "send" || role == "queue" || role == "steer" || role == "signal"
+    parent.child(run_control(s, role, uses_draft))
+}
+
+test "a stop press cannot send the draft when the run finishes, or a send press stop an incoming run" {
+    provide { ui.WindowHost } {
+        let win = ui.Window.open(600.0, 520.0, "Action", .Light, .Headless { scale: .Scale1x })
+        defer win.close()
+        for role in ["stop", "send"] {
+            let c = run_fixture(role)
+            let s = seeded_chat(c.clone())
+            act(mut s, .Typed { value: "只保留草稿" })
+            let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let _ = scene.step_host(s, mut win)
+            let old = run_button(s, role)
+            let r = box(scene, old)
+            let x = r.x + r.w / 2.0
+            let y = r.y + r.h / 2.0
+            scene.input(mut s, .Down { x, y })
+            let _ = scene.step_host(s, mut win)
+            assert scene.focused() == old
+            let next = if role == "stop" { "send" } else { "stop" }
+            let current = agent.Session { seq: 5, run: if role == "stop" { "A" } else { "B" }, ..run_fixture(next) }
+            install_chat(mut s, agent.Reply { status: "ok", view: .Some(move current) })
+            scene.invalidate()
+            let _ = scene.step_host(s, mut win)
+            let fresh = run_button(s, next)
+            assert box(scene, fresh).contains(x, y)
+            scene.input(mut s, .Up { x, y })
+            assert !blocked(s) && scene.focused() != fresh && old != fresh && s.note.doc.text() == "只保留草稿"
+            scene.input(mut s, .Activate { id: old })
+            assert !blocked(s)
+            scene.input(mut s, .Activate { id: fresh })
+            assert s.conversation.plan is .Some(req) && req.op == next
+        }
+    }
+}
+
+test "run controls consume held activation keys and leave fresh presses available" {
+    provide { ui.WindowHost } {
+        let win = ui.Window.open(600.0, 520.0, "Run", .Dark, .Headless { scale: .Scale1x })
+        defer win.close()
+        for role in ["send", "stop", "retry", "pause", "queue", "steer", "continue", "signal"] {
+            let s = seeded_chat(run_fixture(role))
+            act(mut s, .Typed { value: "补充说明" })
+            let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let _ = scene.step_host(s, mut win)
+            let id = run_button(s, role)
+            scene.input(mut s, .Focus { id })
+            let _ = scene.step_host(s, mut win)
+            assert scene.focused() == id
+            for code in [ui.engine.HOST_KEY_ENTER, ui.engine.HOST_KEY_SPACE] {
+                let _ = win.route_event(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: ui.engine.MOD_REPEAT,
+                    a: code, b: 0, t_ns: 1 }, mut scene, mut s)
+                assert !blocked(s) && s.note.doc.text() == "补充说明"
+            }
+            scene.input(mut s, .Key { key: .Enter })
+            let op = match role { "queue" => "followup", "continue" | "signal" => "resume", _ => role.clone() }
+            assert s.conversation.plan is .Some(req) && req.op == op
+        }
+    }
+}
+
+test "a run update preserves real presses unless their destination, pause ticket or consumed draft changed" {
+    for role in ["stop", "send", "pause", "retry", "steer", "queue", "continue", "signal"] {
+        for change in ["refresh", "replace", "edit"] {
+            let c = run_fixture(role)
+            let s = seeded_chat(c.clone())
+            act(mut s, .Typed { value: "原稿" })
+            let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let sh = ui.FakeShell {}
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            let old = run_button(s, role)
+            let r = box(scene, old)
+            let x = r.x + r.w / 2.0
+            let y = r.y + r.h / 2.0
+            scene.input(mut s, .Down { x, y })
+            if change == "edit" { act(mut s, .Typed { value: "追加" }) }
+            else {
+                c.seq += 1
+                if change == "replace" {
+                    if c.phase == "paused" { c.pause_id = "p2" } else { c.run = "B" }
+                } else if c.phase == "generating" { c.preview = "下一段输出" }
+                install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()) })
+            }
+            scene.invalidate()
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            let fresh = run_button(s, role)
+            assert box(scene, fresh).contains(x, y)
+            scene.input(mut s, .Up { x, y })
+            let consumes = role == "send" || role == "queue" || role == "steer" || role == "signal"
+            let valid = change == "refresh" || (change == "edit" && !consumes)
+            assert s.conversation.plan.is_some() == valid && (old == fresh) == valid
+            if change == "edit" { assert s.note.doc.text() == "原稿追加" }
+        }
+    }
+}

@@ -214,7 +214,7 @@ test "typing in the very same event batch as click or Cmd Return cannot be clear
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         scene.input(mut s, .Commit { text: "第一份" })
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        if use_button { click(mut scene, mut s, box.child("commands").child("start")) }
+        if use_button { click(mut scene, mut s, box.child("commands").child(run_control(s, "send", true))) }
         else { scene.input(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } }) }
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         let .Some(req) = s.conversation.plan.clone() else { assert false; return }

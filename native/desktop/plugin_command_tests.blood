@@ -52,8 +52,8 @@ test "a bound extension command cannot become a model followup if a run starts a
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let bar = ui.key("root").child("body").child("composer").child("commands")
-    assert scene.rect_of(bar.child("queue")).is_none() && scene.rect_of(bar.child("steer")).is_none()
-    assert scene.rect_of(bar.child("start")).is_some() && draft_for(s.book) == "/inspect-view 仅传给扩展"
+    assert scene.rect_of(bar.child(run_control(s, "queue", true))).is_none() && scene.rect_of(bar.child(run_control(s, "steer", true))).is_none()
+    assert scene.rect_of(bar.child(run_control(s, "stop"))).is_some() && draft_for(s.book) == "/inspect-view 仅传给扩展"
 }
 
 test "plugin completion is undoable and a command removed after selection never becomes a message" {

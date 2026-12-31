@@ -79,7 +79,8 @@ priv fn run_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: age
             chat(.History { older: false }))
     }
     if agent.can_pause(c) {
-        icon_button(mut v, "pause", .Pause, "暂停", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: !writable(s) }, command(c, "pause"))
+        guarded_icon_button(mut v, run_control(s, "pause"), .Pause, "暂停", t,
+            bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: !writable(s) }, command(c, "pause"))
     } else if c.phase == "question" && c.question is .Some(q) {
         bloodlineui.action(mut v, request_control(s, "reply"), "回答问题", t, bloodlineui.Action { kind: .Primary, height: 30.0, disabled: !writable(s) },
             question_message(s, c, q, .Open))
@@ -90,7 +91,8 @@ priv fn run_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: age
         ignore_activation_repeat(mut v)
     } else if !c.readonly && c.budget > 0 && (c.plan.is_empty() || c.run != c.plan) &&
         (c.phase == "failed" || c.phase == "interrupted" || c.phase == "limited" || c.phase == "stopped") {
-        icon_button(mut v, "retry", .Retry, "重新运行", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: blocked(s) || !s.online || !state.configured },
+        guarded_icon_button(mut v, run_control(s, "retry"), .Retry, "重新运行", t,
+            bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: blocked(s) || !s.online || !state.configured },
             chat(.Command { request: agent.Request { op: "retry", session: c.id.clone(), expected: c.run.clone(),
                 budget: s.book.budget, rounds: s.book.rounds } }))
     }

@@ -46,7 +46,7 @@ test "long extension cards share space with the last message and every composer 
         assert list.y + list.h <= box(scene, above).y && box(scene, above).y + box(scene, above).h <= input.y
         assert input.h == input_height(4) && input.y + input.h <= footer.y
         assert aligned(footer.y + footer.h, height - BODY_BOTTOM)
-        let send = box(scene, editor.child("commands").child("start"))
+        let send = box(scene, editor.child("commands").child(run_control(s, "send", true)))
         assert send.y + send.h <= footer.y && send.x + send.w <= width
         if width >= BREAKPOINT {
             let manage = box(scene, ui.key("root").child("nav").child("manage"))

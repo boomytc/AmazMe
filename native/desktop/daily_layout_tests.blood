@@ -186,7 +186,7 @@ test "running controls and verified goals fit the title strip and preserve the r
         let label = box(scene, head.child("project").child("title"))
         assert label.w > 42.0 && scene.rect_of(body.child("status")).is_none()
         let edge = label.x + label.w
-        for name in ["activity", "older", "pause", "files", "details"] {
+        for name in ["activity", "older", run_control(s, "pause"), "files", "details"] {
             let hit = box(scene, head.child(name))
             assert hit.y >= HEADER_TOP && hit.x >= edge && aligned(label.y + label.h/2.0, hit.y + hit.h/2.0)
             edge = hit.x + hit.w
@@ -244,7 +244,7 @@ test "project chooser stays within the composer edges even with both sidebars an
         let composer = box(scene, body.child("composer"))
         let welcome = body.child("welcome")
         let commands = body.child("composer").child("commands")
-        let send = box(scene, commands.child("start"))
+        let send = box(scene, commands.child(run_control(s, "send", true)))
         assert send.x + send.w <= composer.x + composer.w
         let pill = box(scene, body.child("location").child("workspace-pill"))
         assert pill.x >= composer.x && pill.x + pill.w <= composer.x + composer.w
@@ -386,9 +386,9 @@ test "composer keeps follow-up controls and the stop button in bounds for wide m
                 let bar = box(scene, input)
                 let model = box(scene, controls.child("model"))
                 let policy = box(scene, controls.child("policy-pill"))
-                let steer = box(scene, controls.child("steer"))
-                let queue = box(scene, controls.child("queue"))
-                let stop = box(scene, controls.child("start"))
+                let steer = box(scene, controls.child(run_control(s, "steer", true)))
+                let queue = box(scene, controls.child(run_control(s, "queue", true)))
+                let stop = box(scene, controls.child(run_control(s, "stop")))
                 let detail = controls.child("model").child("detail")
                 let caret = box(scene, controls.child("model").child("caret"))
                 let label = box(scene, controls.child("model").child("lbl"))
@@ -406,7 +406,7 @@ test "composer keeps follow-up controls and the stop button in bounds for wide m
             s.conversation.plan = .Some(agent.Request { op: "followup", session: "controls", expected: "r" })
             scene.invalidate()
             let _ = scene.step_host(s, mut win)
-            assert scene.rect_of(controls.child("queue")).is_none() && scene.rect_of(controls.child("steer")).is_none()
+            assert scene.rect_of(controls.child(run_control(s, "queue", true))).is_none() && scene.rect_of(controls.child(run_control(s, "steer", true))).is_none()
             let status = box(scene, controls.child("help"))
             assert status.w >= win.measure_text("等待确认", 12.5, ui.FACE_REGULAR, "") - 1.0
         }

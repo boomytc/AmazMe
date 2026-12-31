@@ -72,6 +72,16 @@ priv fn hint_for(mut v: ui.View<Msg>, text: str, _t: bloodlineui.Theme, key: str
     hint_target(mut v, owner, text, "")
 }
 
+// A node has one input mask. Keep hover and keyboard hints while blocking
+// only auto-repeat, leaving a deliberate key or AX press to the native button.
+priv fn guarded_hint(mut v: ui.View<Msg>, owner: ui.Id, label: str, extra: str = "") {
+    let viewport = v.vp()
+    v.on_input_masked(hint_mask().with(.Key)) { move ev =>
+        if ev.kind is .Key { key: .Enter | .Space, repeat: true } { .Take }
+        else { hint_reply(move ev, owner, viewport, label, extra) }
+    }
+}
+
 // Measure shaped prefixes in order. A wide glyph affects just the line
 // it belongs to, and the host can resolve the candidates in one batch.
 priv fn hint_line(mut v: ui.View<Msg>, text: str, inner: f32, font: ui.Font, mut at: u64) -> str {
@@ -179,6 +189,16 @@ priv fn hint_overlay(s: HintState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 
 priv fn icon_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: str,
     t: bloodlineui.Theme, style: bloodlineui.Action, move action: Msg, hint: str = "", reveal: bool = true) {
+    draw_icon_button(mut v, key, symbol, label, t, style, move action, hint, reveal, false)
+}
+
+priv fn guarded_icon_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: str,
+    t: bloodlineui.Theme, style: bloodlineui.Action, move action: Msg, hint: str = "", reveal: bool = true) {
+    draw_icon_button(mut v, key, symbol, label, t, style, move action, hint, reveal, true)
+}
+
+priv fn draw_icon_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: str,
+    t: bloodlineui.Theme, style: bloodlineui.Action, move action: Msg, hint: str, reveal: bool, guarded: bool) {
     let owner = v.scope_id().child(key)
     let filled = style.kind == .Primary || style.kind == .Danger
     let quiet = style.kind == .Ghost && !style.selected
@@ -234,7 +254,8 @@ priv fn icon_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: 
     v.describe(flags | (if style.disabled { ui.DISABLED } else { 0u8 }), "")
     v.describe_label(label)
     match move wrap { .Some(g) => v.end(move g), .None => {} }
-    hint_target(mut v, owner, label, hint)
+    if guarded { guarded_hint(mut v, owner, label, hint) }
+    else { hint_target(mut v, owner, label, hint) }
 }
 
 /// Native macOS capsule toggle switch expressing boolean state visually without redundant "已开启/已关闭" text.

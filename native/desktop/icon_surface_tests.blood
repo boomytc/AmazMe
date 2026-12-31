@@ -19,7 +19,7 @@ test "workspace glyphs share centers and hits across both themes at and around t
         let open = header.child("files")
         let original = box(scene, open)
         let commands = body.child("composer").child("commands")
-        let send = box(scene, commands.child("start"))
+        let send = box(scene, commands.child(run_control(s, "send", true)))
         let attach = box(scene, commands.child("attach-image"))
         assert aligned(send.y, attach.y) && aligned(send.h, attach.h)
         assert scene.rect_of(commands.child("skills")).is_none()
@@ -40,7 +40,7 @@ test "workspace glyphs share centers and hits across both themes at and around t
         let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
         assert s.hint.text == "工作区" && scene.rect_of(tip_id()).is_some()
         assert original == box(scene, open) && original.w == original.h
-        assert box(scene, commands.child("start")) == send
+        assert box(scene, commands.child(run_control(s, "send", true))) == send
         click(mut scene, mut s, open)
         let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
         if width >= RIGHT_BREAKPOINT {

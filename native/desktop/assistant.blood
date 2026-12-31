@@ -196,6 +196,22 @@ priv fn composer_dropdown_trigger(s: State, mut v: ui.View<Msg>, key: str, label
     v.describe(ui.SELECTABLE | (if open { ui.SELECTED } else { 0u8 }), detail)
 }
 
+// A release belongs to a role and its destination, not a position in the
+// toolbar. Streaming updates change seq and preview without replacing a run.
+priv fn run_control(s: State, role: str, draft: bool = false) -> str {
+    let owner = ui.key(role).index(s.revision).child(s.book.session).child(s.book.branch)
+    if s.conversation.view is .Some(c) {
+        owner = owner.child(c.run)
+        if role == "signal" || role == "continue" { owner = owner.child(c.pause_id) }
+        if draft && s.book.intent == "resolve" && c.pending is .Some(p) { owner = owner.child(p.id).child(p.seal) }
+    }
+    if draft {
+        owner = owner.index(s.book.generation).child(s.book.intent).index(s.book.fork_at).child(s.book.author)
+        if s.book.session.is_empty() { owner = owner.child(s.book.folder).child(s.book.selection.root) }
+    }
+    "$role:${owner.hash()}"
+}
+
 priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: f32) {
     if showing_inbox(s) { inbox_controls(s, mut v, t); return }
     if completing(s) {
@@ -211,7 +227,8 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         if !c.parent.is_empty() {
             icon_button(mut v, "parent", .Back, "返回父会话", t, bloodlineui.Action { kind: .Ghost }, Msg.Visit { session: c.parent.clone(), folder: c.folder.clone() })
         }
-        if agent.active(c) { icon_button(mut v, "start", .Stop, "停止", t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) || !s.online }, command(c, "stop")) }
+        if agent.active(c) { guarded_icon_button(mut v, run_control(s, "stop"), .Stop, "停止", t,
+            bloodlineui.Action { kind: .Ghost, disabled: blocked(s) || !s.online }, command(c, "stop")) }
         return
     }
     let ordinary = s.book.intent == "send"
@@ -312,10 +329,12 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
     } else if detach {
         detach_action(s, mut v, t)
     } else if followup && s.conversation.view is .Some(c) {
-        bloodlineui.action(mut v, "steer", "插话", t, bloodlineui.Action { kind: .Ghost },
+        bloodlineui.action(mut v, run_control(s, "steer", true), "插话", t, bloodlineui.Action { kind: .Ghost },
             chat(.Queue { run: c.run.clone(), steer: true }))
-        bloodlineui.action(mut v, "queue", "排队", t, bloodlineui.Action {},
+        ignore_activation_repeat(mut v)
+        bloodlineui.action(mut v, run_control(s, "queue", true), "排队", t, bloodlineui.Action {},
             chat(.Queue { run: c.run.clone(), steer: false }))
+        ignore_activation_repeat(mut v)
     }
     if s.conversation.view is .Some(c) && c.archived {
         if s.conversation.panel != "details" {
@@ -326,16 +345,18 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         let disabled = if active { pending || in_ime || !s.online } else { !can_post(s) }
         if !active && local_command && choice is .Some(bound) {
             let shortcut = if s.book.command_enter { "⌘回车" } else { "回车" }
-            icon_button(mut v, "start", .Play, "运行扩展命令 ${bound.name}", t,
+            guarded_icon_button(mut v, run_control(s, "command", true), .Play, "运行扩展命令 ${bound.name}", t,
                 bloodlineui.Action { kind: .Primary, disabled }, move action, "$shortcut · 运行扩展命令")
         } else if active || ordinary {
             let shortcut = if active { "⌘." } else if s.book.command_enter { "⌘回车" } else { "回车发送，⇧回车换行" }
-            icon_button(mut v, "start", if active { .Stop } else { .ArrowUp }, if active { "停止" } else { "发送" }, t,
+            let key = if active { run_control(s, "stop") } else { run_control(s, "send", true) }
+            guarded_icon_button(mut v, key, if active { .Stop } else { .ArrowUp }, if active { "停止" } else { "发送" }, t,
                 bloodlineui.Action { kind: if active { .Secondary } else { .Primary }, disabled }, move action, shortcut)
         } else {
-            bloodlineui.action(mut v, "start", submit_label(s.book.intent), t,
+            let key = run_control(s, "send", true)
+            bloodlineui.action(mut v, key, submit_label(s.book.intent), t,
                 bloodlineui.Action { kind: .Primary, disabled }, move action)
-            hint_for(mut v, "⌘回车确认", t)
+            guarded_hint(mut v, v.scope_id().child(key), "⌘回车确认")
         }
     }
 }

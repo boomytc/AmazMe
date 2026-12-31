@@ -15,7 +15,7 @@ test "the pause action targets this run without taking a draft and attention rev
     let sh = ui.FakeShell {}
     let body = ui.key("root").child("body")
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    let button = body.child("header").child("pause")
+    let button = body.child("header").child(run_control(s, "pause"))
     click(mut scene, mut s, button)
     assert s.conversation.plan is .Some(p) && p.op == "pause" && p.expected == "task" && p.text.is_empty() && p.session == "s"
     s.conversation.plan = .None
@@ -33,8 +33,8 @@ test "the pause action targets this run without taking a draft and attention rev
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(button).is_none() && needs_attention(c) && !can_post(s)
     let controls = body.child("composer").child("commands")
-    assert scene.rect_of(controls.child("signal")).is_some()
-    click(mut scene, mut s, controls.child("continue"))
+    assert scene.rect_of(controls.child(run_control(s, "signal", true))).is_some()
+    click(mut scene, mut s, controls.child(run_control(s, "continue")))
     let .Some(r) = s.conversation.plan.clone() else { assert false; return }
     assert r.op == "resume" && r.call == "p-1" && r.expected == "task" && r.text.is_empty()
     s.conversation.plan = .None

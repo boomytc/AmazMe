@@ -38,7 +38,7 @@ test "a plan is a separate draft, validates dependencies and only submits on exp
     assert can_post(s) && s.conversation.plan.is_none()
     click(mut scene, mut s, body.child("plan-head").child("limit:3"))
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, body.child("composer").child("commands").child("start"))
+    click(mut scene, mut s, body.child("composer").child("commands").child(run_control(s, "send", true)))
     let .Some(r) = s.conversation.plan else { assert false; return }
     assert r.op == "plan" && r.parallel == 3 && r.tasks.len() == 3 && r.tasks[2].depends == ["layout", "tests"]
     assert r.session == "parent" && r.budget == s.book.budget && r.branch == "main"
