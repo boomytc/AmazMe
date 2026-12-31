@@ -1,0 +1,323 @@
+namespace plugins
+
+@derive(Copy, Eq)
+pub enum ContractError {
+    InvalidSemver
+    InvalidRange
+    ContractNotFound
+    MethodNotFound
+    VersionMismatch
+    DuplicateExport
+    EngineIncompatible
+    MissingDependency
+}
+
+@derive(Copy, Eq)
+pub struct Semver {
+    pub major: u64 = 0
+    pub minor: u64 = 0
+    pub patch: u64 = 0
+}
+
+pub fn parse_semver(raw: str) -> Semver fails { ContractError } {
+    let trimmed = raw.trim()
+    let clean = if trimmed.starts_with("v") || trimmed.starts_with("V") {
+        trimmed[1..trimmed.len()].clone()
+    } else {
+        trimmed
+    }
+    if clean.is_empty() { fail .InvalidSemver }
+    // Strip optional prerelease (-...) or build metadata (+...) for numeric core comparison
+    let core = clean.split("+")[0].split("-")[0]
+    let parts = core.split(".")
+    if parts.len() == 0 || parts.len() > 3 { fail .InvalidSemver }
+    let major = std.num.parse_u64(parts[0]) catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail .InvalidSemver
+    }
+    let minor = if parts.len() >= 2 {
+        std.num.parse_u64(parts[1]) catch {
+            std.Malformed { .. } | std.Overflow { .. } => fail .InvalidSemver
+        }
+    } else {
+        0
+    }
+    let patch = if parts.len() >= 3 {
+        std.num.parse_u64(parts[2]) catch {
+            std.Malformed { .. } | std.Overflow { .. } => fail .InvalidSemver
+        }
+    } else {
+        0
+    }
+    Semver { major, minor, patch }
+}
+
+pub fn semver_cmp(a: Semver, b: Semver) -> i64 {
+    if a.major != b.major { return if a.major < b.major { -1 } else { 1 } }
+    if a.minor != b.minor { return if a.minor < b.minor { -1 } else { 1 } }
+    if a.patch != b.patch { return if a.patch < b.patch { -1 } else { 1 } }
+    0
+}
+
+priv fn match_atom(ver: Semver, atom: str) -> bool fails { ContractError } {
+    let t = atom.trim()
+    if t.is_empty() || t == "*" || t == "x" || t == "X" { return true }
+    if t.starts_with(">=") {
+        let bound = parse_semver(t[2..t.len()])?
+        return semver_cmp(ver, bound) >= 0
+    }
+    if t.starts_with("<=") {
+        let bound = parse_semver(t[2..t.len()])?
+        return semver_cmp(ver, bound) <= 0
+    }
+    if t.starts_with(">") {
+        let bound = parse_semver(t[1..t.len()])?
+        return semver_cmp(ver, bound) > 0
+    }
+    if t.starts_with("<") {
+        let bound = parse_semver(t[1..t.len()])?
+        return semver_cmp(ver, bound) < 0
+    }
+    if t.starts_with("^") {
+        let bound = parse_semver(t[1..t.len()])?
+        if semver_cmp(ver, bound) < 0 { return false }
+        let upper = if bound.major > 0 {
+            Semver { major: bound.major + 1, minor: 0, patch: 0 }
+        } else if bound.minor > 0 {
+            Semver { major: 0, minor: bound.minor + 1, patch: 0 }
+        } else {
+            Semver { major: 0, minor: 0, patch: bound.patch + 1 }
+        }
+        return semver_cmp(ver, upper) < 0
+    }
+    if t.starts_with("~") {
+        let bound = parse_semver(t[1..t.len()])?
+        if semver_cmp(ver, bound) < 0 { return false }
+        let upper = Semver { major: bound.major, minor: bound.minor + 1, patch: 0 }
+        return semver_cmp(ver, upper) < 0
+    }
+    if t.starts_with("=") {
+        let bound = parse_semver(t[1..t.len()])?
+        return semver_cmp(ver, bound) == 0
+    }
+    let bound = parse_semver(t)?
+    semver_cmp(ver, bound) == 0
+}
+
+/// Evaluates whether `version` satisfies a semver `range`.
+/// Supports `*`, exact `1.2.3`, `^1.2.3`, `~1.2.3`, `>=`, `>`, `<=`, `<`, `=`,
+/// space/comma-separated AND clauses, and `||`-separated OR alternatives.
+pub fn semver_satisfies(version: str, range: str) -> bool fails { ContractError } {
+    let ver = parse_semver(version)?
+    let trimmed = range.trim()
+    if trimmed.is_empty() || trimmed == "*" { return true }
+    let branches = trimmed.split("||")
+    for branch in branches {
+        let b = branch.trim()
+        if b.is_empty() { fail .InvalidRange }
+        let normalized = b.replace(",", " ")
+        let tokens = normalized.split(" ")
+        let all_ok = true
+        let saw_atom = false
+        for tok in tokens {
+            let clean = tok.trim()
+            if clean.is_empty() { continue }
+            saw_atom = true
+            if !match_atom(ver, clean)? {
+                all_ok = false
+                break
+            }
+        }
+        if !saw_atom { fail .InvalidRange }
+        if all_ok { return true }
+    }
+    false
+}
+
+/// Checks whether a plugin's `engines.amazme` constraint allows `host_version`.
+pub fn check_engine_compat(engines_amazme: str, host_version: str) fails { ContractError } {
+    let spec = engines_amazme.trim()
+    if spec.is_empty() || spec == "*" { return }
+    let ok = semver_satisfies(host_version, spec)?
+    if !ok { fail .EngineIncompatible }
+}
+
+// ============================================================================
+// Contract Registry & Router
+// ============================================================================
+
+@derive(Eq)
+pub struct ContractRegistration {
+    pub contract: str = ""
+    pub version: str = "1.0.0"
+    pub provider_plugin: str = ""
+    pub methods: Vec<str> = []
+    pub events: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct ContractRoute {
+    pub contract: str = ""
+    pub version: str = ""
+    pub provider_plugin: str = ""
+    pub method: str = ""
+}
+
+@derive(Eq)
+pub struct DependencyIssue {
+    pub plugin_id: str = ""
+    pub requirement: str = ""
+    pub range: str = ""
+    pub reason: str = ""
+}
+
+pub struct ContractRouter {
+    pub exports: Vec<ContractRegistration> = []
+    pub installed_versions: Map<str, str> = Map.new()
+}
+
+pub fn ContractRouter.new() -> ContractRouter {
+    ContractRouter {}
+}
+
+pub fn ContractRouter.register_plugin_version(mut rt: ContractRouter, plugin_id: str, version: str) fails { ContractError } {
+    let _ = parse_semver(version)?
+    rt.installed_versions.insert(plugin_id.clone(), version.clone())
+}
+
+pub fn ContractRouter.register_export(
+    mut rt: ContractRouter,
+    provider_plugin: str,
+    spec: ContractExportSpec,
+) fails { ContractError } {
+    if spec.name.trim().is_empty() { fail .ContractNotFound }
+    let _ = parse_semver(spec.version)?
+    for existing in rt.exports {
+        if existing.contract == spec.name && existing.version == spec.version {
+            if existing.provider_plugin != provider_plugin {
+                fail .DuplicateExport
+            }
+            return
+        }
+    }
+    rt.exports.push(ContractRegistration {
+        contract: spec.name.clone()
+        version: spec.version.clone()
+        provider_plugin: provider_plugin.clone()
+        methods: spec.methods.clone()
+        events: spec.events.clone()
+    })
+}
+
+pub fn ContractRouter.unregister_plugin(mut rt: ContractRouter, plugin_id: str) {
+    let _ = rt.installed_versions.remove(plugin_id)
+    let kept = Vec.new<ContractRegistration>()
+    for entry in rt.exports {
+        if entry.provider_plugin != plugin_id {
+            kept.push(entry.clone())
+        }
+    }
+    rt.exports = move kept
+}
+
+/// Resolves the highest matching exported contract version for `(contract, range, method)`.
+pub fn ContractRouter.resolve_method(rt: ContractRouter, contract: str, range: str, method: str) -> ContractRoute
+    fails { ContractError }
+{
+    let found_contract = false
+    let found_version = false
+    let best_idx: Option<u64> = .None
+    let best_ver = Semver {}
+
+    for i in 0..rt.exports.len() {
+        let reg = rt.exports[i]
+        if reg.contract != contract { continue }
+        found_contract = true
+        if !semver_satisfies(reg.version, range)? { continue }
+        found_version = true
+        let has_method = for m in reg.methods { if m == method { break true } } else { false }
+        if !has_method { continue }
+        let candidate = parse_semver(reg.version)?
+        let is_better = match best_idx {
+            .None => true
+            .Some(_) => semver_cmp(candidate, best_ver) > 0
+        }
+        if is_better {
+            best_idx = .Some(i)
+            best_ver = candidate
+        }
+    }
+
+    if best_idx is .Some(idx) {
+        let chosen = rt.exports[idx]
+        return ContractRoute {
+            contract: chosen.contract.clone()
+            version: chosen.version.clone()
+            provider_plugin: chosen.provider_plugin.clone()
+            method: method.clone()
+        }
+    }
+    if !found_contract { fail .ContractNotFound }
+    if !found_version { fail .VersionMismatch }
+    fail .MethodNotFound
+}
+
+/// Checks whether a contract exports a given event name at a given version.
+pub fn ContractRouter.has_event(rt: ContractRouter, contract: str, version: str, event_name: str) -> bool {
+    for reg in rt.exports {
+        if reg.contract == contract && reg.version == version {
+            for ev in reg.events {
+                if ev == event_name { return true }
+            }
+        }
+    }
+    false
+}
+
+/// Validates a plugin's `requires` and `contracts.imports` against the router state.
+pub fn ContractRouter.validate_dependencies(
+    rt: ContractRouter,
+    plugin_id: str,
+    reqs: Vec<PluginRequirement>,
+    imports: Vec<ContractImportSpec>,
+) -> Vec<DependencyIssue> {
+    let issues = Vec.new<DependencyIssue>()
+    for req in reqs {
+        if rt.installed_versions.lookup(req.id) is .Some(ver) {
+            let matched = (try semver_satisfies(ver, req.range)) is .Ok(true)
+            if !matched && !req.optional {
+                issues.push(DependencyIssue {
+                    plugin_id: plugin_id.clone()
+                    requirement: req.id.clone()
+                    range: req.range.clone()
+                    reason: "installed version $ver does not satisfy ${req.range}"
+                })
+            }
+        } else if !req.optional {
+            issues.push(DependencyIssue {
+                plugin_id: plugin_id.clone()
+                requirement: req.id.clone()
+                range: req.range.clone()
+                reason: "required plugin not installed"
+            })
+        }
+    }
+    for imp in imports {
+        let any_match = for reg in rt.exports {
+            if reg.contract != imp.name { continue }
+            if (try semver_satisfies(reg.version, imp.range)) is .Ok(true) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !any_match && !imp.optional {
+            issues.push(DependencyIssue {
+                plugin_id: plugin_id.clone()
+                requirement: imp.name.clone()
+                range: imp.range.clone()
+                reason: "no exported contract satisfies ${imp.name}@${imp.range}"
+            })
+        }
+    }
+    move issues
+}

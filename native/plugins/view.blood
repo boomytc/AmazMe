@@ -1,0 +1,545 @@
+namespace plugins
+
+pub const MAX_VIEW_DEPTH: u64 = 12
+pub const MAX_VIEW_NODES: u64 = 256
+pub const MAX_ANSI_COLS: u64 = 240
+pub const MAX_ANSI_ROWS: u64 = 120
+
+@derive(Copy, Eq)
+pub enum ViewError {
+    InvalidSlot
+    InvalidKind
+    DepthLimit
+    NodeLimit
+    InvalidJson
+}
+
+// ============================================================================
+// Fine-Grained Slot Registry (14 Slots)
+// ============================================================================
+
+pub fn valid_view_slot(slot: str) -> bool {
+    match slot {
+        "composer.controls" | "composer.footer" | "composer.below" |
+        "composer.suggestions" | "titlebar.item" | "rail.section" |
+        "session.header" | "session.side" | "message.foot" | "tool.card" |
+        "settings.page" | "settings.section" | "popover.model" |
+        "panel.right_tab" => true
+        _ => false
+    }
+}
+
+pub fn all_view_slots() -> Vec<str> {
+    [
+        "composer.controls",
+        "composer.footer",
+        "composer.below",
+        "composer.suggestions",
+        "titlebar.item",
+        "rail.section",
+        "session.header",
+        "session.side",
+        "message.foot",
+        "tool.card",
+        "settings.page",
+        "settings.section",
+        "popover.model",
+        "panel.right_tab",
+    ]
+}
+
+pub fn valid_view_node_kind(kind: str) -> bool {
+    match kind {
+        "text" | "button" | "toggle" | "slider" | "input" |
+        "list" | "badge" | "ring" | "group" | "ansi_panel" => true
+        _ => false
+    }
+}
+
+// ============================================================================
+// Declarative View AST
+// ============================================================================
+
+@derive(std.Json, Eq)
+pub struct ViewListItem {
+    pub id: str = ""
+    pub label: str = ""
+    pub subtitle: str = ""
+    pub badge: str = ""
+    pub selected: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct ViewNode {
+    pub kind: str = "text"
+    pub id: str = ""
+    pub text: str = ""
+    pub label: str = ""
+    pub title: str = ""
+    pub tone: str = "default"
+    pub variant: str = "default"
+    pub bold: bool = false
+    pub mono: bool = false
+    pub checked: bool = false
+    pub disabled: bool = false
+    pub value: f64 = 0.0
+    pub min: f64 = 0.0
+    pub max: f64 = 100.0
+    pub step: f64 = 1.0
+    pub input_value: str = ""
+    pub placeholder: str = ""
+    pub direction: str = "column"
+    pub gap: u64 = 6
+    pub items: Vec<ViewListItem> = []
+    pub children: Vec<ViewNode> = []
+    // ansi_panel fields
+    pub cols: u64 = 80
+    pub rows: u64 = 24
+    pub lines: Vec<str> = []
+    pub interactive: bool = false
+    pub cursorRow: u64 = 0
+    pub cursorCol: u64 = 0
+}
+
+@derive(Eq)
+pub struct SlotContribution {
+    pub plugin_id: str = ""
+    pub session_id: str = ""
+    pub slot: str = ""
+    pub view_id: str = ""
+    pub placement: str = "inline"
+    pub title: str = ""
+    pub node: ViewNode = ViewNode {}
+    pub revision: u64 = 0
+}
+
+priv fn validate_node_rec(node: ViewNode, depth: u64, mut count: u64) fails { ViewError } {
+    if depth > MAX_VIEW_DEPTH { fail .DepthLimit }
+    count += 1
+    if count > MAX_VIEW_NODES { fail .NodeLimit }
+    if !valid_view_node_kind(node.kind) { fail .InvalidKind }
+    for child in node.children {
+        validate_node_rec(child, depth + 1, mut count)?
+    }
+}
+
+pub fn validate_view_node(node: ViewNode) fails { ViewError } {
+    let count: u64 = 0
+    validate_node_rec(node, 0, mut count)?
+}
+
+/// Parses a `ViewNode` from JSON (supporting both wire `value` string on `input` nodes
+/// and numeric `value` on `slider`/`ring` nodes).
+pub fn parse_view_node_json(raw: str) -> ViewNode fails { ViewError, std.json.Bad } {
+    let cursor = std.json.Cursor.new(raw)
+    let node = parse_node_cursor(cursor, 0)?
+    validate_view_node(node)?
+    move node
+}
+
+priv fn parse_node_cursor(c: std.json.Cursor, depth: u64) -> ViewNode fails { ViewError, std.json.Bad } {
+    if depth > MAX_VIEW_DEPTH { fail .DepthLimit }
+    if !(c.kind()? is .Object) { fail .InvalidJson }
+    let kind = c.field("kind")?.as_str()?
+    if !valid_view_node_kind(kind) { fail .InvalidKind }
+
+    let node = ViewNode { kind: kind.clone() }
+    node.id = c.str_or("id", "")?
+    node.text = c.str_or("text", "")?
+    node.label = c.str_or("label", "")?
+    node.title = c.str_or("title", "")?
+    node.tone = c.str_or("tone", "default")?
+    node.variant = c.str_or("variant", "default")?
+    node.bold = c.bool_or("bold", false)?
+    node.mono = c.bool_or("mono", false)?
+    node.checked = c.bool_or("checked", false)?
+    node.disabled = c.bool_or("disabled", false)?
+    node.placeholder = c.str_or("placeholder", "")?
+    node.direction = c.str_or("direction", "column")?
+    if c.get_field("gap")? is .Some(g) { node.gap = g.as_u64()? }
+    if c.get_field("min")? is .Some(v) { node.min = v.as_f64()? }
+    if c.get_field("max")? is .Some(v) { node.max = v.as_f64()? }
+    if c.get_field("step")? is .Some(v) { node.step = v.as_f64()? }
+    if c.get_field("value")? is .Some(v) {
+        if v.kind()? is .Str {
+            node.input_value = v.as_str()?
+        } else if v.kind()? is .Number {
+            node.value = v.as_f64()?
+        }
+    }
+    if c.get_field("input_value")? is .Some(v) {
+        if v.kind()? is .Str { node.input_value = v.as_str()? }
+    }
+    if c.get_field("cols")? is .Some(v) { node.cols = std.num.min(v.as_u64()?, MAX_ANSI_COLS) }
+    if c.get_field("rows")? is .Some(v) { node.rows = std.num.min(v.as_u64()?, MAX_ANSI_ROWS) }
+    node.interactive = c.bool_or("interactive", false)?
+    if c.get_field("cursorRow")? is .Some(v) { node.cursorRow = v.as_u64()? }
+    if c.get_field("cursorCol")? is .Some(v) { node.cursorCol = v.as_u64()? }
+
+    if c.get_field("lines")? is .Some(ls) {
+        let iter = ls
+        while iter.next_elem()? is .Some(item) {
+            node.lines.push(item.as_str()?)
+        }
+    }
+    if c.get_field("items")? is .Some(its) {
+        let iter = its
+        while iter.next_elem()? is .Some(item) {
+            node.items.push(ViewListItem {
+                id: item.str_or("id", "")?
+                label: item.str_or("label", "")?
+                subtitle: item.str_or("subtitle", "")?
+                badge: item.str_or("badge", "")?
+                selected: item.bool_or("selected", false)?
+            })
+        }
+    }
+    if c.get_field("children")? is .Some(ch) {
+        let iter = ch
+        while iter.next_elem()? is .Some(item) {
+            node.children.push(parse_node_cursor(item, depth + 1)?)
+        }
+    }
+    move node
+}
+
+pub struct SlotRegistry {
+    pub entries: Vec<SlotContribution> = []
+    pub next_revision: u64 = 1
+}
+
+@derive(Eq)
+pub struct SlotKey {
+    pub plugin_id: str = ""
+    pub session_id: str = ""
+    pub slot: str = ""
+    pub view_id: str = ""
+}
+
+@derive(Eq)
+pub struct SlotViewSpec {
+    pub key: SlotKey = SlotKey {}
+    pub placement: str = "inline"
+    pub title: str = ""
+    pub node: ViewNode = ViewNode {}
+}
+
+pub fn SlotRegistry.new() -> SlotRegistry {
+    SlotRegistry {}
+}
+
+pub fn SlotRegistry.upsert(mut reg: SlotRegistry, spec: SlotViewSpec) -> u64 fails { ViewError } {
+    if !valid_view_slot(spec.key.slot) { fail .InvalidSlot }
+    validate_view_node(spec.node)?
+    let rev = reg.next_revision
+    reg.next_revision += 1
+    for i in 0..reg.entries.len() {
+        let e = reg.entries[i]
+        if e.plugin_id == spec.key.plugin_id && e.session_id == spec.key.session_id &&
+            e.slot == spec.key.slot && e.view_id == spec.key.view_id
+        {
+            reg.entries[i] = SlotContribution {
+                plugin_id: spec.key.plugin_id.clone()
+                session_id: spec.key.session_id.clone()
+                slot: spec.key.slot.clone()
+                view_id: spec.key.view_id.clone()
+                placement: spec.placement.clone()
+                title: spec.title.clone()
+                node: spec.node.clone()
+                revision: rev
+            }
+            return rev
+        }
+    }
+    reg.entries.push(SlotContribution {
+        plugin_id: spec.key.plugin_id.clone()
+        session_id: spec.key.session_id.clone()
+        slot: spec.key.slot.clone()
+        view_id: spec.key.view_id.clone()
+        placement: spec.placement.clone()
+        title: spec.title.clone()
+        node: spec.node.clone()
+        revision: rev
+    })
+    rev
+}
+
+pub fn SlotRegistry.remove(mut reg: SlotRegistry, key: SlotKey) -> bool {
+    let kept = Vec.new<SlotContribution>()
+    let removed = false
+    for e in reg.entries {
+        if e.plugin_id == key.plugin_id && e.session_id == key.session_id &&
+            e.slot == key.slot && e.view_id == key.view_id
+        {
+            removed = true
+        } else {
+            kept.push(e.clone())
+        }
+    }
+    reg.entries = move kept
+    removed
+}
+
+pub fn SlotRegistry.clear_plugin(mut reg: SlotRegistry, plugin_id: str) -> u64 {
+    let kept = Vec.new<SlotContribution>()
+    let removed: u64 = 0
+    for e in reg.entries {
+        if e.plugin_id == plugin_id {
+            removed += 1
+        } else {
+            kept.push(e.clone())
+        }
+    }
+    reg.entries = move kept
+    removed
+}
+
+pub fn SlotRegistry.clear_session(mut reg: SlotRegistry, session_id: str) -> u64 {
+    let kept = Vec.new<SlotContribution>()
+    let removed: u64 = 0
+    for e in reg.entries {
+        if e.session_id == session_id {
+            removed += 1
+        } else {
+            kept.push(e.clone())
+        }
+    }
+    reg.entries = move kept
+    removed
+}
+
+pub fn SlotRegistry.clear_plugin_session(mut reg: SlotRegistry, plugin_id: str, session_id: str) -> u64 {
+    let kept = Vec.new<SlotContribution>()
+    let removed: u64 = 0
+    for e in reg.entries {
+        if e.plugin_id == plugin_id && e.session_id == session_id {
+            removed += 1
+        } else {
+            kept.push(e.clone())
+        }
+    }
+    reg.entries = move kept
+    removed
+}
+
+pub fn SlotRegistry.query_slot(reg: SlotRegistry, slot: str, session_id: str) -> Vec<SlotContribution> {
+    let out = Vec.new<SlotContribution>()
+    for e in reg.entries {
+        if e.slot == slot && (e.session_id.is_empty() || e.session_id == session_id) {
+            out.push(e.clone())
+        }
+    }
+    move out
+}
+
+// ============================================================================
+// ANSI SGR Parser & Cell Grid Model (for native BloodlineUI rendering)
+// ============================================================================
+
+@derive(Copy, Eq)
+pub enum AnsiColor {
+    Default
+    Indexed(u8)
+    Rgb(u8, u8, u8)
+}
+
+@derive(Copy, Eq)
+pub struct AnsiStyle {
+    pub fg: AnsiColor = .Default
+    pub bg: AnsiColor = .Default
+    pub bold: bool = false
+    pub dim: bool = false
+    pub italic: bool = false
+    pub underline: bool = false
+    pub inverse: bool = false
+    pub strikethrough: bool = false
+}
+
+@derive(Eq)
+pub struct AnsiCell {
+    pub ch: str = " "
+    pub style: AnsiStyle = AnsiStyle {}
+}
+
+@derive(Eq)
+pub struct AnsiGrid {
+    pub cols: u64 = 0
+    pub rows: u64 = 0
+    pub cells: Vec<AnsiCell> = []
+}
+
+pub fn AnsiGrid.cell_at(reg: AnsiGrid, row: u64, col: u64) -> Option<AnsiCell> {
+    if row >= reg.rows || col >= reg.cols { return .None }
+    reg.cells.get_cloned(row * reg.cols + col)
+}
+
+pub fn AnsiGrid.row_text(reg: AnsiGrid, row: u64) -> str {
+    if row >= reg.rows { return "" }
+    let out = ""
+    for c in 0..reg.cols {
+        if reg.cells.get_view(row * reg.cols + c) is .Some(cell) {
+            out.push(cell.ch)
+        }
+    }
+    move out
+}
+
+priv fn apply_sgr_params(mut style: AnsiStyle, params: Vec<u64>) {
+    if params.is_empty() {
+        style = AnsiStyle {}
+        return
+    }
+    let i: u64 = 0
+    while i < params.len() {
+        let code = params[i]
+        if code == 0 {
+            style = AnsiStyle {}
+        } else if code == 1 {
+            style.bold = true
+        } else if code == 2 {
+            style.dim = true
+        } else if code == 3 {
+            style.italic = true
+        } else if code == 4 {
+            style.underline = true
+        } else if code == 7 {
+            style.inverse = true
+        } else if code == 9 {
+            style.strikethrough = true
+        } else if code == 22 {
+            style.bold = false
+            style.dim = false
+        } else if code == 23 {
+            style.italic = false
+        } else if code == 24 {
+            style.underline = false
+        } else if code == 27 {
+            style.inverse = false
+        } else if code == 29 {
+            style.strikethrough = false
+        } else if code >= 30 && code <= 37 {
+            style.fg = .Indexed((code - 30).to_u8())
+        } else if code == 39 {
+            style.fg = .Default
+        } else if code >= 40 && code <= 47 {
+            style.bg = .Indexed((code - 40).to_u8())
+        } else if code == 49 {
+            style.bg = .Default
+        } else if code >= 90 && code <= 97 {
+            style.fg = .Indexed((code - 90 + 8).to_u8())
+        } else if code >= 100 && code <= 107 {
+            style.bg = .Indexed((code - 100 + 8).to_u8())
+        } else if (code == 38 || code == 48) && i + 1 < params.len() {
+            let is_fg = code == 38
+            let mode = params[i + 1]
+            if mode == 5 && i + 2 < params.len() {
+                let idx = std.num.min(params[i + 2], 255).to_u8()
+                if is_fg { style.fg = .Indexed(idx) } else { style.bg = .Indexed(idx) }
+                i += 2
+            } else if mode == 2 && i + 4 < params.len() {
+                let r = std.num.min(params[i + 2], 255).to_u8()
+                let g = std.num.min(params[i + 3], 255).to_u8()
+                let b = std.num.min(params[i + 4], 255).to_u8()
+                if is_fg { style.fg = .Rgb(r, g, b) } else { style.bg = .Rgb(r, g, b) }
+                i += 4
+            }
+        }
+        i += 1
+    }
+}
+
+priv fn parse_sgr_numbers(seq: str) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    if seq.is_empty() {
+        out.push(0)
+        return move out
+    }
+    for part in seq.split(";") {
+        if part.is_empty() {
+            out.push(0)
+        } else {
+            let n = std.num.parse_u64(part) catch {
+                std.Malformed { .. } | std.Overflow { .. } => 0
+            }
+            out.push(n)
+        }
+    }
+    move out
+}
+
+/// Parses ANSI SGR-styled lines into a fixed `rows x cols` cell grid for native rendering.
+/// Supports 16-color, bright, 256-color, 24-bit RGB SGR, text attributes, and strips non-SGR CSI/OSC sequences.
+pub fn parse_ansi_lines(lines: Vec<str>, cols: u64, rows: u64) -> AnsiGrid {
+    let eff_cols = std.num.min(cols, MAX_ANSI_COLS)
+    let eff_rows = std.num.min(rows, MAX_ANSI_ROWS)
+    let total = eff_cols * eff_rows
+    let cells = Vec.with_capacity<AnsiCell>(total)
+    for _ in 0..total {
+        cells.push(AnsiCell {})
+    }
+    if eff_cols == 0 || eff_rows == 0 {
+        return AnsiGrid { cols: eff_cols, rows: eff_rows, cells: move cells }
+    }
+
+    let style = AnsiStyle {}
+    let max_r = std.num.min(lines.len(), eff_rows)
+    for r in 0..max_r {
+        let line = lines[r]
+        let bytes: [u8] = line
+        let col: u64 = 0
+        let pos: u64 = 0
+        while pos < bytes.len {
+            let b = bytes[pos]
+            if b == 0x1B && pos + 1 < bytes.len {
+                let next = bytes[pos + 1]
+                if next == '[' {
+                    // CSI sequence: ESC [ <params> <final byte 0x40..0x7E>
+                    let j = pos + 2
+                    while j < bytes.len && !(bytes[j] >= 0x40 && bytes[j] <= 0x7E) {
+                        j += 1
+                    }
+                    if j < bytes.len {
+                        if bytes[j] == 'm' {
+                            let seq_str = line[pos + 2..j].clone()
+                            apply_sgr_params(mut style, parse_sgr_numbers(seq_str))
+                        }
+                        pos = j + 1
+                        continue
+                    }
+                    break
+                } else if next == ']' {
+                    // OSC sequence: ESC ] ... BEL or ESC \
+                    let j = pos + 2
+                    while j < bytes.len {
+                        if bytes[j] == 0x07 {
+                            j += 1
+                            break
+                        }
+                        if bytes[j] == 0x1B && j + 1 < bytes.len && bytes[j + 1] == '\\' {
+                            j += 2
+                            break
+                        }
+                        j += 1
+                    }
+                    pos = j
+                    continue
+                }
+                pos += 2
+                continue
+            }
+            if b == '\r' || b == '\n' {
+                pos += 1
+                continue
+            }
+            let decoded = std.text.decode_char(line, pos)
+            let next_pos = pos + decoded.len
+            if col < eff_cols {
+                let glyph = line[pos..next_pos].clone()
+                cells[r * eff_cols + col] = AnsiCell { ch: move glyph, style }
+                col += 1
+            }
+            pos = next_pos
+        }
+    }
+    AnsiGrid { cols: eff_cols, rows: eff_rows, cells: move cells }
+}

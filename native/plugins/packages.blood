@@ -1,0 +1,874 @@
+namespace plugins
+
+@derive(Copy, Eq)
+pub enum PackageError {
+    InvalidSource
+    UnsafeUrl
+    UnsafePath
+    IoError
+    JsonError
+    NotFound
+    AlreadyInstalled
+    UntrustedProject
+    InstallFailed
+    ImportNotConfirmed
+    PathEscape
+}
+
+@derive(Copy, Eq)
+pub enum PackageSourceKind {
+    Npm
+    Git
+    Https
+    Local
+}
+
+@derive(Eq)
+pub struct ParsedPackageSource {
+    pub raw: str = ""
+    pub kind: PackageSourceKind = .Local
+    pub slug: str = ""
+    pub specifier: str = ""
+    pub version_or_ref: str = ""
+    pub url_or_path: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct PiPackageManifest {
+    pub name: str = ""
+    pub version: str = "0.0.0"
+    pub description: str = ""
+    pub extensions: Vec<str> = []
+    pub skills: Vec<str> = []
+    pub prompts: Vec<str> = []
+    pub themes: Vec<str> = []
+    pub amazme_manifest: str = ""
+    pub from_pi_key: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct InstalledPackage {
+    pub id: str = ""
+    pub source: str = ""
+    pub kind: str = "local"
+    pub version: str = "0.0.0"
+    pub install_dir: str = ""
+    pub enabled: bool = true
+    pub trusted: bool = true
+    pub extensions: Vec<str> = []
+    pub skills: Vec<str> = []
+    pub prompts: Vec<str> = []
+    pub themes: Vec<str> = []
+    pub installed_at_ms: u64 = 0
+}
+
+@derive(std.Json, Eq)
+priv struct PackageRegistryFile {
+    pub version: u64 = 1
+    pub packages: Vec<InstalledPackage> = []
+}
+
+@derive(Eq)
+pub struct InstallPreview {
+    pub source: str = ""
+    pub kind: str = ""
+    pub resolved_name: str = ""
+    pub version_or_ref: str = ""
+    pub target_dir: str = ""
+    pub requires_trust_confirmation: bool = true
+}
+
+@derive(Eq)
+pub struct PiImportCandidate {
+    pub source: str = ""
+    pub kind: str = ""
+    pub resolved_name: str = ""
+    pub version_or_ref: str = ""
+    pub already_installed: bool = false
+}
+
+@derive(Eq)
+pub struct PiImportPreview {
+    pub settings_path: str = ""
+    pub settings_exists: bool = false
+    pub candidates: Vec<PiImportCandidate> = []
+    pub credentials_excluded: bool = true
+}
+
+@derive(std.Json, Eq)
+pub struct ProjectTrustRecord {
+    pub project_dir: str = ""
+    pub trusted: bool = false
+    pub updated_at_ms: u64 = 0
+}
+
+@derive(std.Json, Eq)
+priv struct ProjectTrustFile {
+    pub version: u64 = 1
+    pub projects: Vec<ProjectTrustRecord> = []
+}
+
+@derive(Eq)
+pub struct ProjectPackageDiscovery {
+    pub project_dir: str = ""
+    pub trusted: bool = false
+    pub candidate_dirs: Vec<str> = []
+    pub discovered_extensions: Vec<str> = []
+    pub blocked_reason: str = ""
+}
+
+// ============================================================================
+// Source Parsing & Safety Validation
+// ============================================================================
+
+pub fn source_kind_str(kind: PackageSourceKind) -> str {
+    match kind {
+        .Npm => "npm"
+        .Git => "git"
+        .Https => "https"
+        .Local => "local"
+    }
+}
+
+priv fn has_control_or_nul(s: str) -> bool {
+    let bytes: [u8] = s
+    for b in bytes {
+        if b < 32 || b == 127 { return true }
+    }
+    false
+}
+
+priv fn sanitize_slug(raw: str) -> str {
+    let out = ""
+    let bytes: [u8] = raw
+    for i in 0..bytes.len {
+        let b = bytes[i]
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+            (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+        {
+            out.push(raw[i..i + 1])
+        } else {
+            out.push("-")
+        }
+    }
+    let trimmed = out.trim()
+    while trimmed.starts_with(".") || trimmed.starts_with("-") {
+        trimmed = trimmed[1..trimmed.len()].clone()
+    }
+    if trimmed.is_empty() { "pkg" } else { trimmed }
+}
+
+priv fn has_url_userinfo(url: str) -> bool {
+    // Reject userinfo in authority part (e.g. https://user:pass@host/path)
+    if (try url.find("://")) is .Ok(scheme_pos) {
+        let rest = url[scheme_pos + 3..url.len()].clone()
+        let authority = rest.split("/")[0]
+        return authority.contains("@")
+    }
+    false
+}
+
+priv fn split_trailing_ref(spec: str) -> (str, str) {
+    // Split trailing @ref while keeping leading @scope intact
+    let start: u64 = if spec.starts_with("@") { 1 } else { 0 }
+    let bytes: [u8] = spec
+    let last_at: Option<u64> = .None
+    for i in start..bytes.len {
+        if bytes[i] == '@' { last_at = .Some(i) }
+    }
+    if last_at is .Some(idx) {
+        return (spec[0..idx].clone(), spec[idx + 1..spec.len()].clone())
+    }
+    (spec.clone(), "")
+}
+
+pub fn parse_package_source(raw: str) -> ParsedPackageSource fails { PackageError } {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed.len() > 2048 || has_control_or_nul(trimmed) {
+        fail .InvalidSource
+    }
+
+    if trimmed.starts_with("npm:") {
+        let body = trimmed[4..trimmed.len()].trim()
+        if body.is_empty() || body.contains("..") || body.contains(" ") || body.contains("\\") {
+            fail .InvalidSource
+        }
+        let (pkg_name, ver) = split_trailing_ref(body)
+        if pkg_name.is_empty() || pkg_name.starts_with("-") || ver.starts_with("-") {
+            fail .InvalidSource
+        }
+        let slug = sanitize_slug(pkg_name.replace("@", "").replace("/", "__"))
+        return ParsedPackageSource {
+            raw: trimmed
+            kind: .Npm
+            slug
+            specifier: pkg_name
+            version_or_ref: ver
+            url_or_path: body
+        }
+    }
+
+    if trimmed.starts_with("git:") {
+        let body = trimmed[4..trimmed.len()].trim()
+        if body.is_empty() || body.contains(" ") { fail .InvalidSource }
+        if has_url_userinfo(body) { fail .UnsafeUrl }
+        let (repo, git_ref) = split_trailing_ref(body)
+        if repo.is_empty() || repo.contains("..") || repo.starts_with("-") || git_ref.starts_with("-") {
+            fail .InvalidSource
+        }
+        let url = if repo.starts_with("https://") {
+            repo.clone()
+        } else if repo.starts_with("http://") || repo.starts_with("file://") || repo.starts_with("ssh://") {
+            fail .UnsafeUrl
+        } else {
+            "https://$repo"
+        }
+        if has_url_userinfo(url) { fail .UnsafeUrl }
+        let parts = repo.split("/")
+        let tail = if parts.len() > 0 { parts[parts.len() - 1] } else { repo }
+        let clean_tail = if tail.ends_with(".git") { tail[0..tail.len() - 4].clone() } else { tail }
+        return ParsedPackageSource {
+            raw: trimmed
+            kind: .Git
+            slug: sanitize_slug(clean_tail)
+            specifier: repo
+            version_or_ref: git_ref
+            url_or_path: url
+        }
+    }
+
+    if trimmed.starts_with("https://") {
+        if has_url_userinfo(trimmed) || trimmed.contains("..") || trimmed.contains(" ") {
+            fail .UnsafeUrl
+        }
+        let (base_url, ref_part) = split_trailing_ref(trimmed)
+        if ref_part.starts_with("-") { fail .InvalidSource }
+        let without_scheme = base_url[8..base_url.len()].clone()
+        if without_scheme.is_empty() || !without_scheme.contains("/") { fail .UnsafeUrl }
+        let parts = without_scheme.split("/")
+        let tail = parts[parts.len() - 1]
+        let clean_tail = if tail.ends_with(".git") { tail[0..tail.len() - 4].clone() } else { tail }
+        return ParsedPackageSource {
+            raw: trimmed
+            kind: .Https
+            slug: sanitize_slug(clean_tail)
+            specifier: base_url.clone()
+            version_or_ref: ref_part
+            url_or_path: base_url
+        }
+    }
+
+    if trimmed.starts_with("http://") || trimmed.starts_with("file://") || trimmed.starts_with("ftp://") {
+        fail .UnsafeUrl
+    }
+
+    // Local filesystem path
+    if trimmed.starts_with("/") || trimmed.starts_with("./") || trimmed.starts_with("../") || trimmed.starts_with("~/") {
+        let norm = std.path.normalize(trimmed)
+        let parts = norm.split("/")
+        let tail = ""
+        for p in parts {
+            if !p.is_empty() && p != "." && p != ".." { tail = p.clone() }
+        }
+        if tail.is_empty() { tail = "local-pkg" }
+        return ParsedPackageSource {
+            raw: trimmed.clone()
+            kind: .Local
+            slug: sanitize_slug(tail)
+            specifier: trimmed.clone()
+            version_or_ref: "local"
+            url_or_path: trimmed
+        }
+    }
+
+    fail .InvalidSource
+}
+
+// ============================================================================
+// Instance Isolation (<instance>/pi-packages/, NEVER touches ~/.pi)
+// ============================================================================
+
+pub fn pi_packages_root(instance_home: str) -> str {
+    std.path.join(instance_home, "pi-packages")
+}
+
+pub fn package_registry_path(instance_home: str) -> str {
+    std.path.join(pi_packages_root(instance_home), "registry.json")
+}
+
+pub fn project_trust_path(instance_home: str) -> str {
+    std.path.join(pi_packages_root(instance_home), "project_trust.json")
+}
+
+pub fn assert_under_pi_packages(instance_home: str, target_path: str) fails { PackageError } {
+    let root = std.path.normalize(pi_packages_root(instance_home))
+    let target = std.path.normalize(target_path)
+    if target.contains("/.pi/") || target.ends_with("/.pi") {
+        fail .PathEscape
+    }
+    let prefix = "$root/"
+    if target != root && !target.starts_with(prefix) {
+        fail .PathEscape
+    }
+}
+
+pub fn preview_install(instance_home: str, raw_source: str) -> InstallPreview fails { PackageError } {
+    let parsed = parse_package_source(raw_source)?
+    let target_dir = std.path.join(pi_packages_root(instance_home), parsed.slug)
+    assert_under_pi_packages(instance_home, target_dir)?
+    InstallPreview {
+        source: parsed.raw
+        kind: source_kind_str(parsed.kind)
+        resolved_name: parsed.slug
+        version_or_ref: if parsed.version_or_ref.is_empty() { "latest" } else { parsed.version_or_ref }
+        target_dir
+        requires_trust_confirmation: true
+    }
+}
+
+// ============================================================================
+// package.json `pi` Key + Conventional `extensions/` Discovery
+// ============================================================================
+
+priv fn is_extension_file(name: str) -> bool {
+    name.ends_with(".ts") || name.ends_with(".js") || name.ends_with(".mjs")
+}
+
+priv fn safe_join_contained(base_dir: str, rel: str) -> str fails { PackageError } {
+    let clean = rel.trim()
+    if clean.is_empty() || clean.starts_with("/") || clean.contains("..") || has_control_or_nul(clean) {
+        fail .PathEscape
+    }
+    let norm_base = std.path.normalize(base_dir)
+    let joined = std.path.normalize(std.path.join(norm_base, clean))
+    let prefix = "$norm_base/"
+    if joined != norm_base && !joined.starts_with(prefix) {
+        fail .PathEscape
+    }
+    move joined
+}
+
+priv fn expand_extension_entry(base_dir: str, entry_path: str, mut out: Vec<str>)
+    needs { std.sys.Fs } fails { PackageError }
+{
+    let full = safe_join_contained(base_dir, entry_path)?
+    let exists = std.sys.Fs.exists(full) catch { std.sys.IoError { .. } => false }
+    if !exists { return }
+    if is_extension_file(full) {
+        if !out.contains(full) { out.push(move full) }
+        return
+    }
+    // Directory entry: check index.ts/index.js or scan direct files + 1-level subdirs
+    let entries = std.sys.Fs.list(full) catch { std.sys.IoError { .. } => return }
+    for item in entries {
+        let child = std.path.join(full, item.name)
+        if item.kind is .File && is_extension_file(item.name) {
+            if !out.contains(child) { out.push(move child) }
+        } else if item.kind is .Dir {
+            for idx_name in ["index.ts", "index.js", "index.mjs"] {
+                let idx_path = std.path.join(child, idx_name)
+                let idx_ok = std.sys.Fs.exists(idx_path) catch { std.sys.IoError { .. } => false }
+                if idx_ok {
+                    if !out.contains(idx_path) { out.push(move idx_path) }
+                    break
+                }
+            }
+        }
+    }
+}
+
+priv fn collect_str_array(obj: std.json.Cursor, field: str) -> Vec<str> fails { std.json.Bad } {
+    let out = Vec.new<str>()
+    if obj.get_field(field)? is .Some(arr) {
+        let iter = arr
+        while (iter.next_elem()?) is .Some(v) {
+            out.push(v.as_str()?)
+        }
+    }
+    move out
+}
+
+pub fn discover_package_resources(package_dir: str) -> PiPackageManifest
+    needs { std.sys.Fs } fails { PackageError }
+{
+    let manifest = PiPackageManifest {}
+    let amazme_path = std.path.join(package_dir, "amazme-plugin.json")
+    if std.sys.Fs.exists(amazme_path) catch { std.sys.IoError { .. } => false } {
+        manifest.amazme_manifest = amazme_path
+    }
+
+    let pkg_json_path = std.path.join(package_dir, "package.json")
+    let has_pkg_json = std.sys.Fs.exists(pkg_json_path) catch { std.sys.IoError { .. } => false }
+    if has_pkg_json {
+        let raw = std.sys.Fs.read_text(pkg_json_path) catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => fail .IoError
+        }
+        let doc = std.json.Cursor.new(raw)
+        let kind = doc.kind() catch { std.json.Bad { .. } => fail .JsonError }
+        if !(kind is .Object) { fail .JsonError }
+        manifest.name = doc.str_or("name", "") catch { std.json.Bad { .. } => fail .JsonError }
+        manifest.version = doc.str_or("version", "0.0.0") catch { std.json.Bad { .. } => fail .JsonError }
+        manifest.description = doc.str_or("description", "") catch { std.json.Bad { .. } => fail .JsonError }
+
+        let pi_opt = doc.get_field("pi") catch { std.json.Bad { .. } => .None }
+        if pi_opt is .Some(pi_obj) {
+            let pk = pi_obj.kind() catch { std.json.Bad { .. } => fail .JsonError }
+            if pk is .Object {
+                manifest.from_pi_key = true
+                let ext_entries = collect_str_array(pi_obj, "extensions") catch { std.json.Bad { .. } => fail .JsonError }
+                for e in ext_entries {
+                    expand_extension_entry(package_dir, e, mut manifest.extensions)?
+                }
+                let skill_entries = collect_str_array(pi_obj, "skills") catch { std.json.Bad { .. } => fail .JsonError }
+                for s in skill_entries {
+                    manifest.skills.push(safe_join_contained(package_dir, s)?)
+                }
+                let prompt_entries = collect_str_array(pi_obj, "prompts") catch { std.json.Bad { .. } => fail .JsonError }
+                for p in prompt_entries {
+                    manifest.prompts.push(safe_join_contained(package_dir, p)?)
+                }
+                let theme_entries = collect_str_array(pi_obj, "themes") catch { std.json.Bad { .. } => fail .JsonError }
+                for t in theme_entries {
+                    manifest.themes.push(safe_join_contained(package_dir, t)?)
+                }
+            }
+        }
+    }
+
+    // Conventional discovery fallback when no `pi` key declared extensions
+    if !manifest.from_pi_key {
+        let conv_ext = std.path.join(package_dir, "extensions")
+        if std.sys.Fs.exists(conv_ext) catch { std.sys.IoError { .. } => false } {
+            expand_extension_entry(package_dir, "extensions", mut manifest.extensions)?
+        }
+        if manifest.extensions.is_empty() {
+            for root_entry in ["index.ts", "index.js", "index.mjs"] {
+                let candidate = std.path.join(package_dir, root_entry)
+                if std.sys.Fs.exists(candidate) catch { std.sys.IoError { .. } => false } {
+                    manifest.extensions.push(move candidate)
+                    break
+                }
+            }
+        }
+    }
+
+    if manifest.name.is_empty() {
+        let parts = std.path.normalize(package_dir).split("/")
+        if parts.len() > 0 { manifest.name = parts[parts.len() - 1].clone() }
+    }
+    move manifest
+}
+
+// ============================================================================
+// Registry Persistence & Installation
+// ============================================================================
+
+pub fn load_package_registry(instance_home: str) -> Vec<InstalledPackage> needs { std.sys.Fs } {
+    let path = package_registry_path(instance_home)
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return []
+    }
+    let parsed = std.json.decode<PackageRegistryFile>(raw) catch {
+        std.json.Bad { .. } => return []
+    }
+    move parsed.packages
+}
+
+pub fn save_package_registry(instance_home: str, packages: Vec<InstalledPackage>)
+    needs { std.sys.Fs } fails { PackageError }
+{
+    let root = pi_packages_root(instance_home)
+    std.sys.Fs.make_dir_all(root) catch { std.sys.IoError { .. } => fail .IoError }
+    let path = package_registry_path(instance_home)
+    assert_under_pi_packages(instance_home, path)?
+    let payload = std.json.encode(PackageRegistryFile { version: 1, packages: packages.clone() })
+    std.sys.write_text(path, payload) catch { std.sys.IoError { .. } => fail .IoError }
+}
+
+priv fn copy_tree(src: str, dst: str, depth: u64) needs { std.sys.Fs } fails { PackageError } {
+    if depth > 16 { fail .PathEscape }
+    std.sys.Fs.make_dir_all(dst) catch { std.sys.IoError { .. } => fail .IoError }
+    let items = std.sys.Fs.list(src) catch { std.sys.IoError { .. } => fail .IoError }
+    for item in items {
+        if item.name == ".git" || item.name == "node_modules" { continue }
+        let src_child = std.path.join(src, item.name)
+        let dst_child = std.path.join(dst, item.name)
+        if item.kind is .Dir {
+            copy_tree(src_child, dst_child, depth + 1)?
+        } else if item.kind is .File {
+            let data = std.sys.Fs.read(src_child) catch { std.sys.IoError { .. } => fail .IoError }
+            std.sys.Fs.write(dst_child, data) catch { std.sys.IoError { .. } => fail .IoError }
+        }
+    }
+}
+
+/// Builds the non-interactive command and arguments for remote `npm:`, `git:`, or `https://` installation.
+pub fn build_install_command(parsed: ParsedPackageSource, target_dir: str) -> std.sys.Command
+    fails { PackageError }
+{
+    match parsed.kind {
+        .Npm => {
+            if parsed.specifier.starts_with("-") || parsed.version_or_ref.starts_with("-") {
+                fail .InvalidSource
+            }
+            let cmd = std.sys.command("npm")
+            let pkg_arg = if parsed.version_or_ref.is_empty() {
+                parsed.specifier.clone()
+            } else {
+                "${parsed.specifier}@${parsed.version_or_ref}"
+            }
+            cmd.args = ["install", "--no-audit", "--no-fund", "--prefix", target_dir.clone(), "--", pkg_arg]
+            cmd.timeout_ns = 120_000_000_000
+            move cmd
+        }
+        .Git | .Https => {
+            if parsed.url_or_path.starts_with("-") || parsed.version_or_ref.starts_with("-") {
+                fail .InvalidSource
+            }
+            let cmd = std.sys.command("git")
+            cmd.args = ["clone", "--depth", "1"]
+            if !parsed.version_or_ref.is_empty() {
+                cmd.args.push("--branch")
+                cmd.args.push(parsed.version_or_ref.clone())
+            }
+            cmd.args.push("--")
+            cmd.args.push(parsed.url_or_path.clone())
+            cmd.args.push(target_dir.clone())
+            cmd.env = .Some(["GIT_TERMINAL_PROMPT=0", "LC_ALL=C"])
+            cmd.timeout_ns = 120_000_000_000
+            move cmd
+        }
+        .Local => fail .InvalidSource
+    }
+}
+
+/// Installs a local Pi package directory into `<instance_home>/pi-packages/<slug>` (never touches `~/.pi`).
+/// Installing a package explicitly implies trusting it.
+pub fn install_local_package(
+    instance_home: str,
+    source_dir: str,
+    raw_source: str,
+    now_ms: u64,
+) -> InstalledPackage needs { std.sys.Fs } fails { PackageError } {
+    let parsed = parse_package_source(if raw_source.is_empty() { source_dir } else { raw_source })?
+    let target_dir = std.path.join(pi_packages_root(instance_home), parsed.slug)
+    assert_under_pi_packages(instance_home, target_dir)?
+    let exists = std.sys.Fs.exists(source_dir) catch { std.sys.IoError { .. } => false }
+    if !exists { fail .NotFound }
+
+    copy_tree(source_dir, target_dir, 0)?
+    let manifest = discover_package_resources(target_dir)?
+
+    let pkg = InstalledPackage {
+        id: if manifest.name.is_empty() { parsed.slug.clone() } else { manifest.name.clone() }
+        source: parsed.raw
+        kind: source_kind_str(parsed.kind)
+        version: manifest.version
+        install_dir: target_dir
+        enabled: true
+        trusted: true
+        extensions: manifest.extensions
+        skills: manifest.skills
+        prompts: manifest.prompts
+        themes: manifest.themes
+        installed_at_ms: now_ms
+    }
+
+    let reg = load_package_registry(instance_home)
+    let updated = Vec.new<InstalledPackage>()
+    for existing in reg {
+        if existing.id != pkg.id && existing.source != pkg.source {
+            updated.push(existing.clone())
+        }
+    }
+    updated.push(pkg.clone())
+    save_package_registry(instance_home, updated)?
+    move pkg
+}
+
+/// Installs any package source (`npm:`, `git:`, `https://`, or local path) into `<instance_home>/pi-packages/`.
+pub fn install_package(
+    instance_home: str,
+    raw_source: str,
+    now_ms: u64,
+) -> InstalledPackage needs { std.sys.Fs, std.sys.Process } fails { PackageError } {
+    let parsed = parse_package_source(raw_source)?
+    if parsed.kind is .Local {
+        return install_local_package(instance_home, parsed.url_or_path, parsed.raw, now_ms)?
+    }
+    let target_dir = std.path.join(pi_packages_root(instance_home), parsed.slug)
+    assert_under_pi_packages(instance_home, target_dir)?
+    std.sys.Fs.make_dir_all(pi_packages_root(instance_home)) catch { std.sys.IoError { .. } => fail .IoError }
+    if parsed.kind is .Npm {
+        std.sys.Fs.make_dir_all(target_dir) catch { std.sys.IoError { .. } => fail .IoError }
+    }
+    let cmd = build_install_command(parsed, target_dir)?
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } => fail .InstallFailed
+    }
+    let scan_dir = if parsed.kind is .Npm {
+        let nm = std.path.join(std.path.join(target_dir, "node_modules"), parsed.specifier)
+        if std.sys.Fs.exists(nm) catch { std.sys.IoError { .. } => false } { nm } else { target_dir.clone() }
+    } else {
+        target_dir.clone()
+    }
+    let manifest = discover_package_resources(scan_dir)?
+    let pkg = InstalledPackage {
+        id: if manifest.name.is_empty() { parsed.slug.clone() } else { manifest.name.clone() }
+        source: parsed.raw
+        kind: source_kind_str(parsed.kind)
+        version: if manifest.version == "0.0.0" && !parsed.version_or_ref.is_empty() { parsed.version_or_ref } else { manifest.version }
+        install_dir: target_dir
+        enabled: true
+        trusted: true
+        extensions: manifest.extensions
+        skills: manifest.skills
+        prompts: manifest.prompts
+        themes: manifest.themes
+        installed_at_ms: now_ms
+    }
+    let reg = load_package_registry(instance_home)
+    let updated = Vec.new<InstalledPackage>()
+    for existing in reg {
+        if existing.id != pkg.id && existing.source != pkg.source {
+            updated.push(existing.clone())
+        }
+    }
+    updated.push(pkg.clone())
+    save_package_registry(instance_home, updated)?
+    move pkg
+}
+
+pub fn set_package_enabled(instance_home: str, package_id: str, enabled: bool) -> bool
+    needs { std.sys.Fs } fails { PackageError }
+{
+    let reg = load_package_registry(instance_home)
+    let found = false
+    for i in 0..reg.len() {
+        if reg[i].id == package_id {
+            reg[i].enabled = enabled
+            found = true
+        }
+    }
+    if found { save_package_registry(instance_home, reg)? }
+    found
+}
+
+pub fn remove_package(instance_home: str, package_id: str) -> bool
+    needs { std.sys.Fs } fails { PackageError }
+{
+    let reg = load_package_registry(instance_home)
+    let kept = Vec.new<InstalledPackage>()
+    let found = false
+    for item in reg {
+        if item.id == package_id {
+            found = true
+        } else {
+            kept.push(item.clone())
+        }
+    }
+    if found { save_package_registry(instance_home, kept)? }
+    found
+}
+
+// ============================================================================
+// Explicit User-Confirmed "Import Package List from Pi"
+// Reads ONLY source specifiers from ~/.pi/agent/settings.json.
+// NEVER modifies ~/.pi and NEVER reads credentials/auth.json/sessions.
+// ============================================================================
+
+/// Parses ONLY the `packages` source specifiers from a Pi `settings.json` JSON string.
+/// Strictly ignores all other fields (such as credentials, providers, or user settings).
+pub fn parse_pi_settings_package_sources(settings_json: str) -> Vec<str> fails { PackageError } {
+    let doc = std.json.Cursor.new(settings_json)
+    let k = doc.kind() catch { std.json.Bad { .. } => fail .JsonError }
+    if !(k is .Object) { fail .JsonError }
+    let out = Vec.new<str>()
+    let pkgs_opt = doc.get_field("packages") catch { std.json.Bad { .. } => .None }
+    if pkgs_opt is .Some(arr) {
+        let iter = arr
+        while (iter.next_elem() catch { std.json.Bad { .. } => fail .JsonError }) is .Some(item) {
+            let ik = item.kind() catch { std.json.Bad { .. } => continue }
+            if ik is .Str {
+                let s = item.as_str() catch { std.json.Bad { .. } => continue }
+                if !s.trim().is_empty() { out.push(s.trim()) }
+            } else if ik is .Object {
+                let s = item.str_or("source", "") catch { std.json.Bad { .. } => continue }
+                if !s.trim().is_empty() { out.push(s.trim()) }
+            }
+        }
+    }
+    move out
+}
+
+pub fn preview_import_from_pi(instance_home: str, pi_settings_path: str) -> PiImportPreview
+    needs { std.sys.Fs } fails { PackageError }
+{
+    let exists = std.sys.Fs.exists(pi_settings_path) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return PiImportPreview {
+            settings_path: pi_settings_path.clone()
+            settings_exists: false
+            candidates: []
+            credentials_excluded: true
+        }
+    }
+    let raw = std.sys.Fs.read_text(pi_settings_path) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => fail .IoError
+    }
+    let sources = parse_pi_settings_package_sources(raw)?
+    let installed = load_package_registry(instance_home)
+    let candidates = Vec.new<PiImportCandidate>()
+    for src in sources {
+        let .Ok(parsed) = try parse_package_source(src) else { continue }
+        let already = for inst in installed {
+            if inst.source == parsed.raw { break true }
+        } else {
+            false
+        }
+        candidates.push(PiImportCandidate {
+            source: parsed.raw
+            kind: source_kind_str(parsed.kind)
+            resolved_name: parsed.slug
+            version_or_ref: if parsed.version_or_ref.is_empty() { "latest" } else { parsed.version_or_ref }
+            already_installed: already
+        })
+    }
+    PiImportPreview {
+        settings_path: pi_settings_path.clone()
+        settings_exists: true
+        candidates: move candidates
+        credentials_excluded: true
+    }
+}
+
+pub fn confirm_import_from_pi(
+    instance_home: str,
+    pi_settings_path: str,
+    user_confirmed: bool,
+    now_ms: u64,
+) -> Vec<InstalledPackage> needs { std.sys.Fs, std.sys.Process } fails { PackageError } {
+    if !user_confirmed { fail .ImportNotConfirmed }
+    let preview = preview_import_from_pi(instance_home, pi_settings_path)?
+    let imported = Vec.new<InstalledPackage>()
+    for cand in preview.candidates {
+        if cand.already_installed { continue }
+        let pkg = install_package(instance_home, cand.source, now_ms)?
+        imported.push(move pkg)
+    }
+    move imported
+}
+
+// ============================================================================
+// Project Trust Gate for `.pi/` and `.amazme/` Packages
+// ============================================================================
+
+pub fn load_project_trust(instance_home: str) -> Vec<ProjectTrustRecord> needs { std.sys.Fs } {
+    let path = project_trust_path(instance_home)
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return []
+    }
+    let parsed = std.json.decode<ProjectTrustFile>(raw) catch {
+        std.json.Bad { .. } => return []
+    }
+    move parsed.projects
+}
+
+pub fn set_project_trust(
+    instance_home: str,
+    project_dir: str,
+    trusted: bool,
+    now_ms: u64,
+) needs { std.sys.Fs } fails { PackageError } {
+    let norm = std.path.normalize(project_dir)
+    let records = load_project_trust(instance_home)
+    let updated = Vec.new<ProjectTrustRecord>()
+    for r in records {
+        if r.project_dir != norm { updated.push(r.clone()) }
+    }
+    updated.push(ProjectTrustRecord {
+        project_dir: norm
+        trusted
+        updated_at_ms: now_ms
+    })
+    let root = pi_packages_root(instance_home)
+    std.sys.Fs.make_dir_all(root) catch { std.sys.IoError { .. } => fail .IoError }
+    let path = project_trust_path(instance_home)
+    assert_under_pi_packages(instance_home, path)?
+    let payload = std.json.encode(ProjectTrustFile { version: 1, projects: move updated })
+    std.sys.write_text(path, payload) catch { std.sys.IoError { .. } => fail .IoError }
+}
+
+pub fn is_project_trusted(instance_home: str, project_dir: str) -> bool needs { std.sys.Fs } {
+    let norm = std.path.normalize(project_dir)
+    let records = load_project_trust(instance_home)
+    for r in records {
+        if r.project_dir == norm { return r.trusted }
+    }
+    false
+}
+
+/// Discovers packages under `<project_dir>/.pi/` and `<project_dir>/.amazme/`.
+/// Blocks exposing any runnable extensions until the project is explicitly trusted!
+pub fn discover_project_packages(instance_home: str, project_dir: str) -> ProjectPackageDiscovery
+    needs { std.sys.Fs }
+{
+    let norm = std.path.normalize(project_dir)
+    let trusted = is_project_trusted(instance_home, norm)
+    let candidates = Vec.new<str>()
+    for folder in [".pi", ".amazme"] {
+        let dir = std.path.join(norm, folder)
+        if std.sys.Fs.exists(dir) catch { std.sys.IoError { .. } => false } {
+            candidates.push(move dir)
+        }
+    }
+    if candidates.is_empty() {
+        return ProjectPackageDiscovery {
+            project_dir: norm
+            trusted
+            candidate_dirs: []
+            discovered_extensions: []
+            blocked_reason: ""
+        }
+    }
+    if !trusted {
+        return ProjectPackageDiscovery {
+            project_dir: norm
+            trusted: false
+            candidate_dirs: move candidates
+            discovered_extensions: []
+            blocked_reason: "project is not trusted; .pi/ and .amazme/ packages are blocked until trust is granted"
+        }
+    }
+
+    let exts = Vec.new<str>()
+    for base in candidates {
+        if (try discover_package_resources(base)) is .Ok(top) {
+            for e in top.extensions {
+                if !exts.contains(e) { exts.push(e.clone()) }
+            }
+        }
+        // Also scan `<base>/packages/*` and `<base>/plugins/*`
+        for sub in ["packages", "plugins"] {
+            let sub_dir = std.path.join(base, sub)
+            let items = std.sys.Fs.list(sub_dir) catch { std.sys.IoError { .. } => continue }
+            for item in items {
+                if !(item.kind is .Dir) { continue }
+                let pkg_dir = std.path.join(sub_dir, item.name)
+                if (try discover_package_resources(pkg_dir)) is .Ok(sub_manifest) {
+                    for e in sub_manifest.extensions {
+                        if !exts.contains(e) { exts.push(e.clone()) }
+                    }
+                }
+            }
+        }
+    }
+
+    ProjectPackageDiscovery {
+        project_dir: norm
+        trusted: true
+        candidate_dirs: move candidates
+        discovered_extensions: move exts
+        blocked_reason: ""
+    }
+}

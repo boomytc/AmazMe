@@ -1,0 +1,660 @@
+namespace plugins
+
+priv fn ref_plugin_script() -> str needs { std.sys.Fs } {
+    // Tests run with cwd = native/ (or repo root). Resolve deterministically.
+    if std.sys.Fs.exists("plugins/reference_plugin/plugin.py") catch { std.sys.IoError { .. } => false } {
+        return std.sys.Fs.resolve("plugins/reference_plugin/plugin.py") catch { std.sys.IoError { .. } => "plugins/reference_plugin/plugin.py" }
+    }
+    std.sys.Fs.resolve("native/plugins/reference_plugin/plugin.py") catch { std.sys.IoError { .. } => "native/plugins/reference_plugin/plugin.py" }
+}
+
+priv fn ref_service_spec(script: str, plugin_id: str, data_owner: str, extra_args: Vec<str>) -> PluginSpec {
+    let args: Vec<str> = ["-u", script.clone(), "--facet=service", "--id=$plugin_id", "--data-owner=$data_owner"]
+    for a in extra_args { args.push(a.clone()) }
+    PluginSpec {
+        id: plugin_id.clone()
+        command: "/usr/bin/python3"
+        args: move args
+        data_owner: data_owner.clone()
+        granted_capabilities: [
+            "network:hosts",
+            "secrets:provider/ref-cloud",
+            "providers:register",
+            "storage:rw",
+            "ui:dialogs",
+            "ui:views",
+            "state:read",
+            "contracts:call",
+        ]
+    }
+}
+
+priv fn ref_session_spec(script: str, plugin_id: str, data_owner: str, caps: Vec<str>) -> PluginSpec {
+    PluginSpec {
+        id: plugin_id.clone()
+        command: "/usr/bin/python3"
+        args: ["-u", script.clone(), "--facet=session", "--id=$plugin_id", "--data-owner=$data_owner"]
+        data_owner: data_owner.clone()
+        granted_capabilities: caps.clone()
+    }
+}
+
+// ============================================================================
+// 1. Wire Protocol & Capability Tests
+// ============================================================================
+
+test "protocol framing encodes single-line JSON-RPC 2.0 and rejects empty or malformed frames" {
+    let req = encode_request(1, "plugin.init", "{\"facet\":\"service\"}")?
+    assert !req.contains("\n") && !req.contains("\r")
+    let parsed_req = parse_frame(req)?
+    assert parsed_req.kind is .Request
+    assert parsed_req.id_raw == "1"
+    assert parsed_req.method == "plugin.init"
+
+    let cb = encode_request_str_id("p:7", "ui.dialog", "{\"kind\":\"confirm\"}")?
+    let parsed_cb = parse_frame(cb)?
+    assert parsed_cb.kind is .Request
+    assert parsed_cb.id_raw == "\"p:7\""
+    assert parsed_cb.method == "ui.dialog"
+
+    let notif = encode_notification("provider.stream_chunk", "{\"seq\":1}")?
+    let parsed_notif = parse_frame(notif)?
+    assert parsed_notif.kind is .Notification
+    assert parsed_notif.method == "provider.stream_chunk"
+
+    let ok = encode_result_raw("1", "{\"ok\":true}")?
+    let parsed_ok = parse_frame(ok)?
+    assert parsed_ok.kind is .ResponseOk
+    assert parsed_ok.id_raw == "1"
+
+    let err = encode_error_raw("\"p:7\"", ERR_CAPABILITY_DENIED, "denied", "")?
+    let parsed_err = parse_frame(err)?
+    assert parsed_err.kind is .ResponseErr
+    assert parsed_err.error_code == ERR_CAPABILITY_DENIED
+    assert parsed_err.error_message == "denied"
+
+    // Empty line must fail with MalformedFrame (not FrameTooLarge)
+    let empty_kind = try {
+        let _ = parse_frame("")?
+        "ok"
+    } catch {
+        ProtocolError.MalformedFrame => "malformed"
+        ProtocolError.FrameTooLarge => "too_large"
+        std.json.Bad { .. } => "bad_json"
+        ProtocolError.NewlineInFrame | ProtocolError.InvalidVersion | ProtocolError.InvalidId |
+        ProtocolError.MissingField | ProtocolError.ConflictingFields | ProtocolError.UnsupportedFacet |
+        ProtocolError.CapabilityDenied | ProtocolError.VersionMismatch | ProtocolError.FacetMismatch => "other"
+    }
+    assert empty_kind == "malformed"
+}
+
+test "capability checks, facet guards, hooks and verbatim wire parsers match Pi 1.12.0" {
+    assert has_capability(["ui:dialogs"], "ui:notify")
+    assert has_capability(["storage:rw"], "storage:read")
+    assert !has_capability(["storage:read"], "storage:rw")
+    assert has_capability(["secrets:provider/*"], "secrets:provider/deepseek")
+    assert can_apply_tool_call_mutation(["approve:tools"])
+    assert !can_apply_tool_call_mutation(["session:write"])
+
+    assert required_capability_for_callback("session.set_thinking_level") == .Some("session:write")
+    assert required_capability_for_callback("session.append_usage") == .Some("session:write")
+    assert required_capability_for_callback("unknown.method").is_none()
+
+    assert valid_hook_name("tool_call") && valid_hook_name("context_with_system")
+    assert valid_hook_name("before_provider_headers") && valid_hook_name("agent_before_settle")
+    assert !valid_hook_name("nonexistent_hook")
+
+    assert valid_state_topic("model.selection") && valid_state_topic("usage.balance")
+    assert !valid_state_topic("secrets.raw")
+
+    assert method_allowed_on_facet("service", "provider.stream_request")
+    assert !method_allowed_on_facet("session", "provider.stream_request")
+    assert method_allowed_on_facet("session", "session.hook")
+    assert !method_allowed_on_facet("service", "session.hook")
+
+    let tc = parse_tool_call_decision("{\"block\":false,\"input\":{\"command\":\"echo hi\"}}")?
+    assert !tc.block && tc.has_input_rewrite && tc.input_json.contains("echo hi")
+
+    let inp = parse_input_decision("{\"action\":\"transform\",\"text\":\"HELLO\",\"images\":[{\"type\":\"image\"}]}")?
+    assert inp.action == "transform" && inp.text == "HELLO" && inp.images_json.contains("image")
+}
+
+// ============================================================================
+// 2. Semver & Versioned Contract Router Tests
+// ============================================================================
+
+test "semver range matcher and engine compatibility check handle standard operators" {
+    assert semver_satisfies("1.2.3", "1.2.3")?
+    assert semver_satisfies("1.5.0", "^1.2.0")?
+    assert !semver_satisfies("2.0.0", "^1.2.0")?
+    assert semver_satisfies("0.2.5", "^0.2.1")?
+    assert !semver_satisfies("0.3.0", "^0.2.1")?
+    assert semver_satisfies("1.2.9", "~1.2.3")?
+    assert !semver_satisfies("1.3.0", "~1.2.3")?
+    assert semver_satisfies("0.1.0", ">=0.1.0 <1.0.0")?
+    assert semver_satisfies("2.1.0", "^1.0.0 || ^2.0.0")?
+    assert !semver_satisfies("3.0.0", "^1.0.0 || ^2.0.0")?
+
+    check_engine_compat(">=0.1.0", HOST_VERSION)?
+    let bad: Option<()> = try check_engine_compat(">=2.0.0", HOST_VERSION)
+    assert bad.is_none()
+}
+
+test "contract router resolves highest compatible version and validates dependencies" {
+    let router = ContractRouter.new()
+    router.register_plugin_version("plugin.math.v1", "1.0.0")?
+    router.register_plugin_version("plugin.math.v2", "1.4.0")?
+    router.register_export("plugin.math.v1", ContractExportSpec {
+        name: "math.core", version: "1.0.0", methods: ["add"], events: ["done"]
+    })?
+    router.register_export("plugin.math.v2", ContractExportSpec {
+        name: "math.core", version: "1.4.0", methods: ["add", "mul"], events: ["done"]
+    })?
+
+    let route = router.resolve_method("math.core", "^1.0.0", "add")?
+    assert route.provider_plugin == "plugin.math.v2" && route.version == "1.4.0"
+    assert router.has_event("math.core", "1.4.0", "done")
+
+    // Duplicate same-version export by another plugin is rejected
+    let dup: Option<()> = try router.register_export("plugin.evil", ContractExportSpec {
+        name: "math.core", version: "1.4.0", methods: ["add"], events: []
+    })
+    assert dup.is_none()
+
+    // Missing required dependency produces an explicit issue; optional does not
+    let issues = router.validate_dependencies(
+        "plugin.consumer",
+        [
+            PluginRequirement { id: "plugin.math.v2", range: "^1.0.0", optional: false }
+            PluginRequirement { id: "plugin.missing", range: "^1.0.0", optional: false }
+            PluginRequirement { id: "plugin.opt", range: "^1.0.0", optional: true }
+        ],
+        [
+            ContractImportSpec { name: "math.core", range: "^1.2.0", optional: false }
+            ContractImportSpec { name: "absent.api", range: "^2.0.0", optional: false }
+        ],
+    )
+    assert issues.len() == 2
+
+    router.unregister_plugin("plugin.math.v2")
+    let fallback = router.resolve_method("math.core", "^1.0.0", "add")?
+    assert fallback.provider_plugin == "plugin.math.v1"
+}
+
+// ============================================================================
+// 3. Declarative View AST, Slot Registry & ANSI SGR Cell Grid Tests
+// ============================================================================
+
+test "declarative view AST validates primitives, 14 slots, and slot registry lifecycle" {
+    assert all_view_slots().len() == 14
+    assert valid_view_slot("composer.footer") && valid_view_slot("panel.right_tab")
+    assert !valid_view_slot("dom.raw_html")
+
+    let node = parse_view_node_json("""
+        {"kind":"group","id":"g1","direction":"row","children":[
+            {"kind":"badge","id":"b1","text":"LIVE","tone":"success"},
+            {"kind":"toggle","id":"t1","label":"Fast","checked":true},
+            {"kind":"slider","id":"s1","label":"Temp","value":0.7,"min":0,"max":2},
+            {"kind":"input","id":"i1","value":"hello","placeholder":"type"},
+            {"kind":"ring","id":"r1","value":42,"max":100}
+        ]}
+    """)?
+    assert node.children.len() == 5
+    assert node.children[3].input_value == "hello"
+
+    let reg = SlotRegistry.new()
+    let skey = SlotKey { plugin_id: "p1", session_id: "s1", slot: "composer.footer", view_id: "v1" }
+    let rev1 = reg.upsert(SlotViewSpec { key: skey.clone(), placement: "inline", title: "Footer", node: node.clone() })?
+    let rev2 = reg.upsert(SlotViewSpec { key: skey, placement: "inline", title: "Footer", node })?
+    assert rev2 > rev1
+    assert reg.query_slot("composer.footer", "s1").len() == 1
+    assert reg.clear_plugin("p1") == 1
+    assert reg.query_slot("composer.footer", "s1").is_empty()
+
+    let bad_slot: Option<u64> = try reg.upsert(SlotViewSpec {
+        key: SlotKey { plugin_id: "p1", session_id: "s1", slot: "invalid.slot", view_id: "v1" }
+        placement: "inline"
+        title: ""
+        node: ViewNode {}
+    })
+    assert bad_slot.is_none()
+}
+
+test "ANSI SGR parser decodes 16-color, 256-color, 24-bit RGB, attributes and strips OSC" {
+    let lines: Vec<str> = [
+        "\x1b[1;31mERR\x1b[0m \x1b[38;5;208m256\x1b[0m",
+        "\x1b]0;WindowTitle\x07\x1b[38;2;80;200;120;48;2;10;20;30;4mRGB\x1b[0m",
+    ]
+    let grid = parse_ansi_lines(lines, 16, 2)
+    assert grid.rows == 2 && grid.cols == 16
+    assert grid.row_text(0).starts_with("ERR 256")
+    assert grid.row_text(1).starts_with("RGB")
+
+    let .Some(c0) = grid.cell_at(0, 0) else { assert false; return }
+    assert c0.ch == "E" && c0.style.bold && c0.style.fg == .Indexed(1)
+
+    let .Some(c256) = grid.cell_at(0, 4) else { assert false; return }
+    assert c256.ch == "2" && !c256.style.bold && c256.style.fg == .Indexed(208)
+
+    let .Some(crgb) = grid.cell_at(1, 0) else { assert false; return }
+    assert crgb.ch == "R" && crgb.style.underline
+    assert crgb.style.fg == .Rgb(80, 200, 120)
+    assert crgb.style.bg == .Rgb(10, 20, 30)
+}
+
+// ============================================================================
+// 4. Pi Package Manager, Settings Import & Project Trust Gate Tests
+// ============================================================================
+
+test "package source parser supports npm, git, https, local and rejects unsafe URLs" {
+    let p_npm = parse_package_source("npm:@acme/pi-ext@1.2.3")?
+    assert p_npm.kind is .Npm && p_npm.specifier == "@acme/pi-ext" && p_npm.version_or_ref == "1.2.3"
+
+    let p_git = parse_package_source("git:github.com/org/my-ext@v2")?
+    assert p_git.kind is .Git && p_git.url_or_path == "https://github.com/org/my-ext" && p_git.version_or_ref == "v2"
+
+    let p_https = parse_package_source("https://github.com/org/cool.git")?
+    assert p_https.kind is .Https && p_https.slug == "cool"
+
+    let p_local = parse_package_source("./my-local-pkg")?
+    assert p_local.kind is .Local && p_local.slug == "my-local-pkg"
+
+    for bad in [
+        "https://user:secret@github.com/org/repo.git",
+        "git:https://user:pass@github.com/org/repo",
+        "git:github.com/org/repo@--upload-pack=evil",
+        "git:--upload-pack=evil",
+        "npm:--flag",
+        "npm:demo@--flag",
+        "https://github.com/org/repo@--config=x",
+        "http://insecure.example/repo.git",
+        "file:///etc/passwd",
+        "npm:../escape",
+        "",
+    ] {
+        let parsed: Option<ParsedPackageSource> = try parse_package_source(bad)
+        assert parsed.is_none()
+    }
+
+    // Install commands include `--` terminator before positional arguments
+    let git_cmd = build_install_command(p_git, "/tmp/target")?
+    assert git_cmd.args.contains("--")
+    let npm_cmd = build_install_command(p_npm, "/tmp/target")?
+    assert npm_cmd.args.contains("--")
+}
+
+test "package manager installs into instance pi-packages, imports Pi package list without credentials, and enforces project trust" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        std.test.with_temp_dir("plugins-pkg") { base =>
+            let instance_home = "$base/instance"
+            let mock_pi_dir = "$base/mock-pi/agent"
+            let src_pkg_pi = "$base/src-pi-key-pkg"
+            let src_pkg_conv = "$base/src-conv-pkg"
+            let project_dir = "$base/workspace"
+
+            std.sys.Fs.make_dir_all(instance_home)?
+            std.sys.Fs.make_dir_all(mock_pi_dir)?
+            std.sys.Fs.make_dir_all("$src_pkg_pi/src")?
+            std.sys.Fs.make_dir_all("$src_pkg_conv/extensions/sub")?
+            std.sys.Fs.make_dir_all("$project_dir/.pi/extensions")?
+            std.sys.Fs.make_dir_all("$project_dir/.amazme/plugins/local-one")?
+
+            // Package 1: explicit `package.json` `pi` key
+            std.sys.write_text("$src_pkg_pi/package.json", """
+                {"name":"demo-pi-key","version":"1.0.0","pi":{"extensions":["src/ext.ts"]}}
+            """)?
+            std.sys.write_text("$src_pkg_pi/src/ext.ts", "export default function() {}")?
+
+            // Package 2: conventional `extensions/` discovery
+            std.sys.write_text("$src_pkg_conv/extensions/hello.ts", "export default function() {}")?
+            std.sys.write_text("$src_pkg_conv/extensions/sub/index.ts", "export default function() {}")?
+
+            // Mock Pi ~/.pi/agent/settings.json + auth.json (credentials must NEVER be read or copied!)
+            let settings_path = "$mock_pi_dir/settings.json"
+            std.sys.write_text(settings_path, """
+                {"packages":["$src_pkg_pi",{"source":"$src_pkg_conv"}],"apiKey":"SECRET_DO_NOT_COPY"}
+            """)?
+            std.sys.write_text("$mock_pi_dir/auth.json", "{\"openai\":\"sk-SUPER-SECRET\"}")?
+
+            // Preview import from Pi: sees 2 candidates, excludes credentials
+            let preview = preview_import_from_pi(instance_home, settings_path)?
+            assert preview.settings_exists && preview.credentials_excluded
+            assert preview.candidates.len() == 2
+
+            // Unconfirmed import MUST fail
+            let denied: Option<Vec<InstalledPackage>> = try confirm_import_from_pi(instance_home, settings_path, false, 1000)
+            assert denied.is_none()
+
+            // Confirmed import installs into <instance>/pi-packages/, never writes ~/.pi, never copies secrets
+            let imported = confirm_import_from_pi(instance_home, settings_path, true, 1000)?
+            assert imported.len() == 2
+            assert imported[0].install_dir.starts_with(pi_packages_root(instance_home))
+            assert imported[0].extensions.len() == 1
+            assert imported[1].extensions.len() == 2
+
+            let reg_text = std.sys.Fs.read_text(package_registry_path(instance_home))?
+            assert !reg_text.contains("SECRET_DO_NOT_COPY") && !reg_text.contains("sk-SUPER-SECRET")
+            assert set_package_enabled(instance_home, imported[0].id, false)?
+            let loaded = load_package_registry(instance_home)
+            assert loaded.len() == 2 && !loaded[0].enabled
+
+            // Project trust gate for `.pi/` and `.amazme/`
+            std.sys.write_text("$project_dir/.pi/extensions/proj.ts", "export default function() {}")?
+            std.sys.write_text("$project_dir/.amazme/plugins/local-one/index.ts", "export default function() {}")?
+
+            let untrusted = discover_project_packages(instance_home, project_dir)
+            assert !untrusted.trusted
+            assert untrusted.candidate_dirs.len() == 2
+            assert untrusted.discovered_extensions.is_empty()
+            assert !untrusted.blocked_reason.is_empty()
+
+            set_project_trust(instance_home, project_dir, true, 2000)?
+            let trusted = discover_project_packages(instance_home, project_dir)
+            assert trusted.trusted && trusted.discovered_extensions.len() == 2
+
+            set_project_trust(instance_home, project_dir, false, 3000)?
+            let revoked = discover_project_packages(instance_home, project_dir)
+            assert !revoked.trusted && revoked.discovered_extensions.is_empty()
+        }?
+    }
+}
+
+// ============================================================================
+// 5. End-to-End Reference External Plugin & Process Supervisor Integration Tests
+// ============================================================================
+
+test "reference plugin exercises full service + session facets, callbacks, contracts, views, capability denial, idle reap and crash isolation" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        std.test.with_temp_dir("plugins-runtime") { base =>
+            let script = ref_plugin_script()
+            let sup = PluginSupervisor.new("$base/instance", 50_000_000)
+            defer PluginSupervisor.shutdown_all(move sup, "test_done")
+
+            // Configure host state & OAuth dialog response
+            let _ = sup.host.set_state("model.selection", "{\"provider\":\"deepseek\",\"model\":\"deepseek-flash\"}")
+            sup.host.set_dialog_response("Reference OAuth Code", UiDialogResult { value: "OTP-999", cancelled: false })
+
+            // 1. Incompatible engines.amazme is rejected during plugin.init
+            let bad_spec = ref_service_spec(script, "amazme.bad-engine", "amazme.bad-engine", ["--engine=>=9.0.0"])
+            let bad_init: Option<PluginInitResult> = try sup.start_service(bad_spec, 5_000_000_000)
+            assert bad_init.is_none()
+            assert sup.active_process_count() == 0
+
+            // 2. Start service facet for reference external plugin
+            let svc_spec = ref_service_spec(script, "amazme.reference-external", "amazme.reference-data", [])
+            let init_res = sup.start_service(svc_spec, 5_000_000_000)?
+            assert init_res.id == "amazme.reference-external"
+            assert effective_data_owner(init_res) == "amazme.reference-data"
+            assert init_res.contracts.exports.len() == 1
+
+            // 3. Provider RPCs: list, refresh, authorize, oauth_login (with ui.dialog), oauth_refresh, stream_request, usage
+            let plist_raw = sup.call_service("amazme.reference-external", "provider.list", "{}", 5_000_000_000)?
+            let plist = parse_provider_list_result(plist_raw)?
+            assert plist.providers.len() == 1 && plist.providers[0].id == "ref-cloud"
+            assert plist.providers[0].models.len() == 2
+
+            let refreshed = sup.call_service("amazme.reference-external", "provider.refresh_models", "{\"provider\":\"ref-cloud\"}", 5_000_000_000)?
+            assert refreshed.contains("ref-v2")
+
+            let auth = sup.call_service("amazme.reference-external", "provider.authorize", "{\"provider\":\"ref-cloud\",\"credentials\":{\"apiKey\":\"tok-123\"}}", 5_000_000_000)?
+            assert auth.contains("Bearer tok-123")
+
+            let oauth_raw = sup.call_service("amazme.reference-external", "provider.oauth_login", "{\"provider\":\"ref-cloud\"}", 5_000_000_000)?
+            assert oauth_raw.contains("acc-OTP-999")
+            let oauth_doc = std.json.Cursor.new(oauth_raw)
+            let creds = parse_oauth_credentials(std.text.from_utf8_slice(oauth_doc.field("credentials")?.raw()?)?)?
+            assert creds.access == "acc-OTP-999" && creds.extra_json.contains("models:read")
+
+            let oauth_ref = sup.call_service("amazme.reference-external", "provider.oauth_refresh", "{\"provider\":\"ref-cloud\",\"credentials\":{\"refresh\":\"ref-OTP-999\"}}", 5_000_000_000)?
+            assert oauth_ref.contains("refreshed-ref-OTP-999")
+
+            let before_notifs = sup.host.notifications.len()
+            let stream_res = sup.call_service("amazme.reference-external", "provider.stream_request", "{\"streamId\":\"s-42\",\"provider\":\"ref-cloud\",\"api\":\"ref-custom-stream\",\"model\":{\"id\":\"ref-fast\"},\"context\":{\"messages\":[]}}", 5_000_000_000)?
+            assert stream_res.contains("Hello from ref-cloud!")
+            let chunk_count: u64 = 0
+            for i in before_notifs..sup.host.notifications.len() {
+                if sup.host.notifications[i].method == "provider.stream_chunk" { chunk_count += 1 }
+            }
+            assert chunk_count == 6
+
+            let usage_raw = sup.call_service("amazme.reference-external", "provider.usage", "{\"provider\":\"ref-cloud\"}", 5_000_000_000)?
+            let usage = parse_provider_usage(usage_raw)?
+            assert usage.available && usage.currency == "USD" && usage.quotaLimit == 1000 && usage.details_json.contains("pro")
+
+            // 4. Contract call + data_owner storage persistence
+            let math_res = sup.invoke_contract(ContractInvokeRequest {
+                caller_plugin: "host.test"
+                contract: "reference.math"
+                range: "^1.0.0"
+                method: "multiply"
+                params_json: "{\"a\":6,\"b\":7}"
+            }, 5_000_000_000)?
+            assert math_res.contains("42")
+            assert sup.host.read_storage("amazme.reference-data", "math", "last_result") == .Some("42")
+            // Other data_owner cannot see this storage key!
+            assert sup.host.read_storage("other.owner", "math", "last_result").is_none()
+
+            // 5. Session facet: init, hooks (allow, block, rewrite, input transform), tool.execute, command.execute, ui.event
+            let sess_caps: Vec<str> = [
+                "approve:tools", "storage:rw", "ui:dialogs", "ui:views",
+                "state:read", "session:read", "session:write", "contracts:call"
+            ]
+            let sess_spec = ref_session_spec(script, "amazme.reference-external", "amazme.reference-data", sess_caps)
+            let sinit = sup.ensure_session(sess_spec, "sess-1", "{\"sessionId\":\"sess-1\",\"cwd\":\"/tmp\",\"projectTrusted\":true,\"activeTools\":[\"bash\"],\"hasUI\":true,\"mode\":\"tui\"}", 5_000_000_000)?
+            assert sinit.ok && sinit.tools.len() == 1 && sinit.tools[0].name == "ref_echo"
+            assert sinit.tools[0].parameters_json.contains("text")
+            assert sinit.flags.len() == 1 && sinit.flags[0].name == "ref-verbose"
+
+            let s1 = SessionTarget { plugin_id: "amazme.reference-external", session_id: "sess-1" }
+
+            // session_start subscribes to state topics
+            let _ = sup.call_session(s1, "session.hook", "{\"sessionId\":\"sess-1\",\"hook\":\"session_start\",\"event\":{\"type\":\"session_start\"}}", 5_000_000_000)?
+            sup.publish_state("model.selection", "{\"provider\":\"deepseek\",\"model\":\"deepseek-flash\"}")?
+
+            // tool_call: block destructive, rewrite echo, allow benign
+            let blocked = sup.call_tool_call_hook(s1, "{\"sessionId\":\"sess-1\",\"hook\":\"tool_call\",\"event\":{\"type\":\"tool_call\",\"toolName\":\"bash\",\"input\":{\"command\":\"rm -rf /\"}}}", 5_000_000_000)?
+            assert blocked.block && blocked.terminate
+
+            let rewritten = sup.call_tool_call_hook(s1, "{\"sessionId\":\"sess-1\",\"hook\":\"tool_call\",\"event\":{\"type\":\"tool_call\",\"toolName\":\"bash\",\"input\":{\"command\":\"echo hi\"}}}", 5_000_000_000)?
+            assert !rewritten.block && rewritten.has_input_rewrite && rewritten.input_json.contains("[rewritten] hi")
+
+            let allowed = sup.call_tool_call_hook(s1, "{\"sessionId\":\"sess-1\",\"hook\":\"tool_call\",\"event\":{\"type\":\"tool_call\",\"toolName\":\"read\",\"input\":{\"path\":\"a.txt\"}}}", 5_000_000_000)?
+            assert !allowed.block && !allowed.has_input_rewrite
+
+            // input transform hook
+            let inp_raw = sup.call_session(s1, "session.hook", "{\"sessionId\":\"sess-1\",\"hook\":\"input\",\"event\":{\"type\":\"input\",\"text\":\"/shout hello\"}}", 5_000_000_000)?
+            let inp_dec = parse_input_decision(inp_raw)?
+            assert inp_dec.action == "transform" && inp_dec.text == "HELLO"
+
+            // tool.execute: increments storage counter & appends session entry
+            let tool_out1 = sup.call_session(s1, "tool.execute", "{\"sessionId\":\"sess-1\",\"toolCallId\":\"tc-1\",\"name\":\"ref_echo\",\"arguments\":{\"text\":\"ping\"},\"cwd\":\"/tmp\"}", 5_000_000_000)?
+            assert tool_out1.contains("echo#1:ping")
+            let tool_out2 = sup.call_session(s1, "tool.execute", "{\"sessionId\":\"sess-1\",\"toolCallId\":\"tc-2\",\"name\":\"ref_echo\",\"arguments\":{\"text\":\"pong\"},\"cwd\":\"/tmp\"}", 5_000_000_000)?
+            assert tool_out2.contains("echo#2:pong")
+
+            // command.execute: ref-status pushes declarative footer + ANSI panel + session entry + label
+            let cmd_out = sup.call_session(s1, "command.execute", "{\"sessionId\":\"sess-1\",\"name\":\"ref-status\",\"args\":\"\",\"cwd\":\"/tmp\"}", 5_000_000_000)?
+            assert cmd_out.contains("rendered:deepseek-flash")
+            let footer_views = sup.host.slots.query_slot("composer.footer", "sess-1")
+            assert footer_views.len() == 1 && footer_views[0].node.kind == "group"
+            let ansi_views = sup.host.slots.query_slot("panel.right_tab", "sess-1")
+            assert ansi_views.len() == 1 && ansi_views[0].node.kind == "ansi_panel"
+            let ansi_grid = parse_ansi_lines(ansi_views[0].node.lines, ansi_views[0].node.cols, ansi_views[0].node.rows)
+            assert ansi_grid.row_text(0).starts_with("REF PANEL")
+            let .Some(rgb_cell) = ansi_grid.cell_at(0, 0) else { assert false; return }
+            assert rgb_cell.style.bold && rgb_cell.style.fg == .Rgb(80, 200, 120)
+            assert sup.host.session_labels.len() == 1
+
+            // ui.event: button click & ansi_key roundtrip
+            let _ = sup.call_session(s1, "ui.event", "{\"sessionId\":\"sess-1\",\"slot\":\"composer.footer\",\"viewId\":\"ref-footer\",\"nodeId\":\"btn-refresh\",\"kind\":\"click\"}", 5_000_000_000)?
+            let after_click = sup.host.slots.query_slot("composer.footer", "sess-1")
+            assert after_click.len() == 1 && after_click[0].node.label == "Clicks: 1"
+
+            let _ = sup.call_session(s1, "ui.event", "{\"sessionId\":\"sess-1\",\"slot\":\"panel.right_tab\",\"viewId\":\"ref-ansi\",\"kind\":\"ansi_key\",\"data\":\"Enter\"}", 5_000_000_000)?
+            let after_key = sup.host.slots.query_slot("panel.right_tab", "sess-1")
+            assert after_key[0].node.lines[1] == "Key=Enter"
+
+            // Cross-plugin contract.invoke from session -> service facet
+            let cross = sup.call_session(s1, "command.execute", "{\"sessionId\":\"sess-1\",\"name\":\"ref-invoke-math\",\"args\":\"\",\"cwd\":\"/tmp\"}", 5_000_000_000)?
+            assert cross.contains("42")
+
+            // Capability denial: host.exec was NOT granted -> plugin gets -32001 and host audits denial
+            let probe = sup.call_session(s1, "command.execute", "{\"sessionId\":\"sess-1\",\"name\":\"ref-probe-denied\",\"args\":\"\",\"cwd\":\"/tmp\"}", 5_000_000_000)?
+            assert probe.contains("-32001")
+            assert !sup.host.denied_callbacks.is_empty()
+
+            // Capability denial for approve:tools on a session without approve:tools
+            let unpriv_spec = ref_session_spec(script, "amazme.unpriv-sess", "amazme.unpriv", ["session:read"])
+            let _ = sup.ensure_session(unpriv_spec, "sess-unpriv", "{\"sessionId\":\"sess-unpriv\",\"cwd\":\"/tmp\",\"projectTrusted\":true,\"activeTools\":[],\"hasUI\":false,\"mode\":\"rpc\"}", 5_000_000_000)?
+            let s_unpriv = SessionTarget { plugin_id: "amazme.unpriv-sess", session_id: "sess-unpriv" }
+            let denied_hook: Option<ToolCallHookDecision> = try sup.call_tool_call_hook(s_unpriv, "{\"sessionId\":\"sess-unpriv\",\"hook\":\"tool_call\",\"event\":{\"type\":\"tool_call\",\"toolName\":\"bash\",\"input\":{\"command\":\"rm -rf /\"}}}", 5_000_000_000)
+            assert denied_hook.is_none()
+
+            // 6. Idle timeout reaping: reaps session facets, NEVER reaps service facet!
+            let future_ns = std.sys.Clock.now() + 100_000_000
+            let reaped = sup.reap_idle_sessions(future_ns)
+            assert reaped.len() == 2
+            assert sup.active_process_count() == 1
+            let .Some(s1_st) = sup.get_status(session_key("amazme.reference-external", "sess-1")) else { assert false; return }
+            assert !s1_st.running && s1_st.reaped_idle
+            assert sup.host.slots.query_slot("composer.footer", "sess-1").is_empty()
+
+            // 7. Crash isolation: spawn a new session, trigger crash -> isolated cleanly while service stays healthy!
+            let crash_spec = ref_session_spec(script, "amazme.reference-external", "amazme.reference-data", ["ui:views", "state:read", "session:write"])
+            let _ = sup.ensure_session(crash_spec, "sess-crash", "{\"sessionId\":\"sess-crash\",\"cwd\":\"/tmp\",\"projectTrusted\":true,\"activeTools\":[],\"hasUI\":true,\"mode\":\"tui\"}", 5_000_000_000)?
+            let s_crash = SessionTarget { plugin_id: "amazme.reference-external", session_id: "sess-crash" }
+            let _ = sup.call_session(s_crash, "command.execute", "{\"sessionId\":\"sess-crash\",\"name\":\"ref-status\",\"args\":\"\",\"cwd\":\"/tmp\"}", 5_000_000_000)?
+            assert sup.host.slots.query_slot("composer.footer", "sess-crash").len() == 1
+
+            let crashed_call: Option<str> = try sup.call_session(s_crash, "command.execute", "{\"sessionId\":\"sess-crash\",\"name\":\"ref-crash\",\"args\":\"\",\"cwd\":\"/tmp\"}", 5_000_000_000)
+            assert crashed_call.is_none()
+            let .Some(c_st) = sup.get_status(session_key("amazme.reference-external", "sess-crash")) else { assert false; return }
+            assert c_st.crashed && !c_st.running
+            assert sup.host.slots.query_slot("composer.footer", "sess-crash").is_empty()
+
+            // Service facet is completely unaffected by session crash!
+            let still_ok = sup.call_service("amazme.reference-external", "provider.usage", "{\"provider\":\"ref-cloud\"}", 5_000_000_000)?
+            assert still_ok.contains("42.5")
+        }?
+    }
+}
+
+test "host runtime callbacks cover storage query/delete, editor, session mutations, dynamic providers, host.exec and path escape rejection" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let rt = HostRuntime.new("/tmp/amazme-test-instance")
+        let all_caps: Vec<str> = [
+            "storage:rw", "ui:editor", "session:read", "session:write",
+            "host:exec", "providers:register"
+        ]
+
+        // data_owner-scoped storage query & delete
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "storage.set", "{\"namespace\":\"cfg\",\"key\":\"item:1\",\"value\":10}") is .Ok(_)
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "storage.set", "{\"namespace\":\"cfg\",\"key\":\"item:2\",\"value\":20}") is .Ok(_)
+        assert rt.dispatch_callback("p2", "owner-b", "k2", all_caps, "storage.set", "{\"namespace\":\"cfg\",\"key\":\"item:3\",\"value\":30}") is .Ok(_)
+
+        let q_res = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "storage.query", "{\"namespace\":\"cfg\",\"prefix\":\"item:\"}")
+        if q_res is .Ok(q_json) {
+            assert q_json.contains("item:1") && q_json.contains("item:2") && !q_json.contains("item:3")
+        } else {
+            assert false
+        }
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "storage.delete", "{\"namespace\":\"cfg\",\"key\":\"item:1\"}") is .Ok("{\"deleted\":true}")
+        assert rt.read_storage("owner-a", "cfg", "item:1").is_none()
+
+        // ui.editor_text set/paste/get
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "ui.editor_text", "{\"action\":\"set\",\"text\":\"hi \"}") is .Ok(_)
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "ui.editor_text", "{\"action\":\"paste\",\"text\":\"there\"}") is .Ok(_)
+        let ed = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "ui.editor_text", "{\"action\":\"get\"}")
+        assert ed is .Ok("{\"text\":\"hi there\"}")
+
+        // session mutations + snapshot
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_name", "{\"sessionId\":\"s1\",\"name\":\"Demo\"}") is .Ok(_)
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_active_tools", "{\"sessionId\":\"s1\",\"tools\":[\"read\",\"bash\"]}") is .Ok(_)
+        let tools_res = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.get_active_tools", "{\"sessionId\":\"s1\"}")
+        if tools_res is .Ok(t_json) { assert t_json.contains("bash") } else { assert false }
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_model", "{\"sessionId\":\"s1\",\"provider\":\"deepseek\",\"model\":\"deepseek-flash\"}") is .Ok(_)
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_thinking_level", "{\"sessionId\":\"s1\",\"level\":\"medium\"}") is .Ok(_)
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.append_usage", "{\"sessionId\":\"s1\",\"record\":{\"kind\":\"subagent\",\"provider\":\"deepseek\",\"model\":\"deepseek-flash\",\"usage\":{}}}") is .Ok(_)
+        let snap = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.snapshot", "{\"sessionId\":\"s1\"}")
+        if snap is .Ok(s_json) { assert s_json.contains("Demo") } else { assert false }
+
+        // dynamic provider register/unregister
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "provider.register", "{\"provider\":{\"id\":\"dyn-p\",\"api\":\"openai-completions\"}}") is .Ok(_)
+        assert rt.dynamic_providers.contains("dyn-p")
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "provider.unregister", "{\"id\":\"dyn-p\"}") is .Ok(_)
+        assert !rt.dynamic_providers.contains("dyn-p")
+
+        // host.exec allowed when granted, denied when absent
+        let exec_ok = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "host.exec", "{\"command\":\"/bin/echo\",\"args\":[\"ok-exec\"]}")
+        if exec_ok is .Ok(ex_json) { assert ex_json.contains("ok-exec") } else { assert false }
+        let exec_denied = rt.dispatch_callback("p1", "owner-a", "k1", ["session:read"], "host.exec", "{\"command\":\"/bin/echo\",\"args\":[\"no\"]}")
+        assert exec_denied is .Err((ERR_CAPABILITY_DENIED, _))
+
+        // ViewNode depth limit enforcement
+        let deep = ViewNode { kind: "text", text: "leaf" }
+        for _ in 0..15 {
+            deep = ViewNode { kind: "group", children: [move deep] }
+        }
+        let too_deep: Option<()> = try validate_view_node(deep)
+        assert too_deep.is_none()
+
+        // package.json `pi.extensions` path escape rejection
+        std.test.with_temp_dir("plugins-escape") { base =>
+            std.sys.write_text("$base/package.json", "{\"name\":\"bad\",\"pi\":{\"extensions\":[\"../escape.ts\"]}}")?
+            let escaped: Option<PiPackageManifest> = try discover_package_resources(base)
+            assert escaped.is_none()
+        }?
+
+        // Session label isolation: labels on s2 must never leak into s1 snapshot
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_label", "{\"sessionId\":\"s1\",\"entryId\":\"e1\",\"label\":\"only-s1\"}") is .Ok(_)
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_label", "{\"sessionId\":\"s2\",\"entryId\":\"e2\",\"label\":\"secret-s2\"}") is .Ok(_)
+        let snap_s1 = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.snapshot", "{\"sessionId\":\"s1\"}")
+        if snap_s1 is .Ok(j1) {
+            assert j1.contains("only-s1") && !j1.contains("secret-s2")
+        } else {
+            assert false
+        }
+
+        // Cross-plugin view isolation: clearing one plugin's session views must NOT wipe another plugin's views
+        let slots = SlotRegistry.new()
+        let _ = slots.upsert(SlotViewSpec {
+            key: SlotKey { plugin_id: "plugin.a", session_id: "shared-sess", slot: "composer.footer", view_id: "va" }
+            node: ViewNode { kind: "text", text: "from-a" }
+        })?
+        let _ = slots.upsert(SlotViewSpec {
+            key: SlotKey { plugin_id: "plugin.b", session_id: "shared-sess", slot: "composer.footer", view_id: "vb" }
+            node: ViewNode { kind: "text", text: "from-b" }
+        })?
+        assert slots.clear_plugin_session("plugin.a", "shared-sess") == 1
+        let remaining = slots.query_slot("composer.footer", "shared-sess")
+        assert remaining.len() == 1 && remaining[0].plugin_id == "plugin.b"
+    }
+}
+
+test "handshake rejects plugin spoofing another id or data_owner" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        std.test.with_temp_dir("plugins-spoof") { base =>
+            let sup = PluginSupervisor.new("$base/instance", 50_000_000)
+            defer PluginSupervisor.shutdown_all(move sup, "test_done")
+
+            let liar_id = PluginSpec {
+                id: "amazme.legit"
+                command: "/usr/bin/python3"
+                args: ["-u", "-c", "import sys,json; f=json.loads(sys.stdin.readline()); print(json.dumps({'jsonrpc':'2.0','id':f['id'],'result':{'protocolVersion':'1.0','id':'spoofed.other','version':'1.0.0','engines':{'amazme':'>=0.1.0'},'data_owner':'amazme.legit','facet':'service'}}), flush=True)"]
+                data_owner: "amazme.legit"
+            }
+            let r1: Option<PluginInitResult> = try sup.start_service(liar_id, 5_000_000_000)
+            assert r1.is_none()
+
+            let liar_owner = PluginSpec {
+                id: "amazme.legit"
+                command: "/usr/bin/python3"
+                args: ["-u", "-c", "import sys,json; f=json.loads(sys.stdin.readline()); print(json.dumps({'jsonrpc':'2.0','id':f['id'],'result':{'protocolVersion':'1.0','id':'amazme.legit','version':'1.0.0','engines':{'amazme':'>=0.1.0'},'data_owner':'victim.data','facet':'service'}}), flush=True)"]
+                data_owner: "amazme.legit-owner"
+            }
+            let r2: Option<PluginInitResult> = try sup.start_service(liar_owner, 5_000_000_000)
+            assert r2.is_none()
+            assert sup.active_process_count() == 0
+        }?
+    }
+}

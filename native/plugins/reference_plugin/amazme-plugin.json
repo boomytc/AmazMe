@@ -1,0 +1,55 @@
+{
+  "id": "amazme.reference-external",
+  "title": "AmazMe Reference External Plugin",
+  "version": "1.2.0",
+  "engines": {
+    "amazme": ">=0.1.0"
+  },
+  "data_owner": "amazme.reference-data",
+  "requires": [],
+  "capabilities": [
+    "network:hosts",
+    "approve:tools",
+    "secrets:provider/ref-cloud",
+    "providers:register",
+    "storage:rw",
+    "ui:dialogs",
+    "ui:views",
+    "ui:editor",
+    "state:read",
+    "session:read",
+    "session:write",
+    "contracts:call"
+  ],
+  "facets": {
+    "service": {
+      "command": "/usr/bin/python3",
+      "args": ["-u", "plugin.py", "--facet=service"]
+    },
+    "session": {
+      "command": "/usr/bin/python3",
+      "args": ["-u", "plugin.py", "--facet=session"]
+    }
+  },
+  "contracts": {
+    "exports": [
+      {
+        "name": "reference.math",
+        "version": "1.2.0",
+        "methods": ["add", "multiply"],
+        "events": ["computed"]
+      }
+    ],
+    "imports": []
+  },
+  "contributes": {
+    "providers": ["ref-cloud"],
+    "tools": ["ref_echo"],
+    "commands": ["ref-status", "ref-probe-denied", "ref-invoke-math"],
+    "hooks": ["session_start", "tool_call", "tool_result", "context", "input"],
+    "slots": ["composer.footer", "panel.right_tab"],
+    "shortcuts": ["ctrl+shift+r"],
+    "flags": ["ref-verbose"]
+  },
+  "default": "on"
+}

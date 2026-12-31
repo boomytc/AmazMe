@@ -1,0 +1,830 @@
+namespace plugins
+
+pub const PROTOCOL_VERSION: str = "1.0"
+pub const HOST_VERSION: str = "0.1.0"
+pub const MAX_FRAME_BYTES: u64 = 1_048_576
+
+// Standard JSON-RPC 2.0 error codes
+pub const ERR_PARSE: i64 = -32700
+pub const ERR_INVALID_REQUEST: i64 = -32600
+pub const ERR_METHOD_NOT_FOUND: i64 = -32601
+pub const ERR_INVALID_PARAMS: i64 = -32602
+pub const ERR_INTERNAL: i64 = -32603
+
+// AmazMe plugin protocol error codes
+pub const ERR_CAPABILITY_DENIED: i64 = -32001
+pub const ERR_VERSION_MISMATCH: i64 = -32002
+pub const ERR_NOT_FOUND: i64 = -32003
+pub const ERR_CANCELLED: i64 = -32004
+pub const ERR_TIMEOUT: i64 = -32005
+pub const ERR_UNTRUSTED: i64 = -32006
+pub const ERR_CONTRACT_VERSION: i64 = -32007
+pub const ERR_FACET_MISMATCH: i64 = -32008
+
+@derive(Copy, Eq)
+pub enum ProtocolError {
+    MalformedFrame
+    FrameTooLarge
+    NewlineInFrame
+    InvalidVersion
+    InvalidId
+    MissingField
+    ConflictingFields
+    UnsupportedFacet
+    CapabilityDenied
+    VersionMismatch
+    FacetMismatch
+}
+
+@derive(Copy, Eq)
+pub enum RpcFrameKind {
+    Request
+    Notification
+    ResponseOk
+    ResponseErr
+}
+
+@derive(Eq)
+pub struct RpcFrame {
+    pub kind: RpcFrameKind = .Notification
+    pub id_raw: str = ""
+    pub method: str = ""
+    pub params_json: str = "{}"
+    pub result_json: str = "{}"
+    pub error_code: i64 = 0
+    pub error_message: str = ""
+    pub error_data_json: str = ""
+}
+
+// ============================================================================
+// Handshake & Manifest Wire Types
+// ============================================================================
+
+@derive(std.Json, Eq)
+pub struct PluginEngines {
+    pub amazme: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct PluginRequirement {
+    pub id: str = ""
+    pub range: str = "*"
+    pub optional: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct ContractExportSpec {
+    pub name: str = ""
+    pub version: str = "1.0.0"
+    pub methods: Vec<str> = []
+    pub events: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+pub struct ContractImportSpec {
+    pub name: str = ""
+    pub range: str = "*"
+    pub optional: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct PluginContractsSpec {
+    pub exports: Vec<ContractExportSpec> = []
+    pub imports: Vec<ContractImportSpec> = []
+}
+
+@derive(std.Json, Eq)
+pub struct FlagSpec {
+    pub name: str = ""
+    pub flag_type: str = "boolean"
+    pub description: str = ""
+    pub default_json: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct PluginContributesSpec {
+    pub providers: Vec<str> = []
+    pub tools: Vec<str> = []
+    pub commands: Vec<str> = []
+    pub hooks: Vec<str> = []
+    pub slots: Vec<str> = []
+    pub shortcuts: Vec<str> = []
+    pub flags: Vec<str> = []
+    pub messageRenderers: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+pub struct PluginInitResult {
+    pub protocolVersion: str = ""
+    pub id: str = ""
+    pub title: str = ""
+    pub version: str = "0.0.0"
+    pub engines: PluginEngines = PluginEngines {}
+    pub data_owner: str = ""
+    pub facet: str = ""
+    pub capabilities: Vec<str> = []
+    pub r#requires: Vec<PluginRequirement> = []
+    pub contracts: PluginContractsSpec = PluginContractsSpec {}
+    pub contributes: PluginContributesSpec = PluginContributesSpec {}
+}
+
+// ============================================================================
+// Service Facet Wire Types
+// ============================================================================
+
+@derive(std.Json, Copy, Eq)
+pub struct ProviderCostSpec {
+    pub input: f64 = 0.0
+    pub output: f64 = 0.0
+    pub cacheRead: f64 = 0.0
+    pub cacheWrite: f64 = 0.0
+}
+
+@derive(std.Json, Eq)
+pub struct ProviderModelSpec {
+    pub id: str = ""
+    pub name: str = ""
+    pub api: str = ""
+    pub baseUrl: str = ""
+    pub reasoning: bool = false
+    pub input: Vec<str> = []
+    pub contextWindow: u64 = 0
+    pub maxTokens: u64 = 0
+    pub cost: ProviderCostSpec = ProviderCostSpec {}
+    pub compat_json: str = "{}"
+}
+
+@derive(std.Json, Eq)
+pub struct ProviderDescriptor {
+    pub id: str = ""
+    pub name: str = ""
+    pub api: str = ""
+    pub baseUrl: str = ""
+    pub apiKeySpec: str = ""
+    pub authHeader: bool = true
+    pub headers_json: str = "{}"
+    pub hasCustomStream: bool = false
+    pub hasRefreshModels: bool = false
+    pub hasOAuth: bool = false
+    pub oauthName: str = ""
+    pub oauthIsSubscription: bool = false
+    pub hasUsage: bool = false
+    pub defaultModelId: str = ""
+    pub overridesBuiltin: bool = false
+    pub models: Vec<ProviderModelSpec> = []
+}
+
+@derive(std.Json, Eq)
+pub struct ProviderListResult {
+    pub providers: Vec<ProviderDescriptor> = []
+    pub unregistered: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+pub struct OAuthCredentials {
+    pub access: str = ""
+    pub refresh: str = ""
+    pub expires: u64 = 0
+    pub extra_json: str = "{}"
+}
+
+@derive(std.Json, Eq)
+pub struct ProviderUsageResult {
+    pub available: bool = false
+    pub balance: f64 = 0.0
+    pub currency: str = ""
+    pub quotaUsed: u64 = 0
+    pub quotaLimit: u64 = 0
+    pub quotaUnit: str = ""
+    pub resetAt: str = ""
+    pub label: str = ""
+    pub details_json: str = "{}"
+}
+
+// ============================================================================
+// Session Facet Wire Types
+// ============================================================================
+
+@derive(std.Json, Eq)
+pub struct ToolSpec {
+    pub name: str = ""
+    pub label: str = ""
+    pub description: str = ""
+    pub parameters_json: str = "{}"
+    pub promptSnippet: str = ""
+    pub promptGuidelines: Vec<str> = []
+    pub exposure: str = "direct"
+    pub annotations_json: str = "{}"
+    pub defaultActive: bool = true
+    pub executionMode: str = ""
+    pub overridesBuiltin: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct CommandSpec {
+    pub name: str = ""
+    pub description: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct ShortcutSpec {
+    pub key: str = ""
+    pub description: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct SessionInitResult {
+    pub ok: bool = false
+    pub tools: Vec<ToolSpec> = []
+    pub commands: Vec<CommandSpec> = []
+    pub shortcuts: Vec<ShortcutSpec> = []
+    pub flags: Vec<FlagSpec> = []
+    pub hooks: Vec<str> = []
+    pub messageRenderers: Vec<str> = []
+    pub providers: Vec<ProviderDescriptor> = []
+}
+
+@derive(std.Json, Eq)
+pub struct ToolCallHookDecision {
+    pub block: bool = false
+    pub reason: str = ""
+    pub terminate: bool = false
+    pub has_input_rewrite: bool = false
+    pub input_json: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct InputHookDecision {
+    pub action: str = "continue"
+    pub text: str = ""
+    pub images_json: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct UiDialogParams {
+    pub kind: str = ""
+    pub title: str = ""
+    pub message: str = ""
+    pub options: Vec<str> = []
+    pub placeholder: str = ""
+    pub prefill: str = ""
+    pub timeoutMs: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct UiDialogResult {
+    pub value: str = ""
+    pub confirmed: bool = false
+    pub cancelled: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct UiNotifyParams {
+    pub message: str = ""
+    pub level: str = "info"
+}
+
+@derive(std.Json, Eq)
+pub struct UiStatusParams {
+    pub key: str = ""
+    pub text: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct UiTitleParams {
+    pub title: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct UiEditorTextParams {
+    pub action: str = "set"
+    pub text: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct StorageItem {
+    pub key: str = ""
+    pub value_json: str = "null"
+}
+
+@derive(std.Json, Eq)
+pub struct HostExecParams {
+    pub command: str = ""
+    pub args: Vec<str> = []
+    pub cwd: str = ""
+    pub timeoutMs: u64 = 30_000
+}
+
+@derive(std.Json, Eq)
+pub struct HostExecResult {
+    pub stdout: str = ""
+    pub stderr: str = ""
+    pub code: i64 = 0
+    pub killed: bool = false
+}
+
+// ============================================================================
+// Validation & Capability Policy
+// ============================================================================
+
+pub fn valid_facet(facet: str) -> bool {
+    facet == "service" || facet == "session"
+}
+
+pub fn valid_state_topic(topic: str) -> bool {
+    match topic {
+        "model.selection" | "composer.draft" | "session.active" | "run.status" |
+        "usage.context" | "usage.balance" | "theme" => true
+        _ => false
+    }
+}
+
+pub fn valid_hook_name(hook: str) -> bool {
+    match hook {
+        "project_trust" | "resources_discover" | "mcp_servers_change" |
+        "session_start" | "session_info_changed" | "session_before_switch" |
+        "session_before_fork" | "session_before_compact" | "session_compact" |
+        "session_compact_failed" | "session_before_tree" | "session_tree" |
+        "session_shutdown" | "before_agent_start" | "agent_start" | "agent_end" |
+        "agent_before_settle" | "agent_settled" | "turn_start" | "turn_end" |
+        "message_start" | "message_update" | "message_end" |
+        "ui_prompt_start" | "ui_prompt_end" |
+        "context" | "context_with_system" | "cache_warming_decision" |
+        "before_provider_headers" | "before_provider_request" |
+        "after_provider_response" | "provider_stream_event" |
+        "model_select" | "thinking_level_select" |
+        "tool_call" | "tool_execution_start" | "tool_execution_update" |
+        "tool_execution_end" | "tool_result" |
+        "user_bash" | "input" => true
+        _ => false
+    }
+}
+
+pub fn method_allowed_on_facet(facet: str, method: str) -> bool {
+    if method == "plugin.init" || method == "plugin.shutdown" { return true }
+    if facet == "service" {
+        return match method {
+            "provider.list" | "provider.refresh_models" | "provider.authorize" |
+            "provider.oauth_login" | "provider.oauth_refresh" |
+            "provider.stream_request" | "provider.stream_cancel" |
+            "provider.usage" | "contract.call" | "state.changed" | "ui.event" => true
+            _ => false
+        }
+    }
+    if facet == "session" {
+        return match method {
+            "session.init" | "session.hook" | "tool.execute" | "tool.cancel" |
+            "command.execute" | "shortcut.trigger" | "ui.event" |
+            "render.message" | "state.changed" | "contract.call" => true
+            _ => false
+        }
+    }
+    false
+}
+
+/// Returns the capability required for a plugin -> host callback method.
+/// Returns `.None` if the method is unknown (host will reject with METHOD_NOT_FOUND).
+pub fn required_capability_for_callback(method: str) -> Option<str> {
+    match method {
+        "ui.dialog" => .Some("ui:dialogs")
+        "ui.notify" => .Some("ui:notify")
+        "ui.status" | "ui.title" | "ui.view_update" => .Some("ui:views")
+        "ui.editor_text" => .Some("ui:editor")
+        "state.subscribe" | "state.get" => .Some("state:read")
+        "session.snapshot" | "session.get_active_tools" => .Some("session:read")
+        "session.append_entry" | "session.append_usage" | "session.set_label" | "session.set_name" |
+        "session.send_message" | "session.send_user_message" |
+        "session.set_active_tools" | "session.set_model" | "session.set_thinking_level" => .Some("session:write")
+        "host.exec" => .Some("host:exec")
+        "contract.invoke" => .Some("contracts:call")
+        "storage.get" | "storage.query" => .Some("storage:read")
+        "storage.set" | "storage.delete" => .Some("storage:rw")
+        "provider.register" | "provider.unregister" => .Some("providers:register")
+        _ => .None
+    }
+}
+
+/// Checks whether a set of granted capabilities satisfies a required capability.
+pub fn has_capability(granted: Vec<str>, required: str) -> bool {
+    for cap in granted {
+        if cap == required { return true }
+        if required == "ui:notify" && cap == "ui:dialogs" { return true }
+        if required == "storage:read" && cap == "storage:rw" { return true }
+        if required.starts_with("secrets:provider/") && cap == "secrets:provider/*" { return true }
+        if required.starts_with("network:") && (cap == "network:hosts" || cap == "network:*") { return true }
+    }
+    false
+}
+
+/// Checks whether the plugin is authorized to block or rewrite `tool_call` hooks.
+pub fn can_apply_tool_call_mutation(granted: Vec<str>) -> bool {
+    has_capability(granted, "approve:tools")
+}
+
+/// Parses a `tool_call` hook result JSON, preserving any rewritten `input` object verbatim.
+pub fn parse_tool_call_decision(result_json: str) -> ToolCallHookDecision fails { ProtocolError, std.json.Bad } {
+    let doc = std.json.Cursor.new(result_json)
+    if !(doc.kind()? is .Object) { fail .MalformedFrame }
+    let has_input = false
+    let input_raw = ""
+    if doc.get_field("input")? is .Some(inp) {
+        if !(inp.kind()? is .Null) {
+            has_input = true
+            input_raw = compact_raw(inp)?
+        }
+    }
+    ToolCallHookDecision {
+        block: doc.bool_or("block", false)?
+        reason: doc.str_or("reason", "")?
+        terminate: doc.bool_or("terminate", false)?
+        has_input_rewrite: has_input
+        input_json: move input_raw
+    }
+}
+
+/// Parses an `input` hook result JSON, preserving optional `images` array verbatim.
+pub fn parse_input_decision(result_json: str) -> InputHookDecision fails { ProtocolError, std.json.Bad } {
+    let doc = std.json.Cursor.new(result_json)
+    if !(doc.kind()? is .Object) { fail .MalformedFrame }
+    let images_raw = if doc.get_field("images")? is .Some(imgs) { compact_raw(imgs)? } else { "" }
+    InputHookDecision {
+        action: doc.str_or("action", "continue")?
+        text: doc.str_or("text", "")?
+        images_json: move images_raw
+    }
+}
+
+/// Parses a `session.init` result JSON, preserving raw JSON schemas (`parameters`, `annotations`, `default`, `headers`, `compat`).
+pub fn parse_session_init_result(result_json: str) -> SessionInitResult fails { ProtocolError, std.json.Bad } {
+    let doc = std.json.Cursor.new(result_json)
+    if !(doc.kind()? is .Object) { fail .MalformedFrame }
+    let out = SessionInitResult { ok: doc.bool_or("ok", false)? }
+    if doc.get_field("tools")? is .Some(ts) {
+        let iter = ts
+        while iter.next_elem()? is .Some(t) {
+            let guidelines = Vec.new<str>()
+            if t.get_field("promptGuidelines")? is .Some(gs) {
+                let giter = gs
+                while giter.next_elem()? is .Some(g) { guidelines.push(g.as_str()?) }
+            }
+            let params_raw = if t.get_field("parameters")? is .Some(p) { compact_raw(p)? } else { "{}" }
+            let ann_raw = if t.get_field("annotations")? is .Some(a) { compact_raw(a)? } else { "{}" }
+            out.tools.push(ToolSpec {
+                name: t.str_or("name", "")?
+                label: t.str_or("label", "")?
+                description: t.str_or("description", "")?
+                parameters_json: move params_raw
+                promptSnippet: t.str_or("promptSnippet", "")?
+                promptGuidelines: move guidelines
+                exposure: t.str_or("exposure", "direct")?
+                annotations_json: move ann_raw
+                defaultActive: t.bool_or("defaultActive", true)?
+                executionMode: t.str_or("executionMode", "")?
+                overridesBuiltin: t.bool_or("overridesBuiltin", false)?
+            })
+        }
+    }
+    if doc.get_field("commands")? is .Some(cs) {
+        let iter = cs
+        while iter.next_elem()? is .Some(c) {
+            out.commands.push(CommandSpec {
+                name: c.str_or("name", "")?
+                description: c.str_or("description", "")?
+            })
+        }
+    }
+    if doc.get_field("shortcuts")? is .Some(ss) {
+        let iter = ss
+        while iter.next_elem()? is .Some(s) {
+            out.shortcuts.push(ShortcutSpec {
+                key: s.str_or("key", "")?
+                description: s.str_or("description", "")?
+            })
+        }
+    }
+    if doc.get_field("flags")? is .Some(fs) {
+        let iter = fs
+        while iter.next_elem()? is .Some(f) {
+            let def_raw = if f.get_field("default")? is .Some(d) { compact_raw(d)? } else { "" }
+            out.flags.push(FlagSpec {
+                name: f.str_or("name", "")?
+                flag_type: f.str_or("type", "boolean")?
+                description: f.str_or("description", "")?
+                default_json: move def_raw
+            })
+        }
+    }
+    if doc.get_field("hooks")? is .Some(hs) {
+        let iter = hs
+        while iter.next_elem()? is .Some(h) { out.hooks.push(h.as_str()?) }
+    }
+    if doc.get_field("messageRenderers")? is .Some(ms) {
+        let iter = ms
+        while iter.next_elem()? is .Some(m) { out.messageRenderers.push(m.as_str()?) }
+    }
+    if doc.get_field("providers")? is .Some(ps) {
+        out.providers = parse_provider_descriptors(ps)?
+    }
+    move out
+}
+
+priv fn parse_provider_descriptors(arr: std.json.Cursor) -> Vec<ProviderDescriptor>
+    fails { ProtocolError, std.json.Bad }
+{
+    let out = Vec.new<ProviderDescriptor>()
+    let iter = arr
+    while iter.next_elem()? is .Some(p) {
+        let headers_raw = if p.get_field("headers")? is .Some(h) { compact_raw(h)? } else { "{}" }
+        let models = Vec.new<ProviderModelSpec>()
+        if p.get_field("models")? is .Some(ms) {
+            let miter = ms
+            while miter.next_elem()? is .Some(m) {
+                let inputs = Vec.new<str>()
+                if m.get_field("input")? is .Some(ins) {
+                    let iiter = ins
+                    while iiter.next_elem()? is .Some(iv) { inputs.push(iv.as_str()?) }
+                }
+                let cost = ProviderCostSpec {}
+                if m.get_field("cost")? is .Some(co) {
+                    if co.get_field("input")? is .Some(v) { cost.input = v.as_f64()? }
+                    if co.get_field("output")? is .Some(v) { cost.output = v.as_f64()? }
+                    if co.get_field("cacheRead")? is .Some(v) { cost.cacheRead = v.as_f64()? }
+                    if co.get_field("cacheWrite")? is .Some(v) { cost.cacheWrite = v.as_f64()? }
+                }
+                let compat_raw = if m.get_field("compat")? is .Some(cp) { compact_raw(cp)? } else { "{}" }
+                models.push(ProviderModelSpec {
+                    id: m.str_or("id", "")?
+                    name: m.str_or("name", "")?
+                    api: m.str_or("api", "")?
+                    baseUrl: m.str_or("baseUrl", "")?
+                    reasoning: m.bool_or("reasoning", false)?
+                    input: move inputs
+                    contextWindow: if m.get_field("contextWindow")? is .Some(v) { v.as_u64()? } else { 0 }
+                    maxTokens: if m.get_field("maxTokens")? is .Some(v) { v.as_u64()? } else { 0 }
+                    cost
+                    compat_json: move compat_raw
+                })
+            }
+        }
+        out.push(ProviderDescriptor {
+            id: p.str_or("id", "")?
+            name: p.str_or("name", "")?
+            api: p.str_or("api", "")?
+            baseUrl: p.str_or("baseUrl", "")?
+            apiKeySpec: p.str_or("apiKeySpec", "")?
+            authHeader: p.bool_or("authHeader", true)?
+            headers_json: move headers_raw
+            hasCustomStream: p.bool_or("hasCustomStream", false)?
+            hasRefreshModels: p.bool_or("hasRefreshModels", false)?
+            hasOAuth: p.bool_or("hasOAuth", false)?
+            oauthName: p.str_or("oauthName", "")?
+            oauthIsSubscription: p.bool_or("oauthIsSubscription", false)?
+            hasUsage: p.bool_or("hasUsage", false)?
+            defaultModelId: p.str_or("defaultModelId", "")?
+            overridesBuiltin: p.bool_or("overridesBuiltin", false)?
+            models: move models
+        })
+    }
+    move out
+}
+
+pub fn parse_provider_list_result(result_json: str) -> ProviderListResult fails { ProtocolError, std.json.Bad } {
+    let doc = std.json.Cursor.new(result_json)
+    if !(doc.kind()? is .Object) { fail .MalformedFrame }
+    let providers = if doc.get_field("providers")? is .Some(ps) {
+        parse_provider_descriptors(ps)?
+    } else {
+        []
+    }
+    let unreg = Vec.new<str>()
+    if doc.get_field("unregistered")? is .Some(us) {
+        let iter = us
+        while iter.next_elem()? is .Some(u) { unreg.push(u.as_str()?) }
+    }
+    ProviderListResult { providers: move providers, unregistered: move unreg }
+}
+
+pub fn parse_oauth_credentials(obj_json: str) -> OAuthCredentials fails { ProtocolError, std.json.Bad } {
+    let doc = std.json.Cursor.new(obj_json)
+    if !(doc.kind()? is .Object) { fail .MalformedFrame }
+    let extra_raw = if doc.get_field("extra")? is .Some(e) { compact_raw(e)? } else { "{}" }
+    OAuthCredentials {
+        access: doc.str_or("access", "")?
+        refresh: doc.str_or("refresh", "")?
+        expires: if doc.get_field("expires")? is .Some(v) { v.as_u64()? } else { 0 }
+        extra_json: move extra_raw
+    }
+}
+
+pub fn parse_provider_usage(result_json: str) -> ProviderUsageResult fails { ProtocolError, std.json.Bad } {
+    let doc = std.json.Cursor.new(result_json)
+    if !(doc.kind()? is .Object) { fail .MalformedFrame }
+    let details_raw = if doc.get_field("details")? is .Some(d) { compact_raw(d)? } else { "{}" }
+    ProviderUsageResult {
+        available: doc.bool_or("available", false)?
+        balance: if doc.get_field("balance")? is .Some(v) { v.as_f64()? } else { 0.0 }
+        currency: doc.str_or("currency", "")?
+        quotaUsed: if doc.get_field("quotaUsed")? is .Some(v) { v.as_u64()? } else { 0 }
+        quotaLimit: if doc.get_field("quotaLimit")? is .Some(v) { v.as_u64()? } else { 0 }
+        quotaUnit: doc.str_or("quotaUnit", "")?
+        resetAt: doc.str_or("resetAt", "")?
+        label: doc.str_or("label", "")?
+        details_json: move details_raw
+    }
+}
+
+/// Returns the effective `data_owner` (defaults to `id` when omitted or blank).
+pub fn effective_data_owner(init: PluginInitResult) -> str {
+    let owner = init.data_owner.trim()
+    if owner.is_empty() { init.id.trim() } else { owner }
+}
+
+// ============================================================================
+// Line-Delimited JSON-RPC 2.0 Framing
+// ============================================================================
+
+priv fn compact_raw(c: std.json.Cursor) -> str fails { ProtocolError, std.json.Bad } {
+    let bytes = c.raw()?
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail .MalformedFrame }
+    text.replace("\r", "").replace("\n", "")
+}
+
+priv fn check_frame_size(frame: str) fails { ProtocolError } {
+    if frame.len() > MAX_FRAME_BYTES { fail .FrameTooLarge }
+    if frame.contains("\n") || frame.contains("\r") { fail .NewlineInFrame }
+}
+
+pub fn encode_request(id: u64, method: str, params_json: str) -> str fails { ProtocolError, std.json.Bad } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_u64("id", id)
+    w.field_str("method", method)
+    let clean_params = params_json.replace("\r", "").replace("\n", "")
+    w.field_raw("params", if clean_params.is_empty() { "{}" } else { clean_params })?
+    w.end_object()
+    let out = std.json.Writer.finish(move w)
+    check_frame_size(out)?
+    move out
+}
+
+pub fn encode_request_str_id(id: str, method: str, params_json: str) -> str fails { ProtocolError, std.json.Bad } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_str("id", id)
+    w.field_str("method", method)
+    let clean_params = params_json.replace("\r", "").replace("\n", "")
+    w.field_raw("params", if clean_params.is_empty() { "{}" } else { clean_params })?
+    w.end_object()
+    let out = std.json.Writer.finish(move w)
+    check_frame_size(out)?
+    move out
+}
+
+pub fn encode_notification(method: str, params_json: str) -> str fails { ProtocolError, std.json.Bad } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_str("method", method)
+    let clean_params = params_json.replace("\r", "").replace("\n", "")
+    w.field_raw("params", if clean_params.is_empty() { "{}" } else { clean_params })?
+    w.end_object()
+    let out = std.json.Writer.finish(move w)
+    check_frame_size(out)?
+    move out
+}
+
+pub fn encode_result_raw(id_raw: str, result_json: str) -> str fails { ProtocolError, std.json.Bad } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_raw("id", id_raw)?
+    let clean_res = result_json.replace("\r", "").replace("\n", "")
+    w.field_raw("result", if clean_res.is_empty() { "{}" } else { clean_res })?
+    w.end_object()
+    let out = std.json.Writer.finish(move w)
+    check_frame_size(out)?
+    move out
+}
+
+pub fn encode_error_raw(id_raw: str, code: i64, message: str, data_json: str) -> str
+    fails { ProtocolError, std.json.Bad }
+{
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    w.field_raw("id", if id_raw.is_empty() { "null" } else { id_raw })?
+    w.key("error")
+    w.begin_object()
+    w.field_i64("code", code)
+    w.field_str("message", message)
+    let clean_data = data_json.replace("\r", "").replace("\n", "")
+    if !clean_data.is_empty() {
+        w.field_raw("data", clean_data)?
+    }
+    w.end_object()
+    w.end_object()
+    let out = std.json.Writer.finish(move w)
+    check_frame_size(out)?
+    move out
+}
+
+pub fn parse_frame(line: str) -> RpcFrame fails { ProtocolError, std.json.Bad } {
+    if line.is_empty() { fail .MalformedFrame }
+    if line.len() > MAX_FRAME_BYTES { fail .FrameTooLarge }
+    let check = std.json.Cursor.new(line)
+    if !(check.kind()? is .Object) { fail .MalformedFrame }
+    check.skip_value()?
+    if !check.at_end() { fail .MalformedFrame }
+
+    let doc = std.json.Cursor.new(line)
+    if doc.field("jsonrpc")?.as_str()? != "2.0" { fail .InvalidVersion }
+
+    let has_method = doc.get_field("method")?
+    let has_id = doc.get_field("id")?
+    let has_result = doc.get_field("result")?
+    let has_error = doc.get_field("error")?
+
+    let id_raw = if has_id is .Some(id_val) {
+        let k = id_val.kind()?
+        if !(k is .Str) && !(k is .Number) && !(k is .Null) { fail .InvalidId }
+        compact_raw(id_val)?
+    } else {
+        ""
+    }
+
+    if has_method is .Some(m) {
+        if has_result.is_some() || has_error.is_some() { fail .ConflictingFields }
+        let method = m.as_str()?
+        if method.is_empty() { fail .MissingField }
+        let params_json = if doc.get_field("params")? is .Some(p) { compact_raw(p)? } else { "{}" }
+        if !id_raw.is_empty() && id_raw != "null" {
+            return RpcFrame {
+                kind: .Request
+                id_raw
+                method
+                params_json
+            }
+        }
+        return RpcFrame {
+            kind: .Notification
+            method
+            params_json
+        }
+    }
+
+    if id_raw.is_empty() { fail .MissingField }
+    if has_result.is_some() && has_error.is_some() { fail .ConflictingFields }
+    if has_error is .Some(err_obj) {
+        if !(err_obj.kind()? is .Object) { fail .MalformedFrame }
+        let code = err_obj.field("code")?.as_i64()?
+        let message = err_obj.field("message")?.as_str()?
+        let data_json = if err_obj.get_field("data")? is .Some(d) { compact_raw(d)? } else { "" }
+        return RpcFrame {
+            kind: .ResponseErr
+            id_raw
+            error_code: code
+            error_message: message
+            error_data_json: data_json
+        }
+    }
+    if has_result is .Some(res) {
+        return RpcFrame {
+            kind: .ResponseOk
+            id_raw
+            result_json: compact_raw(res)?
+        }
+    }
+    fail .MissingField
+}
+
+@derive(Eq)
+pub struct InitRequest {
+    pub facet: str = "service"
+    pub plugin_id: str = ""
+    pub instance_home: str = ""
+    pub data_owner: str = ""
+    pub granted_capabilities: Vec<str> = []
+    pub config_json: str = "{}"
+}
+
+pub fn build_init_params_json(req: InitRequest) -> str fails { ProtocolError, std.json.Bad } {
+    if !valid_facet(req.facet) { fail .UnsupportedFacet }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("protocolVersion", PROTOCOL_VERSION)
+    w.field_str("hostVersion", HOST_VERSION)
+    w.field_str("facet", req.facet)
+    w.field_str("pluginId", req.plugin_id)
+    w.field_str("instanceHome", req.instance_home)
+    w.field_str("dataOwner", if req.data_owner.is_empty() { req.plugin_id } else { req.data_owner })
+    w.key("grantedCapabilities")
+    w.begin_array()
+    for cap in req.granted_capabilities { w.str(cap) }
+    w.end_array()
+    let clean_cfg = req.config_json.replace("\r", "").replace("\n", "")
+    w.field_raw("config", if clean_cfg.is_empty() { "{}" } else { clean_cfg })?
+    w.end_object()
+    std.json.Writer.finish(move w)
+}

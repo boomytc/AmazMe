@@ -1,0 +1,1346 @@
+namespace plugins
+
+pub const DEFAULT_RPC_TIMEOUT_NS: u64 = 15_000_000_000
+pub const DEFAULT_SESSION_IDLE_NS: u64 = 300_000_000_000
+priv const MAX_FRAMES_PER_CALL: u64 = 4096
+
+@derive(Copy, Eq)
+pub enum TransportError {
+    SpawnFailed
+    IoError
+    Protocol
+    Timeout
+    Crashed
+    RpcError
+    CapabilityDenied
+    EngineIncompatible
+    FacetMismatch
+    PluginNotRunning
+    NotFound
+}
+
+@derive(Eq)
+pub struct PluginSpec {
+    pub id: str = ""
+    pub command: str = ""
+    pub args: Vec<str> = []
+    pub cwd: str = ""
+    pub data_owner: str = ""
+    pub granted_capabilities: Vec<str> = []
+    pub config_json: str = "{}"
+    pub env: Option<Vec<str>> = .None
+}
+
+@derive(Eq)
+pub struct SessionCustomEntry {
+    pub entry_id: str = ""
+    pub session_id: str = ""
+    pub custom_type: str = ""
+    pub data_json: str = "null"
+}
+
+@derive(Eq)
+pub struct SessionTarget {
+    pub plugin_id: str = ""
+    pub session_id: str = ""
+}
+
+@derive(Eq)
+pub struct ContractInvokeRequest {
+    pub caller_plugin: str = ""
+    pub contract: str = ""
+    pub range: str = "*"
+    pub method: str = ""
+    pub params_json: str = "{}"
+}
+
+@derive(Eq)
+pub struct PluginStatus {
+    pub key: str = ""
+    pub plugin_id: str = ""
+    pub facet: str = ""
+    pub session_id: str = ""
+    pub running: bool = false
+    pub crashed: bool = false
+    pub reaped_idle: bool = false
+    pub crash_reason: str = ""
+    pub last_active_ns: u64 = 0
+}
+
+// ============================================================================
+// Host Callback Runtime (Capability-Checked, data_owner-Scoped)
+// ============================================================================
+
+pub struct HostRuntime {
+    pub instance_home: str = ""
+    pub slots: SlotRegistry = SlotRegistry.new()
+    pub contracts: ContractRouter = ContractRouter.new()
+    pub storage: Map<str, str> = Map.new()
+    pub state_topics: Map<str, str> = Map.new()
+    pub state_revisions: Map<str, u64> = Map.new()
+    pub subscriptions: Map<str, Vec<str>> = Map.new()
+    pub notifications: Vec<RpcFrame> = []
+    pub statuses: Map<str, str> = Map.new()
+    pub window_title: str = ""
+    pub editor_text: str = ""
+    pub session_entries: Vec<SessionCustomEntry> = []
+    pub session_labels: Map<str, str> = Map.new()
+    pub session_names: Map<str, str> = Map.new()
+    pub session_active_tools: Map<str, Vec<str>> = Map.new()
+    pub session_models: Map<str, str> = Map.new()
+    pub session_thinking_levels: Map<str, str> = Map.new()
+    pub session_messages: Vec<str> = []
+    pub session_usage_records: Vec<str> = []
+    pub dialog_responses: Map<str, UiDialogResult> = Map.new()
+    pub dynamic_providers: Map<str, str> = Map.new()
+    pub denied_callbacks: Vec<str> = []
+    pub next_entry_seq: u64 = 1
+}
+
+pub fn HostRuntime.new(instance_home: str) -> HostRuntime {
+    HostRuntime { instance_home: instance_home.clone() }
+}
+
+pub fn HostRuntime.set_state(mut rt: HostRuntime, topic: str, value_json: str) -> u64 {
+    let rev = (rt.state_revisions.lookup(topic) ?? 0) + 1
+    rt.state_revisions.insert(topic.clone(), rev)
+    rt.state_topics.insert(topic.clone(), value_json.clone())
+    rev
+}
+
+pub fn HostRuntime.set_dialog_response(mut rt: HostRuntime, key: str, response: UiDialogResult) {
+    rt.dialog_responses.insert(key.clone(), response.clone())
+}
+
+pub fn HostRuntime.label_key(session_id: str, entry_id: str) -> str {
+    "$session_id\t$entry_id"
+}
+
+pub fn HostRuntime.storage_key(data_owner: str, ns: str, key: str) -> str {
+    let eff_ns = if ns.is_empty() { "kv" } else { ns }
+    "$data_owner\t$eff_ns\t$key"
+}
+
+pub fn HostRuntime.read_storage(rt: HostRuntime, data_owner: str, ns: str, key: str) -> Option<str> {
+    rt.storage.lookup(HostRuntime.storage_key(data_owner, ns, key))
+}
+
+/// Dispatches a Plugin -> Host callback after verifying capability authorization.
+/// Returns `.Ok(result_json)` or `.Err((error_code, error_message))`.
+pub fn HostRuntime.dispatch_callback(
+    mut rt: HostRuntime,
+    plugin_id: str,
+    data_owner: str,
+    process_key: str,
+    granted: Vec<str>,
+    method: str,
+    params_json: str,
+) -> Result<str, (i64, str)> needs { std.sys.Process } {
+    let .Some(req_cap) = required_capability_for_callback(method) else {
+        return .Err((ERR_METHOD_NOT_FOUND, "unknown host callback: $method"))
+    }
+    if !has_capability(granted, req_cap) {
+        rt.denied_callbacks.push("$plugin_id:$method:$req_cap")
+        return .Err((ERR_CAPABILITY_DENIED, "capability denied: $req_cap required for $method"))
+    }
+
+    let doc = std.json.Cursor.new(params_json)
+    let is_obj = match doc.kind() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "invalid JSON params")) } {
+        .Object => true
+        _ => false
+    }
+    if !is_obj { return .Err((ERR_INVALID_PARAMS, "params must be JSON object")) }
+
+    match method {
+        "storage.get" => rt.handle_storage_get(data_owner, doc)
+        "storage.set" => rt.handle_storage_set(data_owner, doc)
+        "storage.delete" => rt.handle_storage_delete(data_owner, doc)
+        "storage.query" => rt.handle_storage_query(data_owner, doc)
+        "ui.dialog" => rt.handle_ui_dialog(doc)
+        "ui.notify" => {
+            rt.notifications.push(RpcFrame {
+                kind: .Notification
+                method: "ui.notify"
+                params_json: params_json.clone()
+            })
+            .Ok("{\"ok\":true}")
+        }
+        "ui.status" => rt.handle_ui_status(doc)
+        "ui.title" => rt.handle_ui_title(doc)
+        "ui.editor_text" => rt.handle_ui_editor_text(doc)
+        "ui.view_update" => rt.handle_ui_view_update(plugin_id, doc)
+        "state.subscribe" => rt.handle_state_subscribe(process_key, doc)
+        "state.get" => rt.handle_state_get(doc)
+        "session.snapshot" => rt.handle_session_snapshot(doc)
+        "session.append_entry" => rt.handle_session_append_entry(doc)
+        "session.append_usage" => {
+            rt.session_usage_records.push(params_json.clone())
+            .Ok("{\"ok\":true}")
+        }
+        "session.set_label" => rt.handle_session_set_label(doc)
+        "session.set_name" => rt.handle_session_set_name(doc)
+        "session.send_message" | "session.send_user_message" => {
+            rt.session_messages.push(params_json.clone())
+            .Ok("{\"ok\":true}")
+        }
+        "session.get_active_tools" => rt.handle_session_get_active_tools(doc)
+        "session.set_active_tools" => rt.handle_session_set_active_tools(doc)
+        "session.set_model" => rt.handle_session_set_model(doc)
+        "session.set_thinking_level" => rt.handle_session_set_thinking_level(doc)
+        "host.exec" => rt.handle_host_exec(doc)
+        "provider.register" => rt.handle_provider_register(doc)
+        "provider.unregister" => rt.handle_provider_unregister(doc)
+        _ => .Err((ERR_METHOD_NOT_FOUND, "unhandled callback: $method"))
+    }
+}
+
+priv fn HostRuntime.handle_storage_get(rt: HostRuntime, data_owner: str, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let ns = doc.str_or("namespace", "kv") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad namespace")) }
+    let key = doc.str_or("key", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad key")) }
+    if key.is_empty() { return .Err((ERR_INVALID_PARAMS, "missing key")) }
+    let full = HostRuntime.storage_key(data_owner, ns, key)
+    if (rt.storage.lookup(full)) is .Some(val) {
+        return .Ok("{\"found\":true,\"value\":$val}")
+    }
+    .Ok("{\"found\":false,\"value\":null}")
+}
+
+priv fn HostRuntime.handle_storage_set(mut rt: HostRuntime, data_owner: str, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let ns = doc.str_or("namespace", "kv") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad namespace")) }
+    let key = doc.str_or("key", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad key")) }
+    if key.is_empty() { return .Err((ERR_INVALID_PARAMS, "missing key")) }
+    let val_opt = doc.get_field("value") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad value")) }
+    let val_raw = if val_opt is .Some(v) {
+        let bytes = v.raw() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad value raw")) }
+        let txt = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return .Err((ERR_INVALID_PARAMS, "bad utf8")) }
+        txt.replace("\r", "").replace("\n", "")
+    } else {
+        "null"
+    }
+    rt.storage.insert(HostRuntime.storage_key(data_owner, ns, key), move val_raw)
+    .Ok("{\"ok\":true}")
+}
+
+priv fn HostRuntime.handle_storage_delete(mut rt: HostRuntime, data_owner: str, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let ns = doc.str_or("namespace", "kv") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad namespace")) }
+    let key = doc.str_or("key", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad key")) }
+    if key.is_empty() { return .Err((ERR_INVALID_PARAMS, "missing key")) }
+    let existed = rt.storage.remove(HostRuntime.storage_key(data_owner, ns, key)).is_some()
+    let flag = if existed { "true" } else { "false" }
+    .Ok("{\"deleted\":$flag}")
+}
+
+priv fn HostRuntime.handle_storage_query(rt: HostRuntime, data_owner: str, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let ns = doc.str_or("namespace", "kv") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad namespace")) }
+    let prefix = doc.str_or("prefix", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad prefix")) }
+    let limit: u64 = if (doc.get_field("limit") catch { std.json.Bad { .. } => .None }) is .Some(l) {
+        l.as_u64() catch { std.json.Bad { .. } => 100 }
+    } else {
+        100
+    }
+    let scope_prefix = HostRuntime.storage_key(data_owner, ns, "")
+    let match_prefix = "$scope_prefix$prefix"
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("items")
+    w.begin_array()
+    let count: u64 = 0
+    for full_key in rt.storage.keys_view() {
+        if count >= limit { break }
+        if !full_key.starts_with(match_prefix) { continue }
+        let logical_key = full_key[scope_prefix.len()..full_key.len()]
+        let val_raw = rt.storage.lookup(full_key) ?? "null"
+        w.begin_object()
+        w.field_str("key", logical_key)
+        let _ = w.field_raw("value", val_raw) catch { std.json.Bad { .. } => continue }
+        w.end_object()
+        count += 1
+    }
+    w.end_array()
+    w.field_str("nextCursor", "")
+    w.end_object()
+    .Ok(std.json.Writer.finish(move w))
+}
+
+priv fn HostRuntime.handle_ui_dialog(rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let kind = doc.str_or("kind", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad kind")) }
+    let title = doc.str_or("title", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad title")) }
+    if kind != "select" && kind != "confirm" && kind != "input" && kind != "editor" {
+        return .Err((ERR_INVALID_PARAMS, "unsupported dialog kind: $kind"))
+    }
+    let resp = if (rt.dialog_responses.lookup(title)) is .Some(r) {
+        move r
+    } else if (rt.dialog_responses.lookup(kind)) is .Some(r) {
+        move r
+    } else {
+        UiDialogResult { cancelled: true }
+    }
+    .Ok(std.json.encode(resp))
+}
+
+priv fn HostRuntime.handle_ui_status(mut rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let key = doc.str_or("key", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad key")) }
+    if key.is_empty() { return .Err((ERR_INVALID_PARAMS, "missing status key")) }
+    let txt_opt = doc.get_field("text") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad text")) }
+    if txt_opt is .Some(tv) {
+        let k = tv.kind() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad text")) }
+        if k is .Null {
+            let _ = rt.statuses.remove(key)
+        } else {
+            let t = tv.as_str() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "text must be string")) }
+            rt.statuses.insert(key, move t)
+        }
+    } else {
+        let _ = rt.statuses.remove(key)
+    }
+    .Ok("{\"ok\":true}")
+}
+
+priv fn HostRuntime.handle_ui_title(mut rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let title = doc.str_or("title", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad title")) }
+    rt.window_title = move title
+    .Ok("{\"ok\":true}")
+}
+
+priv fn HostRuntime.handle_ui_editor_text(mut rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let action = doc.str_or("action", "get") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad action")) }
+    let text = doc.str_or("text", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad text")) }
+    if action == "set" {
+        rt.editor_text = move text
+    } else if action == "paste" {
+        rt.editor_text.push(text)
+    } else if action != "get" {
+        return .Err((ERR_INVALID_PARAMS, "unknown editor_text action: $action"))
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("text", rt.editor_text)
+    w.end_object()
+    .Ok(std.json.Writer.finish(move w))
+}
+
+priv fn HostRuntime.handle_ui_view_update(mut rt: HostRuntime, plugin_id: str, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let session_id = doc.str_or("sessionId", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad sessionId")) }
+    let slot = doc.str_or("slot", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad slot")) }
+    let view_id = doc.str_or("viewId", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad viewId")) }
+    if !valid_view_slot(slot) { return .Err((ERR_INVALID_PARAMS, "invalid view slot: $slot")) }
+    if view_id.is_empty() { return .Err((ERR_INVALID_PARAMS, "missing viewId")) }
+    let placement = doc.str_or("placement", "inline") catch { std.json.Bad { .. } => "inline" }
+    let title = doc.str_or("title", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad title")) }
+
+    let skey = SlotKey { plugin_id: plugin_id.clone(), session_id, slot, view_id }
+    let node_opt = doc.get_field("node") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad node")) }
+    if node_opt is .Some(nv) {
+        let nk = nv.kind() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad node")) }
+        if nk is .Null {
+            let _ = rt.slots.remove(skey)
+            return .Ok("{\"ok\":true}")
+        }
+        let bytes = nv.raw() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad node raw")) }
+        let node_str = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => return .Err((ERR_INVALID_PARAMS, "bad utf8")) }
+        let node = parse_view_node_json(node_str) catch {
+            _ => return .Err((ERR_INVALID_PARAMS, "invalid ViewNode"))
+        }
+        let _ = rt.slots.upsert(SlotViewSpec { key: skey, placement, title, node }) catch {
+            _ => return .Err((ERR_INVALID_PARAMS, "slot upsert rejected"))
+        }
+        return .Ok("{\"ok\":true}")
+    }
+    let _ = rt.slots.remove(skey)
+    .Ok("{\"ok\":true}")
+}
+
+priv fn HostRuntime.handle_state_subscribe(mut rt: HostRuntime, process_key: str, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let topics_opt = doc.get_field("topics") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad topics")) }
+    let .Some(arr) = topics_opt else { return .Err((ERR_INVALID_PARAMS, "missing topics")) }
+    let subs = rt.subscriptions.lookup(process_key) ?? []
+    let newly = Vec.new<str>()
+    let iter = arr
+    while (iter.next_elem() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad topic elem")) }) is .Some(item) {
+        let t = item.as_str() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "topic must be str")) }
+        if !valid_state_topic(t) { return .Err((ERR_INVALID_PARAMS, "unknown state topic: $t")) }
+        if !subs.contains(t) { subs.push(t.clone()) }
+        newly.push(move t)
+    }
+    rt.subscriptions.insert(process_key.clone(), move subs)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("subscribed")
+    w.begin_array()
+    for t in newly { w.str(t) }
+    w.end_array()
+    w.key("snapshots")
+    w.begin_object()
+    for t in newly {
+        let snap = rt.state_topics.lookup(t) ?? "null"
+        w.field_raw(t, snap) catch { std.json.Bad { .. } => return .Err((ERR_INTERNAL, "corrupt state snapshot")) }
+    }
+    w.end_object()
+    w.end_object()
+    .Ok(std.json.Writer.finish(move w))
+}
+
+priv fn HostRuntime.handle_state_get(rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let topic = doc.str_or("topic", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad topic")) }
+    if !valid_state_topic(topic) { return .Err((ERR_INVALID_PARAMS, "unknown state topic: $topic")) }
+    let rev = rt.state_revisions.lookup(topic) ?? 0
+    let val = rt.state_topics.lookup(topic) ?? "null"
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("topic", topic)
+    w.field_u64("revision", rev)
+    let _ = w.field_raw("value", val) catch { std.json.Bad { .. } => return .Err((ERR_INTERNAL, "bad state value")) }
+    w.end_object()
+    .Ok(std.json.Writer.finish(move w))
+}
+
+priv fn HostRuntime.handle_session_snapshot(rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let sid = doc.str_or("sessionId", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad sessionId")) }
+    let name = rt.session_names.lookup(sid) ?? ""
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("sessionId", sid)
+    w.field_str("sessionName", name)
+    w.key("entries")
+    w.begin_array()
+    for e in rt.session_entries {
+        if e.session_id == sid {
+            w.begin_object()
+            w.field_str("id", e.entry_id)
+            w.field_str("type", "custom")
+            w.field_str("customType", e.custom_type)
+            w.field_raw("data", e.data_json) catch { std.json.Bad { .. } => return .Err((ERR_INTERNAL, "corrupt entry data")) }
+            w.end_object()
+        }
+    }
+    w.end_array()
+    w.key("labels")
+    w.begin_object()
+    let label_prefix = "$sid\t"
+    for lk in rt.session_labels.keys_view() {
+        if !lk.starts_with(label_prefix) { continue }
+        let entry_id = lk[label_prefix.len()..lk.len()]
+        if (rt.session_labels.lookup(lk)) is .Some(lv) {
+            w.field_str(entry_id, lv)
+        }
+    }
+    w.end_object()
+    w.end_object()
+    .Ok(std.json.Writer.finish(move w))
+}
+
+priv fn HostRuntime.handle_session_append_entry(mut rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let sid = doc.str_or("sessionId", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad sessionId")) }
+    let ctype = doc.str_or("customType", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad customType")) }
+    if ctype.is_empty() { return .Err((ERR_INVALID_PARAMS, "missing customType")) }
+    let data_raw = if (doc.get_field("data") catch { std.json.Bad { .. } => .None }) is .Some(d) {
+        let bytes = d.raw() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad data")) }
+        let txt = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => "null" }
+        txt.replace("\r", "").replace("\n", "")
+    } else {
+        "null"
+    }
+    let eid = "entry-${rt.next_entry_seq}"
+    rt.next_entry_seq += 1
+    rt.session_entries.push(SessionCustomEntry {
+        entry_id: eid.clone()
+        session_id: sid
+        custom_type: ctype
+        data_json: move data_raw
+    })
+    .Ok("{\"entryId\":\"$eid\"}")
+}
+
+priv fn HostRuntime.handle_session_set_label(mut rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let sid = doc.str_or("sessionId", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad sessionId")) }
+    let eid = doc.str_or("entryId", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad entryId")) }
+    if eid.is_empty() { return .Err((ERR_INVALID_PARAMS, "missing entryId")) }
+    let lkey = HostRuntime.label_key(sid, eid)
+    let label_opt = doc.get_field("label") catch { std.json.Bad { .. } => .None }
+    if label_opt is .Some(lv) {
+        let k = lv.kind() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad label")) }
+        if k is .Null {
+            let _ = rt.session_labels.remove(lkey)
+        } else {
+            let txt = lv.as_str() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "label must be str")) }
+            rt.session_labels.insert(lkey, move txt)
+        }
+    } else {
+        let _ = rt.session_labels.remove(lkey)
+    }
+    .Ok("{\"ok\":true}")
+}
+
+priv fn HostRuntime.handle_session_set_name(mut rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let sid = doc.str_or("sessionId", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad sessionId")) }
+    let name = doc.str_or("name", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad name")) }
+    rt.session_names.insert(sid, move name)
+    .Ok("{\"ok\":true}")
+}
+
+priv fn HostRuntime.handle_session_get_active_tools(rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let sid = doc.str_or("sessionId", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad sessionId")) }
+    let tools = rt.session_active_tools.lookup(sid) ?? []
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("tools")
+    w.begin_array()
+    for t in tools { w.str(t) }
+    w.end_array()
+    w.end_object()
+    .Ok(std.json.Writer.finish(move w))
+}
+
+priv fn HostRuntime.handle_session_set_active_tools(mut rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let sid = doc.str_or("sessionId", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad sessionId")) }
+    let arr_opt = doc.get_field("tools") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad tools")) }
+    let .Some(arr) = arr_opt else { return .Err((ERR_INVALID_PARAMS, "missing tools")) }
+    let tools = Vec.new<str>()
+    let iter = arr
+    while (iter.next_elem() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad tool elem")) }) is .Some(t) {
+        let name = t.as_str() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "tool name must be str")) }
+        tools.push(move name)
+    }
+    rt.session_active_tools.insert(sid, tools.clone())
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.key("tools")
+    w.begin_array()
+    for t in tools { w.str(t) }
+    w.end_array()
+    w.end_object()
+    .Ok(std.json.Writer.finish(move w))
+}
+
+priv fn HostRuntime.handle_session_set_model(mut rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let sid = doc.str_or("sessionId", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad sessionId")) }
+    let prov = doc.str_or("provider", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad provider")) }
+    let model = doc.str_or("model", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad model")) }
+    if prov.is_empty() || model.is_empty() { return .Err((ERR_INVALID_PARAMS, "provider and model required")) }
+    rt.session_models.insert(sid, "$prov/$model")
+    .Ok("{\"ok\":true}")
+}
+
+priv fn HostRuntime.handle_session_set_thinking_level(mut rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let sid = doc.str_or("sessionId", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad sessionId")) }
+    let level = doc.str_or("level", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad level")) }
+    if level.is_empty() { return .Err((ERR_INVALID_PARAMS, "level required")) }
+    rt.session_thinking_levels.insert(sid, move level)
+    .Ok("{\"ok\":true}")
+}
+
+priv fn HostRuntime.handle_host_exec(rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> needs { std.sys.Process } {
+    let command = doc.str_or("command", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad command")) }
+    if command.is_empty() { return .Err((ERR_INVALID_PARAMS, "missing command")) }
+    let cmd = std.sys.command(command)
+    let cwd = doc.str_or("cwd", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad cwd")) }
+    if !cwd.is_empty() { cmd.cwd = cwd }
+    if (doc.get_field("args") catch { std.json.Bad { .. } => .None }) is .Some(args_arr) {
+        let iter = args_arr
+        while (iter.next_elem() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad args")) }) is .Some(a) {
+            let s = a.as_str() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "arg must be str")) }
+            cmd.args.push(move s)
+        }
+    }
+    let timeout_ms: u64 = if (doc.get_field("timeoutMs") catch { std.json.Bad { .. } => .None }) is .Some(t) {
+        t.as_u64() catch { std.json.Bad { .. } => 30_000 }
+    } else {
+        30_000
+    }
+    cmd.timeout_ns = std.num.min(timeout_ms, 120_000) * 1_000_000
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.Nonzero { output, .. } => {
+            let code: i64 = match output.status {
+                .Code { code } => code.to_i64()
+                _ => -1
+            }
+            return .Ok(std.json.encode(HostExecResult { stdout: output.stdout, stderr: output.stderr, code, killed: false }))
+        }
+        std.sys.IoError { kind: .TimedOut, .. } => {
+            return .Ok(std.json.encode(HostExecResult { stdout: "", stderr: "timed out", code: -1, killed: true }))
+        }
+        std.sys.IoError { .. } => return .Err((ERR_INTERNAL, "host.exec spawn failed"))
+    }
+    .Ok(std.json.encode(HostExecResult { stdout: out.stdout, stderr: out.stderr, code: 0, killed: false }))
+}
+
+priv fn HostRuntime.handle_provider_register(mut rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let p_opt = doc.get_field("provider") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad provider")) }
+    let .Some(p) = p_opt else { return .Err((ERR_INVALID_PARAMS, "missing provider")) }
+    let id = p.str_or("id", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad provider id")) }
+    if id.is_empty() { return .Err((ERR_INVALID_PARAMS, "missing provider id")) }
+    let bytes = p.raw() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad provider raw")) }
+    let raw_str = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => "{}" }
+    rt.dynamic_providers.insert(id, raw_str.replace("\r", "").replace("\n", ""))
+    .Ok("{\"ok\":true}")
+}
+
+priv fn HostRuntime.handle_provider_unregister(mut rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+    let id = doc.str_or("id", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad id")) }
+    if id.is_empty() { return .Err((ERR_INVALID_PARAMS, "missing provider id")) }
+    let _ = rt.dynamic_providers.remove(id)
+    .Ok("{\"ok\":true}")
+}
+
+// ============================================================================
+// Linear Plugin Process (Line-Delimited JSON-RPC 2.0 over stdio)
+// ============================================================================
+
+pub struct PluginProcess {
+    pub key: str
+    pub plugin_id: str
+    pub facet: str
+    pub session_id: str
+    pub data_owner: str
+    pub granted_capabilities: Vec<str>
+    pub init_result: PluginInitResult
+    pub child: std.sys.IoChild
+    pub input: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub next_req_id: u64 = 1
+    pub last_active_ns: u64 = 0
+    pub crashed: bool = false
+    pub crash_reason: str = ""
+}
+
+priv fn write_frame_to_child(mut child: std.sys.IoChild, frame: str, timeout_ns: u64)
+    needs { std.sys.Clock } fails { TransportError }
+{
+    if frame.len() > MAX_FRAME_BYTES || frame.contains("\n") || frame.contains("\r") {
+        fail .Protocol
+    }
+    let packet = "$frame\n"
+    let bytes: [u8] = packet
+    let timer = std.time.Timer.start()
+    let at: u64 = 0
+    while at < bytes.len {
+        if timer.elapsed_ns() >= timeout_ns { fail .Timeout }
+        let n = child.write_some(bytes[at..bytes.len]) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                std.sys.Clock.sleep(std.time.millis(1))
+                continue
+            }
+            std.sys.IoError { .. } => fail .Crashed
+        }
+        if n == 0 { fail .Crashed }
+        at += n
+    }
+}
+
+priv fn read_line_from_child(
+    mut child: std.sys.IoChild,
+    mut buf: std.bytes.Bytes,
+    timeout_ns: u64,
+) -> str needs { std.sys.Clock } fails { TransportError } {
+    let timer = std.time.Timer.start()
+    loop {
+        if std.bytes.find_byte_opt(buf.view_of(), 10) is .Some(end) {
+            if end > MAX_FRAME_BYTES { fail .Protocol }
+            let text = buf.to_str_range(0, end) catch { std.Malformed { .. } => fail .Protocol }
+            buf.consume(end + 1)
+            return move text
+        }
+        if buf.len() > MAX_FRAME_BYTES { fail .Protocol }
+        let elapsed = timer.elapsed_ns()
+        if elapsed >= timeout_ns { fail .Timeout }
+        let remaining = timeout_ns - elapsed
+        let slice_ns = std.num.min(remaining, 25_000_000)
+        let n = child.read_stdout_within(mut buf, slice_ns) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            std.sys.IoError { .. } => fail .Crashed
+        }
+        if n == 0 { fail .Crashed }
+    }
+}
+
+pub fn dispose_process(move proc: PluginProcess, reason: str) needs { std.sys.Process, std.sys.Clock } {
+    let PluginProcess { child, crashed, .. } = move proc
+    defer std.sys.IoChild.abort(move child)
+    if !crashed {
+        let shutdown_opt: Option<str> = try encode_request(999_999, "plugin.shutdown", "{\"reason\":${std.json.encode(reason)}}")
+        if shutdown_opt is .Some(shutdown_frame) {
+            let _ = child.write_some("$shutdown_frame\n") catch { std.sys.IoError { .. } => return }
+        }
+    }
+    child.close_stdin()
+    for _ in 0..20 {
+        let exited = child.try_wait() catch { std.sys.IoError { .. } => return }
+        if exited.is_some() { return }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+priv fn dispose_all_processes(move list: Vec<PluginProcess>, reason: str)
+    needs { std.sys.Process, std.sys.Clock }
+{
+    while !list.is_empty() {
+        let p = list.pop() catch { std.NotFound {} => continue }
+        dispose_process(move p, reason)
+    }
+    match list.into_empty() {
+        .Ok(_) => ()
+        .Err(rest) => dispose_all_processes(move rest, reason)
+    }
+}
+
+// ============================================================================
+// Plugin Supervisor (Service Facet + On-Demand Session Facet + Idle Reap + Crash Isolation)
+// ============================================================================
+
+pub struct PluginSupervisor {
+    pub host: HostRuntime
+    pub processes: Vec<PluginProcess>
+    pub statuses: Vec<PluginStatus> = []
+    pub idle_timeout_ns: u64 = DEFAULT_SESSION_IDLE_NS
+}
+
+pub fn service_key(plugin_id: str) -> str { "service:$plugin_id" }
+pub fn session_key(plugin_id: str, session_id: str) -> str { "session:$plugin_id:$session_id" }
+
+pub fn PluginSupervisor.new(instance_home: str, idle_timeout_ns: u64) -> PluginSupervisor {
+    PluginSupervisor {
+        host: HostRuntime.new(instance_home)
+        processes: Vec.new_linear<PluginProcess>()
+        statuses: []
+        idle_timeout_ns
+    }
+}
+
+pub fn PluginSupervisor.shutdown_all(move rt: PluginSupervisor, reason: str) needs { std.sys.Process, std.sys.Clock } {
+    let PluginSupervisor { processes, .. } = move rt
+    dispose_all_processes(move processes, reason)
+}
+
+priv fn PluginSupervisor.record_status(mut rt: PluginSupervisor, status: PluginStatus) {
+    for i in 0..rt.statuses.len() {
+        if rt.statuses[i].key == status.key {
+            rt.statuses[i] = status.clone()
+            return
+        }
+    }
+    rt.statuses.push(status.clone())
+}
+
+pub fn PluginSupervisor.get_status(rt: PluginSupervisor, key: str) -> Option<PluginStatus> {
+    for st in rt.statuses {
+        if st.key == key { return .Some(st.clone()) }
+    }
+    .None
+}
+
+pub fn PluginSupervisor.active_process_count(rt: PluginSupervisor) -> u64 {
+    rt.processes.len_linear()
+}
+
+priv fn PluginSupervisor.find_process_index(rt: PluginSupervisor, key: str) -> Option<u64> {
+    let view = rt.processes.view_linear()
+    for i in 0..view.len {
+        if view[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+priv fn PluginSupervisor.spawn_and_init(
+    mut rt: PluginSupervisor,
+    spec: PluginSpec,
+    facet: str,
+    session_id: str,
+    timeout_ns: u64,
+) -> PluginInitResult needs { std.sys.Process, std.sys.Clock } fails { TransportError } {
+    if !valid_facet(facet) { fail .FacetMismatch }
+    let key = if facet == "service" { service_key(spec.id) } else { session_key(spec.id, session_id) }
+
+    let cmd = std.sys.command(spec.command)
+    cmd.args = spec.args.clone()
+    if !spec.cwd.is_empty() { cmd.cwd = spec.cwd.clone() }
+    if spec.env is .Some(env_list) { cmd.env = .Some(env_list.clone()) }
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = true
+    options.stderr = .Null
+
+    let child = std.sys.spawn_io(cmd, options) catch {
+        std.sys.IoError { .. } => fail .SpawnFailed
+    }
+    let now = std.sys.Clock.now()
+    let proc = PluginProcess {
+        key: key.clone()
+        plugin_id: spec.id.clone()
+        facet: facet.clone()
+        session_id: session_id.clone()
+        data_owner: if spec.data_owner.is_empty() { spec.id.clone() } else { spec.data_owner.clone() }
+        granted_capabilities: spec.granted_capabilities.clone()
+        init_result: PluginInitResult {}
+        child: move child
+        last_active_ns: now
+    }
+    rt.processes.push_linear(move proc)
+
+    let init_params = build_init_params_json(InitRequest {
+        facet: facet.clone()
+        plugin_id: spec.id.clone()
+        instance_home: rt.host.instance_home.clone()
+        data_owner: spec.data_owner.clone()
+        granted_capabilities: spec.granted_capabilities.clone()
+        config_json: spec.config_json.clone()
+    }) catch {
+        _ => {
+            let _ = rt.remove_and_dispose(key, "init_failed")
+            fail .Protocol
+        }
+    }
+
+    let res_json = rt.call_by_key(key, "plugin.init", init_params, timeout_ns) catch {
+        e => {
+            let _ = rt.remove_and_dispose(key, "init_failed")
+            fail e
+        }
+    }
+
+    let parsed = std.json.decode<PluginInitResult>(res_json) catch {
+        std.json.Bad { .. } => {
+            let _ = rt.remove_and_dispose(key, "bad_init")
+            fail .Protocol
+        }
+    }
+
+    if parsed.protocolVersion != PROTOCOL_VERSION {
+        let _ = rt.remove_and_dispose(key, "version_mismatch")
+        fail .EngineIncompatible
+    }
+    if !parsed.facet.is_empty() && parsed.facet != facet {
+        let _ = rt.remove_and_dispose(key, "facet_mismatch")
+        fail .FacetMismatch
+    }
+    check_engine_compat(parsed.engines.amazme, HOST_VERSION) catch {
+        _ => {
+            let _ = rt.remove_and_dispose(key, "engine_incompatible")
+            fail .EngineIncompatible
+        }
+    }
+
+    // Host manifest (`spec.id`, `spec.data_owner`) is authoritative: reject identity or data_owner spoofing!
+    let expected_owner = if spec.data_owner.is_empty() { spec.id.clone() } else { spec.data_owner.clone() }
+    let reported_id = parsed.id.trim()
+    if !reported_id.is_empty() && reported_id != spec.id {
+        let _ = rt.remove_and_dispose(key, "id_mismatch")
+        fail .Protocol
+    }
+    let reported_owner = effective_data_owner(parsed)
+    if !reported_owner.is_empty() && reported_owner != expected_owner {
+        let _ = rt.remove_and_dispose(key, "data_owner_mismatch")
+        fail .Protocol
+    }
+    let pid = spec.id.clone()
+
+    // Update stored init metadata while preserving host-authoritative `data_owner`
+    if (rt.find_process_index(key)) is .Some(idx) {
+        rt.processes[idx].init_result = parsed.clone()
+    }
+
+    // Register plugin version & exported contracts with ContractRouter
+    rt.host.contracts.register_plugin_version(pid, parsed.version) catch {
+        ContractError.InvalidSemver | ContractError.InvalidRange | ContractError.ContractNotFound |
+        ContractError.MethodNotFound | ContractError.VersionMismatch | ContractError.DuplicateExport |
+        ContractError.EngineIncompatible | ContractError.MissingDependency => {
+            let _ = rt.remove_and_dispose(key, "invalid_version")
+            fail .Protocol
+        }
+    }
+    for exp in parsed.contracts.exports {
+        rt.host.contracts.register_export(pid, exp) catch {
+            ContractError.InvalidSemver | ContractError.InvalidRange | ContractError.ContractNotFound |
+            ContractError.MethodNotFound | ContractError.VersionMismatch | ContractError.DuplicateExport |
+            ContractError.EngineIncompatible | ContractError.MissingDependency => {
+                let _ = rt.remove_and_dispose(key, "invalid_contract")
+                fail .Protocol
+            }
+        }
+    }
+
+    rt.record_status(PluginStatus {
+        key
+        plugin_id: pid
+        facet: facet.clone()
+        session_id: session_id.clone()
+        running: true
+        crashed: false
+        reaped_idle: false
+        last_active_ns: std.sys.Clock.now()
+    })
+    move parsed
+}
+
+pub fn PluginSupervisor.start_service(mut rt: PluginSupervisor, spec: PluginSpec, timeout_ns: u64) -> PluginInitResult
+    needs { std.sys.Process, std.sys.Clock } fails { TransportError }
+{
+    let key = service_key(spec.id)
+    if rt.find_process_index(key).is_some() {
+        let _ = rt.remove_and_dispose(key, "restart")
+    }
+    rt.spawn_and_init(spec, "service", "", timeout_ns)?
+}
+
+pub fn PluginSupervisor.ensure_session(
+    mut rt: PluginSupervisor,
+    spec: PluginSpec,
+    session_id: str,
+    session_init_params_json: str,
+    timeout_ns: u64,
+) -> SessionInitResult needs { std.sys.Process, std.sys.Clock } fails { TransportError } {
+    let key = session_key(spec.id, session_id)
+    if rt.find_process_index(key).is_none() {
+        let _ = rt.spawn_and_init(spec, "session", session_id, timeout_ns)?
+    }
+    let raw = rt.call_by_key(key, "session.init", session_init_params_json, timeout_ns)?
+    parse_session_init_result(raw) catch {
+        _ => fail .Protocol
+    }
+}
+
+pub fn PluginSupervisor.call_service(
+    mut rt: PluginSupervisor,
+    plugin_id: str,
+    method: str,
+    params_json: str,
+    timeout_ns: u64,
+) -> str needs { std.sys.Process, std.sys.Clock } fails { TransportError } {
+    rt.call_by_key(service_key(plugin_id), method, params_json, timeout_ns)?
+}
+
+pub fn PluginSupervisor.call_session(
+    mut rt: PluginSupervisor,
+    target: SessionTarget,
+    method: str,
+    params_json: str,
+    timeout_ns: u64,
+) -> str needs { std.sys.Process, std.sys.Clock } fails { TransportError } {
+    rt.call_by_key(session_key(target.plugin_id, target.session_id), method, params_json, timeout_ns)?
+}
+
+/// Invokes a `session.hook` for `tool_call` and enforces `approve:tools` before honoring
+/// any `block: true` or `input` argument rewrite.
+pub fn PluginSupervisor.call_tool_call_hook(
+    mut rt: PluginSupervisor,
+    target: SessionTarget,
+    params_json: str,
+    timeout_ns: u64,
+) -> ToolCallHookDecision needs { std.sys.Process, std.sys.Clock } fails { TransportError } {
+    let key = session_key(target.plugin_id, target.session_id)
+    let .Some(idx) = rt.find_process_index(key) else { fail .PluginNotRunning }
+    let granted = rt.processes.view_linear()[idx].granted_capabilities.clone()
+    let raw = rt.call_by_key(key, "session.hook", params_json, timeout_ns)?
+    let decision = parse_tool_call_decision(raw) catch {
+        _ => fail .Protocol
+    }
+    if (decision.block || decision.has_input_rewrite) && !can_apply_tool_call_mutation(granted) {
+        rt.host.denied_callbacks.push("${target.plugin_id}:session.hook(tool_call):approve:tools")
+        fail .CapabilityDenied
+    }
+    move decision
+}
+
+/// Routes a versioned `contract.invoke` call to the highest matching exporting plugin.
+pub fn PluginSupervisor.invoke_contract(
+    mut rt: PluginSupervisor,
+    req: ContractInvokeRequest,
+    timeout_ns: u64,
+) -> str needs { std.sys.Process, std.sys.Clock } fails { TransportError } {
+    let route = rt.host.contracts.resolve_method(req.contract, req.range, req.method) catch {
+        _ => fail .NotFound
+    }
+    let target_key = service_key(route.provider_plugin)
+    if rt.find_process_index(target_key).is_none() { fail .PluginNotRunning }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("contract", route.contract)
+    w.field_str("version", route.version)
+    w.field_str("method", route.method)
+    w.field_str("caller", req.caller_plugin)
+    let clean = req.params_json.replace("\r", "").replace("\n", "")
+    let _ = w.field_raw("params", if clean.is_empty() { "{}" } else { clean }) catch {
+        std.json.Bad { .. } => fail .Protocol
+    }
+    w.end_object()
+    let call_params = std.json.Writer.finish(move w)
+    let raw = rt.call_by_key(target_key, "contract.call", call_params, timeout_ns)?
+    let doc = std.json.Cursor.new(raw)
+    let val_raw = if (doc.get_field("value") catch { std.json.Bad { .. } => .None }) is .Some(v) {
+        let bytes = v.raw() catch { std.json.Bad { .. } => fail .Protocol }
+        let txt = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail .Protocol }
+        txt.replace("\r", "").replace("\n", "")
+    } else {
+        "null"
+    }
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_str("providerPlugin", route.provider_plugin)
+    out.field_str("version", route.version)
+    let _ = out.field_raw("value", val_raw) catch { std.json.Bad { .. } => fail .Protocol }
+    out.end_object()
+    std.json.Writer.finish(move out)
+}
+
+/// Updates a read-only state topic and pushes `state.changed` notifications to subscribed plugins.
+pub fn PluginSupervisor.publish_state(mut rt: PluginSupervisor, topic: str, value_json: str)
+    needs { std.sys.Clock } fails { TransportError }
+{
+    if !valid_state_topic(topic) { fail .Protocol }
+    let rev = rt.host.set_state(topic, value_json)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("topic", topic)
+    w.field_u64("revision", rev)
+    let clean = value_json.replace("\r", "").replace("\n", "")
+    let _ = w.field_raw("value", if clean.is_empty() { "null" } else { clean }) catch {
+        std.json.Bad { .. } => fail .Protocol
+    }
+    w.end_object()
+    let params = std.json.Writer.finish(move w)
+    let frame = encode_notification("state.changed", params) catch {
+        _ => fail .Protocol
+    }
+    let failed_keys = Vec.new<str>()
+    let count = rt.processes.len_linear()
+    for i in 0..count {
+        let key = rt.processes.view_linear()[i].key.clone()
+        let subs = rt.host.subscriptions.lookup(key) ?? []
+        if subs.contains(topic) {
+            write_frame_to_child(mut rt.processes[i].child, frame, 2_000_000_000) catch {
+                TransportError.SpawnFailed | TransportError.IoError | TransportError.Protocol |
+                TransportError.Timeout | TransportError.Crashed | TransportError.RpcError |
+                TransportError.CapabilityDenied | TransportError.EngineIncompatible |
+                TransportError.FacetMismatch | TransportError.PluginNotRunning | TransportError.NotFound => {
+                    failed_keys.push(key)
+                }
+            }
+        }
+    }
+    for fk in failed_keys {
+        rt.host.denied_callbacks.push("state.changed:write_failed:$fk")
+    }
+}
+
+/// Core bidirectional JSON-RPC 2.0 request/response loop with inline callback dispatch.
+pub fn PluginSupervisor.call_by_key(
+    mut rt: PluginSupervisor,
+    key: str,
+    method: str,
+    params_json: str,
+    timeout_ns: u64,
+) -> str needs { std.sys.Process, std.sys.Clock } fails { TransportError } {
+    let .Some(idx) = rt.find_process_index(key) else { fail .PluginNotRunning }
+    let facet = rt.processes.view_linear()[idx].facet.clone()
+    if !method_allowed_on_facet(facet, method) { fail .FacetMismatch }
+
+    let req_id = rt.processes.view_linear()[idx].next_req_id
+    rt.processes[idx].next_req_id = req_id + 1
+    let req_id_str = "$req_id"
+
+    let frame = encode_request(req_id, method, params_json) catch {
+        _ => fail .Protocol
+    }
+
+    write_frame_to_child(mut rt.processes[idx].child, frame, timeout_ns) catch {
+        e => {
+            rt.isolate_crash(key, "write failed")
+            fail e
+        }
+    }
+
+    let timer = std.time.Timer.start()
+    let frames_seen: u64 = 0
+    loop {
+        let elapsed = timer.elapsed_ns()
+        if elapsed >= timeout_ns { fail .Timeout }
+        let remaining = timeout_ns - elapsed
+        let .Some(cur_idx) = rt.find_process_index(key) else { fail .Crashed }
+        let line = read_line_from_child(
+            mut rt.processes[cur_idx].child,
+            mut rt.processes[cur_idx].input,
+            remaining,
+        ) catch {
+            TransportError.Timeout => fail .Timeout
+            e => {
+                rt.isolate_crash(key, "process closed stdout or failed during $method")
+                fail e
+            }
+        }
+        frames_seen += 1
+        if frames_seen > MAX_FRAMES_PER_CALL {
+            rt.isolate_crash(key, "frame flood limit exceeded")
+            fail .Protocol
+        }
+        let parsed = parse_frame(line) catch {
+            _ => {
+                rt.isolate_crash(key, "malformed JSON-RPC frame")
+                fail .Protocol
+            }
+        }
+
+        match parsed.kind {
+            .Notification => {
+                rt.host.notifications.push(move parsed)
+            }
+            .Request => {
+                // Plugin -> Host callback request during an in-flight call!
+                let plugin_id = rt.processes.view_linear()[cur_idx].plugin_id.clone()
+                let data_owner = rt.processes.view_linear()[cur_idx].data_owner.clone()
+                let granted = rt.processes.view_linear()[cur_idx].granted_capabilities.clone()
+
+                let reply_opt: Option<str> = if parsed.method == "contract.invoke" {
+                    rt.handle_cross_plugin_contract_invoke(
+                        plugin_id,
+                        granted,
+                        parsed.id_raw,
+                        parsed.params_json,
+                        remaining,
+                    )
+                } else {
+                    match rt.host.dispatch_callback(
+                        plugin_id,
+                        data_owner,
+                        key,
+                        granted,
+                        parsed.method,
+                        parsed.params_json,
+                    ) {
+                        .Ok(ok_json) => try encode_result_raw(parsed.id_raw, ok_json)
+                        .Err((code, msg)) => try encode_error_raw(parsed.id_raw, code, msg, "")
+                    }
+                }
+
+                if reply_opt is .Some(reply_frame) {
+                    if (rt.find_process_index(key)) is .Some(reply_idx) {
+                        write_frame_to_child(
+                            mut rt.processes[reply_idx].child,
+                            reply_frame,
+                            remaining,
+                        ) catch {
+                            e => {
+                                rt.isolate_crash(key, "failed writing callback response")
+                                fail e
+                            }
+                        }
+                    }
+                }
+            }
+            .ResponseOk => {
+                if parsed.id_raw != req_id_str {
+                    rt.isolate_crash(key, "mismatched response id ${parsed.id_raw} (expected $req_id_str)")
+                    fail .Protocol
+                }
+                let now = std.sys.Clock.now()
+                rt.processes[cur_idx].last_active_ns = now
+                rt.touch_status_active(key, now)
+                return move parsed.result_json
+            }
+            .ResponseErr => {
+                if parsed.id_raw != req_id_str {
+                    rt.isolate_crash(key, "mismatched error id ${parsed.id_raw}")
+                    fail .Protocol
+                }
+                let now = std.sys.Clock.now()
+                rt.processes[cur_idx].last_active_ns = now
+                rt.touch_status_active(key, now)
+                if parsed.error_code == ERR_CAPABILITY_DENIED { fail .CapabilityDenied }
+                fail .RpcError
+            }
+        }
+    }
+}
+
+priv fn PluginSupervisor.handle_cross_plugin_contract_invoke(
+    mut rt: PluginSupervisor,
+    caller_plugin: str,
+    granted: Vec<str>,
+    id_raw: str,
+    params_json: str,
+    timeout_ns: u64,
+) -> Option<str> needs { std.sys.Process, std.sys.Clock } {
+    if !has_capability(granted, "contracts:call") {
+        rt.host.denied_callbacks.push("$caller_plugin:contract.invoke:contracts:call")
+        let out: Option<str> = try encode_error_raw(id_raw, ERR_CAPABILITY_DENIED, "capability denied: contracts:call", "")
+        return move out
+    }
+    let doc = std.json.Cursor.new(params_json)
+    let .Ok(contract) = try doc.str_or("contract", "") else {
+        let out: Option<str> = try encode_error_raw(id_raw, ERR_INVALID_PARAMS, "bad contract", "")
+        return move out
+    }
+    let range = (try doc.str_or("range", "*")).ok() ?? "*"
+    let .Ok(method) = try doc.str_or("method", "") else {
+        let out: Option<str> = try encode_error_raw(id_raw, ERR_INVALID_PARAMS, "bad method", "")
+        return move out
+    }
+    let inner_params = if (try doc.get_field("params")) is .Ok(.Some(p)) {
+        let bytes = (try p.raw()).ok() ?? []
+        let txt = (try std.text.from_utf8_slice(bytes)).ok() ?? "{}"
+        txt.replace("\r", "").replace("\n", "")
+    } else {
+        "{}"
+    }
+    let res = rt.invoke_contract(
+        ContractInvokeRequest {
+            caller_plugin: caller_plugin.clone()
+            contract
+            range
+            method
+            params_json: inner_params
+        },
+        timeout_ns,
+    ) catch {
+        TransportError.NotFound => {
+            let out: Option<str> = try encode_error_raw(id_raw, ERR_CONTRACT_VERSION, "contract not found or version mismatch", "")
+            return move out
+        }
+        TransportError.SpawnFailed | TransportError.IoError | TransportError.Protocol |
+        TransportError.Timeout | TransportError.Crashed | TransportError.RpcError |
+        TransportError.CapabilityDenied | TransportError.EngineIncompatible |
+        TransportError.FacetMismatch | TransportError.PluginNotRunning => {
+            let out: Option<str> = try encode_error_raw(id_raw, ERR_INTERNAL, "contract invocation failed", "")
+            return move out
+        }
+    }
+    let out: Option<str> = try encode_result_raw(id_raw, res)
+    move out
+}
+
+priv fn PluginSupervisor.touch_status_active(mut rt: PluginSupervisor, key: str, now_ns: u64) {
+    for i in 0..rt.statuses.len() {
+        if rt.statuses[i].key == key {
+            rt.statuses[i].last_active_ns = now_ns
+            return
+        }
+    }
+}
+
+priv fn PluginSupervisor.remove_and_dispose(mut rt: PluginSupervisor, key: str, reason: str) -> bool
+    needs { std.sys.Process, std.sys.Clock }
+{
+    let kept = Vec.new_linear<PluginProcess>()
+    let removed = false
+    while !rt.processes.is_empty_linear() {
+        let p = rt.processes.pop_linear() catch { std.NotFound {} => break }
+        if p.key == key {
+            dispose_process(move p, reason)
+            removed = true
+        } else {
+            kept.push_linear(move p)
+        }
+    }
+    let old = std.mem.replace(mut rt.processes, move kept)
+    dispose_all_processes(move old, reason)
+    removed
+}
+
+/// Isolates a crashed process: disposes it, clears its UI slots & contracts, marks status `.crashed`,
+/// without disturbing any other running plugin processes.
+priv fn PluginSupervisor.isolate_crash(mut rt: PluginSupervisor, key: str, reason: str) needs { std.sys.Process, std.sys.Clock } {
+    let plugin_id = ""
+    let facet = ""
+    let session_id = ""
+    if (rt.find_process_index(key)) is .Some(idx) {
+        let v = rt.processes.view_linear()
+        plugin_id = v[idx].plugin_id.clone()
+        facet = v[idx].facet.clone()
+        session_id = v[idx].session_id.clone()
+    }
+    let _ = rt.remove_and_dispose(key, "crashed")
+    let _ = rt.host.subscriptions.remove(key)
+    if !plugin_id.is_empty() {
+        if facet == "service" {
+            let _ = rt.host.slots.clear_plugin(plugin_id)
+            rt.host.contracts.unregister_plugin(plugin_id)
+        } else if !session_id.is_empty() {
+            let _ = rt.host.slots.clear_plugin_session(plugin_id, session_id)
+        }
+        rt.record_status(PluginStatus {
+            key: key.clone()
+            plugin_id
+            facet
+            session_id
+            running: false
+            crashed: true
+            reaped_idle: false
+            crash_reason: reason.clone()
+            last_active_ns: std.sys.Clock.now()
+        })
+    }
+}
+
+/// Stops a running plugin facet cleanly by key.
+pub fn PluginSupervisor.stop_plugin(mut rt: PluginSupervisor, key: str, reason: str) -> bool
+    needs { std.sys.Process, std.sys.Clock }
+{
+    let plugin_id = ""
+    let facet = ""
+    let session_id = ""
+    if (rt.find_process_index(key)) is .Some(idx) {
+        let v = rt.processes.view_linear()
+        plugin_id = v[idx].plugin_id.clone()
+        facet = v[idx].facet.clone()
+        session_id = v[idx].session_id.clone()
+    }
+    let stopped = rt.remove_and_dispose(key, reason)
+    if stopped {
+        let _ = rt.host.subscriptions.remove(key)
+        if facet == "service" {
+            let _ = rt.host.slots.clear_plugin(plugin_id)
+            rt.host.contracts.unregister_plugin(plugin_id)
+        } else if !session_id.is_empty() {
+            let _ = rt.host.slots.clear_plugin_session(plugin_id, session_id)
+        }
+        rt.record_status(PluginStatus {
+            key: key.clone()
+            plugin_id
+            facet
+            session_id
+            running: false
+            crashed: false
+            reaped_idle: reason == "idle"
+            crash_reason: ""
+            last_active_ns: std.sys.Clock.now()
+        })
+    }
+    stopped
+}
+
+/// Reaps any idle `session` facet processes whose inactivity exceeds `rt.idle_timeout_ns`.
+/// Never reaps instance-level `service` facet processes.
+pub fn PluginSupervisor.reap_idle_sessions(mut rt: PluginSupervisor, now_ns: u64) -> Vec<str>
+    needs { std.sys.Process, std.sys.Clock }
+{
+    let to_reap = Vec.new<str>()
+    let count = rt.processes.len_linear()
+    for i in 0..count {
+        let p = rt.processes.view_linear()[i]
+        if p.facet != "session" { continue }
+        if now_ns >= p.last_active_ns && (now_ns - p.last_active_ns) >= rt.idle_timeout_ns {
+            to_reap.push(p.key.clone())
+        }
+    }
+    let reaped = Vec.new<str>()
+    for key in to_reap {
+        if rt.stop_plugin(key, "idle") {
+            reaped.push(key.clone())
+        }
+    }
+    move reaped
+}
+
+/// Polls all running processes via `try_wait()` and isolates any that exited unexpectedly.
+pub fn PluginSupervisor.check_health(mut rt: PluginSupervisor) -> Vec<str> needs { std.sys.Process, std.sys.Clock } {
+    let crashed_keys = Vec.new<str>()
+    let count = rt.processes.len_linear()
+    for i in 0..count {
+        let exited = rt.processes[i].child.try_wait() catch {
+            std.sys.IoError { .. } => .Some(std.sys.Exit.Code { code: 1 })
+        }
+        if exited.is_some() {
+            crashed_keys.push(rt.processes.view_linear()[i].key.clone())
+        }
+    }
+    for key in crashed_keys {
+        rt.isolate_crash(key, "child exited unexpectedly")
+    }
+    move crashed_keys
+}
