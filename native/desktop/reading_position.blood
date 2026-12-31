@@ -110,6 +110,7 @@ priv struct ReadingPlace {
     history: HistoryPages
     offset: u64
     last: u64
+    work_open: str
     expanded: str
     tool_part: str
     tool_page: u64
@@ -127,7 +128,7 @@ priv fn remember_place(mut s: State) {
     s.places.push(ReadingPlace {
         session: c.id.clone(), branch: c.branch.clone(), mark: move mark,
         history: chat.history.clone(), offset: s.offset, last: chat.messages[chat.messages.len()-1].seq,
-        expanded: chat.expanded.clone(), tool_part: chat.tool_part.clone(), tool_page: chat.tool_page
+        work_open: chat.work_open.clone(), expanded: chat.expanded.clone(), tool_part: chat.tool_part.clone(), tool_page: chat.tool_page
     })
 }
 

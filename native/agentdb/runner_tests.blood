@@ -33,3 +33,28 @@ test "v11 schema persists managed background terminal jobs and migrates cleanly 
         }
     }
 }
+
+test "stopping one background process survives delayed reports, replay and reuse of its name" {
+    provide { std.sys.MemFs } {
+        let d = open("/generation.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let first = agent.BgJob { sid: "s", job_id: "timer", cmd: "sleep 60", start_ns: 10, pid: 2 }
+        let stop = agent.Request { op: "bg_stop", session: "s", id: "stop1", call: "timer", at: 10 }
+        let list = agent.Request { op: "bg_jobs", session: "s" }
+        upsert_bg_job(mut d, first, 2)?
+        assert before_bg_stop(mut d, stop)?.is_none()
+        assert request(mut d, stop, 3)?.status == "ok"
+        observe_bg_job(mut d, first, 4)?
+        assert request(mut d, list, 5)?.content.contains("\"status\":\"stopped\"")
+        let second = agent.BgJob { start_ns: 20, ..first.clone() }
+        upsert_bg_job(mut d, second, 6)?
+        assert before_bg_stop(mut d, stop)? is .Some(old) && old.status == "ok"
+        let stale = agent.Request { id: "stop2", ..stop.clone() }
+        assert before_bg_stop(mut d, stale)? is .Some(r) && r.status == "conflict"
+        observe_bg_job(mut d, agent.BgJob { status: "exited", ..first.clone() }, 7)?
+        assert request(mut d, list, 8)?.content.contains("\"status\":\"running\"")
+        observe_bg_job(mut d, agent.BgJob { status: "exited", ..second.clone() }, 9)?
+        assert request(mut d, list, 10)?.content.contains("\"status\":\"exited\"")
+    }
+}

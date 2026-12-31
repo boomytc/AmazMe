@@ -295,7 +295,10 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
         s.conversation.board.due = 0
         // Another client may have approved the same still-pending call.
         // Its seal can survive into queued, executing or unknown.
-        if old.phase != current.phase { s.conversation.reviewing = "" }
+        if old.phase != current.phase {
+            s.conversation.reviewing = ""
+            if current.phase == "done" || current.phase == "executing" || current.phase == "waiting" { s.tasks_checked = "" }
+        }
         if old.plan != current.plan {
             s.conversation.board.selected = ""
             s.conversation.board.pinned = ""
@@ -319,6 +322,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
         s.conversation.tail = true
         s.conversation.mark = .None
         s.conversation.scroll = 0.0
+        s.conversation.work_open = ""
         s.conversation.expanded = ""
         s.conversation.tool_part = ""
         s.conversation.tool_page = 0
@@ -331,6 +335,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
         s.conversation.reviewing = ""
         if s.conversation.panel == "review" { s.conversation.panel = "" }
     }
+    s.conversation.waiting_on = std.mem.take(mut reply.sessions)
     if watch || held {
         s.conversation.branches = move reply.branches
         s.conversation.view = move reply.view
@@ -345,6 +350,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
     let place: Option<ReadingPlace> = if entering || restoring { saved_place(s, current) } else { .None }
     if place is .Some(p) {
         if !restoring && request_saved_page(mut s, p, reply) { return }
+        s.conversation.work_open = p.work_open.clone()
         s.conversation.expanded = p.expanded.clone()
         s.conversation.tool_part = p.tool_part.clone()
         s.conversation.tool_page = p.tool_page
@@ -361,6 +367,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
     }
     if !reading_history(s) && current.preview != s.conversation.preview.source { s.conversation.preview = document(current.preview) }
     s.conversation.documents = move docs
+    s.conversation.stamps = move reply.stamps
     s.conversation.messages = move reply.messages
     s.conversation.branches = move reply.branches
     s.more = reply.more
@@ -491,6 +498,7 @@ priv fn apply_notice(mut s: State, n: wire.Notice) {
     }
     if s.book.chat {
         if !n.kind.is_empty() && n.kind != "agent" { return }
+        if n.session == s.book.session && n.session_seq == 0 { s.tasks_checked = "" }
         if n.list || n.attention {
             s.due_list = 0
             if s.conversation.archive { s.conversation.archived_due = 0 }

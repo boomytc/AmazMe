@@ -32,6 +32,23 @@ priv fn reading_unit(text: str) -> f32 {
 priv fn reading_line(text: str, columns: u64, mut at: u64) -> str {
     let span = ui.tokens.next_wrapped_line(text, columns, mut at)
     let end = span.end
+    // A space before a long Han phrase is not the only legal break.
+    // Recover the last wide-character boundary that fits the same budget.
+    if at < text.len() && columns >= 8 && (end - span.start) < columns {
+        let cursor = span.start
+        let used = 0u64
+        let cut = end
+        while cursor < text.len() && text.byte(cursor) != 10 && text.byte(cursor) != 13 {
+            let after = std.text.cluster_at(text, cursor).end
+            if after <= cursor { break }
+            let cells = ui.tokens.cluster_width_with(text, cursor, after, .Unicode)
+            if used + cells > columns { break }
+            used += cells
+            if cells == 2 { cut = after }
+            cursor = after
+        }
+        if cut > at { end = cut; at = cut }
+    }
     if at == end && end < text.len() && end > span.start && text.byte(at) >= 128 {
         let next = text[at..text.len()]
         if next.starts_with("，") || next.starts_with("。") || next.starts_with("、") ||

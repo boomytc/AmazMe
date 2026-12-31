@@ -2,6 +2,8 @@ namespace agent
 
 @derive(std.Json, Eq)
 pub struct BgJob {
+    pub deadline_ms: u64 = 0
+    pub wait_until_ms: u64 = 0
     pub job_id: str = ""
     pub sid: str = ""
     pub run: str = ""

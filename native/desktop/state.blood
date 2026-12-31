@@ -76,6 +76,9 @@ priv enum Msg {
 }
 
 priv struct State {
+    wall_ms: u64 = 0
+    tasks_due: u64 = 0
+    tasks_checked: str = ""
     icon_editor: IconEditor = IconEditor {}
     pick: ReplyPick = ReplyPick {}
     hint: HintState = HintState {}

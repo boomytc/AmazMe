@@ -247,6 +247,9 @@ priv fn handle(cmd: Command, mut jobs: Vec<ManagedJob>) -> Response
             let .Some(idx) = find_job(jobs.view_of(), cmd.job_id) else {
                 return Response { ok: false, status: "missing", error: "未找到后台作业" }
             }
+            if cmd.start_ns != 0 && cmd.start_ns != jobs[idx].start_ns {
+                return Response { ok: false, status: "conflict", error: "后台任务已更换" }
+            }
             let j = jobs.swap_remove(idx) catch { std.NotFound {} => return Response { ok: false, status: "missing" } }
             let pid = j.pid
             let code = stop_job(move j)

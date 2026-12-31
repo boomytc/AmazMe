@@ -98,6 +98,7 @@ pub fn open(path: str, now: u64 = 0) -> Store needs { std.sys.Fs } fails { bsqli
     if integer(db.query("PRAGMA user_version")?, 0, 0)? == 10 { upgrade_runner(mut db)? }
     if integer(db.query("PRAGMA user_version")?, 0, 0)? == 11 { upgrade_swarm(mut db)? }
     if integer(db.query("PRAGMA user_version")?, 0, 0)? == 12 { upgrade_m13(mut db)? }
+    let _ = db.exec("CREATE INDEX IF NOT EXISTS events_run ON events(sid,run,seq) WHERE kind!='partial'")?
     recover(mut db, now)?
     Store { db: move db }
 }

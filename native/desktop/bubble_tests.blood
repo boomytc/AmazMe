@@ -136,6 +136,12 @@ test "live reasoning preview streams above the answer and persisted reasoning to
         agent.Message { seq: 4, role: "user", text: "帮我检查一下" },
         agent.Message { seq: 6, role: "assistant", run: "r1", reasoning: "先核对依赖，再输出结论。", text: "检查已完成。" }
     ] })
+    let work = find_row(s.conversation.feed, "work", 6)
+    assert work < s.conversation.feed.rows.len()
+    assert find_row(s.conversation.feed, "thinking-head", 6) == s.conversation.feed.rows.len()
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, list.child("row:$work").child("work"))
     let persisted_head = find_row(s.conversation.feed, "thinking-head", 6)
     assert persisted_head < s.conversation.feed.rows.len()
     assert s.conversation.feed.rows[persisted_head].key == "reasoning:6"

@@ -134,8 +134,17 @@ pub struct Session {
     pub draft_version: u64 = 0
 }
 
+@derive(Copy, std.Json, Eq)
+pub struct ReplyStamp {
+    pub seq: u64
+    pub sent_ms: u64 = 0
+    pub worked_ms: u64 = 0
+    pub active_since: u64 = 0
+}
+
 @derive(std.Json, Eq)
 pub struct Reply {
+    pub stamps: Vec<ReplyStamp> = []
     pub usage: Option<Usage> = .None
     pub usage_detail: Option<UsageDetail> = .None
     pub attachments: Vec<ImageAttachment> = []

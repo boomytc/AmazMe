@@ -32,6 +32,7 @@ def build(temp):
         for f in (NATIVE / name).glob("*.blood"):
             if name != "vault" or f.name == "package.blood":
                 shutil.copyfile(f, src / name / f.name)
+    shutil.copyfile(NATIVE / "desktop/icon_host.m", src / "desktop/icon_host.m")
     (src / "vault/keychain.blood").write_text(DISABLED)
     # Keep shared type declarations from main.blood. Replace the entire entry
     # point so even a missing or malformed fixture cannot launch the app.

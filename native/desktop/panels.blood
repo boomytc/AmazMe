@@ -218,9 +218,7 @@ priv fn right_activity_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
             if ext_enabled(s, "amazme.swarm") {
                 for run in s.swarm_panel.runs { swarm_row(mut v, t, run) }
             }
-            for row in s.conversation.sessions {
-                if standalone_child(s, row) { child_task_row(s, mut v, t, row) }
-            }
+            task_children(s, mut v, t)
         }
     }
     if ext_enabled(s, "amazme.background-runner") {

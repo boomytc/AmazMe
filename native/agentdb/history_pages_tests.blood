@@ -64,3 +64,27 @@ test "pinned history survives preview ticks and reopen while controls remain liv
         }
     }
 }
+
+test "reply stamps recover exact run time excluding a pause and leave the transcript immutable" {
+    provide { std.sys.MemFs } {
+        let show = agent.Request { op: "show", session: "s" }
+        let before = agent.Reply {}
+        {
+            let d = open("/reply-time.db")?
+            defer close(move d)
+            start_session(mut d, "s")?
+            let _ = send(mut d, "s", "r", "work")?
+            assert request(mut d, pause_request(), 2002)?.status == "ok"
+            assert request(mut d, signal_request(), 12002)?.status == "ok"
+            let model = take_at(mut d, 13002)?
+            assert complete(mut d, model, answer("done"), 15002)?
+            before = request(mut d, show, 16002)?
+            assert before.stamps.len() == 2 && before.stamps[1].sent_ms == 15002
+            assert before.stamps[1].worked_ms == 5000 && before.stamps[1].active_since == 0
+        }
+        let d = open("/reply-time.db", 90002)?
+        defer close(move d)
+        let after = request(mut d, show, 90002)?
+        assert before.messages == after.messages && before.stamps == after.stamps
+    }
+}

@@ -35,6 +35,9 @@ test "parallel read-only reports survive restart and resume the parent once in c
             assert complete(mut d, b, answer("finished second"), 9)?
             assert !complete(mut d, b, answer("duplicate"), 10)?
             assert show_one(mut d, "team")?.reserved == 4000
+            let visible = request(mut d, agent.Request { op: "show", session: "team" }, 10)?
+            assert visible.sessions.len() == 1 && visible.sessions[0].id == a.session
+            assert visible.sessions[0].preview.is_empty() && visible.sessions[0].pending.is_none()
             assert complete(mut d, a, tool_request("bash", "bad"), 11)?
             let next = take(mut d, "model")?
             assert next.session == a.session && next.messages[2].text.contains("Refused")

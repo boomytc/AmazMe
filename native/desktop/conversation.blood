@@ -34,6 +34,7 @@ priv enum ChatCmd {
     History { older: bool }
     Budget { tokens: u64 }
     Rounds { turns: u64 }
+    Work { key: str, y: f32 }
     Expand { id: str, part: str, y: f32 }
     ToolPage { key: str, index: u64 }
     CopyTool { key: str }
@@ -48,12 +49,14 @@ priv struct Conversation {
     board: Board = Board {}
     inbox: Inbox = Inbox {}
     audit: Acceptance = Acceptance {}
+    waiting_on: Vec<agent.Session> = []
     sessions: Vec<agent.Session> = []
     pinned: Vec<agent.Session> = []
     archived_sessions: Vec<agent.Session> = []
     archived_offset: u64 = 0
     archived_more: bool = false
     archived_due: u64 = 0
+    stamps: Vec<agent.ReplyStamp> = []
     messages: Vec<agent.Message> = []
     branches: Vec<str> = []
     documents: Vec<Document> = []
@@ -76,6 +79,7 @@ priv struct Conversation {
     preview_page: u64 = 0
     submitted_generation: u64 = 0
     panel: str = ""
+    work_open: str = ""
     expanded: str = ""
     tool_part: str = ""
     tool_page: u64 = 0
@@ -263,6 +267,7 @@ priv fn sidebar_scoped_op(op: str) -> bool {
 priv fn find_sidebar_session(s: State, id: str) -> Option<agent.Session> {
     if id.is_empty() { return .None }
     if s.conversation.view is .Some(c) && c.id == id { return .Some(c.clone()) }
+    for row in s.conversation.waiting_on { if row.id == id { return .Some(row.clone()) } }
     for row in s.conversation.pinned { if row.id == id { return .Some(row.clone()) } }
     for row in s.conversation.sessions { if row.id == id { return .Some(row.clone()) } }
     for row in s.conversation.archived_sessions { if row.id == id { return .Some(row.clone()) } }
@@ -369,6 +374,15 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         }
         .CopyTool { key } => copy_tool(mut s, key)
         .ToolPage { key, index } => choose_tool_page(mut s, key, index)
+        .Work { key, y } => {
+            s.conversation.work_open = if s.conversation.work_open == key { "" } else { key.clone() }
+            s.conversation.mark = .None
+            s.conversation.scroll_target = .None
+            s.conversation.scroll = y
+            s.conversation.tail = false
+            let width = s.conversation.viewport
+            rebuild_feed(mut s, width)
+        }
         .Expand { id, part, y } => {
             s.conversation.scroll_target = .None
             s.conversation.tool_part = part.clone()

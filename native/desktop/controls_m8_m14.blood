@@ -107,7 +107,7 @@ priv enum ControlAction {
     ReviewRestore { request: agent.Request }
     // M11 Runner Background Terminal Observer / Stop Panel
     RefreshBgJobs
-    StopBgJob { job_id: str }
+    StopBgJob { job_id: str, start_ns: u64 }
     // M12 Swarm Board & Multi-File Integration Controls
     OpenSwarm { id: str }
     RefreshSwarm
@@ -504,6 +504,7 @@ priv fn pop_matching_rpc(mut s: State, req: agent.Request) {
 
 @derive(std.Json)
 priv struct BgReadPayload {
+    start_ns: u64 = 0
     ok: bool = false
     job_id: str = ""
     text: str = ""
@@ -514,6 +515,7 @@ priv struct BgReadPayload {
 priv fn reset_controls_for_session(mut s: State) {
     s.controls.policy_open = false
     s.controls.running_tasks_open = false
+    s.tasks_checked = ""
     s.controls.synced_session = ""
     s.controls.policy_grant = policy.PolicyGrant { mode: "ask_each" }
     s.controls.policy_audits.clear()
@@ -806,22 +808,38 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             // The service falls back to the persisted job list after the runner exits.
             if req.op == "bg_read" && decode_opt<BgReadPayload>(reply.content) is .Some(p) && p.ok && p.job_id == req.call {
                 if bg_index(s.bg_terminals, req.call) is .Some(i) {
+                    if p.start_ns != s.bg_terminals.jobs[i].start_ns { return }
                     if !p.text.is_empty() { s.bg_terminals.jobs[i].log_tail = p.text.clone() }
                     s.bg_terminals.jobs[i].status = if p.running { "running" } else { "stopped" }
                     s.bg_terminals.jobs[i].exit_code = p.exit_code
                 }
             } else if decode_opt<Vec<agent.BgJob>>(reply.content) is .Some(jobs) {
+                let panel = s.bg_terminals
+                if bg_index(panel, panel.selected) is .Some(i) {
+                    let previous = panel.jobs[i]
+                    let same = false
+                    for job in mut jobs {
+                        if job.job_id != previous.job_id || job.start_ns != previous.start_ns { continue }
+                        same = true
+                        if req.op == "bg_jobs" && job.status == "running" && !previous.log_tail.is_empty() {
+                            job.log_tail = previous.log_tail.clone()
+                        }
+                    }
+                    if !same { s.bg_terminals.selected = "" }
+                }
                 s.bg_terminals.jobs = move jobs
-                if bg_index(s.bg_terminals, s.bg_terminals.selected).is_none() { s.bg_terminals.selected = "" }
             }
             if running_tasks_count(s) == 0 { s.controls.running_tasks_open = false }
         }
         "bg_stop" => {
             for j in mut s.bg_terminals.jobs {
-                if j.job_id == req.call { j.status = "stopped"; break }
+                if j.job_id == req.call && j.start_ns == req.at {
+                    j.status = "stopped"
+                    s.controls.status_line = "已停止后台终端 ${req.call}"
+                    break
+                }
             }
             if running_tasks_count(s) == 0 { s.controls.running_tasks_open = false }
-            s.controls.status_line = "已停止后台终端 ${req.call}"
             if !s.book.session.is_empty() {
                 enqueue_control_rpc(mut s, agent.Request { op: "bg_jobs", session: s.book.session.clone() })
             }
@@ -1644,13 +1662,13 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 enqueue_control_rpc(mut s, agent.Request { op: "bg_jobs", session: s.book.session.clone() })
             }
         }
-        .StopBgJob { job_id } => {
+        .StopBgJob { job_id, start_ns } => {
             if !can_stop_task(s, "bg_stop", job_id) { return }
             for j in s.bg_terminals.jobs {
-                if j.job_id == job_id && j.status == "running" {
+                if j.job_id == job_id && j.start_ns == start_ns && j.status == "running" {
                     let id = next_control_id(mut s, "bgstop")
                     enqueue_control_rpc(mut s, agent.Request {
-                        op: "bg_stop", id, session: s.book.session.clone(), call: job_id.clone()
+                        op: "bg_stop", id, at: j.start_ns, session: s.book.session.clone(), call: job_id.clone()
                     })
                     break
                 }
@@ -1923,8 +1941,11 @@ priv fn running_subagents_count(s: State) -> u64 {
             if run.status == "running" { count += 1 }
         }
     }
-    for row in s.conversation.sessions {
+    for row in s.conversation.waiting_on {
         if standalone_child(s, row) { count += 1 }
+    }
+    for row in s.conversation.sessions {
+        if sidebar_child(s, row) { count += 1 }
     }
     count
 }
@@ -1954,7 +1975,7 @@ priv fn running_tasks_label(s: State) -> str {
 /// Zero-clutter contextual trigger above composer; renders NOTHING when 0 subagents/bg jobs are active.
 priv fn running_tasks_trigger_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let total = running_tasks_count(s)
-    if total == 0 || activity_visible(s, v.width()) { return }
+    if total == 0 || s.conversation.feed.task_y.is_some() || activity_visible(s, v.width()) { return }
     let label = running_tasks_label(s)
     let sub = running_subagents_count(s)
     let open = s.controls.running_tasks_open
@@ -1996,7 +2017,7 @@ priv fn inline_strip_height(s: State, width: f32, height: f32) -> f32 {
     if s.voice.phase != .Idle { total += 40.0 + gap }
     else if s.voice.manual_edit_conflict && !s.voice.pending_candidate.is_empty() { total += 34.0 + gap }
     if completing(s) { return total }
-    if running_tasks_count(s) > 0 && !activity_visible(s, width) { total += 24.0 + gap }
+    if running_tasks_count(s) > 0 && s.conversation.feed.task_y.is_none() && !activity_visible(s, width) { total += 24.0 + gap }
     if show_quick_replies(s, width) { total += REPLY_HEIGHT + gap }
     if !s.media_preview.items.is_empty() { total += 40.0 + gap }
     if showing_prediction(s) { total += 34.0 + gap }
@@ -2014,20 +2035,26 @@ priv fn task_list_height(s: State, width: f32, height: f32, content: f32, chrome
 
 priv fn child_task_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: agent.Session) {
     let label = visible_name(if row.title.trim().is_empty() { row.id.clone() } else { row.title.trim() })
-    v.row("ch:${row.id}", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 4.0 }) { mut v =>
+    let key = "ch:${row.id}"
+    let hot = task_hover(s, mut v, v.scope_id().child(key))
+    v.row(key, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 4.0,
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(if hot { glass_hover_bg(t) } else { ui.Color.clear() }) }) }) { mut v =>
         v.row("open", ui.Box {
             h: .Fill, align: .Center, gap: 7.0, pad: ui.Insets.xy(6.0, 0.0)
-            style: v.style(ui.Style { radius: 7.0, hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t)) })
+            style: v.style(ui.Style { radius: 7.0, focus_for: v.scope_id().child("open"), pressed_bg: .Some(glass_pressed_bg(t)) })
         }) { mut v =>
             icons.icon(mut v, "icon", .Team, 14.0, t.muted)
-            line(mut v, "name", label, t.text, 12.5, false)
+            line(mut v, "name", label, if hot { t.text } else { t.muted }, 13.0, hot)
+            if row.phase == "paused" || row.phase == "question" || row.phase == "approval" {
+                bloodlineui.text(mut v, "meta", chat_phase(row), t, bloodlineui.Text { size: 11.5, muted: true })
+            }
         }
         v.on_click(control(.InspectSubagent { id: row.id.clone(), folder: row.folder.clone() }))
         v.describe_label("查看子任务 $label")
         if agent.active(row) {
             icon_button(mut v, "stop", .Stop, "停止子任务 $label", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: !s.online || blocked(s) },
-                control(.StopSubagent { id: row.id.clone(), run: row.run.clone() }))
+                control(.StopSubagent { id: row.id.clone(), run: row.run.clone() }), "", hot)
         } else {
             bloodlineui.text(mut v, "unknown", "待确认", t, bloodlineui.Text { size: 11.5, muted: true })
         }
@@ -2038,27 +2065,24 @@ priv fn running_tasks_popover_view(s: State, mut v: ui.View<Msg>, t: bloodlineui
     let total = running_tasks_count(s)
     if total == 0 { return }
     let card_w = std.f32.min(356.0, std.f32.max(296.0, v.width() - 24.0))
-    let list_h = task_list_height(s, v.width(), v.height(), total.to_f32() * 34.0, 56.0)
+    let list_h = task_layout(s, v.width(), v.height()).list
     v.col("running-tasks-popover", ui.Box {
-        w: .Fixed { pt: card_w }, gap: 6.0, pad: ui.Insets.all(12.0)
+        w: .Fixed { pt: card_w }, pad: ui.Insets.all(7.0)
         style: v.style(solid_popover_style(s, t))
     }) { mut v =>
         v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
-        v.row("head", ui.Box { h: .Fixed { pt: 26.0 }, align: .Center, gap: 6.0 }) { mut v =>
-            line(mut v, "title", "运行中的任务 · $total", t.text, 14.0, true)
-            icon_button(mut v, "close", .Close, "关闭", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
-        }
         v.scroll("tasks", ui.Box { h: .Fixed { pt: list_h } }) { mut v =>
+            let sub = running_subagents_count(s)
+            if sub > 0 { task_section(mut v, "agents", "子智能体", t, true) }
             if ext_enabled(s, "amazme.swarm") {
                 for run in s.swarm_panel.runs {
                     if run.status == "running" { swarm_row(mut v, t, run) }
                 }
             }
-            for row in s.conversation.sessions {
-                if standalone_child(s, row) { child_task_row(s, mut v, t, row) }
-            }
-            if ext_enabled(s, "amazme.background-runner") {
+            task_children(s, mut v, t)
+            if running_bg_jobs_count(s) > 0 {
+                if sub > 0 { bloodlineui.divider(mut v, "separator", t, false) }
+                task_section(mut v, "background", "后台任务", t, sub == 0)
                 for job in s.bg_terminals.jobs {
                     if job.status == "running" { bg_task_row(s, mut v, t, job) }
                 }
@@ -2098,11 +2122,14 @@ priv fn popover_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         else if s.controls.running_tasks_open { std.f32.min(356.0, std.f32.max(296.0, vw - 24.0)) }
         else { std.f32.min(440.0, std.f32.max(300.0, vw - 24.0)) }
     let raw_x = if s.model_picker.open { col_left + MESSAGE_INSET - bloodlineui.CONTROL_INSET }
+        else if s.controls.running_tasks_open && s.conversation.feed.task_y.is_some() { col_left + MESSAGE_INSET }
         else if right_aligned { col_right - card_w }
         else if s.controls.policy_open { col_left + 120.0 }
         else { col_left }
     let anchor_x = std.f32.max(12.0, std.f32.min(vw - card_w - 12.0, raw_x))
-    let bottom_y = if s.model_picker.open { MODEL_POPOVER_BOTTOM } else { composer_popover_bottom(s, vw, vh) }
+    let bottom_y = if s.model_picker.open { MODEL_POPOVER_BOTTOM }
+        else if s.controls.running_tasks_open { task_layout(s, vw, vh).bottom }
+        else { composer_popover_bottom(s, vw, vh) }
     let host_st = v.style(ui.Style { overlay: true, transition: .Snap })
     let scrim_st = v.style(ui.Style {
         overlay: true, blocks_input: true, transition: .Snap, bg: .Some(ui.Color.clear())

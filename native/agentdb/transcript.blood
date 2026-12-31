@@ -117,6 +117,18 @@ priv fn show(mut db: bsqlite.Database, req: agent.Request)
     // While reading a loaded page, refresh the current controls and unread
     // boundary without reloading, re-encoding or rendering its messages.
     reply.next = head
+    if branch == v.branch && v.phase == "waiting" {
+        for slot in state.waiting {
+            if slot.returned { continue }
+            let child = load(mut db, slot.id)?
+            if child.owner_run != v.run || child.view.parent != v.id { continue }
+            let row = child.view
+            reply.sessions.push(agent.Session {
+                id: row.id.clone(), parent: v.id.clone(), run: row.run.clone(), title: row.title.clone()
+                folder: row.folder.clone(), phase: row.phase.clone(), seq: row.seq, readonly: row.readonly
+            })
+        }
+    }
     if watch { return move reply }
     let rows = history(mut db, v.id, branch, req.offset, if anchored { req.at + 1 } else { 0 })?
     // Keep whole messages within the transport budget, even on a page of
@@ -138,5 +150,51 @@ priv fn show(mut db: bsqlite.Database, req: agent.Request)
         if v.review && message.role == "user" { message.text = "独立验收的内部指令已隐藏，请在父会话查看验收记录。" }
         reply.messages.push(move message)
     }
+    reply.stamps = stamp_replies(mut db, v.id, reply.messages)?
     move reply
+}
+
+// Message sequence numbers precede the event that committed them. An event
+// can commit several messages, and a page can start in the middle of a run.
+priv fn stamp_replies(mut db: bsqlite.Database, sid: str, messages: Vec<agent.Message>) -> Vec<agent.ReplyStamp>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let stamps: Vec<agent.ReplyStamp> = []
+    for m in messages { stamps.push(agent.ReplyStamp { seq: m.seq }) }
+    let seen = Set.new<str>()
+    for i in 0..messages.len() {
+        if messages[i].role != "assistant" && messages[i].role != "user" { continue }
+        let run = messages[i].run.clone()
+        if run.is_empty() || !seen.insert(run.clone()) { continue }
+        let events = db.query_params(
+            "SELECT seq,at,phase FROM events WHERE sid=? AND run=? AND kind!='partial' ORDER BY seq",
+            [text(sid), text(run)])?
+        let since = 0u64
+        let elapsed = 0u64
+        let cursor = i
+        for j in 0..events.len() {
+            let seq = integer(events, j, 0)?
+            let at = integer(events, j, 1)?
+            let phase = cell(events, j, 2)?
+            while cursor < messages.len() && messages[cursor].seq <= seq {
+                if messages[cursor].run == run { stamps[cursor].sent_ms = at }
+                cursor += 1
+            }
+            let active = match phase {
+                "queued" | "generating" | "preparing" | "executing" | "waiting" => true
+                _ => false
+            }
+            if active && since == 0 { since = at }
+            if !active && since != 0 {
+                elapsed = elapsed.saturating_add(at.saturating_sub(since))
+                since = 0
+            }
+        }
+        for k in i..messages.len() {
+            if messages[k].run == run {
+                stamps[k].worked_ms = elapsed
+                stamps[k].active_since = since
+            }
+        }
+    }
+    move stamps
 }

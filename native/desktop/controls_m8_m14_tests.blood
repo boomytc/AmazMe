@@ -997,7 +997,7 @@ test "narrow layout lint gate, hugging keycaps, non-overlay frost budget, scrim 
         assert s.controls.expanded_provider.is_empty()
     }
 
-    // 5. One close control leaves space for the task count.
+    // 5. The close control shares the first visible section title.
     {
         let s = seeded_dialogue_chat(agent.Session { id: "rt-1", folder: "/demo/AmazMe", title: "测试", phase: "done", seq: 2 })
         s.bg_terminals.jobs = [
@@ -1009,7 +1009,7 @@ test "narrow layout lint gate, hugging keycaps, non-overlay frost budget, scrim 
         defer scene.close()
         scene.prefer(.Instant)
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        let head = popover_anchor().child("running-tasks-popover").child("head")
+        let head = popover_anchor().child("running-tasks-popover").child("tasks").child("background")
         let title_r = box(scene, head.child("title"))
         let close_r = box(scene, head.child("close"))
         assert close_r.w <= 30.0 && title_r.w > close_r.w * 2.0

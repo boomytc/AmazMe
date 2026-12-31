@@ -66,6 +66,7 @@ priv struct Attempt {
 
 @derive(std.Json)
 priv struct RunnerCmd {
+    start_ns: u64 = 0
     op: str = ""
     job_id: str = ""
     program: str = ""
@@ -374,6 +375,7 @@ priv fn run_bg_tool(mut a: Assistant, w: agent.Work) -> Option<agent.Result>
             let .Some(resp) = runner_call(mut a, RunnerCmd { op: "stop", job_id: jid.clone() }) else {
                 return .Some(local_failure("后台终端运行器未响应。"))
             }
+            if !resp.ok || resp.running { return .Some(local_failure("运行器未确认停止。")) }
             agentdb.mark_bg_job_stopped(mut a.db, w.session, jid, resp.exit_code, now)?
             .Some(agent.Result { text: std.json.encode(resp) })
         }
@@ -688,6 +690,7 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
             message: if ready { if prov == "deepseek" { agent.MODEL } else { prov } } else { "请先运行 ./start.sh auth 配置 DeepSeek。" }
         }
     }
+    if req.op == "bg_jobs" { return live_jobs(mut a, req)? }
     if req.op == "bg_read" {
         if req.call.is_empty() || agentdb.bg_job_owner(mut a.db, req.call)? != .Some(req.session.clone()) {
             return agent.Reply { status: "missing", message: "未找到当前会话的后台终端作业。" }
@@ -712,9 +715,13 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
         if !resp.ok { return agent.Reply { status: "conflict", message: resp.error } }
         return agent.Reply { status: "ok", content: std.json.encode(resp) }
     }
-    if req.op == "bg_stop" && !a.runner.is_empty() && !req.call.is_empty() &&
-        agentdb.bg_job_owner(mut a.db, req.call)? == .Some(req.session.clone()) {
-        let _ = runner_call(mut a, RunnerCmd { op: "stop", job_id: req.call.clone() })
+    if req.op == "bg_stop" {
+        if agentdb.before_bg_stop(mut a.db, req)? is .Some(prior) { return prior }
+        if a.runner.is_empty() { return agent.Reply { status: "conflict" } }
+        let .Some(resp) = runner_call(mut a, RunnerCmd {
+            op: "stop", job_id: req.call.clone(), start_ns: req.at
+        }) else { return agent.Reply { status: "failed" } }
+        if !resp.ok || resp.running { return agent.Reply { status: "conflict" } }
     }
     let reply = if req.op == "rewind" { restore_checkpoint(mut a, req)? } else {
         let root = if req.op == "create" { project.authorize(req.folder, a.home) } else { "" }
@@ -1102,7 +1109,7 @@ priv fn poll_bg_waits(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.s
         final_resp.matched = matched
         final_resp.text = bw.tail.clone()
         let now_ms = wall()
-        agentdb.upsert_bg_job(mut a.db, agent.BgJob {
+        agentdb.observe_bg_job(mut a.db, agent.BgJob {
             job_id: bw.job_id.clone(), sid: bw.work.session.clone(), run: bw.work.run.clone()
             cmd: bw.cmd_s.clone(), cwd: bw.work.folder.clone(), pid: bw.pid, start_ns: bw.start_ns
             status: if still_running { "running" } else { "exited" }, exit_code

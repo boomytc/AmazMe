@@ -21,21 +21,24 @@ priv fn bg_status(job: agent.BgJob) -> str {
 // The activity sidebar and the compact task list open the same job-specific log.
 priv fn bg_task_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, job: agent.BgJob) {
     let live = job.status == "running"
-    v.row("bg:${job.job_id}", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 4.0 }) { mut v =>
+    let key = "bg:${job.job_id}"
+    let hot = task_hover(s, mut v, v.scope_id().child(key))
+    v.row(key, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 4.0,
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(if hot { glass_hover_bg(t) } else { ui.Color.clear() }) }) }) { mut v =>
         v.row("open", ui.Box {
             h: .Fill, align: .Center, gap: 7.0, pad: ui.Insets.xy(6.0, 0.0)
-            style: v.style(ui.Style { radius: 7.0, hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t)) })
+            style: v.style(ui.Style { radius: 7.0, focus_for: v.scope_id().child("open"), pressed_bg: .Some(glass_pressed_bg(t)) })
         }) { mut v =>
             icons.icon(mut v, "icon", .Terminal, 14.0, t.muted)
-            line(mut v, "name", job.cmd, if live { t.text } else { t.muted }, 12.5, false)
-            bloodlineui.text(mut v, "status", bg_status(job), t, bloodlineui.Text { size: 11.5, muted: true })
+            line(mut v, "name", visible_name(short(job.cmd, 120)), if hot { t.text } else { t.muted }, 13.0, hot)
+            bloodlineui.text(mut v, "status", job_time(s, job), t, bloodlineui.Text { size: 11.5, muted: true })
         }
         v.on_click(control(.InspectBgJob { job_id: job.job_id.clone() }))
         v.describe_label("查看日志 ${job.cmd}")
         if live {
             icon_button(mut v, "stop", .Stop, "停止后台进程 ${job.cmd}", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: !can_stop_task(s, "bg_stop", job.job_id) },
-                control(.StopBgJob { job_id: job.job_id.clone() }))
+                control(.StopBgJob { job_id: job.job_id.clone(), start_ns: job.start_ns }), "", hot)
         }
     }
 }
@@ -83,7 +86,7 @@ priv fn bg_terminal_view(s: State, panel: BgTerminalPanel, mut v: ui.View<Msg>, 
         v.row("ops", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             let live = job.status == "running"
             dot(mut v, if live { t.success } else { t.muted })
-            line(mut v, "meta", bg_status(job), t.muted, 12.0, false)
+            line(mut v, "meta", job_time(s, job), t.muted, 12.0, false)
             if !job.log_tail.is_empty() {
                 icon_button(mut v, "copy", .Copy, "复制日志", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
                     Msg.Copy { value: job.log_tail.clone() })
@@ -91,7 +94,7 @@ priv fn bg_terminal_view(s: State, panel: BgTerminalPanel, mut v: ui.View<Msg>, 
             if live {
                 icon_pill(mut v, "stop", .Stop, "停止进程", bloodlineui.Theme { text: t.danger, ..t },
                     bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: !can_stop_task(s, "bg_stop", job.job_id) },
-                    control(.StopBgJob { job_id: job.job_id.clone() }))
+                    control(.StopBgJob { job_id: job.job_id.clone(), start_ns: job.start_ns }))
             }
         }
     }

@@ -50,6 +50,7 @@ priv struct Segment {
 }
 
 priv struct Transcript {
+    task_y: Option<f32> = .None
     blocks: u64 = 0
     stream: str = ""
     stream_after: u64 = 0
@@ -532,6 +533,8 @@ priv fn rebuild_feed(mut s: State, width: f32) {
             }
         }
     }
+    let group = ReplyGroup {}
+    let inline_tasks = !reading_history(s) && !chat.messages.is_empty() && running_tasks_count(s) > 0
     for i in 0..chat.messages.len() {
         if i == insert_at { progress_segment(mut feed, rows, run, progress_collapsed) }
         if used[i] { continue }
@@ -541,18 +544,32 @@ priv fn rebuild_feed(mut s: State, width: f32) {
         if tasks && m.run == run && ((m.role == "user" && m.text.starts_with("只读任务计划\n[")) ||
             m.role == "dispatch" || (m.role == "tool" && m.call_id.starts_with("task-"))) { continue }
         let prior = feed.rows.len()
+        if i >= group.end {
+            group = reply_group(chat, i)
+            if group.fold {
+                segment(mut feed, Segment { kind: "work", origin: m.seq, key: m.run.clone(), seq: i, height: 32.0 })
+                gap(mut feed, 6.0)
+            }
+        }
+        let details = !group.fold || group.open
         feed.blocks = 0
         if m.role == "tool" {
             standalone_result(mut feed, chat, m, available)
         } else {
-            if m.role == "assistant" && !m.reasoning.is_empty() {
+            if details && m.role == "assistant" && !m.reasoning.is_empty() {
                 let rkey = "reasoning:${m.seq}"
                 thinking_segments(mut feed, rkey, "思考过程", m.reasoning, available, chat.expanded == rkey, false)
             }
             if !m.text.is_empty() {
                 if m.role == "user" { request_segment(mut feed, m, available, chat.expanded) }
                 else if m.role == "assistant" && i < chat.documents.len() {
-                    assistant_segments(mut feed, chat.documents[i], m, available)
+                    if i == group.answer {
+                        let here = inline_tasks && chat.view is .Some(c) && c.run == m.run &&
+                            !m.run.is_empty() && group.end == chat.messages.len() && chat.preview.source.is_empty()
+                        assistant_segments(mut feed, chat.documents[i], m, available, here, reply_stamp(chat, i).sent_ms)
+                    } else if details {
+                        append_markdown(mut feed, chat.documents[i], available, false, true)
+                    }
                 } else {
                     let who = if m.role == "interrupted" { "未完成的回复" }
                         else if m.role == "guidance" { "复核意见" } else { "上下文" }
@@ -562,7 +579,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
                 }
             }
             if !m.calls.is_empty() {
-                if !m.text.is_empty() { gap(mut feed, 6.0) }
+                if details && !m.text.is_empty() { gap(mut feed, 6.0) }
                 let items: Vec<ToolCallItem> = []
                 collect_message_tools(s, chat, i, rows, tasks, run, mut used, mut items)
                 // Group consecutive tool-only assistant steps in the same run into one calm disclosure.
@@ -582,11 +599,12 @@ priv fn rebuild_feed(mut s: State, width: f32) {
                         break
                     }
                 }
-                emit_tool_items(mut feed, chat, items.view_of(), available)
+                if details { emit_tool_items(mut feed, chat, items.view_of(), available) }
             }
         }
         if feed.rows.len() > prior {
             for j in prior..feed.rows.len() { feed.rows[j].origin = m.seq }
+            if !details && i != group.answer { continue }
             let spacing = if m.role == "tool" || (m.text.is_empty() && !m.calls.is_empty()) { 8.0f32 } else { TURN_GAP }
             gap(mut feed, spacing)
         }
@@ -628,6 +646,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
             plain_rows(mut feed, c.detail, available, "warning")
         }
     }
+    if inline_tasks && feed.task_y.is_none() { task_segment(mut feed) }
     s.conversation.feed = move feed
     s.conversation.viewport = width
     restore_mark(mut s.conversation, move mark)
@@ -809,8 +828,6 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
     if row.decor == "code-head" { render_code_head(mut v, key, row, t, card_w); return }
     if row.bubble is .Some(b) { request_row(mut v, key, row, b, t, offset, card_w); return }
     if row.kind == "gap" { v.spacer(key, .Fill, .Fixed { pt: row.height }); return }
-    if row.kind == "turn-footer" { turn_footer_row(mut v, key, row, t, branchable, false); return }
-    if row.kind == "user-footer" { turn_footer_row(mut v, key, row, t, branchable, true); return }
     if row.kind == "thinking-head" { render_thinking_head(mut v, key, row, t, expanded, offset); return }
     if row.kind == "thinking-body" { render_thinking_body(mut v, key, row, t); return }
     if row.kind == "streaming" { render_streaming_row(mut v, key, row, t); return }
@@ -958,6 +975,11 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
         for i in at.first..at.end {
             let row = feed.rows[i]
             if row.kind == "steps" { progress_block(s, mut v, t, row, i, offset) }
+            else if row.kind == "work" { work_row(s, mut v, t, row, i, offset) }
+            else if row.kind == "tasks" { reply_tasks_row(s, mut v, t, row, i) }
+            else if row.kind == "turn-footer" || row.kind == "user-footer" {
+                turn_footer_row(s, mut v, "row:$i", row, t, fork, row.kind == "user-footer")
+            }
             else { render_row(mut v, t, row, i, state.expanded, fork, offset, col_w, s.hint, s.pick) }
         }
     }

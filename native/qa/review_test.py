@@ -46,6 +46,8 @@ def window(lab, clients):
         # A call and its receipt occupy one row. Inspecting each side does
         # not repeat a read, submit work, or use the system clipboard.
         group = "已读取 1 个文件 · 调用 1 次工具"
+        ui.visible("展开工作过程")
+        ui.act("press", "展开工作过程")
         ui.visible(group)
         ui.act("press", group)
         read = caption("读取    report.md")

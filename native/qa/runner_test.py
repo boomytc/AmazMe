@@ -94,6 +94,8 @@ def check(bindir):
                 })
                 assert st["ok"] and st["running"] and st["pid"] > 0, st
                 child_pid = st["pid"]
+                stale = rpc(proc, {"op": "stop", "job_id": "interactive", "start_ns": st["start_ns"] + 1})
+                assert not stale["ok"] and stale["status"] == "conflict" and pid_alive(child_pid)
 
                 w = rpc(proc, {"op": "wait", "job_id": "interactive", "cursor": 0, "expect": "READY_TOKEN", "timeout_ms": 4000})
                 assert w["ok"] and w["matched"] and "READY_TOKEN" in w["text"], w

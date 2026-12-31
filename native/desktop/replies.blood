@@ -1,0 +1,226 @@
+namespace desktop
+
+priv fn tick_replies(mut s: State, now: u64, wall_ms: u64) -> bool {
+    let before = s.wall_ms
+    s.wall_ms = wall_ms
+    let .Some(c) = s.conversation.view else { return false }
+    if !s.book.chat || c.id != s.book.session || !s.online || s.conversation.stale { return false }
+    let busy = running_tasks_count(s) > 0
+    if !busy { s.controls.running_tasks_open = false }
+    if now >= s.tasks_due || s.tasks_checked != c.id {
+        let refresh = s.tasks_checked != c.id || agent.active(c) || busy || s.controls.running_tasks_open
+        s.tasks_checked = c.id.clone()
+        s.tasks_due = now + (if refresh { 1_500_000_000 } else { 12_000_000_000 })
+        if refresh {
+            if ext_enabled(s, "amazme.background-runner") {
+                enqueue_control_rpc(mut s, agent.Request { op: "bg_jobs", session: c.id.clone() })
+            }
+            if ext_enabled(s, "amazme.swarm") {
+                enqueue_control_rpc(mut s, agent.Request { op: "swarm_list", session: c.id.clone() })
+            }
+        }
+    }
+    let inline = busy && !reading_history(s) && !s.conversation.messages.is_empty()
+    if inline != s.conversation.feed.task_y.is_some() {
+        let width = s.conversation.viewport
+        rebuild_feed(mut s, width)
+        return true
+    }
+    before / 60_000 != wall_ms / 60_000 || (busy && before / 1000 != wall_ms / 1000)
+}
+
+@derive(Copy)
+priv struct ReplyGroup {
+    end: u64 = 0
+    answer: u64 = 0
+    fold: bool = false
+    open: bool = false
+}
+
+// Only group material on this page. Never hide an orphan receipt, an
+// interruption, a subsequent user turn or a different run behind this header.
+priv fn reply_group(chat: Conversation, start: u64) -> ReplyGroup {
+    let m = chat.messages[start]
+    let g = ReplyGroup { end: start + 1, answer: start }
+    if m.role != "assistant" || m.run.is_empty() { return g }
+    let work = false
+    let bodies = 0u64
+    for j in start..chat.messages.len() {
+        let part = chat.messages[j]
+        if part.run != m.run || (part.role != "assistant" && part.role != "tool") { break }
+        g.end = j + 1
+        if part.role == "tool" { continue }
+        if !part.text.is_empty() { g.answer = j; bodies += 1 }
+        if !part.calls.is_empty() || !part.reasoning.is_empty() { work = true }
+    }
+    let waiting = !chat.waiting_on.is_empty() && chat.view is .Some(c) && c.run == m.run
+    g.fold = bodies > 1 || ((bodies > 0 || waiting) && work)
+    g.open = chat.work_open == m.run
+    g
+}
+
+priv fn reply_stamp(chat: Conversation, i: u64) -> agent.ReplyStamp {
+    if i < chat.stamps.len() && chat.stamps[i].seq == chat.messages[i].seq { return chat.stamps[i] }
+    agent.ReplyStamp { seq: chat.messages[i].seq }
+}
+
+priv fn work_label(s: State, row: Segment) -> str {
+    let m = s.conversation.messages[row.seq]
+    let timing = reply_stamp(s.conversation, row.seq)
+    let ms = timing.worked_ms
+    if timing.active_since != 0 && !s.conversation.stale && s.conversation.view is .Some(c) &&
+        c.run == m.run && live_activity(c) {
+        ms = ms.saturating_add(s.wall_ms.saturating_sub(timing.active_since))
+    }
+    if ms == 0 && timing.sent_ms == 0 && s.conversation.tracker.run == m.run { ms = s.conversation.tracker.active_ms }
+    if ms == 0 && timing.sent_ms == 0 { return "工作过程" }
+    if ms < 1000 { return "已工作不到 1 秒" }
+    let duration = if ms >= 60_000 && ms < 3_600_000 { "${ms / 60_000}m" } else { format_elapsed(ms) }
+    "已工作 $duration"
+}
+
+priv fn work_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, i: u64, offset: f32) {
+    let open = s.conversation.work_open == row.key
+    let label = work_label(s, row)
+    v.row("row:$i", ui.Box { h: .Fixed { pt: row.height }, align: .Center,
+        pad: ui.Insets.xy(MESSAGE_INSET - 6.0, 0.0) }) { mut v =>
+        v.row("work", ui.Box { w: .Hug, h: .Fixed { pt: 27.0 }, align: .Center, gap: 5.0,
+            pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style { radius: 7.0, hover_bg: .Some(glass_hover_bg(t)),
+                pressed_bg: .Some(glass_pressed_bg(t)), focus_for: v.scope_id().child("work") }) }) { mut v =>
+            v.text_box("label", label, .Hug, .Hug, v.style(ui.Style {
+                font: theme_font(s, 13.0, false), text_trim: .Cap, color: .Some(bloodlineui.color(t.muted))
+            }))
+            v.decorative()
+            icons.icon(mut v, "arrow", if open { .ChevronDown } else { .ChevronRight }, 12.0, t.muted)
+        }
+        v.on_click(chat(.Work { key: row.key.clone(), y: offset }))
+        v.describe_label(if open { "收起工作过程" } else { "展开工作过程" })
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, label)
+    }
+}
+
+priv fn task_segment(mut feed: Transcript) {
+    feed.task_y = .Some(feed.total)
+    segment(mut feed, Segment { kind: "tasks", height: 32.0 })
+}
+
+priv fn reply_tasks_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, i: u64) {
+    let label = task_summary(s)
+    if label.is_empty() { v.spacer("row:$i", .Fill, .Fixed { pt: row.height }); return }
+    let open = s.controls.running_tasks_open
+    v.row("row:$i", ui.Box { h: .Fixed { pt: row.height }, align: .Center,
+        pad: ui.Insets.xy(MESSAGE_INSET - 6.0, 0.0) }) { mut v =>
+        let id = v.scope_id().child("running-tasks-trigger")
+        let hot = open || v.hover_within(id)
+        v.row("running-tasks-trigger", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 5.0,
+            pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style {
+                radius: 7.0, hover_bg: .Some(glass_hover_bg(t)), focus_for: id
+            }) }) { mut v =>
+            v.text_box("label", label, .Hug, .Hug, v.style(ui.Style {
+                font: theme_font(s, 13.0, false), text_trim: .Cap,
+                color: .Some(bloodlineui.color(if hot { t.text } else { t.muted }))
+            }))
+            v.decorative()
+            icons.icon(mut v, "arrow", if open { .ChevronDown } else { .ChevronUp }, 12.0, t.muted)
+        }
+        v.on_click(control(.ToggleRunningTasks))
+        v.describe_label(label)
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, "查看运行中的任务")
+    }
+}
+
+priv fn task_hover(s: State, mut v: ui.View<Msg>, id: ui.Id) -> bool {
+    v.hover_within(id) || (s.hint.keyboard && (s.hint.owner == id.child("stop") || s.hint.owner == id.child("open")))
+}
+
+priv fn job_time(s: State, job: agent.BgJob) -> str {
+    if job.status == "unknown" { return "状态待核实" }
+    if job.status != "running" { return bg_status(job) }
+    let until = if job.deadline_ms != 0 { job.deadline_ms } else { job.wait_until_ms }
+    if until == 0 || s.wall_ms == 0 { return "运行中" }
+    let secs = until.saturating_sub(s.wall_ms).saturating_add(999) / 1000
+    if secs == 0 { return "确认中" }
+    let duration = if secs > 60 { "${(secs + 59) / 60} 分钟" } else { "$secs 秒" }
+    if job.deadline_ms != 0 { "剩余 $duration" } else { "最多等待 $duration" }
+}
+
+priv fn task_summary(s: State) -> str {
+    let groups = 0u64
+    if ext_enabled(s, "amazme.swarm") {
+        for r in s.swarm_panel.runs { if r.status == "running" { groups += 1 } }
+    }
+    let children = running_subagents_count(s).saturating_sub(groups)
+    let bg = running_bg_jobs_count(s)
+    let pieces: Vec<str> = []
+    if children > 0 {
+        let waiting = s.conversation.view is .Some(c) && c.phase == "waiting"
+        pieces.push(if waiting { "正在等待 $children 个子智能体" } else { "$children 个子智能体" })
+    }
+    if groups > 0 { pieces.push("$groups 个协作组") }
+    if bg > 0 {
+        let waiting = false
+        for job in s.bg_terminals.jobs {
+            if job.status == "running" && job.wait_until_ms > s.wall_ms { waiting = true }
+        }
+        pieces.push(if waiting && bg == 1 { "正在等待后台任务" } else { "$bg 个后台任务" })
+    }
+    std.text.join(pieces, " · ")
+}
+
+priv fn task_section(mut v: ui.View<Msg>, key: str, label: str, t: bloodlineui.Theme, close: bool) {
+    v.row(key, ui.Box { h: .Fixed { pt: 26.0 }, align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+        v.text_box("title", label, .Fill, .Hug, v.style(ui.Style { text_trim: .Cap,
+            font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: 11.5 }, color: .Some(bloodlineui.color(t.muted))
+        }))
+        if close {
+            icon_button(mut v, "close", .Close, "关闭", t,
+                bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.ClosePopovers))
+        }
+    }
+}
+
+@derive(Copy)
+priv struct TaskLayout {
+    list: f32
+    bottom: f32
+}
+
+priv fn task_layout(s: State, width: f32, height: f32) -> TaskLayout {
+    let total = running_tasks_count(s)
+    let both = running_bg_jobs_count(s) > 0 && running_subagents_count(s) > 0
+    let content = total.to_f32() * 34.0 + (if both { 53.0f32 } else { 26.0f32 })
+    let limit = std.f32.min(360.0, content)
+    let base = composer_popover_bottom(s, width, height)
+    let bottom = base
+    if s.conversation.feed.task_y is .Some(y) {
+        let h = transcript_height(s, height, width)
+        let last = std.f32.max(0.0, s.conversation.feed.total - h)
+        let scroll = if s.conversation.tail { last } else { std.f32.min(s.conversation.scroll, last) }
+        bottom = base + h - (y - scroll) + body_gap(height)
+        let below = bottom - 46.0 - base
+        let above = height - bottom - NAV_BAR_HEIGHT - 24.0
+        if above < limit && below > above {
+            let list = std.f32.min(limit, below)
+            return TaskLayout { list, bottom: bottom - 46.0 - list - 14.0 }
+        }
+    }
+    let room = height - bottom - NAV_BAR_HEIGHT - 24.0
+    TaskLayout { list: std.f32.max(34.0, std.f32.min(limit, room)), bottom }
+}
+
+// A delayed sidebar list must not resurrect a delegate whose report has
+// already been committed, nor duplicate a child while reading another page.
+priv fn sidebar_child(s: State, row: agent.Session) -> bool {
+    if !standalone_child(s, row) { return false }
+    if s.conversation.view is .Some(c) && c.children.contains(row.id) { return false }
+    true
+}
+
+priv fn task_children(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    for row in s.conversation.waiting_on {
+        if standalone_child(s, row) { child_task_row(s, mut v, t, row) }
+    }
+    for row in s.conversation.sessions {
+        if sidebar_child(s, row) { child_task_row(s, mut v, t, row) }
+    }
+}

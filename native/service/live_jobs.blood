@@ -1,0 +1,58 @@
+namespace service
+
+// Only a plain sleep with an integral duration is a timer. Shell pipelines,
+// retries, server lifetimes and output-match timeouts have no known end time.
+priv fn sleep_seconds(command: str) -> u64 {
+    let words = command.trim().split(" ")
+    if words.len() != 2 || (words[0] != "sleep" && words[0] != "/bin/sleep") { return 0 }
+    let secs = std.num.parse_u64(words[1]) catch { std.Malformed { .. } | std.Overflow { .. } => return 0 }
+    if secs > 0 && secs <= 604800 && words[1] == "$secs" { secs } else { 0 }
+}
+
+priv fn live_jobs(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
+    let reply = agentdb.request(mut a.db, req, wall())?
+    if reply.status != "ok" { return move reply }
+    let jobs = std.json.decode<Vec<agent.BgJob>>(reply.content) catch { std.json.Bad { .. } => fail .Corrupt }
+    for job in mut jobs {
+        if job.status != "running" || job.sid != req.session { continue }
+        if a.runner.is_empty() { job.status = "unknown"; continue }
+        let .Some(resp) = runner_call(mut a, RunnerCmd { op: "status", job_id: job.job_id.clone() }) else {
+            job.status = "unknown"
+            continue
+        }
+        if !resp.ok || resp.start_ns != job.start_ns || resp.pid != job.pid {
+            job.status = "unknown"
+            continue
+        }
+        if !resp.running {
+            job.status = "exited"
+            job.exit_code = resp.exit_code
+            if runner_call(mut a, RunnerCmd { op: "read", job_id: job.job_id.clone() }) is .Some(rd) &&
+                rd.ok && !rd.text.is_empty() { job.log_tail = rd.text.clone() }
+            agentdb.observe_bg_job(mut a.db, job, wall())?
+            continue
+        }
+        let now = std.sys.Clock.now()
+        let ms = wall()
+        let duration = sleep_seconds(job.cmd)
+        if duration > 0 {
+            let end = job.start_ns.saturating_add(duration * 1_000_000_000)
+            job.deadline_ms = ms + end.saturating_sub(now) / 1_000_000
+        }
+        for wait in a.bg_waits {
+            if wait.job_id == job.job_id && wait.start_ns == job.start_ns && wait.work.session == req.session {
+                job.wait_until_ms = ms + wait.deadline_ns.saturating_sub(now) / 1_000_000
+            }
+        }
+    }
+    reply.content = std.json.encode(jobs)
+    move reply
+}
+
+test "only an unambiguous sleep receives a real countdown" {
+    assert sleep_seconds("sleep 900") == 900 && sleep_seconds("/bin/sleep 5") == 5
+    for cmd in ["echo sleep 900", "sleep 5 && echo ready", "sleep 10m", "sleep 0", "server", "sleep 9;"] {
+        assert sleep_seconds(cmd) == 0
+    }
+}

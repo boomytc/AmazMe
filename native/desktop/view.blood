@@ -72,10 +72,8 @@ priv fn pager(mut v: ui.View<Msg>, offset: u64, more: bool, sessions: bool, t: b
     }
 }
 
-priv fn relative_age_label(updated_ms: u64) -> str {
+priv fn relative_age_label(updated_ms: u64, now_ms: u64) -> str {
     if updated_ms == 0 { return "" }
-    // Handle compact relative display when timestamps are unix-epoch ms or seconds.
-    let now_ms = std.perf.now_ns() / 1_000_000
     if now_ms <= updated_ms { return "刚刚" }
     let diff_s = (now_ms - updated_ms) / 1000
     if diff_s < 60 { return "刚刚" }
@@ -123,7 +121,7 @@ priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Si
     let active_tasks = active && s.book.chat && running_tasks_count(s) > 0
     let state = row.member || active_tasks || (!row.phase.is_empty() && row.phase != "done" && row.phase != "idle" && !row.pending)
     let show_age = s.book.chat && !state && badge.is_empty() && row.updated > 0 && !hovered
-    let age_text = if show_age { relative_age_label(row.updated) } else { "" }
+    let age_text = if show_age { relative_age_label(row.updated, s.wall_ms) } else { "" }
     let age_width = if age_text.is_empty() { 0.0f32 } else { std.f32.max(18.0, v.measure_text(age_text, time_font).ceil()) + gap }
     let more_slot = if s.book.chat && hovered { 22.0f32 + gap } else { 0.0f32 }
     let draft_width = if row.draft { dot_slot + gap } else { 0.0f32 }

@@ -390,7 +390,7 @@ priv fn voice_worker(cmds: std.sync.Channel<VoiceCmd>, events: std.sync.Channel<
 priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, responses: std.sync.Channel<Response>,
     signals: std.sync.Channel<WatchSignal>, writes: std.sync.Channel<KeyWrite>, saved: std.sync.Channel<KeyOutcome>,
     voice_cmds: std.sync.Channel<VoiceCmd>, voice_events: std.sync.Channel<VoiceEvent>) -> u8
-    needs { IconHost, ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs, std.sys.ProcSys } {
+    needs { IconHost, ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs, std.sys.ProcSys, std.sys.Clock } {
     let runner = ui.app.Runner.open<ui.app.Main, Msg>()
     defer runner.close()
     runner.set_quit_policy(.Ask)
@@ -420,6 +420,8 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
             }
         }
         let now = std.perf.now_ns()
+        let wall_ms = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+        if tick_replies(mut s, now, wall_ms) { runner.invalidate_all() }
         if expire_feedback(mut s, now) { runner.invalidate_all() }
         if sync_tracker_timer(mut s, now) { runner.invalidate_all() }
         if step_scroll(mut s) { runner.invalidate_all() }

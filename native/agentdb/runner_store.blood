@@ -40,15 +40,40 @@ priv fn save_bg_job(mut db: bsqlite.Database, req: agent.Request, now: u64)
     agent.Reply { status: "ok", content: job.job_id }
 }
 
+// Check the request before stopping the process. A replay must never signal
+// another instance of the same job, even if the first acknowledgement was lost.
+pub fn before_bg_stop(mut store: Store, req: agent.Request) -> Option<agent.Reply>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !agentcore.identifier(req.id) || !agentcore.identifier(req.session) || req.call.is_empty() ||
+        !valid_request_bounds(req) { return .Some(refusal("invalid")) }
+    if replay(mut store.db, req)? is .Some(prior) { return .Some(prior.clone()) }
+    let rows = store.db.query_params("SELECT start_ns FROM bg_jobs WHERE sid=? AND job_id=?",
+        [text(req.session), text(req.call)])?
+    if rows.is_empty() { return .Some(refusal("missing")) }
+    if req.at != 0 && integer(rows, 0, 0)? != req.at { return .Some(refusal("conflict")) }
+    .None
+}
+
 priv fn stop_bg_job(mut db: bsqlite.Database, req: agent.Request, now: u64)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     let state = load(mut db, req.session)?
     if state.view.seq == 0 { return refusal("missing") }
     if req.call.is_empty() { return refusal("invalid") }
-    let n = db.exec_params("UPDATE bg_jobs SET status='stopped',updated=? WHERE sid=? AND job_id=?",
-        [num(now), text(req.session), text(req.call)])?
+    let n = db.exec_params("UPDATE bg_jobs SET status='stopped',updated=? WHERE sid=? AND job_id=? AND (?=0 OR start_ns=?)",
+        [num(now), text(req.session), text(req.call), num(req.at), num(req.at)])?
     if n == 0 { return refusal("missing") }
     agent.Reply { status: "ok", content: req.call.clone() }
+}
+
+// Status polls and completed output waits can only update their own live
+// process. Only the start path may insert a job or replace a prior instance.
+pub fn observe_bg_job(mut store: Store, job: agent.BgJob, now: u64)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = store.db.exec_params("""
+        UPDATE bg_jobs SET status=?,exit_code=?,log_tail=?,updated=?
+        WHERE sid=? AND job_id=? AND start_ns=? AND pid=? AND status='running'
+        """, [text(job.status), bsqlite.OwnedVal.Int(job.exit_code), text(job.log_tail), num(now),
+            text(job.sid), text(job.job_id), num(job.start_ns), num(job.pid)])?
 }
 
 priv fn list_bg_jobs(mut db: bsqlite.Database, req: agent.Request)
