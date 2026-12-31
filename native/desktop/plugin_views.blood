@@ -116,7 +116,7 @@ priv enum PluginUiAction {
         view_id: str
         node_id: str
     }
-    AnsiFocus { key: str }
+    AnsiFocus { key: str, owner: ui.Id = ui.Id.none() }
     AnsiBlur { key: str }
     AnsiKey { plugin_id: str, slot: str, view_id: str, node_id: str, data: str }
     AnsiResize { plugin_id: str, slot: str, view_id: str, node_id: str, width: u64, height: u64 }
@@ -167,11 +167,14 @@ priv fn effective_window_title(s: State) -> str {
     "AmazMe"
 }
 
+priv fn in_slot(entry: PluginSlotEntry, slot: str, session: str) -> bool {
+    entry.slot == slot && (entry.session_id.is_empty() || entry.session_id == session)
+}
+
 priv fn slot_views(s: State, slot: str) -> Vec<PluginSlotEntry> {
     let out = Vec.new<PluginSlotEntry>()
     for entry in s.plugin_ui.views {
-        if entry.slot != slot { continue }
-        if !entry.session_id.is_empty() && entry.session_id != s.book.session { continue }
+        if !in_slot(entry, slot, s.book.session) { continue }
         out.push(entry.clone())
     }
     move out
@@ -179,9 +182,7 @@ priv fn slot_views(s: State, slot: str) -> Vec<PluginSlotEntry> {
 
 priv fn has_slot_views(s: State, slot: str) -> bool {
     for entry in s.plugin_ui.views {
-        if entry.slot != slot { continue }
-        if !entry.session_id.is_empty() && entry.session_id != s.book.session { continue }
-        return true
+        if in_slot(entry, slot, s.book.session) { return true }
     }
     false
 }
@@ -193,10 +194,6 @@ priv fn has_plugin_dialog(s: State) -> bool {
 priv fn active_plugin_dialog(s: State) -> Option<PluginDialogRequest> {
     if s.plugin_ui.dialogs.is_empty() { return .None }
     .Some(s.plugin_ui.dialogs[0].clone())
-}
-
-priv fn plugin_right_tab_entries(s: State) -> Vec<PluginSlotEntry> {
-    slot_views(s, "panel.right_tab")
 }
 
 priv fn plugin_settings_pages(s: State) -> Vec<PluginSlotEntry> {
@@ -211,9 +208,13 @@ priv fn plugin_settings_page_key(entry: PluginSlotEntry) -> str {
     "plugin_page:${entry.plugin_id}:${entry.view_id}"
 }
 
-priv fn find_plugin_right_tab(s: State, key: str) -> Option<PluginSlotEntry> {
-    for entry in plugin_right_tab_entries(s) {
-        if plugin_right_tab_key(entry) == key { return .Some(entry.clone()) }
+priv fn find_plugin_right_tab(s: State, key: str) -> Option<view PluginSlotEntry> from { s } {
+    if !key.starts_with("plugin:") { return .None }
+    for i in 0..s.plugin_ui.views.len() {
+        let entry = s.plugin_ui.views[i]
+        if in_slot(entry, "panel.right_tab", s.book.session) && plugin_right_tab_key(entry) == key {
+            return s.plugin_ui.views.get_view(i)
+        }
     }
     .None
 }
@@ -282,8 +283,9 @@ priv fn plugin_ui_action(mut s: State, action: PluginUiAction) {
                 kind: "submit", value_json: std.json.encode(val)
             })
         }
-        .AnsiFocus { key } => {
+        .AnsiFocus { key, .. } => {
             s.plugin_ui.focused_ansi_key = key.clone()
+            s.focus_on_open = false
             s.note.focused = false
         }
         .AnsiBlur { key } => {

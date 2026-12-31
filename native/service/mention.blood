@@ -26,13 +26,14 @@ priv fn mention_work(q: agent.Request) -> Option<agent.Work> {
     })
 }
 
-priv fn mention_files(folder: str, result: agent.Reply) -> agent.Reply {
+priv fn inspection_names(folder: str, result: agent.Reply, directories: bool) -> agent.Reply {
     if result.status != "ok" { return inspection_error("暂时无法查找项目文件。") }
     let clean = agent.Reply { status: "ok", more: result.more }
     for item in result.entries {
         if clean.entries.len() == 300 { clean.more = true; break }
-        if item.kind == "file" && agent.relative_source(item.path) && agent.project_path(folder, item.path) {
-            clean.entries.push(agent.Inspection { path: item.path.clone() })
+        if (item.kind == "file" || (directories && item.kind == "dir")) &&
+            agent.relative_source(item.path) && agent.project_path(folder, item.path) {
+            clean.entries.push(agent.Inspection { path: item.path.clone(), kind: item.kind.clone() })
         }
     }
     move clean

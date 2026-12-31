@@ -202,7 +202,8 @@ priv fn writable(s: State) -> bool {
 }
 
 priv fn can_post(s: State) -> bool {
-    if finding_text(s) || completing(s) { return false }
+    if finding_text(s) || completing(s) || !s.plugin_ui.focused_ansi_key.is_empty() ||
+        compact_panels_shown(s, s.conversation.viewport) { return false }
     if !writable(s) || std.text.trim(s.note.doc.text()).is_empty() { return false }
     if s.book.intent == "answer" { return s.conversation.view is .Some(c) && answering(s, c) }
     if s.book.intent == "resolve" {

@@ -497,9 +497,6 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                         }
                     }
                 }
-                if s.book.chat && !in_settings(s) && !show_right && has_slot_views(s, "panel.right_tab") {
-                    render_plugin_slot(s, "panel.right_tab", mut v, t, content_width_for(s, vw), false, true)
-                }
             }
         }
         if show_right {

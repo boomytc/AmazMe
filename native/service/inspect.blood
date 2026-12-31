@@ -390,7 +390,7 @@ priv fn begin_read(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>)
     let names = !resource && q.call == "find" && q.after != 0
     let w = agent.Work {
         checkout: agentdb.checkout(mut a.db, q.session)?
-        session: q.session.clone(), run: if names { "mention" } else { "browse" }
+        session: q.session.clone(), run: if !names { "browse" } else if q.expected == "side" { "side" } else { "mention" }
         kind: "inspect", folder: move folder, root: move root
         call: .Some(agent.Call {
             id: "inspect", name: if !resource { q.call.clone() } else if q.op == "resources" { "resources" } else { "expand" }
@@ -464,9 +464,9 @@ priv fn end_read(mut a: Assistant, mut reader: Vec<Attempt>) -> Option<agent.Rep
         let snap = providers.BalanceSnapshot { provider: w.provider.clone(), ok: false, error: err_code, fetched_at: now_ms }
         return .Some(agent.Reply { status: "ok", content: std.json.encode(snap), seq: st })
     }
-    if w.run == "mention" {
+    if w.run == "mention" || w.run == "side" {
         if state is .Finished && result is .Some(r) && !r.failed && r.inspection is .Some(view) &&
-            project.authorize(w.folder, a.home) == w.root { return .Some(mention_files(w.folder, view)) }
+            project.authorize(w.folder, a.home) == w.root { return .Some(inspection_names(w.folder, view, w.run == "side")) }
         return .Some(inspection_error("暂时无法查找，请重新选择项目目录。"))
     }
     if w.run == "verify_artifact" {

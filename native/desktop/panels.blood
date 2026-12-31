@@ -27,7 +27,9 @@ priv fn right_sidebar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 if find_plugin_right_tab(s, tab) is .Some(pe) {
                     render_plugin_node(s, pe, pe.node, "plugin-right-tab", 0, mut v, t, RIGHT_SIDEBAR_WIDTH - 36.0)
                 } else {
-                    render_plugin_slot(s, "panel.right_tab", mut v, t, RIGHT_SIDEBAR_WIDTH - 36.0, false, true)
+                    body_text(mut v, "offline", "此扩展面板暂不可用", t)
+                    icon_pill(mut v, "browse", .Grid, "浏览其他视图", t, bloodlineui.Action { kind: .Ghost },
+                        Msg.SetRightPane { tab: "new" })
                 }
             } else {
                 match tab {

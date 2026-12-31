@@ -330,7 +330,7 @@ priv fn ansi_panel_view(s: State, entry: PluginSlotEntry, node: plugins.ViewNode
             view_id: entry.view_id.clone(), node_id: nid.clone()
         }
         let fkey = focus_key.clone()
-        v.on_click(plugin_ui(.AnsiFocus { key: move fkey }))
+        v.on_click(plugin_ui(.AnsiFocus { key: move fkey, owner }))
         v.describe_label(if !node.title.is_empty() { node.title.clone() } else { "交互式 ANSI 面板" })
         v.describe(ui.SELECTABLE | (if focused { ui.SELECTED } else { 0u8 }), "ANSI 终端组件")
         v.on_input { move ev =>

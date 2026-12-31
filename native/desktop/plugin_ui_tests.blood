@@ -135,9 +135,20 @@ test "all 14 fine-grained UI slots render cleanly at 1120px and narrow 600px wit
             let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
             assert scene.rect_of(ui.key("root").child("right-pane").child("right-body:$ptab").child("plugin-right-tab")).is_some()
         } else {
-            // Narrow 600px fallback renders `panel.right_tab` inside body without overflow!
-            let r = box(scene, body.child("slot:panel.right_tab"))
-            assert r.w > 0.0 && r.x + r.w <= width + 2.0
+            let composer = box(scene, body.child("composer"))
+            assert scene.rect_of(body.child("slot:panel.right_tab")).is_none()
+            click(mut scene, mut s, body.child("header").child("panels"))
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            let popup = popover_anchor().child("panels")
+            assert box(scene, popup).h < 160.0
+            click(mut scene, mut s, popup.child("body:new").child("open:plugin:amazme.ref:v-panel.right_tab"))
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            let r = box(scene, popup.child("body:plugin:amazme.ref:v-panel.right_tab").child("panel"))
+            assert box(scene, popup).h < 128.0
+            assert r.w > 0.0 && r.x + r.w <= width && r.y >= NAV_BAR_HEIGHT && r.y + r.h <= 760.0
+            assert box(scene, body.child("composer")) == composer
+            click(mut scene, mut s, popup.child("head").child("close"))
+            assert s.controls.compact_panel.is_empty()
         }
 
         // 2. Verify `popover.model` slot inside Model Picker

@@ -1,5 +1,8 @@
 namespace project
 
+@derive(Copy)
+priv enum NameFilter { Ordinary, Mention, Side }
+
 priv struct Search {
     op: str
     pattern: str
@@ -10,7 +13,7 @@ priv struct Search {
     skipped: u64 = 0
     limited: bool = false
     inspect: bool = false
-    names_only: bool = false
+    names: NameFilter = .Ordinary
     rows: Vec<agent.Inspection> = []
 }
 
@@ -70,8 +73,8 @@ priv fn scan_content(dir: std.os.DirFd, name: str, path: str, st: std.sys.Stat, 
 }
 
 priv fn entry(name: str, path: str, folder: bool, mut s: Search) {
-    if s.names_only && folder { return }
-    let found = if s.names_only {
+    if s.names is .Mention && folder { return }
+    let found = if !(s.names is .Ordinary) {
         matches(std.text.ascii_lower_str(path), std.text.ascii_lower_str(name), s.pattern)
     } else { s.op == "list" || (s.op == "find" && matches(path, name, s.pattern)) }
     if found {
@@ -97,7 +100,7 @@ priv fn visit(dir: std.os.DirFd, name: str, path: str, scope: agent.Scope, depth
             depth >= 32 || st.mode & 0o444 == 0 || st.mode & 0o111 == 0 { s.skipped += 1; return }
         traverse(child, path, scope, depth + 1, mut s)?
     } else {
-        if s.names_only && st.mode & 0o444 == 0 { return }
+        if !(s.names is .Ordinary) && st.mode & 0o444 == 0 { return }
         entry(name, path, false, mut s)
         if s.op == "grep" { scan_content(dir, name, path, st, mut s)? }
     }
@@ -131,12 +134,14 @@ priv fn search(w: agent.Work, c: agent.Call, args: Args) -> agent.Result needs {
     let path = if args.path.is_empty() { "." } else { args.path.clone() }
     let dir = open_parent(w, path)?
     defer std.os.DirFd.close_quiet(move dir)
-    // Only a service-owned inspection may use mention matching. Keep the
+    // Only a service-owned inspection may use name matching. Keep the
     // same traversal, link, instance, scope, depth and output bounds as find.
-    let names_only = w.kind == "inspect" && w.run == "mention" && c.name == "find"
+    let names = if w.kind == "inspect" && c.name == "find" {
+        match w.run { "mention" => NameFilter.Mention, "side" => NameFilter.Side, _ => NameFilter.Ordinary }
+    } else { NameFilter.Ordinary }
     let s = Search {
-        op: c.name.clone(), inspect: w.kind == "inspect", names_only
-        pattern: if names_only { std.text.ascii_lower_str(args.pattern) } else { args.pattern.clone() }
+        op: c.name.clone(), inspect: w.kind == "inspect", names
+        pattern: if names is .Ordinary { args.pattern.clone() } else { std.text.ascii_lower_str(args.pattern) }
     }
     let .Some(scope) = agent.project_scope(w.folder, path) else { fail denied() }
     traverse(dir, if path == "." { "" } else { path.clone() }, scope, 0, mut s)?

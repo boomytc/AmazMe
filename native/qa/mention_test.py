@@ -79,6 +79,12 @@ def check(bindir):
         before = ask(op="show", session=sid)
         bound = dict(op="inspect", session=sid, call="find", after=8, text=arguments("范例.txt"))
         assert ask(**bound)["entries"][0]["path"] == "代码/入口 范例.TXT"
+        side = dict(bound, expected="side", text=arguments("代码"))
+        results = ask(**side)["entries"]
+        assert [(r["kind"], r["path"]) for r in results] == [("dir", "代码"), ("file", "代码/入口 范例.TXT")]
+        assert all(not r["text"] for r in results) and "DO-NOT-COPY" not in str(results)
+        assert ask(**dict(side, text=arguments("范例.txt")))["entries"][0]["path"] == "代码/入口 范例.TXT"
+        assert all(r["kind"] == "file" for r in ask(**dict(bound, text=arguments("代码")))["entries"])
         assert lookup(session=sid)["status"] == "error"
         assert not ask(**dict(bound, after=0))["entries"]  # Ordinary find still matches case.
         assert ask(op="show", session=sid) == before
@@ -89,7 +95,7 @@ def check(bindir):
         root.rename(lab.root / "old")
         root.mkdir()
         (root / "replacement").touch()
-        assert lookup()["status"] == ask(**bound)["status"] == "error"
+        assert lookup()["status"] == ask(**bound)["status"] == ask(**side)["status"] == "error"
         assert not lookup()["entries"] and ask(op="show", session=sid) == before
         # A replay still acknowledges the original creation. A fresh request
         # may never bind a stale suggestion to a replacement directory.

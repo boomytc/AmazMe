@@ -759,6 +759,68 @@ def restart(bindir):
                 until(lambda: pid() is None, "restarted service stopped")
 
 
+def side_panels(bindir):
+    """Use the local reference plugin to verify actual AX focus and key delivery."""
+    with Lab(bindir) as lab:
+        def flow(op, **fields):
+            reply = lab.ask("agent", flow=dict(op=op, **fields))["flow"]
+            assert reply["status"] == "ok", (op, reply["message"])
+            return reply
+
+        source = Path(__file__).resolve().parents[1] / "plugins" / "reference_plugin"
+        (lab.folder / "Sources").mkdir()
+        (lab.folder / "Sources" / "Entry.swift").write_text("let count = 1\n")
+        flow("packages_install", id="setup", text=json.dumps({"source": str(source), "confirm": True}))
+        sid = "panels"
+        flow("create", id="new", folder=str(lab.folder), session=sid, title="查看面板")
+        flow("plugin_command_run", id="widget", session=sid, text=json.dumps({"name": "ref-status", "args": ""}))
+
+        def key_arrived():
+            data = json.loads(flow("plugin_views_list", session=sid)["content"])
+            return any("Key=k" in line for item in data["views"] if item["slot"] == "panel.right_tab"
+                       for line in item["node"].get("lines", []))
+
+        ui = Workbench(lab)
+        with ui.open("--session", sid, "--width", "1120", "--height", "620", isolated=True):
+            ui.visible("Clicks: 0")
+            assert "交互式 ANSI 面板" not in ui.labels()
+            ui.act("type", "保留")
+            ui.act("press", "展开右侧边栏")
+            ui.visible("Reference TUI")
+            ui.evidence("side-views")
+            ui.act("type", "sources")
+            ui.visible("打开目录，Sources", "Sources/Entry.swift")
+            ui.act("return")
+            ui.visible("上级目录", "预览文件，Entry.swift")
+            ui.act("press", "新建标签页")
+            ui.act("type", "ref")
+            ui.visible("Reference TUI")
+            ui.act("return")
+            ui.visible("交互式 ANSI 面板")
+            ui.act("press", "交互式 ANSI 面板")
+            until(lambda: ui.info().get("focused", {}).get("title") == "交互式 ANSI 面板", "ANSI keyboard focus")
+            ui.act("type", "k")
+            until(key_arrived, "ANSI key reached the external plugin")
+            ui.act("press", "关闭当前标签页")
+            ui.visible("文件")
+            assert "Reference TUI" not in ui.labels()
+            ui.act("press", "收起右侧边栏")
+            until(lambda: ui.note() == "保留", "composer focus restored")
+            assert ui.drafts() == ["保留"] and "交互式 ANSI 面板" not in ui.labels()
+        with ui.open("--session", sid, "--width", "600", "--height", "520", "--dark", isolated=True):
+            ui.visible("扩展面板")
+            ui.act("press", "扩展面板")
+            ui.visible("Reference TUI")
+            ui.act("press", "Reference TUI")
+            ui.visible("交互式 ANSI 面板", "关闭扩展面板")
+            ui.evidence("side-compact")
+            ui.act("escape")
+            until(lambda: ui.note() == "保留", "compact panel dismissed without touching the draft")
+            assert "交互式 ANSI 面板" not in ui.labels()
+        assert flow("show", session=sid)["view"]["phase"] == "idle"
+    print("ok • side views, folder results, external ANSI key delivery and compact panel dismissal")
+
+
 def voice_controls(bindir):
     """Replace only the private lab's capture bridge. Never request microphone access."""
     with Lab(bindir) as lab:
@@ -1057,6 +1119,7 @@ def icon_appearance(bindir):
 
 if __name__ == "__main__":
     titlebar(Path(sys.argv[1]))
+    side_panels(Path(sys.argv[1]))
     icon_appearance(Path(sys.argv[1]))
     main(Path(sys.argv[1]))
     picker_panels(Path(sys.argv[1]))

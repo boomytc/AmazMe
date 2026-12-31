@@ -281,6 +281,7 @@ priv struct ControlState {
     settings_query: str = ""
     storage_path: str = ""
     policy_open: bool = false
+    compact_panel: str = ""
     running_tasks_open: bool = false
     synced_session: str = ""
     policy_grant: policy.PolicyGrant = policy.PolicyGrant { mode: "ask_each" }
@@ -393,6 +394,7 @@ priv fn recompute_context_window(mut s: State) {
 }
 
 priv fn close_composer_popovers(mut s: State) {
+    s.controls.compact_panel = ""
     s.projects = ProjectMenu {}
     s.model_picker.open = false
     s.model_picker.preview = .None
@@ -2191,6 +2193,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
         }
         .RewindEscape => {
             if composing(s.note) { return }
+            if !s.controls.compact_panel.is_empty() { close_composer_popovers(mut s); s.focus_on_open = true; return }
             if s.projects.open { close_composer_popovers(mut s); s.focus_on_open = true; return }
             if s.context_menu.open {
                 close_context_menu(mut s)
@@ -2667,7 +2670,7 @@ priv fn has_open_popover(s: State) -> bool {
         s.buffer.is_some() || s.confirm.is_some() || connection_alert(s) || s.safety.closing { return false }
     (s.projects.open && chat_welcome(s)) || s.model_picker.open || s.context_monitor.open || s.controls.policy_open ||
         (s.controls.running_tasks_open && running_tasks_count(s) > 0) ||
-        showing_task(s)
+        showing_task(s) || compact_panels_shown(s, s.conversation.viewport)
 }
 
 /// Root zero-width floating overlay host for all composer popovers.
@@ -2677,22 +2680,23 @@ priv fn popover_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let vw = v.width()
     let vh = v.height()
     let detail = showing_task(s)
+    let panels = compact_panels_shown(s, vw)
     if detail && right_pane_shown(s, vw) { return }
     let col_left = body_origin_for(s, vw)
     let col_right = col_left + content_width_for(s, vw)
     let right_aligned = s.context_monitor.open
-    let card_w = if s.projects.open { PROJECT_W } else if detail { RIGHT_SIDEBAR_WIDTH } else if s.model_picker.open { model_picker_card_width(vw) }
+    let card_w = if s.projects.open { PROJECT_W } else if detail || panels { RIGHT_SIDEBAR_WIDTH } else if s.model_picker.open { model_picker_card_width(vw) }
         else if s.context_monitor.open { context_monitor_card_width(vw) }
         else if s.controls.policy_open { std.f32.min(340.0, std.f32.max(280.0, vw - 24.0)) }
         else if s.controls.running_tasks_open { std.f32.min(356.0, std.f32.max(296.0, vw - 24.0)) }
         else { std.f32.min(440.0, std.f32.max(300.0, vw - 24.0)) }
-    let raw_x = if s.projects.open { col_left + PROJECT_X } else if detail { vw - card_w - 12.0 } else if s.model_picker.open { col_left + MESSAGE_INSET - bloodlineui.CONTROL_INSET }
+    let raw_x = if s.projects.open { col_left + PROJECT_X } else if detail || panels { vw - card_w - 12.0 } else if s.model_picker.open { col_left + MESSAGE_INSET - bloodlineui.CONTROL_INSET }
         else if s.controls.running_tasks_open && s.conversation.feed.task_y.is_some() { col_left + MESSAGE_INSET }
         else if right_aligned { col_right - card_w }
         else if s.controls.policy_open { col_left + 120.0 }
         else { col_left }
     let anchor_x = std.f32.max(12.0, std.f32.min(vw - card_w - 12.0, raw_x))
-    let bottom_y = if s.projects.open { project_menu_bottom(s, vw, vh) } else if detail { 12.0f32 } else if s.model_picker.open { MODEL_POPOVER_BOTTOM }
+    let bottom_y = if s.projects.open { project_menu_bottom(s, vw, vh) } else if detail || panels { 12.0f32 } else if s.model_picker.open { MODEL_POPOVER_BOTTOM }
         else if s.controls.running_tasks_open { task_layout(s, vw, vh).bottom }
         else { composer_popover_bottom(s, vw, vh) }
     let host_st = v.style(ui.Style { overlay: true, transition: .Snap })
@@ -2710,11 +2714,12 @@ priv fn popover_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             v.on_click(control(.ClosePopovers))
             v.on_right_click(control(.ClosePopovers))
             v.col("anchor", ui.Box {
-                w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, justify: .End
+                w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, justify: if panels { .Start } else { .End }
                 pad: ui.Insets { left: anchor_x, bottom: bottom_y, top: NAV_BAR_HEIGHT + 8.0 }
                 style: v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
             }) { mut v =>
                 if s.projects.open { project_menu(s, mut v, t) }
+                else if panels { compact_panels(s, mut v, t) }
                 else if s.model_picker.open { model_picker_view(s, mut v, t, scope_label) }
                 else if s.context_monitor.open { context_monitor_view(s, mut v, t) }
                 else if s.controls.policy_open { policy_panel_view(s, mut v, t, true) }

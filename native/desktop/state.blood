@@ -438,6 +438,9 @@ priv fn editing(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
 priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let before = temporary_sidebar(s)
     handle_input(mut s, msg, mut cmds)
+    if !s.controls.compact_panel.is_empty() && !compact_panels_shown(s, s.conversation.viewport) {
+        s.controls.compact_panel = ""
+    }
     sync_detail_width(mut s, before)
 }
 
@@ -454,7 +457,17 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.confirm.is_some() && !finishing_input(msg) { return }
     if msg is .CreateProject { action } { handle_creation(mut s, action, mut cmds); return }
     if s.creation.is_some() && !(msg is .Blur | .CancelMark | .Release) { return }
-    if msg is .PluginUi { action } { plugin_ui_action(mut s, action); return }
+    if msg is .PluginUi { action } {
+        if action is .AnsiFocus { owner, .. } && owner != ui.Id.none() {
+            // Accessibility activation does not itself move keyboard focus.
+            // Only the resulting Focus event may mark the terminal active.
+            s.focus_on_open = false
+            cmds.focus(owner)
+            return
+        }
+        plugin_ui_action(mut s, action)
+        return
+    }
     if has_plugin_dialog(s) && !finishing_input(msg) { return }
     if msg is .ContextMenu { action } { handle_context_menu(mut s, action, mut cmds); return }
     if s.context_menu.open && !(msg is .Tick | .Hint { .. } | .Focus | .Blur | .Release) {
@@ -524,6 +537,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Focus => {
             s.note.focused = true
+            s.plugin_ui.focused_ansi_key = ""
             s.focus_on_open = false
             s.conversation.search_focused = false
             s.side_search.focused = false

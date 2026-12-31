@@ -3,11 +3,11 @@ namespace desktop
 priv struct SideSearch {
     query: str = ""
     focused: bool = false
-    selected: u64 = 0
-    navigating: bool = false
+    selected: str = ""
+    offset: f32 = 0.0
     due: u64 = 0
     pending: Option<agent.Request> = .None
-    files: Vec<str> = []
+    files: Vec<SideChoice> = []
     directory: str = "."
     listing: Vec<agent.Inspection> = []
     partial: bool = false
@@ -18,16 +18,42 @@ priv struct SideSearch {
 
 priv enum SideAction {
     Entry { path: str }
-    Back, Layer, Close, Focus, Blur, Previous, Next, Accept, Expand, Reload
+    Back, Layer, Close, Focus, Blur, Previous, Next, Left, Right, Accept, Expand, Reload
+    Scroll { offset: f32 }
+    CompactPanels { key: str = "" }
     Search { query: str }
     Choose { key: str }
 }
 
 priv fn side_msg(move action: SideAction) -> Msg { .Side { action: move action } }
 
-priv fn side_choices(s: State) -> Vec<str> {
+priv struct SideChoice {
+    key: str
+    title: str
+    detail: str = ""
+    external: bool = false
+}
+
+priv fn plugin_tab_title(entry: PluginSlotEntry) -> str {
+    let title = entry.title.trim()
+    visible_name(if title.is_empty() { entry.view_id.clone() } else { title })
+}
+
+priv fn add_plugin_choices(s: State, q: str, mut out: Vec<SideChoice>) {
+    let seen = Set.new<str>()
+    for entry in s.plugin_ui.views {
+        if !in_slot(entry, "panel.right_tab", s.book.session) { continue }
+        let key = plugin_right_tab_key(entry)
+        if !seen.insert(key.clone()) { continue }
+        let title = plugin_tab_title(entry)
+        if !q.is_empty() && !std.text.lower(title).contains(q) && !std.text.lower(key).contains(q) { continue }
+        out.push(SideChoice { key, title, detail: visible_name(entry.plugin_id) })
+    }
+}
+
+priv fn side_choices(s: State) -> Vec<SideChoice> {
     let q = std.text.lower(s.side_search.query.trim())
-    let out = Vec.new<str>()
+    let out = Vec.new<SideChoice>()
     for key in ["changes", "activity", "overview", "list", "artifacts", "resources"] {
         if s.book.folder.is_empty() && key != "overview" { continue }
         if s.book.session.is_empty() && (key == "artifacts" || key == "activity") { continue }
@@ -39,13 +65,13 @@ priv fn side_choices(s: State) -> Vec<str> {
             "resources" => "skills 模板"
             _ => "项目"
         }
-        if q.is_empty() || tab_title(key).contains(q) || key.contains(q) || alias.contains(q) { out.push(key.clone()) }
+        if q.is_empty() || tab_title(key).contains(q) || key.starts_with(q) || alias.contains(q) {
+            let external = (key == "list" && s.book.session.is_empty()) || key == "artifacts" || key == "resources"
+            out.push(SideChoice { key: key.clone(), title: tab_title(key), external })
+        }
     }
-    // Nine rows fit the shortest window, keeping keyboard selection visible.
-    for path in s.side_search.files {
-        if out.len() >= 9 { break }
-        out.push("file:$path")
-    }
+    add_plugin_choices(s, q, mut out)
+    for item in s.side_search.files { out.push(item.clone()) }
     move out
 }
 
@@ -101,15 +127,27 @@ priv fn side_received(mut s: State, req: agent.Request, move reply: agent.Reply)
         return
     }
     for item in reply.entries {
-        if item.kind == "file" && mention_path(s.book.folder, item.path) {
-            s.side_search.files.push(item.path.clone())
-            if s.side_search.files.len() == 9 { break }
-        }
+        if item.kind != "file" && item.kind != "dir" { continue }
+        if !mention_path(s.book.folder, item.path) { continue }
+        let parent = std.path.parent(item.path) ?? ""
+        s.side_search.files.push(SideChoice {
+            key: "${item.kind}:${item.path}", title: visible_name(project(item.path))
+            detail: if parent.is_empty() || parent == "." { visible_name(project(s.book.folder)) } else { visible_name(parent) }
+        })
+        if s.side_search.files.len() == 32 { break }
     }
 }
 
 priv fn side_action(mut s: State, action: SideAction) {
     if action is .Blur { s.side_search.focused = false; return }
+    if action is .CompactPanels { key } {
+        if !compact_panels_available(s, s.conversation.viewport) || composing(s.note) || completing(s) { return }
+        if !key.is_empty() && find_plugin_right_tab(s, key).is_none() { return }
+        close_composer_popovers(mut s)
+        s.controls.compact_panel = if key.is_empty() { "new" } else { key.clone() }
+        s.focus_on_open = false
+        return
+    }
     if !right_pane_shown(s, s.conversation.viewport) || composing(s.note) { return }
     if action is .Close { close_right_tab(mut s); return }
     if !s.side_search.preview.op.is_empty() {
@@ -147,102 +185,38 @@ priv fn side_action(mut s: State, action: SideAction) {
     if s.book.right_pane != "new" { return }
     if action is .Focus { s.side_search.focused = true; s.focus_on_open = false; return }
     if action is .Search { query } { query_side_files(mut s, query); return }
+    if action is .Scroll { offset } { s.side_search.offset = offset; return }
     let choices = side_choices(s)
     let count = choices.len()
     if count == 0 { return }
-    let at = std.num.min(count - 1, s.side_search.selected)
-    let first = !s.side_search.navigating && s.side_search.query.trim().is_empty()
-    if action is .Next | .Previous { s.side_search.navigating = true }
+    let selected = side_cursor(s.side_search, choices.view_of())
     match action {
-        .Next => s.side_search.selected = if first { 0 } else { (at + 1) % count }
-        .Previous => s.side_search.selected = (at + count - 1) % count
+        .Next | .Previous | .Left | .Right => {
+            let layout = launcher_layout(s.side_search, count, s.conversation.viewport_h)
+            let stride = if action is .Left | .Right { 1u64 } else { layout.columns }
+            let next = if action is .Next | .Right {
+                if selected >= count { 0u64 } else { (selected + stride) % count }
+            } else if selected >= count { count - 1 } else { (selected + count - std.num.min(count, stride)) % count }
+            s.side_search.selected = choices[next].key.clone()
+            let y = (next / layout.columns).to_f32() * layout.row
+            s.side_search.offset = std.f32.max(y + layout.row - layout.room, std.f32.min(layout.offset, y))
+        }
         .Accept | .Choose { .. } => {
-            if first && action is .Accept { return }
-            let key = if action is .Choose { key } { key.clone() } else { choices[at].clone() }
-            if !choices.contains(key) { return }
-            if (key == "list" && s.book.session.is_empty()) || key == "artifacts" || key == "resources" {
+            let at = if action is .Choose { key } {
+                for i in 0..count { if choices[i].key == key { break i } } else { count }
+            } else { selected }
+            if at >= count { return }
+            let key = choices[at].key
+            if choices[at].external {
                 if blocked(s) { return }
                 s.side_search = SideSearch {}
                 open_inspector(mut s, key)
+            } else if key.starts_with("dir:") {
+                set_right_pane(mut s, "list")
+                side_directory(mut s, key[4..key.len()].clone())
             } else { set_right_pane(mut s, key) }
         }
         _ => {}
-    }
-}
-
-priv fn launcher_item(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, selected: bool) {
-    let file = key.starts_with("file:")
-    let name = if file { visible_name(key[5..key.len()].clone()) } else { tab_title(key) }
-    let title = nav_label(mut v, name, 215.0, ui.Font { size_pt: 13.5 })
-    let id = "open:$key"
-    let leaves = (key == "list" && s.book.session.is_empty()) || key == "artifacts" || key == "resources"
-    let label = if leaves { "在工作区打开$name" } else { name.clone() }
-    let style = v.style(ui.Style {
-        radius: 8.0, squircle: true, corners: .Squircle, focus_for: v.scope_id().child(id)
-        bg: .Some(glass_pill_bg(t, selected)), hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t))
-    })
-    v.row(id, ui.Box { align: .Center, h: .Fixed { pt: 35.0 }, gap: 10.0, pad: ui.Insets.xy(11.0, 0.0), style }) { mut v =>
-        icons.icon(mut v, "icon", tab_icon(key), 16.0, t.muted)
-        line(mut v, "title", title, t.text, 13.5, false)
-        if leaves { icons.icon(mut v, "leave", .Expand, 12.0, t.muted) }
-    }
-    v.on_click(side_msg(.Choose { key: key.clone() }))
-    v.describe_label(label)
-    v.describe(ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }), "")
-    if leaves || title != name { hint_for(mut v, label, t, id) }
-}
-
-priv fn right_launcher(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let search = s.side_search
-    let items = side_choices(s)
-    let empty = search.query.trim().is_empty()
-    let pad = std.f32.max(20.0, (v.height() - NAV_BAR_HEIGHT - 310.0) * 0.38)
-    v.col("launcher", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: 20.0, right: 20.0, top: pad, bottom: 12.0 } }) { mut v =>
-        v.row("search", ui.Box { align: .Center, h: .Fixed { pt: 36.0 }, gap: 8.0, pad: ui.Insets.xy(11.0, 0.0),
-            style: v.style(ui.Style {
-                radius: 12.0, squircle: true, corners: .Squircle, bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0
-                border: .Some(if search.focused { ui.Color.from_rgb(t.accent, 0.44) } else { glass_hairline(t) })
-            })
-        }) { mut v =>
-            icons.icon(mut v, "icon", .Search, 16.0, t.muted)
-            let hint = if s.book.session.is_empty() { "搜索视图" } else { "搜索文件或视图" }
-            v.field("query", hint, search.query, ui.FieldSpec { h: .Fixed { pt: 32.0 },
-                style: v.style(ui.Style {
-                    font: ui.Font { size_pt: 13.5 }, color: .Some(bloodlineui.color(if empty { t.muted } else { t.text }))
-                    bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
-                    caret_ink: .Some(bloodlineui.color(t.accent)), pad: ui.Insets.xy(2.0, 0.0)
-                })
-            }) { move value => side_msg(.Search { query: move value }) }
-            v.on_input { move ev =>
-                match ev.kind {
-                    .Focus => .Send(side_msg(.Focus))
-                    .Blur => .Send(side_msg(.Blur))
-                    .Key { key: .Enter, repeat: false } => .Send(side_msg(.Accept))
-                    .Key { key: .Down, .. } => .Send(side_msg(.Next))
-                    .Key { key: .Up, .. } => .Send(side_msg(.Previous))
-                    .Key { key: .Escape, .. } => .Send(side_msg(if empty { SideAction.Close } else { SideAction.Search { query: "" } }))
-                    _ => .Pass
-                }
-            }
-            if !empty {
-                icon_button(mut v, "clear", .Close, "清空搜索", t, bloodlineui.Action { kind: .Ghost, height: 22.0 },
-                    side_msg(.Search { query: "" }))
-            }
-        }
-        v.scroll("choices", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
-            for i in 0..items.len() {
-                let key = items[i]
-                if empty && key == "list" {
-                    v.col("split", ui.Box { pad: ui.Insets.xy(10.0, 7.0) }) { mut v =>
-                        bloodlineui.divider(mut v, "edge", t, false)
-                    }
-                }
-                launcher_item(s, mut v, t, key, (!empty || search.navigating) && search.selected == i)
-            }
-            if !search.failure.is_empty() { body_text(mut v, "error", search.failure, t) }
-            else if search.pending.is_some() { line(mut v, "wait", "正在搜索文件…", t.muted, 13.0, false) }
-            else if items.is_empty() { line(mut v, "empty", "没有匹配项", t.muted, 13.0, false) }
-        }
     }
 }
 

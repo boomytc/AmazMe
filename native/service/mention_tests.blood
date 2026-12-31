@@ -30,8 +30,12 @@ test "mention response strips all fields except accessible names and pagination"
             agent.Inspection { path: "代码/入口", text: "private", status: "private", line: 4 },
         ]
     }
-    let answer = mention_files("/fixture", wire)
+    let answer = inspection_names("/fixture", wire, false)
     assert answer.status == "ok" && answer.more && answer.entries.len() == 1
     assert answer.entries[0] == (agent.Inspection { path: "代码/入口" })
     assert !std.json.encode(answer).contains("private")
+    let side = inspection_names("/fixture", wire, true)
+    assert side.entries.len() == 2 && side.more && side.content.is_empty() && side.message.is_empty()
+    assert side.entries[0] == (agent.Inspection { path: "private", kind: "dir" })
+    assert side.entries[1] == answer.entries[0]
 }

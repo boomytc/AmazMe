@@ -105,6 +105,10 @@ priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if s.conversation.view.is_some() && s.conversation.panel != "details" {
         icon_button(mut v, "details", .More, "会话管理", t, icon, auxiliary(s, v.width(), "details"))
     }
+    if compact_panels_available(s, v.width()) && !completing(s) {
+        icon_button(mut v, "panels", .Layers, "扩展面板", t,
+            bloodlineui.Action { disabled: composing(s.note), ..icon }, side_msg(.CompactPanels {}))
+    }
     if right_pane_available(s, v.width()) && !right_pane_shown(s, v.width()) {
         let reserve = NAV_CONTROL + NAV_PAD - body_padding_for(s, v.width())
         if reserve > 0.0 { v.spacer("right-clearance", .Fixed { pt: reserve }, .Hug) }

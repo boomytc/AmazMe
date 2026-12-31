@@ -1,0 +1,198 @@
+namespace desktop
+
+// The list holds only the destinations visible in this session. Keep selection
+// by identity so a late plugin update cannot send Return to a different item.
+priv fn side_cursor(search: SideSearch, items: [SideChoice]) -> u64 {
+    if search.selected.is_empty() && !search.query.trim().is_empty() { return 0 }
+    for i in 0..items.len() { if items[i].key == search.selected { return i } }
+    items.len()
+}
+
+@derive(Copy)
+priv struct LauncherLayout {
+    columns: u64
+    rows: u64
+    row: f32
+    top: f32
+    room: f32
+    offset: f32
+    limit: f32
+}
+
+priv fn launcher_layout(search: SideSearch, count: u64, height: f32) -> LauncherLayout {
+    let grid = search.query.trim().is_empty() && count > 1
+    let columns = if grid { 2u64 } else { 1u64 }
+    let rows = (count + columns - 1) / columns
+    let row = if grid { 76.0f32 } else { 44.0f32 }
+    // Keep the field still while typing and as file results arrive.
+    let top = std.f32.max(20.0, (height - NAV_BAR_HEIGHT - 336.0) * 0.38).floor()
+    let room = std.f32.max(row, height - NAV_BAR_HEIGHT - 1.0 - top - 36.0 - 12.0 - 12.0)
+    let limit = std.f32.max(0.0, rows.to_f32() * row - room)
+    LauncherLayout { columns, rows, row, top, room, offset: std.f32.min(limit, search.offset), limit }
+}
+
+priv fn launcher_item(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, item: SideChoice,
+    selected: bool, grid: bool, compact: bool = false)
+{
+    let key = item.key
+    let id = "open:$key"
+    let title = nav_label(mut v, item.title, if grid { 110.0 } else { 205.0 }, ui.Font { size_pt: 13.5, face: ui.FACE_MEDIUM })
+    let name = if item.external { "在工作区打开${item.title}" }
+        else if key.starts_with("file:") { visible_name(key[5..key.len()].clone()) }
+        else if key.starts_with("dir:") { "打开目录，${visible_name(key[4..key.len()].clone())}" }
+        else { item.title.clone() }
+    let surface = if grid { ui.Color.from_rgb(t.panel, if t.dark { 0.55 } else { 0.82 }) } else { ui.Color.clear() }
+    let style = v.style(ui.Style {
+        radius: if grid { inner_card_radius(s) } else { row_radius(s) }
+        squircle: true, corners: .Squircle, focus_for: v.scope_id().child(id)
+        bg: .Some(if selected { glass_accent_fill(t) } else { surface })
+        border_w: 0.75, border: .Some(if selected { glass_accent_border(t) } else if grid { glass_hairline(t) } else { ui.Color.clear() })
+        hover_bg: .Some(if grid { bloodlineui.color(t.panel) } else { glass_hover_bg(t) })
+        hover_border: .Some(if grid { ui.Color.from_rgb(t.text, 0.20) } else { glass_hairline(t) })
+        pressed_bg: .Some(glass_pressed_bg(t))
+    })
+    let ink = if selected { t.accent } else { t.muted }
+    let font = ui.Font { size_pt: 13.5, face: ui.FACE_MEDIUM }
+    if grid {
+        v.col(id, ui.Box {
+            w: .Fixed { pt: 136.0 }, h: .Fixed { pt: 68.0 }, pad: ui.Insets.xy(12.0, 10.0), style
+        }) { mut v =>
+            v.row("glyphs", ui.Box { align: .Center }) { mut v =>
+                icons.icon(mut v, "icon", tab_icon(key), 18.0, ink)
+                v.spacer("space", .Fill, .Hug)
+                if item.external { icons.icon(mut v, "leave", .Expand, 12.0, t.muted) }
+            }
+            v.spacer("gap", .Hug, .Fill)
+            v.text_box("title", title, .Fill, .Hug, v.style(ui.Style {
+                font, color: .Some(bloodlineui.color(if selected { t.accent } else { t.text })), text_trim: .Cap
+            }))
+            v.decorative()
+        }
+    } else {
+        v.row(id, ui.Box { h: .Fixed { pt: 42.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style }) { mut v =>
+            icons.icon(mut v, "icon", tab_icon(key), 16.0, ink)
+            v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+                v.text_box("title", title, .Fill, .Hug, v.style(ui.Style {
+                    font, color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                }))
+                if !item.detail.is_empty() {
+                    let path = nav_label(mut v, item.detail, 210.0, ui.Font { size_pt: 11.5 })
+                    line(mut v, "path", path, t.muted, 11.5, false)
+                }
+            }
+            if item.external { icons.icon(mut v, "leave", .Expand, 12.0, ink) }
+            else if selected { icons.icon(mut v, "enter", .Forward, 13.0, ink) }
+        }
+    }
+    v.on_click(side_msg(if compact { SideAction.CompactPanels { key: key.clone() } } else { SideAction.Choose { key: key.clone() } }))
+    v.describe_label(name)
+    v.describe(ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }), item.detail)
+    if key.starts_with("plugin:") { hint_for(mut v, "$name · ${item.detail}", t, id) }
+    else if item.external || title != name { hint_for(mut v, name, t, id) }
+}
+
+priv fn right_launcher(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let search = s.side_search
+    let items = side_choices(s)
+    let empty = search.query.trim().is_empty()
+    let layout = launcher_layout(search, items.len(), v.height())
+    let selected = side_cursor(search, items.view_of())
+    v.col("launcher", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { left: 20.0, right: 20.0, top: layout.top, bottom: 12.0 } }) { mut v =>
+        v.row("search", ui.Box { align: .Center, h: .Fixed { pt: 36.0 }, gap: 8.0, pad: ui.Insets.xy(11.0, 0.0),
+            style: v.style(ui.Style {
+                radius: 18.0, squircle: true, corners: .Squircle, bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0
+                border: .Some(if search.focused { ui.Color.from_rgb(t.accent, 0.44) } else { glass_hairline(t) })
+            })
+        }) { mut v =>
+            icons.icon(mut v, "icon", .Search, 16.0, t.muted)
+            let hint = if s.book.session.is_empty() { "搜索视图" } else { "搜索文件或视图" }
+            v.field("query", hint, search.query, ui.FieldSpec { h: .Fixed { pt: 32.0 },
+                style: v.style(ui.Style {
+                    font: ui.Font { size_pt: 13.5 }, color: .Some(bloodlineui.color(if empty { t.muted } else { t.text }))
+                    bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
+                    caret_ink: .Some(bloodlineui.color(t.accent)), pad: ui.Insets.xy(2.0, 0.0)
+                })
+            }) { move value => side_msg(.Search { query: move value }) }
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Focus => .Send(side_msg(.Focus))
+                    .Blur => .Send(side_msg(.Blur))
+                    .Key { key: .Enter, repeat: false } => .Send(side_msg(.Accept))
+                    .Key { key: .Left, .. } if empty => .Send(side_msg(.Left))
+                    .Key { key: .Right, .. } if empty => .Send(side_msg(.Right))
+                    .Key { key: .Down, .. } => .Send(side_msg(.Next))
+                    .Key { key: .Up, .. } => .Send(side_msg(.Previous))
+                    .Key { key: .Escape, .. } => .Send(side_msg(if empty { SideAction.Close } else { SideAction.Search { query: "" } }))
+                    _ => .Pass
+                }
+            }
+            if !empty {
+                icon_button(mut v, "clear", .Close, "清空搜索", t, bloodlineui.Action { kind: .Ghost, height: 22.0 },
+                    side_msg(.Search { query: "" }))
+            }
+        }
+        if items.is_empty() {
+            let note = if !search.failure.is_empty() { search.failure.clone() }
+                else if search.pending.is_some() { "正在搜索文件…" } else { "没有匹配项" }
+            line(mut v, "empty", note, t.muted, 13.0, false)
+            v.describe_live_polite()
+            return
+        }
+        let at = visible_rows(layout.rows, layout.offset, layout.row, layout.room)
+        v.list("choices", ui.Box { h: .Fill }, at) { mut v =>
+            for row in at.first..at.end {
+                let first = row * layout.columns
+                v.row("row:$row", ui.Box { h: .Fixed { pt: layout.row }, gap: 8.0 }) { mut v =>
+                    for i in first..std.num.min(first + layout.columns, items.len()) {
+                        launcher_item(s, mut v, t, items[i], selected == i, layout.columns == 2)
+                    }
+                }
+            }
+        }
+        v.on_input { move ev =>
+            match ev.kind {
+                .Wheel { dy, .. } => .Send(side_msg(.Scroll { offset: std.f32.max(0.0, std.f32.min(layout.limit, layout.offset + dy)) }))
+                _ => .Pass
+            }
+        }
+    }
+}
+
+priv fn compact_panels_available(s: State, width: f32) -> bool {
+    width < RIGHT_BREAKPOINT && conversation_page(s) && has_slot_views(s, "panel.right_tab")
+}
+
+priv fn compact_panels_shown(s: State, width: f32) -> bool {
+    !s.controls.compact_panel.is_empty() && compact_panels_available(s, width) && !completing(s)
+}
+
+priv fn compact_panels(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let key = s.controls.compact_panel
+    let current = find_plugin_right_tab(s, key)
+    let items = Vec.new<SideChoice>()
+    if current.is_none() { add_plugin_choices(s, "", mut items) }
+    let room = std.f32.min(v.height() - NAV_BAR_HEIGHT - 20.0, 520.0) - 58.0
+    v.col("panels", ui.Box { w: .Fixed { pt: RIGHT_SIDEBAR_WIDTH },
+        pad: ui.Insets.all(10.0), gap: 8.0, style: v.style(solid_popover_style(s, t))
+    }) { mut v =>
+        v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
+        v.row("head", ui.Box { h: .Fixed { pt: 30.0 }, gap: 6.0, align: .Center }) { mut v =>
+            let icon = bloodlineui.Action { kind: .Ghost, height: 28.0 }
+            if current.is_some() {
+                icon_button(mut v, "back", .Back, "返回扩展面板列表", t, icon, side_msg(.CompactPanels {}))
+            }
+            let title = if current is .Some(entry) && entry.node.kind != "ansi_panel" { plugin_tab_title(entry) } else { "扩展面板" }
+            let label = nav_label(mut v, title, 220.0, ui.Font { size_pt: 13.5, face: ui.FACE_SEMIBOLD })
+            line(mut v, "title", label, t.text, 13.5, true)
+            v.describe_heading()
+            icon_button(mut v, "close", .Close, "关闭扩展面板", t, icon, control(.ClosePopovers), "Esc")
+        }
+        v.scroll("body:$key", ui.Box { max_h: room, gap: 2.0 }) { mut v =>
+            if current is .Some(entry) {
+                render_plugin_node(s, entry, entry.node, "panel", 0, mut v, t, RIGHT_SIDEBAR_WIDTH - 20.0)
+            } else {
+                for item in items { launcher_item(s, mut v, t, item, false, false, true) }
+            }
+        }
+    }
+}

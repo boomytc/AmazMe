@@ -1,0 +1,82 @@
+namespace desktop
+
+test "plugin panels open on demand by title or id, stay closed and never show a different panel under a stale tab" {
+    let s = plugin_demo_state()
+    let a = slot_entry("panel.right_tab", "alpha", "Review notes", plugins.ViewNode { kind: "text", text: "A" })
+    let b = slot_entry("panel.right_tab", "beta", "检查月报", plugins.ViewNode { kind: "button", label: "B" })
+    let other = slot_entry("panel.right_tab", "foreign", "其他会话", plugins.ViewNode {})
+    other.session_id = "other"
+    s.plugin_ui.views = [a.clone(), b.clone(), other]
+    s.conversation.viewport = 1120.0
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let root = ui.key("root")
+    let pane = root.child("right-pane")
+    let header = pane.child("right-header")
+    let tab = plugin_right_tab_key(a)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(root.child("body").child("slot:panel.right_tab")).is_none()
+    act(mut s, .SetRightPane { tab: "overview" })
+    act(mut s, .SetRightPane { tab: "new" })
+    assert side_choices(s).len() == 8
+    act(mut s, side_msg(.Search { query: "REVIEW" }))
+    assert side_choices(s).len() == 1
+    act(mut s, side_msg(.Accept))
+    assert s.book.right_pane == tab && s.side_search.pending.is_none()
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let body = pane.child("right-body:$tab")
+    assert scene.rect_of(body.child("plugin-right-tab")).is_some()
+    s.plugin_ui.views = [b.clone()]
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(body.child("offline")).is_some() && scene.rect_of(body.child("slot:panel.right_tab")).is_none()
+    click(mut scene, mut s, header.child("close-tab"))
+    s.plugin_ui.views.push(a.clone())
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.book.right_pane == "overview" && !tab_set(s.book).items.contains(tab)
+    assert scene.rect_of(header.child("rt:$tab")).is_none()
+    act(mut s, .SetRightPane { tab: "new" })
+    act(mut s, side_msg(.Search { query: "alpha" }))
+    assert side_choices(s).len() == 1 && side_choices(s)[0].key == tab
+    s.plugin_ui.views.clear()
+    act(mut s, side_msg(.Choose { key: tab.clone() }))
+    assert s.book.right_pane == "new"
+}
+
+test "launcher keyboard navigation scrolls the selected panel into view and ignores late removal" {
+    let s = plugin_demo_state()
+    s.conversation.viewport = 1080.0
+    s.conversation.viewport_h = 520.0
+    for i in 0..25 {
+        s.plugin_ui.views.push(slot_entry("panel.right_tab", "r$i", "任务 $i", plugins.ViewNode {}))
+    }
+    act(mut s, .ToggleRightPane)
+    act(mut s, side_msg(.Next))
+    assert s.side_search.selected == "changes"
+    act(mut s, side_msg(.Right))
+    assert s.side_search.selected == "activity"
+    act(mut s, side_msg(.Next))
+    assert s.side_search.selected == "list"
+    act(mut s, side_msg(.Search { query: "amazme.ref" }))
+    act(mut s, side_msg(.Previous))
+    assert s.side_search.selected == "plugin:amazme.ref:r24" && s.side_search.offset > 0.0
+    let scene = ui.Scene.open<Msg>(4096, 1080.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let results = ui.key("root").child("right-pane").child("launcher").child("choices")
+    let selected = box(scene, results.child("row:24").child("open:plugin:amazme.ref:r24"))
+    assert selected.y >= box(scene, results).y && selected.y + selected.h <= 520.0 - 12.0
+    let _ = s.plugin_ui.views.pop() ?? PluginSlotEntry {}
+    act(mut s, side_msg(.Accept))
+    assert s.book.right_pane == "new"
+    act(mut s, side_msg(.Next))
+    assert s.side_search.selected == "plugin:amazme.ref:r0" && s.side_search.offset == 0.0
+    act(mut s, side_msg(.Accept))
+    assert s.book.right_pane == "plugin:amazme.ref:r0"
+}
