@@ -74,7 +74,7 @@ priv fn measure(loaded: bool) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
     let list = body.child("dialogue")
     let composer = body.child("composer")
     let note = composer.child("note")
-    let stop = composer.child("commands").child("start")
+    let stop = composer.child("commands").child(run_control(s, "stop"))
     let .Some(field) = scene.rect_of(note) else { return 5 }
     let x = field.x + 10.0
     let y = field.y + 8.0
