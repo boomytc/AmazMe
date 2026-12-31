@@ -493,7 +493,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
                     s.busy = false
                     if !s.book.chat { received(mut s, request, revision, move reply, now) }
                 }
-                .Dialog { request, revision, reply } => chat_received(mut s, request, revision, move reply, now)
+                .Dialog { request, revision, reply } => live_chat_reply(mut s, request, revision, move reply, now)
             }
             if previous_terminal != visible_terminal_ticket(s) {
                 let _ = runner.send(mut s, ui.app.MAIN, Msg.Tick, update)
@@ -616,7 +616,7 @@ priv fn snapshot(mut s: State, file: str) -> u8
 priv fn launch(opts: Options, file: str, root: str) -> u8
     needs { DisplayHost, IconHost, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Stdio, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     let .Some(book) = load_book(file) else { std.sys.Stdio.eprintln("无法读取工作台草稿，已保留原文件。"); return 2 }
-    let s = new_state(move book)
+    let s = loaded_state(move book, opts)
     s.voice.asr_available = voice_binary().is_some()
     s.controls.storage_path = root.clone()
     s.width = opts.width.to_f32()
@@ -639,7 +639,10 @@ priv fn launch(opts: Options, file: str, root: str) -> u8
     let pid = 0u32
     let started = boot.start_tracked(mut pid)
     if pid != 0 { s.children.push(pid) }
-    if started.status != "ok" { service_started(mut s, started.status, started.message, std.perf.now_ns()) }
+    if started.status != "ok" {
+        s.reopen = .None
+        service_started(mut s, started.status, started.message, std.perf.now_ns())
+    }
     live(mut s, file)
 }
 

@@ -91,6 +91,7 @@ priv enum Msg {
 }
 
 priv struct State {
+    reopen: Option<ReopenTarget> = .None
     creation: Option<NewProject> = .None
     projects: ProjectMenu = ProjectMenu {}
     switcher: QuickSwitcher = QuickSwitcher {}
@@ -258,6 +259,7 @@ priv fn clear_page(mut s: State) {
 }
 
 priv fn navigate(mut s: State, session: str, folder: str) {
+    s.reopen = .None
     finish_navigation(mut s)
     s.nav = false
     s.feedback = .None

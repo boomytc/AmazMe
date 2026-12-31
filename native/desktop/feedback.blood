@@ -3,7 +3,7 @@ namespace desktop
 // Success is a brief, noninteractive receipt. Never echo a clipboard value,
 // a file name, or server-supplied text in this layer.
 @derive(Copy, Eq)
-priv enum Feedback { Copied, Cut, Unregistered, FilesRestored }
+priv enum Feedback { Copied, Cut, Unregistered, FilesRestored, Reopened }
 
 @derive(Copy)
 priv struct Flash {
@@ -12,7 +12,7 @@ priv struct Flash {
 }
 
 priv fn confirm_action(mut s: State, action: Feedback, now: u64) {
-    s.feedback = .Some(Flash { action, until: now + 1_200_000_000 })
+    s.feedback = .Some(Flash { action, until: now + (if action == .Reopened { 2_400_000_000 } else { 1_200_000_000 }) })
     s.hint = HintState {}
 }
 
@@ -30,6 +30,7 @@ priv fn feedback_overlay(item: Flash, mut v: ui.View<Msg>, t: bloodlineui.Theme,
         .Cut => "已剪切"
         .Unregistered => "已解除登记"
         .FilesRestored => "已恢复工作区文件"
+        .Reopened => "上次会话已不存在，已回到新对话"
     }
     let width = v.width()
     let host = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
@@ -41,11 +42,11 @@ priv fn feedback_overlay(item: Flash, mut v: ui.View<Msg>, t: bloodlineui.Theme,
         shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if t.dark { 0.36 } else { 0.18 }
     }))
     v.col("feedback", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
-        v.row("band", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: TITLE_INSET },
+        v.row("band", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: NAV_BAR_HEIGHT },
             justify: .Center, align: .Center, style: host }) { mut v =>
             v.row("status", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, style: pill,
                 gap: 4.0, pad: ui.Insets.xy(10.0, 0.0), align: .Center }) { mut v =>
-                icons.icon(mut v, "check", .Check, 15.0, t.panel)
+                icons.icon(mut v, "check", if item.action == .Reopened { .Info } else { .Check }, 15.0, t.panel)
                 v.text_box("label", label, .Hug, .Fill, v.style(ui.Style {
                     font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }, text_trim: .Cap,
                     color: .Some(bloodlineui.color(t.panel)), overlay: true, blocks_input: false

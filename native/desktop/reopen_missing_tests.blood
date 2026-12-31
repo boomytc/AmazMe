@@ -1,0 +1,185 @@
+namespace desktop
+
+priv fn saved_chat(folder: str = "", root: str = "") -> Book {
+    Book {
+        chat: true, session: "gone", folder: folder.clone(), selection: SelectedFolder { folder: folder.clone(), root: root.clone() },
+        drafts: [Draft { key: "chat:gone:send:0:main", note: "原会话私有草稿", generation: 1 },
+            Draft { key: "new:send:$folder", note: "独立的新对话草稿", generation: 2 }], generation: 2
+    }
+}
+
+priv fn reopen_state(move book: Book, opts: Options = Options {}) -> State {
+    let s = loaded_state(move book, opts)
+    s.online = true
+    s.conversation.config_known = true
+    s.conversation.due_config = 60_000_000_000
+    move s
+}
+
+test "cold reopen of a missing session goes to the project draft and stops asking for that session" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.os.Libc } {
+        std.test.with_temp_dir("reopen") { dir =>
+            let folder = "$dir/project"
+            let path = "$dir/drafts.json"
+            std.sys.Fs.make_dir_all(folder)?
+            let root = selected_root(folder)
+            assert !root.is_empty()
+            let saved = saved_chat(folder, root)
+            saved.projects = [folder.clone()]
+            assert write_book(path, saved) == .Clear
+            let .Some(book) = load_book(path) else { assert false; return }
+            let s = reopen_state(move book)
+            let .Some(req) = chat_request(s, 1) else { assert false; return }
+            assert req.op == "show" && req.session == "gone" && s.note.doc.text() == "原会话私有草稿"
+            live_chat_reply(mut s, req, s.revision, agent.Reply { status: "missing" }, 2)
+            let again = chat_request(s, 3_000_000_000)
+            assert !(again is .Some(q) && q.op == "show" && q.session == "gone")
+            assert !(again is .Some(q) && agent.mutates(q.op))
+            assert s.book.session.is_empty() && s.book.folder == folder && chat_welcome(s)
+            assert s.note.doc.text() == "独立的新对话草稿" && s.book.drafts.len() == 2 && s.book.outgoing.is_none()
+            assert s.book.projects == saved.projects && s.book.selection.root == root && s.dirty
+            assert !blocked(s) && s.book.generation == saved.generation
+            assert s.notice.is_empty() && s.feedback is .Some(item) && item.action == .Reopened
+            let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let sh = ui.FakeShell {}
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            let status = box(scene, ui.key("root").child("feedback").child("band").child("status"))
+            assert status.x >= 0.0 && status.x + status.w <= 600.0 && aligned(status.y + status.h / 2.0, TRAFFIC_LIGHT_CENTER_Y)
+            assert expire_feedback(mut s, 3_000_000_000)
+            save_book(path, mut s, 3, true)
+            let .Some(reloaded) = load_book(path) else { assert false; return }
+            assert reloaded.session.is_empty() && draft_for(reloaded) == "独立的新对话草稿"
+            reloaded.session = "gone"
+            assert draft_for(reloaded) == "原会话私有草稿"
+        }?
+    }
+}
+
+test "cold reopen survives the initial configuration handshake but not an outage or a stale page" {
+    provide { std.sys.MemFs } {
+        for status in ["ok", "offline", "version"] {
+            let s = loaded_state(saved_chat(), Options {})
+            let .Some(config) = chat_request(s, 1) else { assert false; return }
+            assert config.op == "config"
+            live_chat_reply(mut s, config, s.revision, agent.Reply { status: status.clone(), configured: true }, 2)
+            if status != "ok" {
+                assert s.reopen.is_none() && !s.online && s.book.session == "gone"
+                live_chat_reply(mut s, config, s.revision, agent.Reply { status: "ok", configured: true }, 3)
+            }
+            let .Some(req) = chat_request(s, 4) else { assert false; return }
+            assert req.op == "show" && req.session == "gone"
+            let rev = s.revision
+            live_chat_reply(mut s, req, rev, agent.Reply { status: "missing" }, 5)
+            if status == "ok" {
+                assert s.book.session.is_empty() && s.note.doc.text() == "独立的新对话草稿" && s.revision != rev
+                live_chat_reply(mut s, req, rev, agent.Reply { status: "missing" }, 6)
+                assert s.notice.is_empty() && s.note.doc.text() == "独立的新对话草稿"
+            } else { assert s.book.session == "gone" && s.note.doc.text() == "原会话私有草稿" }
+        }
+    }
+}
+
+test "cold reopen never binds a replaced folder or transfers a missing session draft to an empty composer" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.os.Libc } {
+        std.test.with_temp_dir("replaced") { dir =>
+            let folder = "$dir/project"
+            std.sys.Fs.make_dir_all(folder)?
+            let root = selected_root(folder)
+            let s = reopen_state(saved_chat(folder, root))
+            let req = chat_page_request(s)
+            std.sys.Fs.rename(folder, "$dir/before")?
+            std.sys.Fs.make_dir_all(folder)?
+            assert !root.is_empty() && selected_root(folder) != root
+            live_chat_reply(mut s, req, s.revision, agent.Reply { status: "missing" }, 1)
+            assert chat_welcome(s) && s.book.session.is_empty() && s.book.folder.is_empty()
+            assert s.note.doc.len() == 0 && !mention_bound(s.book) && s.book.drafts.len() == 2
+            assert s.book.selection.root == root && !blocked(s)
+        }?
+    }
+}
+
+test "cold reopen excludes explicit destinations, snapshots, check mode and books awaiting a durable receipt" {
+    provide { std.sys.MemFs } {
+        let q = agent.Request { op: "show", session: "gone" }
+        for opts in [Options { session: "gone" }, Options { session: "direct" }, Options { folder: "/other" },
+            Options { check: true }, Options { snap: "/shot" }] {
+            let s = reopen_state(saved_chat(), opts)
+            assert s.reopen.is_none()
+            live_chat_reply(mut s, q, s.revision, agent.Reply { status: "missing" }, 1)
+            assert s.book.session == "gone" && s.note.doc.text() == "原会话私有草稿"
+        }
+        for checking in [false, true] {
+            let book = saved_chat()
+            if checking {
+                book.pending = .Some(Pending { command: am.Request { op: "run", id: "check" }, generation: 2 })
+            } else {
+                book.outgoing = .Some(Outgoing { request: agent.Request { op: "send", id: "send", session: "gone" }, generation: 2 })
+            }
+            let encoded = std.json.encode(book)
+            let s = reopen_state(move book)
+            assert s.reopen.is_none()
+            live_chat_reply(mut s, q, s.revision, agent.Reply { status: "missing" }, 1)
+            assert std.json.encode(s.book) == encoded && !s.dirty
+            s.book.pending = .None
+            s.book.outgoing = .None
+            live_chat_reply(mut s, q, s.revision, agent.Reply { status: "missing" }, 2)
+            assert s.book.session == "gone"
+        }
+    }
+}
+
+test "cold reopen distinguishes an archived or unavailable session from authoritative absence only once" {
+    provide { std.sys.MemFs } {
+        for status in ["archived", "ok", "offline", "version", "conflict", "invalid", "denied", "error", "unchanged"] {
+            let s = reopen_state(saved_chat())
+            let req = chat_page_request(s)
+            let reply = if status == "archived" || status == "ok" {
+                agent.Reply { status: "ok", view: .Some(agent.Session { id: "gone", archived: status == "archived", seq: 1 }) }
+            } else { agent.Reply { status: status.clone() } }
+            live_chat_reply(mut s, req, s.revision, move reply, 1)
+            assert s.book.session == "gone" && s.reopen.is_none()
+            if status == "archived" { assert s.conversation.view is .Some(c) && c.archived }
+            live_chat_reply(mut s, req, s.revision, agent.Reply { status: "missing" }, 2)
+            assert s.book.session == "gone" && s.note.doc.text() == "原会话私有草稿"
+        }
+    }
+}
+
+test "cold reopen ignores a queued child or late reply and yields to navigation, editing and unconfirmed work" {
+    provide { std.sys.MemFs } {
+        for what in ["same", "away", "return", "draft", "ime", "pending", "save", "confirm", "read", "child",
+            "sent", "archive", "search", "settings", "rpc", "navigation"] {
+            let s = reopen_state(saved_chat())
+            let q = chat_page_request(s)
+            let rev = s.revision
+            if what == "same" { act(mut s, .Visit { session: "gone", folder: "" }) }
+            if what == "away" || what == "return" { act(mut s, .Visit { session: "other", folder: "" }) }
+            if what == "return" { act(mut s, .Visit { session: "gone", folder: "" }) }
+            if what == "draft" { act(mut s, .Typed { value: "继续输入" }) }
+            if what == "ime" { act(mut s, .Compose { text: "yi", stamp: 1 }) }
+            if what == "pending" { s.conversation.plan = .Some(agent.Request { op: "send", session: "gone" }) }
+            if what == "save" { s.safety.issue = .Unconfirmed }
+            if what == "confirm" {
+                s.book.outgoing = .Some(Outgoing { request: agent.Request { op: "send", session: "gone", id: "post" }, generation: 2 })
+            }
+            if what == "sent" {
+                let target = FileTarget { session: "gone", branch: "main", path: "doc.md", root: "1:42" }
+                s.book.edits.push(LocalEdit { target, expected: "v", text: "edit", sent: "req" })
+            }
+            if what == "read" { q.after = 7 }
+            if what == "child" { q.expected = "side-child" }
+            if what == "archive" { s.conversation.archive = true }
+            if what == "search" { s.conversation.searching = true }
+            if what == "settings" { s.conversation.panel = "settings" }
+            if what == "rpc" { s.controls.pending_rpc.push(agent.Request { op: "set_model", session: "gone", id: "pending" }) }
+            if what == "navigation" { clear_page(mut s) }
+            let before = std.json.encode(s.book)
+            let text = s.note.doc.to_str()
+            live_chat_reply(mut s, q, rev, agent.Reply { status: "missing" }, 2)
+            assert std.json.encode(s.book) == before && s.note.doc.text() == text
+            assert s.feedback.is_none()
+        }
+    }
+}

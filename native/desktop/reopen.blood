@@ -1,0 +1,54 @@
+namespace desktop
+
+// Only the ordinary launch path may leave an unavailable session. The
+// permission lasts for one initial page, never a later poll or a manual visit.
+priv struct ReopenTarget {
+    session: str
+    draft: str
+    generation: u64
+    revision: u64
+}
+
+priv fn loaded_state(move book: Book, opts: Options) -> State {
+    let s = new_state(move book)
+    if s.book.chat && !s.book.session.is_empty() && s.book.intent == "send" && !blocked(s) &&
+        !opts.check && opts.snap.is_empty() && opts.session.is_empty() && opts.folder.is_empty() {
+        s.reopen = .Some(ReopenTarget { session: s.book.session.clone(), draft: draft_key(s.book),
+            generation: s.book.generation, revision: s.revision })
+    }
+    move s
+}
+
+priv fn can_leave_missing(s: State, target: ReopenTarget) -> bool {
+    if s.revision != target.revision || s.book.session != target.session || !s.book.chat || !s.online ||
+        s.book.generation != target.generation || draft_key(s.book) != target.draft ||
+        s.conversation.view.is_some() || s.offset != 0 || reading_history(s) ||
+        s.conversation.archive || s.conversation.searching || filtering(s) || s.navigation.reminder.is_some() ||
+        blocked(s) || composing(s.note) || save_failed(s) || s.safety.closing || !conversation_page(s) ||
+        s.confirm.is_some() || s.creation.is_some() || s.picking || s.context_menu.open ||
+        has_open_popover(s) || has_plugin_dialog(s) { return false }
+    for req in s.controls.pending_rpc { if agent.mutates(req.op) { return false } }
+    for edit in s.book.edits { if edit.target.session == target.session && !edit.sent.is_empty() { return false } }
+    true
+}
+
+priv fn live_chat_reply(mut s: State, req: agent.Request, revision: u64, move reply: agent.Reply, now: u64)
+    needs { std.sys.Fs } {
+    let missing = false
+    if s.reopen is .Some(target) && revision == target.revision &&
+        req == (agent.Request { op: "show", session: target.session.clone() }) {
+        missing = reply.status == "missing" && reply.view.is_none() && can_leave_missing(s, target)
+        s.reopen = .None
+    }
+    chat_received(mut s, req, revision, move reply, now)
+    if !s.online { s.reopen = .None }
+    if !missing { return }
+
+    // Reuse the saved binding only. Rechecking a path must never select a
+    // replacement directory or copy the unavailable session's draft.
+    let project = s.book.selection
+    let keep = !project.root.is_empty() && project.folder == s.book.folder && selected_root(project.folder) == project.root
+    let folder = if keep { project.folder.clone() } else { "" }
+    navigate(mut s, "", folder)
+    confirm_action(mut s, .Reopened, now)
+}

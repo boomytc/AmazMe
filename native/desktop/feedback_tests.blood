@@ -56,7 +56,8 @@ test "positive feedback does not take a content row, move focus or cover a conne
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         let card = box(scene, id)
         assert aligned(card.x + card.w / 2.0, width / 2.0)
-        assert card.h == 24.0 && card.y >= 0.0 && card.y + card.h <= TITLE_INSET
+        assert card.h == 24.0 && card.y > 0.0 && card.y + card.h < NAV_BAR_HEIGHT
+        assert aligned(card.y + card.h / 2.0, TRAFFIC_LIGHT_CENTER_Y)
         assert card.w > 58.0 && card.w < 128.0
         assert scene.a11y.node(id.child("label")).is_some()
         assert field == box(scene, note) && header == box(scene, body.child("header")) && scene.focused() == note
