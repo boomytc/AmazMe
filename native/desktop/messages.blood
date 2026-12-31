@@ -151,6 +151,8 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
             if s.book.session == req.session {
                 s.book.session = ""
                 switch_right_session(mut s)
+                s.revision += 1
+                reset_plugin_session(mut s)
             }
         }
         s.notice = if req.op == "create" && !req.expected.is_empty() && reply.status == "conflict" {
@@ -353,6 +355,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
             rebuild_feed(mut s, width)
         }
         sync_conversation_row(mut s)
+        sync_plugin_state_broadcasts(mut s)
         return
     }
     let place: Option<ReadingPlace> = if entering || restoring { saved_place(s, current) } else { .None }
@@ -390,12 +393,14 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
     }
     sync_conversation_row(mut s)
     resume_request(mut s)
+    sync_plugin_state_broadcasts(mut s)
 }
 
 priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move reply: agent.Reply, now: u64) {
     s.busy = false
     if evidence_op(req.op) { evidence_received(mut s, req, revision, move reply, now); return }
     if !s.book.chat { return }
+    if plugin_session_rpc(req.op) && (req.session != s.book.session || revision < s.plugin_ui.session_revision) { return }
     if req.op == "show" && req.expected == "side-child" {
         if revision == s.revision { child_received(mut s, req, move reply, now) }
         return
@@ -422,9 +427,11 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         s.backoff = now + 2_500_000_000
         return
     }
+    let reconnected = !s.online
     s.online = true
     s.connection = ""
     s.backoff = 0
+    if reconnected { refresh_plugin_snapshots(mut s) }
     if side { side_received(mut s, req, move reply); return }
     if names { mention_reply(mut s, req, revision, reply, now); return }
     if catalog { completion_reply(mut s, req, revision, reply); return }

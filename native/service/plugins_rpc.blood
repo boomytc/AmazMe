@@ -636,7 +636,7 @@ priv fn handle_plugin_views_list(mut a: Assistant, req: agent.Request) -> agent.
             statuses: move statuses
             notifications: a.plugins.notifications.clone()
             window_title: a.plugins.sup.host.window_title.clone()
-            editor_actions: a.plugins.editor_actions.clone()
+            editor_actions: a.plugins.editor_actions.filter { ed => ed.session_id == req.session }
             shortcuts: move shortcuts
             message_renderers: move renderers
             custom_messages: move custom_messages
@@ -899,20 +899,26 @@ priv fn handle_plugin_state_push(mut a: Assistant, req: agent.Request) -> agent.
             val_raw = (try std.text.from_utf8_slice(bytes)).ok() ?? "null"
         }
     }
-    // Mirror composer.draft into host editor_text for synchronous getEditorText callbacks
+    // Session plugins only see the active editor when it belongs to their session.
     if topic == "composer.draft" {
-        if (try std.json.Cursor.new(val_raw).opt_str("text")) is .Ok(.Some(txt)) {
-            a.plugins.sup.host.editor_text = move txt
+        let draft = std.json.Cursor.new(val_raw)
+        let owner = (try draft.str_or("session", req.session)).ok()
+        if !(owner is .Some(sid) && sid == req.session) {
+            return agent.Reply { status: "invalid", message: "草稿与会话不匹配。" }
         }
+        let .Ok(.Some(txt)) = try draft.opt_str("text") else {
+            return agent.Reply { status: "invalid", message: "缺少草稿内容。" }
+        }
+        a.plugins.sup.host.editor_session = req.session.clone()
+        a.plugins.sup.host.editor_text = move txt
     }
     if !(try a.plugins.sup.publish_state(topic, val_raw)).is_ok() {
         return agent.Reply { status: "error", message: "广播状态主题失败。" }
     }
     let rev = a.plugins.sup.host.state_revisions.lookup(topic) ?? 1
     let notified = 0u64
-    for key in a.plugins.sup.list_running_keys() {
-        let subs = a.plugins.sup.host.subscriptions.lookup(key) ?? []
-        if subs.contains(topic) { notified += 1 }
+    for proc in a.plugins.sup.processes.view_linear() {
+        if a.plugins.sup.host.subscribed(proc.key, proc.session_id, topic) { notified += 1 }
     }
     agent.Reply {
         status: "ok"

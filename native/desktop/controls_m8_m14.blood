@@ -472,10 +472,8 @@ priv fn is_control_rpc_op(op: str) -> bool {
         "project_trust_list" | "project_trust_set" |
         "provider_refresh_models" | "provider_oauth_login" | "provider_oauth_refresh" |
         "provider_models_json" | "picompat_config" |
-        "plugin_views_list" | "plugin_ui_event" | "plugin_dialog_pending" |
-        "plugin_dialog_reply" | "plugin_state_push" | "plugin_contract_call" |
-        "plugin_shortcut_trigger" | "plugin_render_message" | "plugin_migrate_owner" => true
-        _ => false
+        "plugin_contract_call" | "plugin_migrate_owner" => true
+        _ => plugin_session_rpc(op)
     }
 }
 
@@ -1352,7 +1350,6 @@ priv fn sync_controls_with_session(mut s: State, c: agent.Session) {
         s.controls.synced_session = c.id.clone()
         load_right_pane(mut s)
     }
-    sync_plugin_state_broadcasts(mut s)
 }
 
 priv fn queue_set_model_rpc(mut s: State) {

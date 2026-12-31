@@ -2,6 +2,7 @@ namespace plugins
 
 pub const DEFAULT_RPC_TIMEOUT_NS: u64 = 15_000_000_000
 pub const DEFAULT_SESSION_IDLE_NS: u64 = 300_000_000_000
+pub const EDITOR_ACTION_HISTORY: u64 = 64
 priv const MAX_FRAMES_PER_CALL: u64 = 4096
 
 @derive(Copy, Eq)
@@ -86,6 +87,7 @@ pub struct StorageMutation {
 
 @derive(Eq)
 pub struct EditorActionEvent {
+    pub session_id: str = ""
     pub action: str = ""
     pub text: str = ""
 }
@@ -202,6 +204,7 @@ pub struct HostRuntime {
     pub notifications: Vec<RpcFrame> = []
     pub statuses: Map<str, str> = Map.new()
     pub window_title: str = ""
+    pub editor_session: str = ""
     pub editor_text: str = ""
     pub session_entries: Vec<SessionCustomEntry> = []
     pub session_labels: Map<str, str> = Map.new()
@@ -270,6 +273,7 @@ pub fn HostRuntime.dispatch_callback(
     granted: Vec<str>,
     method: str,
     params_json: str,
+    session_id: str,
 ) -> Result<str, (i64, str)> needs { std.sys.Process } {
     let .Some(req_cap) = required_capability_for_callback(method) else {
         return .Err((ERR_METHOD_NOT_FOUND, "unknown host callback: $method"))
@@ -302,10 +306,10 @@ pub fn HostRuntime.dispatch_callback(
         }
         "ui.status" => rt.handle_ui_status(doc)
         "ui.title" => rt.handle_ui_title(doc)
-        "ui.editor_text" => rt.handle_ui_editor_text(doc)
+        "ui.editor_text" => rt.handle_ui_editor_text(doc, session_id)
         "ui.view_update" => rt.handle_ui_view_update(plugin_id, doc)
-        "state.subscribe" => rt.handle_state_subscribe(process_key, doc)
-        "state.get" => rt.handle_state_get(doc)
+        "state.subscribe" => rt.handle_state_subscribe(process_key, doc, session_id)
+        "state.get" => rt.handle_state_get(doc, session_id)
         "session.snapshot" => rt.handle_session_snapshot(doc)
         "session.append_entry" => rt.handle_session_append_entry(doc)
         "session.append_usage" => {
@@ -451,23 +455,24 @@ priv fn HostRuntime.handle_ui_title(mut rt: HostRuntime, doc: std.json.Cursor) -
     .Ok("{\"ok\":true}")
 }
 
-priv fn HostRuntime.handle_ui_editor_text(mut rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+priv fn HostRuntime.handle_ui_editor_text(mut rt: HostRuntime, doc: std.json.Cursor, session_id: str) -> Result<str, (i64, str)> {
     let action = doc.str_or("action", "get") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad action")) }
     let text = doc.str_or("text", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad text")) }
-    if action == "set" {
-        rt.editor_text = text.clone()
-        rt.dirty_editor_actions.push(EditorActionEvent { action: "set", text: move text })
-        rt.ui_dirty = true
-    } else if action == "paste" {
-        rt.editor_text.push(text)
-        rt.dirty_editor_actions.push(EditorActionEvent { action: "paste", text: move text })
+    let visible = rt.state_visible("composer.draft", session_id)
+    if action == "set" || action == "paste" {
+        if visible {
+            if action == "set" { rt.editor_text = text.clone() } else { rt.editor_text.push(text) }
+        }
+        // A service plugin targets the editor active at dispatch, even if the user moves on before polling.
+        let target = if session_id.is_empty() { rt.editor_session.clone() } else { session_id.clone() }
+        rt.dirty_editor_actions.push(EditorActionEvent { session_id: move target, action: action.clone(), text: text.clone() })
         rt.ui_dirty = true
     } else if action != "get" {
         return .Err((ERR_INVALID_PARAMS, "unknown editor_text action: $action"))
     }
     let w = std.json.Writer.new()
     w.begin_object()
-    w.field_str("text", rt.editor_text)
+    w.field_str("text", if visible { rt.editor_text.clone() } else if action == "get" { "" } else { text })
     w.end_object()
     .Ok(std.json.Writer.finish(move w))
 }
@@ -506,7 +511,16 @@ priv fn HostRuntime.handle_ui_view_update(mut rt: HostRuntime, plugin_id: str, d
     .Ok("{\"ok\":true}")
 }
 
-priv fn HostRuntime.handle_state_subscribe(mut rt: HostRuntime, process_key: str, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+// Use the supervisor's process identity, never a caller-provided sessionId.
+priv fn HostRuntime.state_visible(rt: HostRuntime, topic: str, session_id: str) -> bool {
+    topic != "composer.draft" || session_id.is_empty() || session_id == rt.editor_session
+}
+
+pub fn HostRuntime.subscribed(rt: HostRuntime, key: str, session_id: str, topic: str) -> bool {
+    rt.state_visible(topic, session_id) && (rt.subscriptions.lookup(key) ?? []).contains(topic)
+}
+
+priv fn HostRuntime.handle_state_subscribe(mut rt: HostRuntime, process_key: str, doc: std.json.Cursor, session_id: str) -> Result<str, (i64, str)> {
     let topics_opt = doc.get_field("topics") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad topics")) }
     let .Some(arr) = topics_opt else { return .Err((ERR_INVALID_PARAMS, "missing topics")) }
     let subs = rt.subscriptions.lookup(process_key) ?? []
@@ -528,7 +542,7 @@ priv fn HostRuntime.handle_state_subscribe(mut rt: HostRuntime, process_key: str
     w.key("snapshots")
     w.begin_object()
     for t in newly {
-        let snap = rt.state_topics.lookup(t) ?? "null"
+        let snap = if rt.state_visible(t, session_id) { rt.state_topics.lookup(t) ?? "null" } else { "null" }
         w.field_raw(t, snap) catch { std.json.Bad { .. } => return .Err((ERR_INTERNAL, "corrupt state snapshot")) }
     }
     w.end_object()
@@ -536,11 +550,11 @@ priv fn HostRuntime.handle_state_subscribe(mut rt: HostRuntime, process_key: str
     .Ok(std.json.Writer.finish(move w))
 }
 
-priv fn HostRuntime.handle_state_get(rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+priv fn HostRuntime.handle_state_get(rt: HostRuntime, doc: std.json.Cursor, session_id: str) -> Result<str, (i64, str)> {
     let topic = doc.str_or("topic", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad topic")) }
     if !valid_state_topic(topic) { return .Err((ERR_INVALID_PARAMS, "unknown state topic: $topic")) }
     let rev = rt.state_revisions.lookup(topic) ?? 0
-    let val = rt.state_topics.lookup(topic) ?? "null"
+    let val = if rt.state_visible(topic, session_id) { rt.state_topics.lookup(topic) ?? "null" } else { "null" }
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_str("topic", topic)
@@ -1211,9 +1225,9 @@ pub fn PluginSupervisor.publish_state(mut rt: PluginSupervisor, topic: str, valu
     let failed_keys = Vec.new<str>()
     let count = rt.processes.len_linear()
     for i in 0..count {
-        let key = rt.processes.view_linear()[i].key.clone()
-        let subs = rt.host.subscriptions.lookup(key) ?? []
-        if subs.contains(topic) {
+        let pv = rt.processes.view_linear()[i]
+        if rt.host.subscribed(pv.key, pv.session_id, topic) {
+            let key = pv.key.clone()
             write_frame_to_child(mut rt.processes[i].child, frame, 2_000_000_000) catch {
                 TransportError.SpawnFailed | TransportError.IoError | TransportError.Protocol |
                 TransportError.Timeout | TransportError.Crashed | TransportError.RpcError |
@@ -1377,6 +1391,7 @@ priv fn PluginSupervisor.pump_process(
                     parsed.method == "ui.title" || parsed.method == "ui.notify"
                 {
                     let plugin_id = rt.processes.view_linear()[idx].plugin_id.clone()
+                    let session_id = rt.processes.view_linear()[idx].session_id.clone()
                     let data_owner = rt.processes.view_linear()[idx].data_owner.clone()
                     let granted = rt.processes.view_linear()[idx].granted_capabilities.clone()
                     let _ = rt.host.dispatch_callback(
@@ -1386,6 +1401,7 @@ priv fn PluginSupervisor.pump_process(
                         granted,
                         parsed.method,
                         parsed.params_json,
+                        session_id,
                     )
                     if parsed.method == "ui.view_update" {
                         rt.host.notifications.push(move parsed)
@@ -1483,6 +1499,7 @@ priv fn PluginSupervisor.pump_process(
                         granted,
                         parsed.method,
                         parsed.params_json,
+                        session_id,
                     ) {
                         .Ok(ok_json) => try encode_result_raw(parsed.id_raw, ok_json)
                         .Err((code, msg)) => try encode_error_raw(parsed.id_raw, code, msg, "")

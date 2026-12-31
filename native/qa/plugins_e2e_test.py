@@ -567,6 +567,14 @@ export default function (pi) {
 		},
 	});
 
+	pi.registerCommand("pi-draft-probe", {
+		description: "Check session-local draft mirroring",
+		async handler(key, ctx) {
+			pi.appendEntry("draft_" + key, { text: ctx.ui.getEditorText() });
+			if (key === "write") ctx.ui.pasteToEditor("edit-a");
+		},
+	});
+
 	// 8. P1 #12: Inspect live ctx.sessionManager.getEntries() across multi-turn conversations on a warm session!
 	pi.registerCommand("pi-check-snapshot", {
 		description: "Record all user message texts currently visible in ctx.sessionManager",
@@ -634,6 +642,40 @@ def wait_session_idle(client: ServiceClient, sid: str, label: str, timeout: floa
         return None
 
     return until(check, label, timeout)
+
+
+def check_session_editors(client, workspace, first):
+    """Two independent, warm Pi sessions. Never send a task or touch the user profile."""
+    second = "e2e-draft-other"
+    assert client.agent("create", id="second-editor", session=second, folder=str(workspace), title="Draft B")["status"] == "ok"
+
+    def push(sid, text):
+        payload = {"topic": "composer.draft", "value": {"session": sid, "text": text}}
+        reply = client.agent("plugin_state_push", id=f"push-{text}", session=sid, text=json.dumps(payload))
+        assert reply["status"] == "ok", reply["status"]
+
+    def read(sid, key):
+        command = json.dumps({"name": "pi-draft-probe", "args": key})
+        reply = client.agent("plugin_command_run", id=f"read-{key}", session=sid, text=command)
+        assert reply["status"] == "ok", reply["status"]
+        entry = until(lambda: next((e for e in json.loads(client.agent("session_custom_entries", session=sid)["content"])
+                                   if e["custom_type"] == "draft_" + key), None), "draft probe " + key)
+        return json.loads(entry["data"])["text"]
+
+    def edits(sid):
+        views = json.loads(client.agent("plugin_views_list", session=sid)["content"])
+        return [e for e in views["editor_actions"] if e["text"] == "edit-a"]
+
+    push(first, "draft-a")
+    assert read(first, "initial") == "draft-a"
+    assert read(second, "empty") == ""
+    push(second, "draft-b")
+    assert read(second, "current") == "draft-b"
+    assert read(first, "write") == "draft-a"
+    until(lambda: edits(first), "plugin editor paste")
+    assert not edits(second) and not edits("")
+    assert read(second, "after") == "draft-b"
+    print("[e2e] Pi editor snapshots, live updates and paste actions stay within the owning session")
 
 
 def run_e2e(bindir: Path):
@@ -943,6 +985,8 @@ def run_e2e(bindir: Path):
             s2 = "e2e-pi-sess"
             assert client.agent("create", id="cr-2", session=s2, folder=str(workspace), title="Pi E2E")["status"] == "ok"
             assert client.agent("set_model", id="sm-2", session=s2, model="pi-mock:pi-mock-1", expected="off")["status"] == "ok"
+
+            check_session_editors(client, workspace, s2)
 
             # 5a. Pi slash command `/pi-dialog` -> non-deadlocking ctx.ui.confirm() dialog round-trip!
             pi_cmd = client.agent("plugin_command_run", id="pcmd-1", session=s2, text=json.dumps({"name": "pi-dialog", "args": ""}))

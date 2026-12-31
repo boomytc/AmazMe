@@ -278,8 +278,8 @@ test "ctx.ui dialogs (confirm/select/input/editor), notify, status, title, edito
         statuses: [PluginStatusEntry { key: "k1", text: "索引完成" }]
         notifications: [PluginNotification { id: 10, plugin_id: "p1", message: "构建成功", level: "info", at_ms: 1 }]
         editor_actions: [
-            PluginEditorAction { id: 1, action: "set", text: "初稿" }
-            PluginEditorAction { id: 2, action: "paste", text: "追加" }
+            PluginEditorAction { id: 1, session_id: s.book.session.clone(), action: "set", text: "初稿" }
+            PluginEditorAction { id: 2, session_id: s.book.session.clone(), action: "paste", text: "追加" }
         ]
     }
     apply_plugin_views_payload(mut s, views_payload)
@@ -340,6 +340,144 @@ test "ctx.ui dialogs (confirm/select/input/editor), notify, status, title, edito
     assert s.plugin_ui.pending_state_pushes.is_empty()
     act(mut s, .Theme)
     assert s.plugin_ui.pending_state_pushes.len() == 1 && s.plugin_ui.pending_state_pushes[0].op == "plugin_state_push" && s.plugin_ui.pending_state_pushes[0].text.contains("\"theme\"")
+}
+
+test "plugin snapshots follow the restored session and reject responses from an earlier visit" {
+    let s = plugin_demo_state()
+    s.plugin_ui.broadcast_armed = true
+    let a = s.conversation.view.clone() ?? agent.Session {}
+    let b = agent.Session { id: "plug-s2", title: "另一会话", folder: "/demo/other", branch: "dev", phase: "done" }
+    let old_revision = s.revision
+    let stale = agent.Request { op: "plugin_views_list", session: a.id.clone() }
+    let patch = PluginViewsPayload { editor_actions: [PluginEditorAction { id: 10, session_id: a.id.clone(), action: "set", text: "late" }] }
+    act(mut s, .Typed { value: "草稿甲" })
+    act(mut s, plugin_ui(.EditNodeInput { draft_key: "field", plugin_id: "p", slot: "composer.below",
+        view_id: "v", node_id: "filter", value: "甲的查询" }))
+    act(mut s, plugin_ui(.AnsiFocus { key: "p:composer.below:v:panel" }))
+    assert !s.plugin_ui.pending_state_pushes.is_empty() && !s.controls.pending_rpc.is_empty()
+    act(mut s, .Visit { session: b.id.clone(), folder: b.folder.clone() })
+    assert s.plugin_ui.pending_state_pushes.is_empty() && s.plugin_ui.input_drafts.is_empty()
+    assert s.plugin_ui.focused_ansi_key.is_empty() && s.controls.pending_rpc.is_empty()
+    act(mut s, plugin_ui(.AnsiKey { plugin_id: "p", slot: "composer.below", view_id: "v", node_id: "panel", data: "a" }))
+    assert s.controls.pending_rpc.is_empty()
+    chat_received(mut s, stale, old_revision, agent.Reply { status: "offline" }, 10)
+    assert s.online && s.plugin_ui.views_dirty
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(b.clone()) })
+    assert s.plugin_ui.pending_state_pushes.len() == 7
+    for r in s.plugin_ui.pending_state_pushes {
+        assert r.session == b.id && !r.text.contains("草稿甲")
+        if r.text.contains("session.active") { assert r.text.contains(b.title) && r.text.contains(b.branch) }
+    }
+    act(mut s, .Typed { value: "草稿乙" })
+    act(mut s, .Visit { session: a.id.clone(), folder: a.folder.clone() })
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(a.clone()) })
+    chat_received(mut s, stale, old_revision, agent.Reply { status: "ok", content: std.json.encode(patch) }, 11)
+    assert s.note.doc.text() == "草稿甲" && s.plugin_ui.views_dirty
+    for r in s.plugin_ui.pending_state_pushes {
+        assert r.session == a.id && !r.text.contains("草稿乙")
+        if r.text.contains("composer.draft") { assert r.text.contains("草稿甲") }
+    }
+    act(mut s, .Visit { session: b.id.clone(), folder: b.folder.clone() })
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(b.clone()) })
+    let drafts = s.plugin_ui.pending_state_pushes.filter { r => r.text.contains("composer.draft") }
+    assert drafts.len() == 1 && drafts[0].text.contains("草稿乙") && s.book.branch == "dev"
+    apply_plugin_views_payload(mut s, PluginViewsPayload {
+        editor_actions: [PluginEditorAction { id: 12, session_id: b.id.clone(), action: "paste", text: "2" }]
+    })
+    assert s.note.doc.text() == "草稿乙2"
+    act(mut s, .Visit { session: a.id.clone(), folder: a.folder.clone() })
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(a.clone()) })
+    let older = PluginViewsPayload {
+        editor_actions: [PluginEditorAction { id: 11, session_id: a.id.clone(), action: "paste", text: "1" }]
+    }
+    apply_plugin_views_payload(mut s, older)
+    apply_plugin_views_payload(mut s, older)
+    assert s.note.doc.text() == "草稿甲1"
+    act(mut s, .Typed { value: "保存后的编辑" })
+    let reopened = new_state(s.book.clone())
+    apply_plugin_views_payload(mut reopened, older)
+    assert reopened.note.doc.text() == s.note.doc.text()
+    act(mut s, .ChangeMode)
+    assert !s.book.chat && s.plugin_ui.pending_state_pushes.is_empty()
+}
+
+test "composer snapshots coalesce across typing bursts and refresh after a service reconnect" {
+    let s = plugin_demo_state()
+    s.plugin_ui.broadcast_armed = true
+    sync_plugin_state_broadcasts(mut s)
+    let old = s.plugin_ui.pending_state_pushes[1].clone()
+    assert old.call == "composer.draft"
+    for i in 0..32 { act(mut s, .Typed { value: "a" }) }
+    pop_plugin_state_push(mut s, old)
+    assert s.plugin_ui.pending_state_pushes.len() == 7
+    let current = s.plugin_ui.pending_state_pushes[6].clone()
+    assert current.call == "composer.draft" && current.text.contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    let poll = agent.Request { op: "config" }
+    let rev = s.revision
+    chat_received(mut s, poll, rev, agent.Reply { status: "offline" }, 1)
+    act(mut s, .Typed { value: "离线编辑" })
+    chat_received(mut s, poll, rev, agent.Reply { status: "ok" }, 2)
+    assert s.plugin_ui.pending_state_pushes.len() == 7 && s.plugin_ui.pending_state_pushes[1].text.contains("离线编辑")
+}
+
+test "a persistent plugin field loses focus and local edits when changing sessions" {
+    let s = plugin_demo_state()
+    let entry = slot_entry("composer.below", "bar", "", plugins.ViewNode { kind: "input", id: "q", placeholder: "搜索" })
+    entry.session_id = ""
+    s.plugin_ui.views.push(move entry)
+    let scene = ui.Scene.open<Msg>(4096, 800.0, 640.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let node = ui.key("root").child("body").child("slot:composer.below").child("v:amazme.ref:bar:0").child("node")
+    let field = node.child("field:${s.plugin_ui.session_revision}")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, field)
+    scene.input(mut s, .Commit { text: "原会话", composed: false })
+    assert scene.focused() == field && !s.plugin_ui.input_drafts.is_empty()
+    act(mut s, .Visit { session: "another", folder: "/demo/other" })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(field).is_none() && scene.focused() != field && s.plugin_ui.input_drafts.is_empty()
+    let next = node.child("field:${s.plugin_ui.session_revision}")
+    click(mut scene, mut s, next)
+    scene.input(mut s, .Commit { text: "当前会话", composed: false })
+    assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].session == "another"
+    assert s.controls.pending_rpc[0].text.contains("当前会话") && !s.controls.pending_rpc[0].text.contains("原会话")
+}
+
+test "plugin editor actions, dialogs and custom messages belong to the current destination" {
+    let s = chat_demo()
+    act(mut s, .Typed { value: "保留" })
+    let old_revision = s.revision
+    let source = agent.Request { op: "plugin_views_list" }
+    let foreign = PluginViewsPayload {
+        editor_actions: [PluginEditorAction { id: 20, action: "set", session_id: "other", text: "替换" }]
+        message_renderers: ["card"]
+        custom_messages: [PluginCustomMessageEntry { id: "item", sid: "other", custom_type: "card" }]
+    }
+    apply_plugin_views_payload(mut s, foreign)
+    apply_plugin_dialogs_payload(mut s, PluginDialogsPayload {
+        dialogs: [PluginDialogRequest { dialog_id: "other-1", session_id: "other" }]
+    })
+    assert s.note.doc.text() == "保留" && !has_plugin_dialog(s) && s.controls.pending_rpc.is_empty()
+    s.plugin_ui.broadcast_armed = true
+    submit_agent(mut s, agent.Request { op: "send", text: "保留" }, "send", "new", "create")
+    let .Some(creating) = s.book.outgoing.clone() else { assert false; return }
+    assert s.plugin_ui.pending_state_pushes.is_empty() && s.book.session == "new"
+    let stale = PluginViewsPayload { editor_actions: [PluginEditorAction { id: 21, action: "set", text: "late" }] }
+    chat_received(mut s, source, old_revision, agent.Reply { status: "ok", content: std.json.encode(stale) }, 1)
+    assert s.note.doc.text() == "保留"
+    acknowledge_chat(mut s, creating.request, agent.Reply { status: "conflict" })
+    assert s.book.session.is_empty() && s.note.doc.text() == "保留"
+    chat_received(mut s, source, old_revision, agent.Reply { status: "ok", content: std.json.encode(stale) }, 2)
+    assert s.note.doc.text() == "保留"
+    for r in s.plugin_ui.pending_state_pushes { assert r.session.is_empty() }
+    apply_plugin_dialogs_payload(mut s, PluginDialogsPayload {
+        dialogs: [PluginDialogRequest { dialog_id: "service", prefill: "当前" }]
+    })
+    act(mut s, plugin_ui(.DialogReply { dialog_id: "other-1", cancelled: false, confirmed: true, value: "stale" }))
+    assert s.plugin_ui.active_dialog_id == "service" && s.controls.pending_rpc.is_empty()
 }
 
 test "package manager (preview/confirm/import/trust/node) and 50-provider UI with OAuth/Refresh work at 600px" {

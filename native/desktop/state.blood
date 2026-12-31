@@ -47,6 +47,7 @@ priv struct Book {
     reduced_motion: bool = false
     bookmarks: Vec<TurnBookmark> = []
     drafts: Vec<Draft> = []
+    applied_editor_actions: Vec<u64> = []
     pending: Option<Pending> = .None
     generation: u64 = 0
 }
@@ -239,18 +240,7 @@ priv fn navigate(mut s: State, session: str, folder: str) {
     s.book.folder = folder.clone()
     if s.book.chat { reset_conversation(mut s) }
     reset_controls_for_session(mut s)
-    s.plugin_ui.focused_ansi_key = ""
-    s.plugin_ui.shortcuts.clear()
-    s.plugin_ui.message_renderers.clear()
-    s.plugin_ui.custom_messages.clear()
-    s.plugin_ui.rendered_messages.clear()
-    s.plugin_ui.requested_renders.clear()
-    if s.online && s.book.chat && s.plugin_ui.broadcast_armed {
-        s.plugin_ui.views_dirty = true
-        s.plugin_ui.dialogs_dirty = true
-    }
     sync_voice_destination(mut s)
-    sync_plugin_state_broadcasts(mut s)
     s.note = editor(draft_for(s.book))
     s.focus_on_open = true
     s.view = .None
@@ -259,6 +249,7 @@ priv fn navigate(mut s: State, session: str, folder: str) {
     s.notice = ""
     s.dirty = true
     clear_page(mut s)
+    reset_plugin_session(mut s)
 }
 
 priv fn running(s: State) -> bool {

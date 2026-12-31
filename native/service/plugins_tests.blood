@@ -123,6 +123,56 @@ test "agentdb plugin session helpers persist plugin tools, call rewrites, and au
     }
 }
 
+test "plugin draft subscriptions, synchronous reads and queued editor actions respect the session facet" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.with_prefix("amazme-plugin-editor")?
+        defer dir.close_quiet()
+        let a = Assistant {
+            db: agentdb.open(dir.join("test.sqlite")?)?, plugins: new_plugin_manager(dir.path())
+            home: dir.path(), bin: "", steps: Vec.new<Attempt>()
+        }
+        defer close_assistant(move a)
+        let draft = agent.Request {
+            op: "plugin_state_push", session: "a"
+            text: "{\"topic\":\"composer.draft\",\"value\":{\"session\":\"a\",\"text\":\"draft-a\"}}"
+        }
+        assert handle_plugin_state_push(mut a, draft).status == "ok"
+        assert handle_plugin_state_push(mut a, agent.Request { session: "b", ..draft.clone() }).status == "invalid"
+        let caps: Vec<str> = ["state:read", "ui:editor"]
+        let topics = "{\"topics\":[\"composer.draft\"]}"
+        let get = "{\"topic\":\"composer.draft\"}"
+        for sid in ["a", "b", ""] {
+            let key = if sid.is_empty() { plugins.service_key("p") } else { plugins.session_key("p", sid) }
+            let visible = sid != "b"
+            let sub = a.plugins.sup.host.dispatch_callback("p", "owner", key, caps, "state.subscribe", topics, sid)
+            assert sub is .Ok(sub_json) && sub_json.contains("draft-a") == visible
+            assert a.plugins.sup.host.subscribed(key, sid, "composer.draft") == visible
+            let state = a.plugins.sup.host.dispatch_callback("p", "owner", key, caps, "state.get", get, sid)
+            assert state is .Ok(state_json) && state_json.contains("draft-a") == visible
+            let read = a.plugins.sup.host.dispatch_callback("p", "owner", key, caps, "ui.editor_text", "{}", sid)
+            assert read is .Ok(read_json) && read_json.contains("draft-a") == visible
+        }
+        // The caller's process identity wins over a misleading sessionId in the callback.
+        let write = "{\"action\":\"paste\",\"sessionId\":\"a\",\"text\":\"plugin-b\"}"
+        let res = a.plugins.sup.host.dispatch_callback("p", "owner", plugins.session_key("p", "b"), caps, "ui.editor_text", write, "b")
+        assert res is .Ok(body) && !body.contains("draft-a")
+        assert a.plugins.sup.host.editor_text == "draft-a"
+        let local = "{\"action\":\"paste\",\"text\":\"service\"}"
+        assert a.plugins.sup.host.dispatch_callback("p", "owner", plugins.service_key("p"), caps, "ui.editor_text", local, "") is .Ok(_)
+        for sid in ["", "a", "b"] {
+            let reply = handle_plugin_views_list(mut a, agent.Request { op: "plugin_views_list", session: sid.clone() })?
+            let payload = std.json.decode<PluginViewsListResp>(reply.content)?
+            if sid == "b" {
+                assert payload.editor_actions.len() == 1 && payload.editor_actions[0].session_id == "b"
+                assert payload.editor_actions[0].text == "plugin-b"
+            } else if sid == "a" {
+                assert payload.editor_actions.len() == 1 && payload.editor_actions[0].session_id == "a"
+                assert payload.editor_actions[0].text == "service"
+            } else { assert payload.editor_actions.is_empty() }
+        }
+    }
+}
+
 test "parse_context_hook_messages applies rewritten messages and leading system prompt" {
     let sys = "old-sys"
     let raw = """

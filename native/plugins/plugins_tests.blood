@@ -561,46 +561,46 @@ test "host runtime callbacks cover storage query/delete, editor, session mutatio
         ]
 
         // data_owner-scoped storage query & delete
-        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "storage.set", "{\"namespace\":\"cfg\",\"key\":\"item:1\",\"value\":10}") is .Ok(_)
-        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "storage.set", "{\"namespace\":\"cfg\",\"key\":\"item:2\",\"value\":20}") is .Ok(_)
-        assert rt.dispatch_callback("p2", "owner-b", "k2", all_caps, "storage.set", "{\"namespace\":\"cfg\",\"key\":\"item:3\",\"value\":30}") is .Ok(_)
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "storage.set", "{\"namespace\":\"cfg\",\"key\":\"item:1\",\"value\":10}", "") is .Ok(_)
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "storage.set", "{\"namespace\":\"cfg\",\"key\":\"item:2\",\"value\":20}", "") is .Ok(_)
+        assert rt.dispatch_callback("p2", "owner-b", "k2", all_caps, "storage.set", "{\"namespace\":\"cfg\",\"key\":\"item:3\",\"value\":30}", "") is .Ok(_)
 
-        let q_res = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "storage.query", "{\"namespace\":\"cfg\",\"prefix\":\"item:\"}")
+        let q_res = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "storage.query", "{\"namespace\":\"cfg\",\"prefix\":\"item:\"}", "")
         if q_res is .Ok(q_json) {
             assert q_json.contains("item:1") && q_json.contains("item:2") && !q_json.contains("item:3")
         } else {
             assert false
         }
-        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "storage.delete", "{\"namespace\":\"cfg\",\"key\":\"item:1\"}") is .Ok("{\"deleted\":true}")
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "storage.delete", "{\"namespace\":\"cfg\",\"key\":\"item:1\"}", "") is .Ok("{\"deleted\":true}")
         assert rt.read_storage("owner-a", "cfg", "item:1").is_none()
 
         // ui.editor_text set/paste/get
-        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "ui.editor_text", "{\"action\":\"set\",\"text\":\"hi \"}") is .Ok(_)
-        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "ui.editor_text", "{\"action\":\"paste\",\"text\":\"there\"}") is .Ok(_)
-        let ed = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "ui.editor_text", "{\"action\":\"get\"}")
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "ui.editor_text", "{\"action\":\"set\",\"text\":\"hi \"}", "") is .Ok(_)
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "ui.editor_text", "{\"action\":\"paste\",\"text\":\"there\"}", "") is .Ok(_)
+        let ed = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "ui.editor_text", "{\"action\":\"get\"}", "")
         assert ed is .Ok("{\"text\":\"hi there\"}")
 
         // session mutations + snapshot
-        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_name", "{\"sessionId\":\"s1\",\"name\":\"Demo\"}") is .Ok(_)
-        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_active_tools", "{\"sessionId\":\"s1\",\"tools\":[\"read\",\"bash\"]}") is .Ok(_)
-        let tools_res = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.get_active_tools", "{\"sessionId\":\"s1\"}")
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_name", "{\"sessionId\":\"s1\",\"name\":\"Demo\"}", "") is .Ok(_)
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_active_tools", "{\"sessionId\":\"s1\",\"tools\":[\"read\",\"bash\"]}", "") is .Ok(_)
+        let tools_res = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.get_active_tools", "{\"sessionId\":\"s1\"}", "")
         if tools_res is .Ok(t_json) { assert t_json.contains("bash") } else { assert false }
-        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_model", "{\"sessionId\":\"s1\",\"provider\":\"deepseek\",\"model\":\"deepseek-flash\"}") is .Ok(_)
-        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_thinking_level", "{\"sessionId\":\"s1\",\"level\":\"medium\"}") is .Ok(_)
-        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.append_usage", "{\"sessionId\":\"s1\",\"record\":{\"kind\":\"subagent\",\"provider\":\"deepseek\",\"model\":\"deepseek-flash\",\"usage\":{}}}") is .Ok(_)
-        let snap = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.snapshot", "{\"sessionId\":\"s1\"}")
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_model", "{\"sessionId\":\"s1\",\"provider\":\"deepseek\",\"model\":\"deepseek-flash\"}", "") is .Ok(_)
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_thinking_level", "{\"sessionId\":\"s1\",\"level\":\"medium\"}", "") is .Ok(_)
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.append_usage", "{\"sessionId\":\"s1\",\"record\":{\"kind\":\"subagent\",\"provider\":\"deepseek\",\"model\":\"deepseek-flash\",\"usage\":{}}}", "") is .Ok(_)
+        let snap = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.snapshot", "{\"sessionId\":\"s1\"}", "")
         if snap is .Ok(s_json) { assert s_json.contains("Demo") } else { assert false }
 
         // dynamic provider register/unregister
-        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "provider.register", "{\"provider\":{\"id\":\"dyn-p\",\"api\":\"openai-completions\"}}") is .Ok(_)
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "provider.register", "{\"provider\":{\"id\":\"dyn-p\",\"api\":\"openai-completions\"}}", "") is .Ok(_)
         assert rt.dynamic_providers.contains("dyn-p")
-        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "provider.unregister", "{\"id\":\"dyn-p\"}") is .Ok(_)
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "provider.unregister", "{\"id\":\"dyn-p\"}", "") is .Ok(_)
         assert !rt.dynamic_providers.contains("dyn-p")
 
         // host.exec allowed when granted, denied when absent
-        let exec_ok = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "host.exec", "{\"command\":\"/bin/echo\",\"args\":[\"ok-exec\"]}")
+        let exec_ok = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "host.exec", "{\"command\":\"/bin/echo\",\"args\":[\"ok-exec\"]}", "")
         if exec_ok is .Ok(ex_json) { assert ex_json.contains("ok-exec") } else { assert false }
-        let exec_denied = rt.dispatch_callback("p1", "owner-a", "k1", ["session:read"], "host.exec", "{\"command\":\"/bin/echo\",\"args\":[\"no\"]}")
+        let exec_denied = rt.dispatch_callback("p1", "owner-a", "k1", ["session:read"], "host.exec", "{\"command\":\"/bin/echo\",\"args\":[\"no\"]}", "")
         assert exec_denied is .Err((ERR_CAPABILITY_DENIED, _))
 
         // ViewNode depth limit enforcement
@@ -619,9 +619,9 @@ test "host runtime callbacks cover storage query/delete, editor, session mutatio
         }?
 
         // Session label isolation: labels on s2 must never leak into s1 snapshot
-        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_label", "{\"sessionId\":\"s1\",\"entryId\":\"e1\",\"label\":\"only-s1\"}") is .Ok(_)
-        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_label", "{\"sessionId\":\"s2\",\"entryId\":\"e2\",\"label\":\"secret-s2\"}") is .Ok(_)
-        let snap_s1 = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.snapshot", "{\"sessionId\":\"s1\"}")
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_label", "{\"sessionId\":\"s1\",\"entryId\":\"e1\",\"label\":\"only-s1\"}", "") is .Ok(_)
+        assert rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.set_label", "{\"sessionId\":\"s2\",\"entryId\":\"e2\",\"label\":\"secret-s2\"}", "") is .Ok(_)
+        let snap_s1 = rt.dispatch_callback("p1", "owner-a", "k1", all_caps, "session.snapshot", "{\"sessionId\":\"s1\"}", "")
         if snap_s1 is .Ok(j1) {
             assert j1.contains("only-s1") && !j1.contains("secret-s2")
         } else {

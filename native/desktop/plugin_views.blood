@@ -34,6 +34,7 @@ priv struct PluginNotification {
 @derive(std.Json, Eq)
 priv struct PluginEditorAction {
     id: u64 = 0
+    session_id: str = ""
     action: str = ""
     text: str = ""
 }
@@ -130,6 +131,7 @@ priv enum PluginUiAction {
 }
 
 priv struct PluginUiState {
+    session_revision: u64 = 0
     revision: u64 = 0
     views: Vec<PluginSlotEntry> = []
     statuses: Vec<PluginStatusEntry> = []
@@ -145,7 +147,6 @@ priv struct PluginUiState {
     dialog_input_draft: str = ""
     dialog_selected_index: u64 = 0
     last_seen_notif_id: u64 = 0
-    last_seen_editor_action_id: u64 = 0
     input_drafts: Map<str, str> = Map.new<str, str>()
     focused_ansi_key: str = ""
     ansi_last_size: Map<str, str> = Map.new<str, str>()
@@ -158,6 +159,42 @@ priv struct PluginUiState {
 
 priv fn plugin_ui(move action: PluginUiAction) -> Msg {
     .PluginUi { action: move action }
+}
+
+priv fn plugin_session_rpc(op: str) -> bool {
+    match op {
+        "plugin_views_list" | "plugin_ui_event" | "plugin_dialog_pending" | "plugin_dialog_reply" |
+        "plugin_state_push" | "plugin_shortcut_trigger" | "plugin_render_message" => true
+        _ => false
+    }
+}
+
+// Called after installing the destination draft and advancing the request revision.
+// Service-level views and event deduplication survive a session change.
+priv fn reset_plugin_session(mut s: State) {
+    s.plugin_ui.session_revision = s.revision
+    s.plugin_ui.views.retain(|view: PluginSlotEntry| -> bool { view.session_id.is_empty() })
+    s.plugin_ui.dialogs.retain(|dlg: PluginDialogRequest| -> bool { dlg.session_id.is_empty() })
+    sync_active_dialog_draft(mut s)
+    s.plugin_ui.input_drafts.clear()
+    s.plugin_ui.focused_ansi_key = ""
+    s.plugin_ui.ansi_last_size.clear()
+    s.plugin_ui.shortcuts.clear()
+    s.plugin_ui.message_renderers.clear()
+    s.plugin_ui.custom_messages.clear()
+    s.plugin_ui.rendered_messages.clear()
+    s.plugin_ui.requested_renders.clear()
+    s.controls.pending_rpc.retain(|r: agent.Request| -> bool { !plugin_session_rpc(r.op) })
+    refresh_plugin_snapshots(mut s)
+}
+
+priv fn refresh_plugin_snapshots(mut s: State) {
+    s.plugin_ui.pending_state_pushes.clear()
+    s.plugin_ui.last_pushed_topics.clear()
+    if !s.plugin_ui.broadcast_armed { return }
+    s.plugin_ui.views_dirty = true
+    s.plugin_ui.dialogs_dirty = true
+    sync_plugin_state_broadcasts(mut s)
 }
 
 priv fn effective_window_title(s: State) -> str {
@@ -294,7 +331,9 @@ priv fn plugin_ui_action(mut s: State, action: PluginUiAction) {
             }
         }
         .AnsiKey { plugin_id, slot, view_id, node_id, data } => {
-            if data.is_empty() { return }
+            if data.is_empty() || s.plugin_ui.focused_ansi_key != ansi_panel_key(AnsiPanelTarget {
+                plugin_id: plugin_id.clone(), slot: slot.clone(), view_id: view_id.clone(), node_id: node_id.clone()
+            }) { return }
             enqueue_plugin_ui_event(mut s, PluginUiEventPayload {
                 plugin_id: plugin_id.clone(), slot: slot.clone(), view_id: view_id.clone(), node_id: node_id.clone()
                 kind: "ansi_key", data: data.clone()
@@ -331,13 +370,8 @@ priv fn plugin_ui_action(mut s: State, action: PluginUiAction) {
             s.plugin_ui.dialog_input_draft = value.clone()
         }
         .DialogReply { dialog_id, cancelled, confirmed, value } => {
-            if dialog_id.is_empty() { return }
+            if dialog_id.is_empty() || dialog_id != s.plugin_ui.active_dialog_id { return }
             s.plugin_ui.dialogs.retain(|d: PluginDialogRequest| -> bool { d.dialog_id != dialog_id })
-            if s.plugin_ui.active_dialog_id == dialog_id {
-                s.plugin_ui.active_dialog_id = ""
-                s.plugin_ui.dialog_input_draft = ""
-                s.plugin_ui.dialog_selected_index = 0
-            }
             sync_active_dialog_draft(mut s)
             let body = "{\"dialog_id\":${std.json.encode(dialog_id)},\"cancelled\":${if cancelled { "true" } else { "false" }},\"confirmed\":${if confirmed { "true" } else { "false" }},\"value\":${std.json.encode(value)}}"
             let id = next_control_id(mut s, "pdlg")
@@ -377,7 +411,7 @@ priv fn sync_active_dialog_draft(mut s: State) {
     }
 }
 
-/// Apply a `plugin_views_list` payload idempotently (monotonic dedup for notifications & editor_actions),
+/// Apply a `plugin_views_list` payload idempotently,
 /// sync registered session shortcuts & custom message renderers, and request `plugin_render_message`
 /// for any unrendered custom entries matching an active message renderer.
 priv fn apply_plugin_views_payload(mut s: State, payload: PluginViewsPayload) {
@@ -387,8 +421,9 @@ priv fn apply_plugin_views_payload(mut s: State, payload: PluginViewsPayload) {
     s.plugin_ui.window_title = payload.window_title.clone()
     s.plugin_ui.shortcuts = payload.shortcuts.clone()
     s.plugin_ui.message_renderers = payload.message_renderers.clone()
-    s.plugin_ui.custom_messages = payload.custom_messages.clone()
-    for ce in payload.custom_messages {
+    let session = s.book.session.clone()
+    s.plugin_ui.custom_messages = payload.custom_messages.filter { ce => ce.sid == session }
+    for ce in s.plugin_ui.custom_messages {
         if ce.id.is_empty() || !s.plugin_ui.message_renderers.contains(ce.custom_type) { continue }
         let rkey = "${s.book.session}:${ce.id}"
         if s.plugin_ui.requested_renders.contains(rkey) { continue }
@@ -410,8 +445,12 @@ priv fn apply_plugin_views_payload(mut s: State, payload: PluginViewsPayload) {
         s.plugin_ui.notifications = s.plugin_ui.notifications.slice(len - 4, len)
     }
     for act in payload.editor_actions {
-        if act.id == 0 || act.id <= s.plugin_ui.last_seen_editor_action_id { continue }
-        s.plugin_ui.last_seen_editor_action_id = act.id
+        if act.session_id != s.book.session { continue }
+        // Persist with the draft. Another session can first see an earlier ID after switching back.
+        if act.id == 0 || s.book.applied_editor_actions.contains(act.id) { continue }
+        let expired = act.id.saturating_sub(plugins.EDITOR_ACTION_HISTORY)
+        s.book.applied_editor_actions.retain(|id: u64| -> bool { id > expired })
+        s.book.applied_editor_actions.push(act.id)
         if act.action == "set" {
             let focused = s.note.focused
             s.note = editor(act.text)
@@ -425,7 +464,8 @@ priv fn apply_plugin_views_payload(mut s: State, payload: PluginViewsPayload) {
 }
 
 priv fn apply_plugin_dialogs_payload(mut s: State, payload: PluginDialogsPayload) {
-    s.plugin_ui.dialogs = payload.dialogs.clone()
+    let session = s.book.session.clone()
+    s.plugin_ui.dialogs = payload.dialogs.filter { dlg => dlg.session_id.is_empty() || dlg.session_id == session }
     sync_active_dialog_draft(mut s)
 }
 
@@ -594,6 +634,8 @@ priv fn build_state_topic_json(s: State, topic: str) -> str {
 /// and deduplicated per topic so identical snapshots are never re-sent.
 priv fn sync_plugin_state_broadcasts(mut s: State) {
     if !s.online || !s.book.chat || !s.plugin_ui.broadcast_armed { return }
+    // A newly selected session can resume on a branch other than main.
+    if !s.book.session.is_empty() && s.conversation.view.is_none() { return }
     for topic in ["model.selection", "composer.draft", "session.active", "run.status", "usage.context", "usage.balance", "theme"] {
         let val_json = build_state_topic_json(s, topic)
         let prev = s.plugin_ui.last_pushed_topics.get(topic) ?? ""
@@ -601,12 +643,10 @@ priv fn sync_plugin_state_broadcasts(mut s: State) {
         s.plugin_ui.last_pushed_topics.insert(topic.clone(), val_json.clone())
         let payload = "{\"topic\":${std.json.encode(topic)},\"value\":$val_json}"
         let id = next_control_id(mut s, "pst")
-        if s.plugin_ui.pending_state_pushes.len() >= 16 {
-            let len = s.plugin_ui.pending_state_pushes.len()
-            s.plugin_ui.pending_state_pushes = s.plugin_ui.pending_state_pushes.slice(len - 15, len)
-        }
+        // Keep only the latest snapshot per topic. A reply to an in-flight older copy has its own id.
+        s.plugin_ui.pending_state_pushes.retain(|r: agent.Request| -> bool { r.call != topic })
         s.plugin_ui.pending_state_pushes.push(agent.Request {
-            op: "plugin_state_push", id, session: s.book.session.clone(), text: move payload
+            op: "plugin_state_push", id, session: s.book.session.clone(), call: topic.clone(), text: move payload
         })
     }
 }
@@ -755,7 +795,7 @@ priv fn render_plugin_node(s: State, entry: PluginSlotEntry, node: plugins.ViewN
                         font: theme_font(s, 12.0, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                     }))
                 }
-                v.field("field", node.placeholder, cur,
+                v.field("field:${s.plugin_ui.session_revision}", node.placeholder, cur,
                     ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move val =>
                     plugin_ui(.EditNodeInput {
                         draft_key: dk.clone(), plugin_id: pid.clone(), slot: sl.clone()

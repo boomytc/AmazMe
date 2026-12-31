@@ -343,7 +343,7 @@ All 7 canonical topics use the following JSON schemas in `state.changed` notific
 | Topic | Canonical `value` Schema | Notes |
 | --- | --- | --- |
 | `model.selection` | `{"provider": string, "id": string, "model": string, "thinking": string, "fast_mode"?: boolean, "zdr"?: boolean}` | Both `id` (Pi canonical) and `model` (legacy alias) carry the model ID; `thinking` syncs `thinkingLevel`. |
-| `composer.draft` | `{"text": string, "intent"?: string, "session"?: string}` | Mirrors the composer input text for synchronous `getEditorText()`. |
+| `composer.draft` | `{"text": string, "intent"?: string, "session"?: string}` | Session facets mirror only their own active draft for `getEditorText()`. Other sessions receive no notification and read a `null` snapshot. Edits stay with the originating session. A service facet targets the active editor at dispatch. |
 | `session.active` | `{"sessionId": string, "session_id": string, "cwd": string, "folder": string, "branch"?: string, "sessionName": string, "title": string, "phase"?: string}` | **Incremental metadata update only.** Consumers MUST update metadata in-place without clearing `entries`/`labels`/`leafId` unless an explicit `entries` array is present. |
 | `run.status` | `{"isIdle": boolean, "active": boolean, "hasPendingMessages": boolean, "phase": string, "run"?: string, "turn"?: number, "used"?: number}` | `isIdle === !active`. |
 | `usage.context` | `{"tokens": number, "contextWindow": number, "context_window": number, "percent": number, "fill_bps": number, "session_cost_micros"?: number}` | `percent` is `0..100` (`fill_bps / 100`). |

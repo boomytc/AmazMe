@@ -162,6 +162,7 @@ priv fn change_mode(mut s: State) {
     s.view = .None
     clear_page(mut s)
     s.note = editor(draft_for(s.book))
+    reset_plugin_session(mut s)
     s.focus_on_open = true
     s.due_list = 0
     s.notice = ""
@@ -499,6 +500,7 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
         s.book.outgoing = .Some(Outgoing { request: move create, then_send: if just_open { .None } else { .Some(move req) },
             generation, key: next_key.clone(), previous: key.clone() })
         s.revision += 1
+        reset_plugin_session(mut s)
     } else if req.op == "send" && !s.book.folder.is_empty() && s.conversation.view is .Some(c) && (s.book.goal_mode && c.goal.is_empty() || !s.book.goal_mode && !c.goal.is_empty()) {
         let goal_req = agent.Request {
             op: "goal", id: "$id-goal", session: req.session.clone(), branch: req.branch.clone()

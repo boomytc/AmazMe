@@ -53,6 +53,7 @@ priv struct PluginNotifyItem {
 @derive(std.Json, Eq)
 priv struct PluginEditorAction {
     id: u64 = 0
+    session_id: str = ""
     action: str = "set"
     text: str = ""
 }
@@ -133,7 +134,7 @@ priv struct PluginManager {
     notifications: Vec<PluginNotifyItem> = []
     editor_actions: Vec<PluginEditorAction> = []
     next_notify_id: u64 = 1
-    next_editor_action_id: u64 = 1
+    next_editor_action_id: u64 = 0
     next_stream_seq: u64 = 1
     next_msg_seq: u64 = 1
     ui_revision: u64 = 1
@@ -408,17 +409,20 @@ priv fn flush_plugin_host_mutations(mut a: Assistant)
     }
 
     let dirty_ed = std.mem.take(mut a.plugins.sup.host.dirty_editor_actions)
+    if !dirty_ed.is_empty() && a.plugins.next_editor_action_id == 0 {
+        // A fresh service must not reuse IDs saved with drafts by the previous one.
+        a.plugins.next_editor_action_id = (std.sys.Clock.wall().ns / 1000).to_u64() + 1
+    }
     for ed in dirty_ed {
         let id = a.plugins.next_editor_action_id
         a.plugins.next_editor_action_id += 1
-        a.plugins.editor_actions.push(PluginEditorAction { id, action: ed.action.clone(), text: ed.text.clone() })
-        if a.plugins.editor_actions.len() > 64 {
-            let trimmed = Vec.new<PluginEditorAction>()
-            for i in (a.plugins.editor_actions.len() - 64)..a.plugins.editor_actions.len() {
-                trimmed.push(a.plugins.editor_actions[i].clone())
-            }
-            a.plugins.editor_actions = move trimmed
-        }
+        a.plugins.editor_actions.push(PluginEditorAction {
+            id, session_id: ed.session_id.clone(), action: ed.action.clone(), text: ed.text.clone()
+        })
+    }
+    let action_count = a.plugins.editor_actions.len()
+    if action_count > plugins.EDITOR_ACTION_HISTORY {
+        a.plugins.editor_actions = a.plugins.editor_actions.slice(action_count - plugins.EDITOR_ACTION_HISTORY, action_count)
     }
 
     let notifs = std.mem.take(mut a.plugins.sup.host.notifications)
