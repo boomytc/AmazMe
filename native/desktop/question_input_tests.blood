@@ -83,8 +83,8 @@ test "answer form fill and send preserve their hints and reject key repeats at b
         click(mut scene, mut s, body.child("status").child(request_control(s, "reply")))
         let _ = scene.step_host(s, mut win)
         let row = body.child(request_control(s, "question")).child("choice:1")
-        let send = body.child("composer").child("commands").child(request_control(s, "start"))
-        for id in [row, send] {
+        for fill in [true, false] {
+            let id = if fill { row } else { body.child("composer").child("commands").child(request_control(s, "start")) }
             scene.input(mut s, .Focus { id })
             let _ = scene.step_host(s, mut win)
             assert scene.focused() == id && s.hint.owner == id && s.hint.keyboard
@@ -98,6 +98,71 @@ test "answer form fill and send preserve their hints and reject key repeats at b
         }
         assert s.conversation.plan is .Some(req) && req.op == "answer" && req.call == "a" && req.text == "JSON"
     }
+}
+
+test "a held activation cannot dismiss quick answers, leave the form or stop its run" {
+    provide { ui.WindowHost } {
+        let win = ui.Window.open(600.0, 520.0, "Answer", .Light, .Headless { scale: .Scale1x })
+        defer win.close()
+        let body = ui.key("root").child("body")
+        let status = body.child("status")
+        let commands = body.child("composer").child("commands")
+        for role in ["dismiss", "back", "stop"] {
+            let s = seeded_chat(prompt_fixture(false))
+            let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let _ = scene.step_host(s, mut win)
+            if role != "dismiss" {
+                click(mut scene, mut s, status.child(request_control(s, "reply")))
+                let _ = scene.step_host(s, mut win)
+            }
+            let id = if role == "dismiss" { status.child("reply-dock").child(request_control(s, role)) }
+                else if role == "back" { commands.child("cancel-intent") } else { commands.child(request_control(s, role)) }
+            scene.input(mut s, .Focus { id })
+            let _ = scene.step_host(s, mut win)
+            assert scene.focused() == id && s.hint.owner == id
+            for code in [ui.engine.HOST_KEY_ENTER, ui.engine.HOST_KEY_SPACE] {
+                let _ = win.route_event(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: ui.engine.MOD_REPEAT,
+                    a: code, b: 0, t_ns: 1 }, mut scene, mut s)
+                assert s.dismissed_question.is_none() && !blocked(s)
+                assert s.book.intent == (if role == "dismiss" { "send" } else { "answer" })
+            }
+            scene.input(mut s, .Key { key: .Space })
+            if role == "dismiss" { assert s.dismissed_question.is_some() && !blocked(s) }
+            else if role == "back" { assert s.book.intent == "send" && !blocked(s) }
+            else { assert s.conversation.plan is .Some(req) && req.op == "stop" && req.expected == "r" }
+        }
+    }
+}
+
+test "the answer send button belongs to the exact draft pressed" {
+    let s = seeded_chat(prompt_fixture(false))
+    let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let shell = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let commands = body.child("composer").child("commands")
+    let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+    click(mut scene, mut s, body.child("status").child(request_control(s, "reply")))
+    let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+    scene.input(mut s, .Commit { text: "原稿", composed: false })
+    let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+    let old = commands.child(request_control(s, "start"))
+    let .Some(r) = scene.rect_of(old) else { assert false; return }
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    scene.input(mut s, .Down { x, y })
+    act(mut s, .Typed { value: "追加" })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+    let fresh = commands.child(request_control(s, "start"))
+    assert scene.rect_of(fresh) is .Some(b) && b.contains(x, y)
+    scene.input(mut s, .Up { x, y })
+    assert old != fresh && !blocked(s) && s.note.doc.text() == "原稿追加"
+    click(mut scene, mut s, fresh)
+    assert s.conversation.plan is .Some(req) && req.op == "answer" && req.text == "原稿追加"
 }
 
 test "pending action slots cannot open or dismiss a replacement at the same position" {

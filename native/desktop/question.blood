@@ -34,19 +34,14 @@ priv fn question_target(c: agent.Session, q: agent.Question) -> QuestionTarget {
 priv fn request_control(s: State, role: str) -> str {
     let .Some(c) = s.conversation.view else { return role.clone() }
     let owner = ui.key(role).index(s.revision).child(c.id).child(c.branch).child(c.run).child(c.phase)
-    if c.phase == "question" && c.question is .Some(q) { owner = owner.index(q.at).child(q.call) }
+    if c.phase == "question" && c.question is .Some(q) {
+        owner = owner.index(q.at).child(q.call)
+        // Only the form submission consumes the current answer draft.
+        if role == "start" { owner = owner.index(s.book.generation) }
+    }
     else if c.pending is .Some(p) { owner = owner.child(p.id).child(p.seal) }
     else { return role.clone() }
     "$role:${owner.hash()}"
-}
-
-priv fn answer_hint(mut v: ui.View<Msg>, key: str, text: str) {
-    let owner = v.scope_id().child(key)
-    let viewport = v.vp()
-    v.on_input_masked(hint_mask().with(.Key)) { move ev =>
-        if ev.kind is .Key { key: .Enter | .Space, repeat: true } { .Take }
-        else { hint_reply(move ev, owner, viewport, text) }
-    }
 }
 
 priv fn question_message(s: State, c: agent.Session, q: agent.Question, move action: QuestionAction) -> Msg {
@@ -103,7 +98,8 @@ priv fn question_form(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: ag
                     if !disabled { v.on_click(question_message(s, c, q, .Fill { text: label.clone() })) }
                     v.describe(if disabled { ui.DISABLED } else { 0u8 }, label)
                     v.describe_click_label("填入回答，不发送")
-                    answer_hint(mut v, name, if disabled && s.note.doc.len() > 0 { "输入框已有内容，请先清空" } else { "填入回答，不发送" })
+                    guarded_hint(mut v, v.scope_id().child(name),
+                        if disabled && s.note.doc.len() > 0 { "输入框已有内容，请先清空" } else { "填入回答，不发送" })
                 }
             }
             bloodlineui.text(mut v, "hint", "发送后继续运行，请勿填写密码或密钥。", t,
@@ -116,14 +112,15 @@ priv fn question_form(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: ag
 
 priv fn answer_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
     let disabled = blocked(s) || composing(s.note)
-    icon_button(mut v, "cancel-intent", .Back, "返回对话", t, bloodlineui.Action { kind: .Ghost, disabled },
+    guarded_icon_button(mut v, "cancel-intent", .Back, "返回对话", t, bloodlineui.Action { kind: .Ghost, disabled },
         chat(.Intent { name: "send" }), "Esc")
     v.spacer("help", .Fill, .Fixed { pt: 1.0 })
     if answering(s, c) {
-        icon_button(mut v, request_control(s, "stop"), .Stop, "停止", t, bloodlineui.Action { disabled: disabled || !s.online }, command(c, "stop"))
+        guarded_icon_button(mut v, request_control(s, "stop"), .Stop, "停止", t,
+            bloodlineui.Action { disabled: disabled || !s.online }, command(c, "stop"))
     }
     let send = request_control(s, "start")
     bloodlineui.action(mut v, send, "发送回答", t,
         bloodlineui.Action { kind: .Primary, disabled: !can_post(s) }, Msg.Start)
-    answer_hint(mut v, send, "⌘ 回车发送回答")
+    guarded_hint(mut v, v.scope_id().child(send), "⌘ 回车发送回答")
 }

@@ -65,10 +65,11 @@ priv fn reply_dock_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 question_message(s, c, q, .Send { text: option.clone() }))
             v.describe_label("答复「$option」")
             v.describe_click_label("直接发送此回答")
-            answer_hint(mut v, key, "立即回复，保留当前草稿")
+            guarded_hint(mut v, v.scope_id().child(key), "立即回复，保留当前草稿")
         }
         v.spacer("space", .Fill, .Hug)
-        icon_button(mut v, request_control(s, "dismiss"), .Close, "收起快捷答复", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
+        guarded_icon_button(mut v, request_control(s, "dismiss"), .Close, "收起快捷答复", t,
+            bloodlineui.Action { kind: .Ghost, height: 26.0 },
             question_message(s, c, q, .Dismiss), "Esc")
     }
 }
