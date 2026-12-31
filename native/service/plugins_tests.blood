@@ -150,6 +150,32 @@ test "agentdb plugin session helpers persist plugin tools, call rewrites, and au
     }
 }
 
+test "plugin model switches and thinking changes preserve ZDR and restore only the target model's Fast choice" {
+    provide { std.sys.SystemEnv, std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let a = Assistant {
+            db: agentdb.open("/fast.db")?, plugins: new_plugin_manager("/demo")
+            home: "/demo", bin: "", steps: Vec.new<Attempt>()
+        }
+        defer close_assistant(move a)
+        let first = agent.ModelSelection { provider: "openai", model: "gpt-5.4", fast_mode: true, zdr: true }
+        assert agentdb.request(mut a.db, agent.Request {
+            op: "create", session: "s", id: "open", folder: "/demo", initial_model: .Some(first)
+        }, 1, "root")?.status == "ok"
+        let caps: Vec<str> = ["session:write"]
+        let key = plugins.session_key("p", "s")
+        for model in ["gpt-5.5", "gpt-5.4"] {
+            let request = "{\"sessionId\":\"s\",\"provider\":\"openai\",\"model\":\"$model\"}"
+            assert a.plugins.sup.host.dispatch_callback("p", "owner", key, caps, "session.set_model", request, "s") is .Ok(_)
+            assert a.plugins.sup.host.dispatch_callback("p", "owner", key, caps, "session.set_thinking_level",
+                "{\"sessionId\":\"s\",\"level\":\"high\"}", "s") is .Ok(_)
+            flush_plugin_host_mutations(mut a)?
+            let .Some(data) = agentdb.session_snapshot_data(mut a.db, "s")? else { assert false; return }
+            assert data.view.model == model && data.view.thinking == "high" && data.view.zdr
+            assert data.view.fast_mode == (model == "gpt-5.4") && data.view.fast_by_model.len() == 1
+        }
+    }
+}
+
 test "plugin draft subscriptions, synchronous reads and queued editor actions respect the session facet" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
         let dir = std.r#test.TempDir.with_prefix("amazme-plugin-editor")?

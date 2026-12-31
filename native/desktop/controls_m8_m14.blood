@@ -679,6 +679,7 @@ priv fn reset_controls_for_session(mut s: State) {
     s.controls.right_git_pending = false
     s.model_picker.switching_lock = pending_model_switch(s)
     s.model_picker.draft_override = false
+    s.model_picker.fast_mode = false
     close_composer_popovers(mut s)
     resolve_draft_model(mut s)
     clear_usage_detail(mut s.context_monitor, active_model_spec(s.model_picker).context_window)
@@ -729,6 +730,9 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 s.notice = "切换模型失败，请核对当前选择。"
                 s.due_view = 0
             }
+        }
+        if req.op == "set_prefs" && req.id.starts_with("ctl-fast-") {
+            s.notice = "新会话的极速偏好未保存，请重新打开模型菜单核对。"
         }
         if req.op == "test_provider" { s.controls.probing_provider = ""; s.controls.discover_target = "" }
         if req.op == "provider_refresh_models" { s.controls.refreshing_models_provider = "" }
@@ -793,6 +797,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                         s.model_picker.zdr_required = s.model_picker.prefs.zdr_default ||
                             (s.conversation.view is .Some(c) && c.zdr)
                     }
+                    refresh_picker_fast(mut s)
                     resolve_draft_model(mut s)
                 }
             }
@@ -1199,6 +1204,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                     }
                     s.controls.models_json_errors = cat.models_json_errors.clone()
                     s.controls.models_json_ok = cat.models_json_errors.is_empty()
+                    refresh_picker_fast(mut s)
                     resolve_draft_model(mut s)
                 }
             } else if act == "validate" {
@@ -1300,7 +1306,8 @@ priv fn apply_session_model(mut picker: ModelPickerState, c: agent.Session) {
     if !c.provider.is_empty() { picker.selected_provider = c.provider.clone() }
     if !c.model.is_empty() { picker.selected_model = c.model.clone() }
     if !c.thinking.is_empty() { picker.selected_thinking = c.thinking.clone() }
-    picker.fast_mode = c.fast_mode
+    picker.fast_mode = session_fast(picker.prefs, picker.selected_provider, picker.selected_model, c) &&
+        active_model_spec(picker).fast_eligible
     picker.zdr_required = c.zdr || picker.prefs.zdr_default
 }
 
@@ -1316,8 +1323,9 @@ priv fn sync_controls_with_session(mut s: State, c: agent.Session) {
     }
 }
 
-priv fn queue_set_model_rpc(mut s: State) {
+priv fn queue_set_model_rpc(mut s: State, fast_toggle: bool = false) {
     if !s.book.session.is_empty() {
+        if !picker_session_ready(s) { s.notice = "正在读取会话，请稍后再切换模型。"; return }
         let choice = picker_selection(s.model_picker)
         let fast = if choice.fast_mode { "fast:on" } else { "fast:off" }
         let zdr = if choice.zdr { "zdr:on" } else { "zdr:off" }
@@ -1332,8 +1340,9 @@ priv fn queue_set_model_rpc(mut s: State) {
             s.notice = "暂时无法切换模型，请稍后重试。"
             return
         }
+        if fast_toggle { sync_plugin_state_broadcasts(mut s); return }
     } else { s.model_picker.draft_override = true }
-    let pref_id = next_control_id(mut s, "prefs")
+    let pref_id = next_control_id(mut s, if fast_toggle { "fast" } else { "prefs" })
     enqueue_control_rpc(mut s, agent.Request {
         op: "set_prefs", id: pref_id, text: std.json.encode(s.model_picker.prefs)
     })
@@ -2001,7 +2010,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
                     enqueue_control_rpc(mut s, agent.Request {
                         op: "set_prefs", id: pref_id, text: std.json.encode(s.model_picker.prefs)
                     })
-                } else if pick_model(mut s.model_picker, m.provider, m.id) {
+                } else if picker_session_ready(s) && pick_model(mut s.model_picker, m.provider, m.id, s.conversation.view) {
                     s.model_picker.layer = "effort"
                     s.model_picker.query = ""
                     recompute_context_window(mut s)
@@ -2027,7 +2036,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             if s.model_picker.edit_favorites { s.model_picker.layer = "catalog" }
         }
         .SelectModel { provider, model_id } => {
-            if pick_model(mut s.model_picker, provider, model_id) {
+            if picker_session_ready(s) && pick_model(mut s.model_picker, provider, model_id, s.conversation.view) {
                 s.model_picker.layer = "effort"
                 s.model_picker.query = ""
                 s.model_picker.cursor = 0
@@ -2046,10 +2055,14 @@ priv fn control_action(mut s: State, action: ControlAction) {
         }
         .ToggleFastMode => {
             let spec = active_model_spec(s.model_picker)
-            if spec.fast_eligible {
-                s.model_picker.fast_mode = !s.model_picker.fast_mode
-                queue_set_model_rpc(mut s)
+            if !spec.fast_eligible || !can_toggle_fast(s) { return }
+            if s.controls.pending_rpc.len() >= 16 { s.notice = "暂时无法切换极速模式，请稍后重试。"; return }
+            s.model_picker.fast_mode = !s.model_picker.fast_mode
+            if s.book.session.is_empty() {
+                agent.remember_fast(mut s.model_picker.prefs.fast_by_model, providers.canonical_provider_id(spec.provider),
+                    spec.id, s.model_picker.fast_mode)
             }
+            queue_set_model_rpc(mut s, true)
         }
         .ToggleZdr => {
             s.model_picker.zdr_required = !s.model_picker.zdr_required

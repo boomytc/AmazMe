@@ -140,8 +140,11 @@ priv fn model_effort_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, s
     let name = nav_label(mut v, spec.name, width - 20.0 - 2.0 * side - 57.0, font)
     v.row("header", ui.Box { h: .Fixed { pt: 32.0 }, pad: ui.Insets.xy(10.0, 0.0), align: .Center }) { mut v =>
         if spec.fast_eligible {
+            let scope_hint = if s.book.session.is_empty() { "影响此模型的新会话" } else { "仅影响当前会话的此模型" }
             icon_button(mut v, "fast-badge", .Bolt, if picker.fast_mode { "关闭极速模式" } else { "开启极速模式" }, t,
-                bloodlineui.Action { kind: .Ghost, height: side, selected: picker.fast_mode }, control(.ToggleFastMode))
+                bloodlineui.Action { kind: .Ghost, height: side, selected: picker.fast_mode,
+                    disabled: !can_toggle_fast(s) },
+                control(.ToggleFastMode), if picker.fast_mode { scope_hint.clone() } else { "$scope_hint，可能增加费用" })
         }
         v.spacer("before", .Fill, .Hug)
         v.row("open-catalog", ui.Box {

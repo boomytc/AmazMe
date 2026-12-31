@@ -1,0 +1,134 @@
+namespace desktop
+
+priv fn fast_draft() -> State {
+    let s = chat_demo()
+    s.controls.provider_configured.insert("openai", true)
+    s.controls.provider_configured.insert("deepseek", true)
+    s.controls.providers_status_loaded = true
+    move s
+}
+
+priv fn fast_payload(picker: ModelPickerState, tier: str = "") -> str {
+    let encoded = providers.encode_request(providers.RequestOptions {
+        model: active_model_spec(picker), messages: [providers.TurnInput { text: "check" }]
+        fast_mode: picker_selection(picker).fast_mode, existing_service_tier: tier.clone()
+    })
+    assert encoded.ok
+    encoded.body
+}
+
+test "Fast belongs to a provider and full model ID, even across an ineligible model and restart" {
+    let s = fast_draft()
+    act(mut s, control(.SelectModel { provider: "openai", model_id: "gpt-5.4" }))
+    act(mut s, control(.ToggleFastMode))
+    let writes = drain_rpc(mut s)
+    assert writes.len() == 2 && writes[1].op == "set_prefs"
+    let prefs = std.json.decode<providers.ModelPrefs>(writes[1].text)?
+    assert !prefs.fast_default && prefs.fast_by_model.len() == 1
+    assert fast_payload(s.model_picker).contains("\"service_tier\":\"priority\"")
+    assert fast_payload(s.model_picker, "flex").contains("\"service_tier\":\"flex\"")
+    act(mut s, control(.SelectModel { provider: "openai", model_id: "gpt-5.5" }))
+    assert !s.model_picker.fast_mode && !fast_payload(s.model_picker).contains("service_tier")
+    act(mut s, control(.SelectModel { provider: "deepseek", model_id: "deepseek-flash" }))
+    act(mut s, control(.ToggleFastMode))
+    assert !s.model_picker.fast_mode && !fast_payload(s.model_picker).contains("service_tier")
+    act(mut s, control(.SelectModel { provider: "openai", model_id: "gpt-5.4" }))
+    assert s.model_picker.fast_mode
+    s.model_picker.catalog.push(providers.ModelSpec {
+        provider: "second", id: "gpt-5.4", protocol: "openai_responses", fast_eligible: true
+    })
+    assert pick_model(mut s.model_picker, "second", "gpt-5.4") && !s.model_picker.fast_mode
+    let restored = fast_draft()
+    control_rpc_received(mut restored, agent.Request { op: "prefs" },
+        agent.Reply { status: "ok", content: writes[1].text.clone() })
+    assert restored.model_picker.selected_model == "gpt-5.4" && restored.model_picker.fast_mode
+    act(mut restored, control(.ToggleFastMode))
+    assert !restored.model_picker.fast_mode && restored.model_picker.prefs.fast_by_model.len() == 1
+    assert !restored.model_picker.prefs.fast_by_model[0].enabled
+}
+
+test "session toggles never write draft defaults and roll back to the last acknowledged model on rejection" {
+    let view = agent.Session { id: "s", folder: "/demo", provider: "openai", model: "gpt-5.4", seq: 1, fast_mode: true }
+    let s = seeded_chat(view.clone())
+    agent.remember_fast(mut s.model_picker.prefs.fast_by_model, "openai", "gpt-5.5", true)
+    let prefs = s.model_picker.prefs.clone()
+    act(mut s, control(.SelectModel { provider: "openai", model_id: "gpt-5.5" }))
+    let writes = s.controls.pending_rpc.clone()
+    assert writes.len() == 2 && writes[0].text.contains("fast:off") && !s.model_picker.fast_mode
+    let next = agent.Session { model: "gpt-5.5", fast_mode: false, seq: 2, ..view.clone() }
+    agent.remember_fast(mut next.fast_by_model, "openai", "gpt-5.4", true)
+    agent.remember_fast(mut next.fast_by_model, "openai", "gpt-5.5", false)
+    control_rpc_received(mut s, writes[0], agent.Reply { status: "ok", view: .Some(move next) })
+    control_rpc_received(mut s, writes[1], agent.Reply { status: "ok" })
+    act(mut s, control(.ToggleFastMode))
+    assert s.controls.pending_rpc.len() == 1 && s.model_picker.switching_lock && s.model_picker.fast_mode
+    let request = s.controls.pending_rpc[0].clone()
+    assert request.op == "set_model" && request.session == "s" && request.text.contains("fast:on")
+    act(mut s, control(.ToggleFastMode))
+    assert s.controls.pending_rpc.len() == 1
+    control_rpc_received(mut s, request, agent.Reply { status: "conflict" })
+    assert !s.model_picker.fast_mode && !s.model_picker.switching_lock
+    assert s.model_picker.prefs.fast_by_model == prefs.fast_by_model
+    act(mut s, control(.SelectModel { provider: "openai", model_id: "gpt-5.4" }))
+    assert s.model_picker.fast_mode && s.controls.pending_rpc[0].text.contains("fast:on")
+    navigate(mut s, "elsewhere", "/demo")
+    control_rpc_received(mut s, agent.Request { op: "prefs" }, agent.Reply { status: "ok", content: std.json.encode(prefs) })
+    assert !s.model_picker.fast_mode && !can_toggle_fast(s)
+}
+
+test "legacy global and provider defaults remain gated by capability and allow an explicit per-model off" {
+    for json in ["{\"fast_default\":true}", "{\"providers\":[{\"id\":\"openai\",\"fast_mode\":true}]}"] {
+        let s = fast_draft()
+        let legacy = std.json.decode<providers.ModelPrefs>(json)?
+        assert !std.json.encode(legacy).contains("fast_by_model")
+        s.model_picker.prefs = legacy
+        assert pick_model(mut s.model_picker, "openai", "gpt-5.4") && s.model_picker.fast_mode
+        act(mut s, control(.ToggleFastMode))
+        assert !s.model_picker.fast_mode
+        assert pick_model(mut s.model_picker, "openai", "gpt-5.5") && s.model_picker.fast_mode
+        assert pick_model(mut s.model_picker, "openai", "gpt-5.4") && !s.model_picker.fast_mode
+        assert pick_model(mut s.model_picker, "deepseek", "deepseek-flash") && !s.model_picker.fast_mode
+        s.model_picker.fast_mode = true
+        assert !picker_selection(s.model_picker).fast_mode
+    }
+}
+
+test "Fast toggle shows its scope, keeps its target fixed and reports a failed draft preference write" {
+    let s = fast_draft()
+    act(mut s, control(.SelectModel { provider: "openai", model_id: "gpt-5.4" }))
+    let _ = drain_rpc(mut s)
+    s.model_picker.open = true
+    let scene = ui.Scene.open<Msg>(4096, 900.0, 660.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let toggle = popover_anchor().child("model-picker").child("header").child("fast-badge")
+    let before = box(scene, toggle)
+    hover_control(mut scene, mut s, toggle)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.hint.text.contains("新会话") && s.hint.text.contains("费用")
+    click(mut scene, mut s, toggle)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert box(scene, toggle) == before && s.model_picker.fast_mode && s.model_picker.open
+    let write = s.controls.pending_rpc[0].clone()
+    control_rpc_received(mut s, write, agent.Reply { status: "invalid" })
+    assert s.notice.contains("未保存")
+    act(mut s, control(.SearchModels { query: "gpt-5.5" }))
+    act(mut s, control(.ConfirmModelCursor))
+    assert s.model_picker.selected_model == "gpt-5.5" && !s.model_picker.fast_mode
+}
+
+test "late provider capability refresh cannot expose stale Fast or discard the saved session choice" {
+    let s = seeded_chat(agent.Session { id: "s", provider: "custom", model: "large:8", fast_mode: true })
+    assert !s.model_picker.fast_mode
+    for eligible in [true, false, true] {
+        let settings = ProviderCatalogPayload { contracts: [providers.ProviderContract {
+            info: providers.ProviderInfo { id: "custom" }
+            models: [providers.ModelSpec { provider: "custom", id: "large:8", fast_eligible: eligible }]
+        }] }
+        control_rpc_received(mut s, agent.Request { op: "provider_models_json", text: "{\"action\":\"catalog\"}" },
+            agent.Reply { status: "ok", content: std.json.encode(settings) })
+        assert picker_selection(s.model_picker).fast_mode == eligible
+    }
+}

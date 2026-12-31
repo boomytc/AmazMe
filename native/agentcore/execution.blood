@@ -33,6 +33,7 @@ pub fn claim(mut s: State, move messages: Vec<agent.Message>, now: u64, mut out:
         folder: s.view.folder.clone(), root: s.view.root.clone(), attempt: s.attempt, turn: s.view.turn
         kind: s.next.clone(), model: s.view.model.clone(), provider: s.view.provider.clone()
         thinking: s.view.thinking.clone(), fast_mode: s.view.fast_mode, zdr: s.view.zdr, goal: s.view.goal.clone()
+        fast_explicit: agent.fast_choice(s.view.fast_by_model.view_of(), s.view.provider, s.view.model).is_some()
         readonly: s.view.readonly, review: s.view.review
     }
     w.checkout = s.author.clone()

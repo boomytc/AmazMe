@@ -112,6 +112,8 @@ pub struct ModelPrefs {
     pub favorites: Vec<KeyPair> = []
     pub thinking_by_model: Vec<KeyPair> = []
     pub fast_default: bool = false
+    @std.Json(omit_empty)
+    pub fast_by_model: Vec<agent.FastChoice> = []
     pub zdr_default: bool = false
     pub prediction_model: str = "" // 仅保留旧版 JSON 反序列化兼容，无在线引用
     pub title_model: str = ""
@@ -174,6 +176,9 @@ pub fn canonical_model_ref(raw: str) -> str {
 /// moonshot-cn -> moonshotai-cn, moonshot -> moonshotai) resolve to canonical Pi IDs.
 pub fn migrate_model_prefs(prefs: ModelPrefs) -> ModelPrefs {
     let out = prefs.clone()
+    for i in 0..out.fast_by_model.len() {
+        out.fast_by_model[i].provider = canonical_provider_id(out.fast_by_model[i].provider)
+    }
     if !out.global_default.is_empty() { out.global_default = canonical_model_ref(out.global_default) }
     if !out.local_memory.is_empty() { out.local_memory = canonical_model_ref(out.local_memory) }
     if !out.prediction_model.is_empty() { out.prediction_model = canonical_model_ref(out.prediction_model) }

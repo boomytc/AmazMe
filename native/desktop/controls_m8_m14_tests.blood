@@ -155,7 +155,7 @@ test "floating 2-layer model picker and SVG-ring context monitor never shrink di
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, mp.child("header").child("fast-badge"))
     let r3 = drain_rpc(mut s)
-    assert r3.len() == 2 && r3[0].op == "set_model" && r3[0].text.contains("fast") && s.model_picker.fast_mode
+    assert r3.len() == 1 && r3[0].op == "set_model" && r3[0].text.contains("fast:on") && s.model_picker.fast_mode
 
     // Click outside on transparent scrim -> closes floating popover!
     let scrim = ui.key("root").child("popover-host").child("backdrop").child("scrim")

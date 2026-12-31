@@ -306,7 +306,7 @@ priv fn targets(s: State, req: agent.Request) -> bool {
     c.id == req.call && c.seal == req.seal
 }
 
-priv fn apply_model(mut view: agent.Session, selection: agent.ModelSelection) -> bool {
+priv fn apply_model(mut view: agent.Session, selection: agent.ModelSelection, explicit_fast: bool) -> bool {
     let provider = selection.provider
     if provider.is_empty() || provider.len() > 48 || selection.model.trim().is_empty() || selection.model.len() > 128 {
         return false
@@ -318,6 +318,11 @@ priv fn apply_model(mut view: agent.Session, selection: agent.ModelSelection) ->
         "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => {}
         _ => return false
     }
+    // Old sessions only stored the active bit. Preserve that model on the first switch.
+    if view.fast_mode && (view.provider != provider || view.model != selection.model) {
+        agent.remember_fast(mut view.fast_by_model, view.provider, view.model, true)
+    }
+    if explicit_fast { agent.remember_fast(mut view.fast_by_model, provider, selection.model, selection.fast_mode) }
     view.provider = provider.clone()
     view.model = selection.model.clone()
     view.thinking = selection.thinking.clone()
@@ -350,7 +355,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             folder: req.folder.clone(), root: root.clone(), goal: req.goal.clone()
         }
         if req.initial_model is .Some(choice) {
-            if choice.provider.len() + 1 + choice.model.len() > 128 || !apply_model(mut s.view, choice) { return "invalid" }
+            if choice.provider.len() + 1 + choice.model.len() > 128 || !apply_model(mut s.view, choice, true) { return "invalid" }
         }
         tick(mut s, now)
         return "ok"
@@ -574,16 +579,19 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
                 choice.model = req.model[pos + 1..req.model.len()].clone()
             } else { choice.model = req.model.clone() }
             if !req.expected.is_empty() { choice.thinking = req.expected.clone() }
+            if choice.provider != s.view.provider || choice.model != s.view.model {
+                choice.fast_mode = agent.fast_choice(s.view.fast_by_model.view_of(), choice.provider, choice.model) ?? false
+            }
+            let explicit_fast = false
             for flag in req.text.split("|") {
                 match flag {
-                    "fast:on" => choice.fast_mode = true
-                    "fast:off" => choice.fast_mode = false
+                    "fast:on" | "fast:off" => { choice.fast_mode = flag == "fast:on"; explicit_fast = true }
                     "zdr:on" => choice.zdr = true
                     "zdr:off" => choice.zdr = false
                     _ => {}
                 }
             }
-            if !apply_model(mut s.view, choice) { return "invalid" }
+            if !apply_model(mut s.view, choice, explicit_fast) { return "invalid" }
         }
         "archive" | "restore" => {
             if busy || s.view.archived == (req.op == "archive") { return "conflict" }

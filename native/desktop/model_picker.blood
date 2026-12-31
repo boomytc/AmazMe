@@ -83,7 +83,8 @@ priv fn effective_picker_catalog(picker: ModelPickerState) -> Vec<providers.Mode
 priv fn picker_selection(picker: ModelPickerState) -> agent.ModelSelection {
     agent.ModelSelection {
         provider: picker.selected_provider.clone(), model: picker.selected_model.clone()
-        thinking: picker.selected_thinking.clone(), fast_mode: picker.fast_mode, zdr: picker.zdr_required
+        thinking: picker.selected_thinking.clone(), fast_mode: picker.fast_mode && active_model_spec(picker).fast_eligible
+        zdr: picker.zdr_required
     }
 }
 
@@ -96,18 +97,57 @@ priv fn active_model_spec(picker: ModelPickerState) -> providers.ModelSpec {
     providers.ModelSpec { id: picker.selected_model.clone(), name: picker.selected_model.clone(), provider: picker.selected_provider.clone() }
 }
 
-priv fn use_picker_spec(mut picker: ModelPickerState, spec: providers.ModelSpec) {
+// A visit to a saved conversation must not temporarily inherit a draft default
+// while the service is still reading its own model settings.
+priv fn picker_session_ready(s: State) -> bool {
+    if s.book.session.is_empty() { return s.conversation.view.is_none() }
+    s.conversation.view is .Some(c) && c.id == s.book.session
+}
+
+priv fn can_toggle_fast(s: State) -> bool {
+    picker_session_ready(s) && !s.model_picker.switching_lock && !s.controls.model_prefs_pending
+}
+
+priv fn scoped_fast(prefs: providers.ModelPrefs, provider: str, model: str, choices: [agent.FastChoice]) -> bool {
+    if !choices.is_empty() && agent.fast_choice(choices, providers.canonical_provider_id(provider), model) is .Some(value) {
+        return value
+    }
+    if prefs.fast_default { return true }
+    for cfg in prefs.providers {
+        if cfg.fast_mode && providers.same_provider(cfg.id, provider) { return true }
+    }
+    false
+}
+
+priv fn session_fast(prefs: providers.ModelPrefs, provider: str, model: str, c: agent.Session) -> bool {
+    if c.fast_mode && providers.same_provider(provider, c.provider) && c.model == model { return true }
+    scoped_fast(prefs, provider, model, c.fast_by_model.view_of())
+}
+
+priv fn picker_fast(picker: ModelPickerState, spec: providers.ModelSpec, session: Option<agent.Session>) -> bool {
+    if !spec.fast_eligible { return false }
+    if session is .Some(c) { return session_fast(picker.prefs, spec.provider, spec.id, c) }
+    scoped_fast(picker.prefs, spec.provider, spec.id, picker.prefs.fast_by_model.view_of())
+}
+
+priv fn refresh_picker_fast(mut s: State) {
+    if s.model_picker.switching_lock { return }
+    s.model_picker.fast_mode = picker_session_ready(s) &&
+        picker_fast(s.model_picker, active_model_spec(s.model_picker), s.conversation.view)
+}
+
+priv fn use_picker_spec(mut picker: ModelPickerState, spec: providers.ModelSpec, session: Option<agent.Session> = .None) {
     picker.selected_provider = spec.provider.clone()
     picker.selected_model = spec.id.clone()
     picker.selected_thinking = providers.remembered_thinking(picker.prefs, spec.id, spec.thinking_levels.view_of())
-    if !spec.fast_eligible { picker.fast_mode = false }
+    picker.fast_mode = picker_fast(picker, spec, session)
 }
 
-priv fn pick_model(mut picker: ModelPickerState, provider: str, model_id: str) -> bool {
+priv fn pick_model(mut picker: ModelPickerState, provider: str, model_id: str, session: Option<agent.Session> = .None) -> bool {
     if picker.switching_lock { return false }
     for spec in effective_picker_catalog(picker) {
         if !providers.same_provider(spec.provider, provider) || spec.id != model_id { continue }
-        use_picker_spec(mut picker, spec)
+        use_picker_spec(mut picker, spec, session)
         picker.prefs.local_memory = "${spec.provider}:$model_id"
         return true
     }
@@ -273,7 +313,6 @@ priv fn resolve_draft_model(mut s: State) {
     let chosen = available[index]
     use_picker_spec(mut s.model_picker, chosen)
     s.model_picker.draft_override = false
-    s.model_picker.fast_mode = chosen.fast_eligible && s.model_picker.prefs.fast_default
     s.model_picker.zdr_required = s.model_picker.prefs.zdr_default
     recompute_context_window(mut s)
 }

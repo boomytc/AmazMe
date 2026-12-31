@@ -107,3 +107,40 @@ test "the initial model is part of the create receipt and survives restart throu
         assert w.thinking == "high" && w.fast_mode && w.zdr
     }
 }
+
+test "Fast remembers the exact session model across implicit switches, explicit off, replay and restart" {
+    provide { std.sys.MemFs } {
+        let first = agent.ModelSelection { provider: "openai", model: "gpt-5.4", fast_mode: true, thinking: "high", zdr: true }
+        let back = agent.Request { op: "set_model", id: "back", session: "s", model: "openai:gpt-5.4" }
+        {
+            let db = open("/fast.db")?
+            defer close(move db)
+            let created = request(mut db, agent.Request {
+                op: "create", folder: "/demo", session: "s", id: "new", initial_model: .Some(first.clone())
+            }, 1, "root")?
+            assert created.view is .Some(a) && a.fast_mode
+            let other = request(mut db, agent.Request {
+                op: "set_model", session: "s", id: "other", model: "second:gpt-5.4"
+            }, 2)?
+            assert other.view is .Some(b) && !b.fast_mode && b.zdr && b.thinking == "high"
+            let next = request(mut db, agent.Request {
+                op: "set_model", session: "s", id: "next", model: "openai:gpt-5.5", text: "fast:off"
+            }, 3)?
+            assert next.view is .Some(c) && !c.fast_mode
+        }
+        let db = open("/fast.db", 4)?
+        defer close(move db)
+        let restored = request(mut db, back, 5)?
+        assert restored.view is .Some(a) && agent.session_model(a) == first
+        assert request(mut db, back, 6)? == restored
+        let off = request(mut db, agent.Request {
+            op: "set_model", session: "s", id: "off", model: "gpt-5.5", expected: "low"
+        }, 7)?
+        assert off.view is .Some(b) && !b.fast_mode && b.fast_by_model.len() == 2
+        assert request(mut db, agent.Request { op: "send", session: "s", id: "r", text: "test" }, 8)?.status == "ok"
+        let .Some(w) = claim(mut db, 9)? else { assert false; return }
+        assert w.model == "gpt-5.5" && w.fast_explicit && !agent.requested_fast(w, true)
+        assert agent.requested_fast(agent.Work { kind: "model" }, true)
+        assert !agent.requested_fast(agent.Work { kind: "compact", fast_mode: true }, true)
+    }
+}

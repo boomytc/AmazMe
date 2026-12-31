@@ -1,0 +1,32 @@
+namespace agent
+
+// A saved off value is distinct from inheriting a legacy provider default.
+@derive(std.Json, Eq)
+pub struct FastChoice {
+    pub provider: str
+    pub model: str
+    pub enabled: bool
+}
+
+pub fn fast_choice(choices: [FastChoice], provider: str, model: str) -> Option<bool> {
+    for c in choices {
+        if c.provider == provider && c.model == model { return .Some(c.enabled) }
+    }
+    .None
+}
+
+pub fn remember_fast(mut choices: Vec<FastChoice>, provider: str, model: str, enabled: bool) {
+    for i in 0..choices.len() {
+        if choices[i].provider == provider && choices[i].model == model {
+            choices[i].enabled = enabled
+            return
+        }
+    }
+    choices.push(FastChoice { provider: provider.clone(), model: model.clone(), enabled })
+}
+
+// Claimed work keeps its model settings across later session changes.
+// The provider encoder still checks capability.
+pub fn requested_fast(w: Work, inherited: bool) -> bool {
+    w.kind == "model" && (w.fast_mode || (!w.fast_explicit && inherited))
+}

@@ -70,6 +70,18 @@ test "set_model accepts xhigh thinking effort and rejects unknown levels" {
     assert bad == "invalid" && s.view.thinking == "xhigh"
 }
 
+test "legacy active Fast is remembered only for the original provider and model" {
+    let original = std.json.decode<agent.Session>("{\"id\":\"s\",\"seq\":1,\"provider\":\"openai\",\"model\":\"gpt-5.4\",\"fast_mode\":true}")?
+    assert original.fast_by_model.is_empty()
+    let s = State { view: move original }
+    let out = Vec.new<agent.Message>()
+    for model in ["openai:gpt-5.5", "second:gpt-5.4", "openai:gpt-5.4"] {
+        assert decide(mut s, agent.Request { op: "set_model", id: "change", session: "s", model: model.clone() },
+            "", 10, mut out) == "ok"
+        assert s.view.fast_mode == (model == "openai:gpt-5.4") && s.view.fast_by_model.len() == 1
+    }
+}
+
 test "only an explicit chat-only binding permits an empty folder and it rejects tools" {
     let s = State {}
     let out = Vec.new<agent.Message>()

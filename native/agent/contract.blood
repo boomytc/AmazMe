@@ -28,6 +28,7 @@ pub fn copy_model(mut target: Session, source: Session) {
     target.model = source.model.clone()
     target.thinking = source.thinking.clone()
     target.fast_mode = source.fast_mode
+    target.fast_by_model = source.fast_by_model.clone()
     target.zdr = source.zdr
 }
 
@@ -115,6 +116,8 @@ pub struct Session {
     pub provider: str = "deepseek"
     pub thinking: str = "off"
     pub fast_mode: bool = false
+    @std.Json(omit_empty)
+    pub fast_by_model: Vec<FastChoice> = []
     pub zdr: bool = false
     pub manual_title: bool = false
     pub parent: str = ""
@@ -196,6 +199,7 @@ pub struct Work {
     pub provider: str = "deepseek"
     pub thinking: str = "off"
     pub fast_mode: bool = false
+    pub fast_explicit: bool = false
     pub zdr: bool = false
     pub goal: str = ""
     pub max_output: u64 = 0

@@ -1211,7 +1211,7 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
             tools = if w.root == agent.CHAT_ONLY { [] } else { effective_tools_for_session(a, w, names.view_of()) }
         }
 
-        let eff_fast_mode = if w.kind == "compact" { false } else { w.fast_mode || contract.request_params.fast_mode }
+        let eff_fast_mode = agent.requested_fast(w, contract.request_params.fast_mode)
         let eff_service_tier = if w.kind == "compact" { "" } else { contract.request_params.service_tier.clone() }
         let encoded = providers.encode_request(providers.RequestOptions {
             model: spec.clone(), system: system.clone(), messages: turns.clone(), tools: tools.clone()

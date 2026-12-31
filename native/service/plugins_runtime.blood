@@ -274,15 +274,11 @@ priv fn flush_plugin_host_mutations(mut a: Assistant)
     for sm in dirty_models {
         if sm.session_id.is_empty() || sm.provider.is_empty() || sm.model.is_empty() { continue }
         let canon_prov = providers.canonical_provider_id(sm.provider)
-        let (cur_think, cur_fast, cur_zdr) = if agentdb.session_snapshot_data(mut a.db, sm.session_id)? is .Some(sd) {
-            (sd.view.thinking, sd.view.fast_mode, sd.view.zdr)
-        } else { ("off", false, false) }
-        let flags = "${if cur_fast { "fast:on" } else { "fast:off" }}|${if cur_zdr { "zdr:on" } else { "zdr:off" }}"
         let seq = a.plugins.next_msg_seq
         a.plugins.next_msg_seq += 1
         let _ = agentdb.request(mut a.db, agent.Request {
             op: "set_model", id: "plugin-model-$now-$seq", session: sm.session_id.clone()
-            model: "$canon_prov:${sm.model}", expected: cur_think, text: flags
+            model: "$canon_prov:${sm.model}"
         }, now)?
         if !touched_sessions.contains(sm.session_id) { touched_sessions.push(sm.session_id.clone()) }
         a.notices.push(wire.Notice { kind: "agent", list: true, session: sm.session_id.clone() })
@@ -295,12 +291,11 @@ priv fn flush_plugin_host_mutations(mut a: Assistant)
         if agentdb.session_snapshot_data(mut a.db, st.session_id)? is .Some(sd) {
             let cur_prov = if sd.view.provider.is_empty() { "deepseek" } else { sd.view.provider.clone() }
             let cur_mod = if sd.view.model.is_empty() { agent.MODEL } else { sd.view.model.clone() }
-            let flags = "${if sd.view.fast_mode { "fast:on" } else { "fast:off" }}|${if sd.view.zdr { "zdr:on" } else { "zdr:off" }}"
             let seq = a.plugins.next_msg_seq
             a.plugins.next_msg_seq += 1
             let _ = agentdb.request(mut a.db, agent.Request {
                 op: "set_model", id: "plugin-think-$now-$seq", session: st.session_id.clone()
-                model: "$cur_prov:$cur_mod", expected: st.level.clone(), text: flags
+                model: "$cur_prov:$cur_mod", expected: st.level.clone()
             }, now)?
             if !touched_sessions.contains(st.session_id) { touched_sessions.push(st.session_id.clone()) }
             a.notices.push(wire.Notice { kind: "agent", list: true, session: st.session_id.clone() })
