@@ -213,8 +213,13 @@ priv fn push_unique_path(mut list: Vec<str>, path: str) {
 priv fn extract_touched_files(messages: [agent.Message]) -> str {
     let read_files = Vec.new<str>()
     let modified_files = Vec.new<str>()
-    for m in messages {
+    for i in 0..messages.len {
+        let m = messages[i]
         for c in m.calls {
+            // Proposed changes, denials and legacy output are not proof that
+            // a file was touched. Keep them in the transcript, not this list.
+            let .Some(j) = agent.tool_receipt(messages, i, c.id) else { continue }
+            if messages[j].tool_outcome != .Some(.Succeeded) { continue }
             let .Some(path) = json_str_field(c.arguments, "path") else { continue }
             match c.name {
                 "write" | "edit" | "revise" => push_unique_path(mut modified_files, path)

@@ -35,6 +35,7 @@ priv struct Segment {
     message: Option<MessageActions> = .None
     bubble: Option<Bubble> = .None
     glyph: icons.Symbol = .Code
+    tool_status: ToolStatus = .Missing
     peer: str = ""
     cells: Vec<CellRun> = []
     runs: Vec<InlineSpan> = []
@@ -481,12 +482,11 @@ priv fn copy_tool(mut s: State, key: str) {
 priv fn collect_message_tools(s: State, chat: Conversation, i: u64, rows: u64, tasks: bool, run: str,
     mut used: Vec<bool>, mut out: Vec<ToolCallItem>) {
     let m = chat.messages[i]
-    let current = !reading_history(s) && !m.run.is_empty() && m.role == "assistant" &&
-        chat.view is .Some(c) && c.run == m.run && agent.active(c)
+    let current = !reading_history(s) && current_tool_group(chat, i)
     let waiting = false
     for p in m.calls {
-        let receipt = paired_result(chat.messages.view_of(), i, p.id)
-        if current && receipt.is_none() {
+        let receipt = agent.tool_receipt(chat.messages.view_of(), i, p.id)
+        if current && m.role == "assistant" && receipt.is_none() {
             if waiting { continue }
             waiting = true
             if p.name == "update_plan" { continue }
@@ -501,7 +501,10 @@ priv fn collect_message_tools(s: State, chat: Conversation, i: u64, rows: u64, t
             continue
         }
         if receipt is .Some(j) { used[j] = true }
-        out.push(ToolCallItem { msg_index: i, msg_seq: m.seq, call: p.clone(), receipt })
+        let status = if receipt is .Some(j) { receipt_status(chat.messages[j]) }
+            else if current && chat.view is .Some(c) { pending_tool_status(c, p.id) }
+            else { ToolStatus.Missing }
+        out.push(ToolCallItem { msg_seq: m.seq, call: p.clone(), receipt, status })
     }
 }
 
@@ -530,7 +533,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
             if insert_at == chat.messages.len() { insert_at = if !tasks && m.role == "user" { i + 1 } else { i } }
             if tasks { break }
             for p in m.calls {
-                if p.name == "update_plan" && paired_result(chat.messages.view_of(), i, p.id) is .Some(j) &&
+                if p.name == "update_plan" && agent.tool_receipt(chat.messages.view_of(), i, p.id) is .Some(j) &&
                     chat.messages[j].text == agent.STEPS_RECORDED { insert_at = i }
             }
         }

@@ -173,7 +173,7 @@ pub fn spawn(mut s: State, prefix: str, mut out: Vec<agent.Message>) -> Vec<Chil
             } else {
                 "Delegation rejected: supply a nonempty task and respect the limit of four read-only helpers."
             }
-            report_tool(mut s, mut out, msg)
+            report_tool(mut s, mut out, .Failed, msg)
             advance(mut s, mut out, false)
             continue
         }
@@ -244,7 +244,8 @@ priv fn reviewed(mut s: State, slot: Slot, mut out: Vec<agent.Message>) {
 priv fn settle_review(mut s: State, pass: bool, available: bool, detail: str, mut out: Vec<agent.Message>) {
     let phase = if pass { "passed" } else if available { "rejected" } else { "interrupted" }
     close_review(mut s, phase, detail)
-    report_tool(mut s, mut out, "Independent review: ${if pass { "passed" } else { "rejected" }}. $detail")
+    report_tool(mut s, mut out, if pass { .Succeeded } else if available { .Failed } else { .Unconfirmed },
+        "Independent review: ${if pass { "passed" } else { "rejected" }}. $detail")
     if pass {
         s.view.verified = true
         emit(mut s, mut out, agent.Message { role: "assistant", text: s.candidate.clone() })
@@ -298,7 +299,7 @@ pub fn deliver(mut s: State, member: State, result: str, now: u64, mut out: Vec<
     } else {
         for report in reports {
             if report.succeeded && !report.support.is_empty() { remember(mut s, report.support, report.files) }
-            report_tool(mut s, mut out, report.report)
+            report_tool(mut s, mut out, if report.succeeded { .Succeeded } else { .Failed }, report.report)
         }
         advance(mut s, mut out, false)
     }

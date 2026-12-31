@@ -51,6 +51,7 @@ test "unknown shell and external outcomes survive restart, keep the approval and
             assert history.messages.len() == 4 && history.messages[2].call_id == "w1"
             assert history.messages[2].text.contains("checked the result")
             assert history.messages[3].call_id == "later" && history.messages[3].text.contains("cancelled")
+            assert history.messages[2].tool_outcome == .Some(.Reconciled) && history.messages[3].tool_outcome == .Some(.Cancelled)
             assert take(mut d, "tool")?.session == "other"
         }
     }
@@ -69,6 +70,53 @@ test "a known nonzero exit reports tool failure and the next declared call still
         let model = take(mut d, "model")?
         assert model.messages[2].call_id == "w1" && model.messages[2].text.contains("Exit 7")
         assert model.messages[3].call_id == "later"
+        assert model.messages[2].tool_outcome == .Some(.Failed) && model.messages[3].tool_outcome == .Some(.Succeeded)
+    }
+}
+
+test "denied writes never count as changes, including after replay, restart and a split history page" {
+    provide { std.sys.MemFs } {
+        for mode in ["ask_each", "readonly"] {
+            let path = "/receipts-$mode.db"
+            let query = agent.Request { op: "show", session: "s" }
+            {
+                let d = open(path)?
+                defer close(move d)
+                start_session(mut d, "s")?
+                let grant = policy.PolicyGrant { mode: mode.clone() }
+                assert request(mut d, agent.Request { op: "set_policy", session: "s", id: "grant", text: std.json.encode(grant) }, 2)?.status == "ok"
+                let _ = send(mut d, "s", "r", "inspect")?
+                let model = take(mut d, "model")?
+                let tools = tool_request("read", "read")
+                tools.calls.push(tool_request("write", "write").calls[0].clone())
+                assert complete(mut d, model, tools, 4)?
+                let read = take(mut d, "tool")?
+                assert complete(mut d, read, agent.Result { text: "Tool failed: literal file content" }, 5)?
+                let prep = take(mut d, "prepare")?
+                let preview = agent.Result { seal: "preview", preview: "write report", snapshot: .Some(fixture_new()) }
+                assert complete(mut d, prep, preview, 6)?
+                if mode == "ask_each" {
+                    let pending = request(mut d, query, 7)?
+                    assert pending.view is .Some(v) && v.phase == "approval" && pending.messages.len() == 3
+                    let deny = permission(mut d, "s", "deny")?
+                    let ack = request(mut d, deny, 8)?
+                    assert ack.status == "ok" && request(mut d, deny, 9)? == ack
+                }
+                let next = take(mut d, "model")?
+                assert complete(mut d, next, answer("no changes"), 10)?
+                assert changes(mut d)?.changes.is_empty()
+            }
+            let d = open(path, 11)?
+            defer close(move d)
+            let reply = request(mut d, query, 12)?
+            let saved = std.json.decode<agent.Reply>(std.json.encode(reply))?
+            assert saved.messages.len() == 5 && saved.messages[2].tool_outcome == .Some(.Succeeded)
+            assert saved.messages[3].tool_outcome == .Some(.Denied) && saved.messages[3].call_id == "write"
+            assert extract_touched_files(saved.messages.view_of()) == "<read-files>\nreport.md\n</read-files>"
+            let page = request(mut d, agent.Request { branch: "main", at: saved.messages[2].seq, ..query.clone() }, 13)?
+            assert page.messages.len() == 3 && agent.tool_receipt(page.messages.view_of(), 1, "write").is_none()
+            assert extract_touched_files(page.messages.view_of()) == "<read-files>\nreport.md\n</read-files>"
+        }
     }
 }
 

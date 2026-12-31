@@ -17,7 +17,7 @@ test "one tool row retains both payloads, result first, and never treats a rejec
         [agent.Message { seq: 2, role: "tool", run: "a", call_id: "foo", text: denial.clone() }])
     assert s.conversation.feed.rows.len() == 2
     let top = s.conversation.feed.rows[0]
-    assert top.label == "编辑    中文.md" && top.glyph == .Edit && top.peer == "result:2" && top.pages == TOOL_STATUS_ERROR
+    assert top.label == "编辑    中文.md" && top.glyph == .Edit && top.peer == "result:2" && top.tool_status is .Settled(.Denied)
     let scene = ui.Scene.open<Msg>(1024, 600.0, 520.0)
     defer scene.close()
     let shell = ui.FakeShell {}
@@ -26,7 +26,9 @@ test "one tool row retains both payloads, result first, and never treats a rejec
     let row = list.child("row:0")
     let payload = list.child("row:1")
     let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
-    assert scene.a11y.node(row.child("toggle")) is .Some(node) && node.role == .Button
+    let .Some(node) = scene.a11y.node(row.child("toggle")) else { assert false; return }
+    let at = node.value_at.to_u64()
+    assert node.role == .Button && scene.a11y.curr.name_bytes()[at..at + node.value_len.to_u64()] == std.bytes.of_str("已拒绝")
     click(mut scene, mut s, row)
     let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
     assert !s.conversation.tail && s.conversation.feed.rows[2].label == denial
@@ -54,7 +56,7 @@ test "out-of-order results cannot cross run or message boundaries, even with reu
     let s = grouped_tools([a.clone(), b], [r, x.clone(), y, z.clone()])
     // Run "a" has 2 calls -> collapsed into one tool-group row; run "b" has 1 call -> separate single tool row.
     assert s.conversation.feed.rows[0].kind == "tool-group" && s.conversation.feed.rows[0].key == "toolgroup:1"
-    assert s.conversation.feed.rows[0].label == "已读取 1 个文件 · 检索 1 处"
+    assert s.conversation.feed.rows[0].label == "读取 1 次 · 检索 1 次"
     assert s.conversation.feed.rows[2].kind == "tool" && s.conversation.feed.rows[2].peer == "result:5"
     assert s.conversation.feed.rows[2].key == "call:4:x"
     // Expanding toolgroup:1 reveals the paired out-of-order receipts strictly scoped to run "a".
@@ -64,7 +66,7 @@ test "out-of-order results cannot cross run or message boundaries, even with reu
     assert rows[2].kind == "tool" && rows[2].peer == "result:2"
     assert rows[4].kind == "tool" && rows[4].peer == "result:5" && rows[4].key == "call:4:x"
     let other = grouped_tools([a.clone()], [z.clone()])
-    assert other.conversation.feed.rows[0].peer.is_empty()
+    assert other.conversation.feed.rows[0].peer.is_empty() && other.conversation.feed.rows[0].tool_status == .Missing
     assert other.conversation.feed.rows[2].key == "result:5"
     let stale = grouped_tools([a.clone()], [agent.Message { seq: 2, role: "user", text: "next" }, x])
     assert stale.conversation.feed.rows[0].peer.is_empty()
@@ -75,14 +77,14 @@ test "consecutive multi-step tool calls collapse into a work-summary row and exp
     let c2 = agent.Call { id: "c2", name: "read", arguments: "{\"path\":\"b.blood\"}" }
     let c3 = agent.Call { id: "c3", name: "bash", arguments: "{\"cmd\":\"git status\"}" }
     let s = grouped_tools([c1, c2], [
-        agent.Message { seq: 2, role: "tool", run: "a", call_id: "c1", text: "file-a" },
-        agent.Message { seq: 3, role: "tool", run: "a", call_id: "c2", text: "file-b" },
+        agent.Message { seq: 2, role: "tool", run: "a", call_id: "c1", text: "file-a", tool_outcome: .Some(.Succeeded) },
+        agent.Message { seq: 3, role: "tool", run: "a", call_id: "c2", text: "file-b", tool_outcome: .Some(.Succeeded) },
         agent.Message { seq: 4, role: "assistant", run: "a", calls: [c3] },
-        agent.Message { seq: 5, role: "tool", run: "a", call_id: "c3", text: "clean" }
+        agent.Message { seq: 5, role: "tool", run: "a", call_id: "c3", text: "clean", tool_outcome: .Some(.Succeeded) }
     ])
     assert s.conversation.feed.rows.len() == 2
-    assert s.conversation.feed.rows[0].kind == "tool-group" && s.conversation.feed.rows[0].pages == TOOL_STATUS_DONE
-    assert s.conversation.feed.rows[0].label == "已读取 2 个文件 · 执行 1 条命令"
+    assert s.conversation.feed.rows[0].kind == "tool-group" && s.conversation.feed.rows[0].tool_status is .Settled(.Succeeded)
+    assert s.conversation.feed.rows[0].label == "读取 2 次 · 命令 1 条"
     let scene = ui.Scene.open<Msg>(1024, 680.0, 560.0)
     defer scene.close()
     let shell = ui.FakeShell {}
@@ -115,12 +117,61 @@ test "consecutive multi-step tool calls collapse into a work-summary row and exp
         agent.Call { id: "b", name: "bash", arguments: "{\"cmd\":\"false\"}" }
     ], [
         agent.Message { seq: 2, role: "tool", run: "a", call_id: "a", text: "ok" },
-        agent.Message { seq: 3, role: "tool", run: "a", call_id: "b", text: "Error: exit code 1" }
+        agent.Message { seq: 3, role: "tool", run: "a", call_id: "b", text: "Error: exit code 1", tool_outcome: .Some(.Failed) }
     ])
     assert err_group.conversation.feed.rows[0].kind == "tool-group"
-    assert err_group.conversation.feed.rows[0].pages == TOOL_STATUS_ERROR
-    let running_single = grouped_tools([agent.Call { id: "r", name: "bash", arguments: "{}" }], [])
-    assert running_single.conversation.feed.rows[0].pages == TOOL_STATUS_RUNNING
+    assert err_group.conversation.feed.rows[0].tool_status is .Settled(.Failed)
+}
+
+test "only the live last group owns execution and approval, never a clipped history page" {
+    let c = agent.Call { id: "x", name: "edit", arguments: "{}" }
+    let s = grouped_tools([c.clone()], [])
+    assert s.conversation.feed.rows[0].tool_status == .Missing
+    for (phase, status) in [
+        ("preparing", ToolStatus.Preparing), ("queued", .Queued), ("executing", .Running),
+        ("approval", .Approval), ("unknown", .NeedsReview), ("paused", .Paused), ("stopped", .Missing)
+    ] {
+        let view = agent.Session { id: "s", run: "a", phase: phase.clone(), pending: .Some(c.clone()) }
+        s.conversation.view = .Some(move view)
+        rebuild_feed(mut s, 600.0)
+        assert s.conversation.feed.rows[0].tool_status == status
+        s.conversation.history.at = 1
+        rebuild_feed(mut s, 600.0)
+        assert s.conversation.feed.rows[0].tool_status == .Missing
+        s.conversation.history.at = 0
+    }
+    s.conversation.view = .Some(agent.Session { id: "s", run: "a", phase: "executing" })
+    s.conversation.messages.push(agent.Message { seq: 2, role: "assistant", run: "a",
+        calls: [agent.Call { id: "y", name: "read", arguments: "{}" }] })
+    s.conversation.expanded = "toolgroup:1"
+    rebuild_feed(mut s, 600.0)
+    assert s.conversation.feed.rows[1].tool_status == .Missing && s.conversation.feed.rows[2].tool_status == .Running
+}
+
+test "receipts outrank arbitrary output, while legacy, duplicate and standalone results remain honest" {
+    let old = std.json.decode<agent.Message>("{\"role\":\"tool\",\"text\":\"ok\"}")?
+    assert receipt_status(old) == .Legacy && !std.json.encode(old).contains("tool_outcome")
+    for (text, outcome) in [
+        ("Tool failed: Exit 7", agent.ToolOutcome.Failed), ("User denied this request.", .Denied),
+        ("Policy denied this request: read-only", .Denied), ("Cancelled before execution: changed", .Cancelled),
+        ("Tool interrupted or cancelled. No result was confirmed.", .Unconfirmed),
+        ("User manually reconciled interrupted operation: checked", .Reconciled)
+    ] {
+        let m = agent.Message { role: "tool", text: text.clone() }
+        assert receipt_status(m) == .Settled(outcome)
+        m.tool_outcome = .Some(.Succeeded)
+        assert receipt_status(m) is .Settled(.Succeeded)
+    }
+    let call = agent.Call { id: "a", name: "write", arguments: "{\"path\":\"same\"}" }
+    let first = agent.Message { seq: 2, role: "tool", run: "a", call_id: "a", text: "ok", tool_outcome: .Some(.Succeeded) }
+    let second = agent.Message { seq: 3, role: "tool", run: "a", call_id: "b", text: "no", tool_outcome: .Some(.Denied) }
+    let s = grouped_tools([call.clone(), agent.Call { id: "b", ..call.clone() }], [first.clone(), second.clone()])
+    let group = s.conversation.feed.rows[0]
+    assert group.tool_status is .Settled(.Denied) && group.label == "写入请求 2 次"
+    let dupe = grouped_tools([call], [first, agent.Message { call_id: "a", ..second }])
+    assert dupe.conversation.feed.rows[0].tool_status == .Missing && dupe.conversation.feed.rows[0].peer.is_empty()
+    assert dupe.conversation.feed.rows[2].tool_status is .Settled(.Succeeded)
+    assert dupe.conversation.feed.rows[4].tool_status is .Settled(.Denied)
 }
 
 test "an arriving receipt preserves the open argument page, with both tabs bounded and copyable" {

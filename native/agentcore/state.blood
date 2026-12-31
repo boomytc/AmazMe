@@ -116,9 +116,9 @@ priv fn release_inputs(mut s: State) {
     s.view.queued = 0
 }
 
-priv fn report_tool(mut s: State, mut out: Vec<agent.Message>, text: str) {
+priv fn report_tool(mut s: State, mut out: Vec<agent.Message>, outcome: agent.ToolOutcome, text: str) {
     let id = s.calls[s.cursor].id.clone()
-    emit(mut s, mut out, agent.Message { role: "tool", call_id: id, text: text.clone() })
+    emit(mut s, mut out, agent.Message { role: "tool", call_id: id, tool_outcome: .Some(outcome), text: text.clone() })
     s.cursor += 1
     s.view.question = .None
     s.view.pending = .None
@@ -133,7 +133,8 @@ priv fn end(mut s: State, mut out: Vec<agent.Message>, phase: str, detail: str) 
         emit(mut s, mut out, agent.Message { role: "interrupted", text: s.view.preview.clone() })
     }
     while !manual(s) && s.cursor < s.calls.len() {
-        report_tool(mut s, mut out, "Tool interrupted or cancelled. No result was confirmed.")
+        report_tool(mut s, mut out, if phase == "stopped" { .Cancelled } else { .Unconfirmed },
+            "Tool interrupted or cancelled. No result was confirmed.")
     }
     release_inputs(mut s)
     s.view.phase = phase.clone()
@@ -192,7 +193,7 @@ priv fn advance(mut s: State, mut out: Vec<agent.Message>, final: bool) {
         for call in s.calls {
             if call.name != "ask_user" { continue }
             while s.cursor < s.calls.len() {
-                report_tool(mut s, mut out, "Cancelled without execution. Ask one question alone before proposing actions.")
+                report_tool(mut s, mut out, .Cancelled, "Cancelled without execution. Ask one question alone before proposing actions.")
             }
             break
         }
@@ -200,7 +201,7 @@ priv fn advance(mut s: State, mut out: Vec<agent.Message>, final: bool) {
     while s.cursor < s.calls.len() {
         let kind = access_for(s, s.calls[s.cursor].name)
         if s.view.readonly && kind != "read" {
-            report_tool(mut s, mut out, "Refused: this helper can only inspect the workspace.")
+            report_tool(mut s, mut out, .Denied, "Refused: this helper can only inspect the workspace.")
             continue
         }
         match kind {
@@ -209,13 +210,13 @@ priv fn advance(mut s: State, mut out: Vec<agent.Message>, final: bool) {
             "delegate" | "review" => { queue(mut s, kind); return }
             "steps" => {
                 let result = update_steps(mut s)
-                report_tool(mut s, mut out, result)
+                report_tool(mut s, mut out, if result == agent.STEPS_RECORDED { .Succeeded } else { .Failed }, result)
             }
             "question" => {
                 if ask(mut s) { return }
-                report_tool(mut s, mut out, "Question invalid or superseded. Ask one concise question with up to six distinct choices.")
+                report_tool(mut s, mut out, .Failed, "Question invalid or superseded. Ask one concise question with up to six distinct choices.")
             }
-            _ => report_tool(mut s, mut out, "Tool unavailable. Use a tool from the advertised list.")
+            _ => report_tool(mut s, mut out, .Failed, "Tool unavailable. Use a tool from the advertised list.")
         }
     }
     s.calls.clear()
@@ -433,7 +434,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             if req.op == "steer" && (s.view.phase == "approval" || s.view.phase == "question" ||
                 (s.view.phase == "queued" && writing(s))) {
                 while s.cursor < s.calls.len() {
-                    report_tool(mut s, mut out, "Cancelled before execution: the user changed the request.")
+                    report_tool(mut s, mut out, .Cancelled, "Cancelled before execution: the user changed the request.")
                 }
                 advance(mut s, mut out, false)
             }
@@ -465,7 +466,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             } else if s.undo != 0 {
                 end(mut s, mut out, "stopped", "已拒绝恢复，文件保持原状。")
             } else {
-                report_tool(mut s, mut out, "User denied this request. ${req.text}")
+                report_tool(mut s, mut out, .Denied, "User denied this request. ${req.text}")
                 advance(mut s, mut out, false)
             }
         }
@@ -473,7 +474,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             if s.view.phase != "unknown" || !targets(s, req) { return "conflict" }
             if req.text.trim().is_empty() { return "invalid" }
             if !manual(s) {
-                report_tool(mut s, mut out, "User manually reconciled interrupted operation: ${req.text}")
+                report_tool(mut s, mut out, .Reconciled, "User manually reconciled interrupted operation: ${req.text}")
             }
             end(mut s, mut out, "stopped", "已记录核查结果，未重试操作。")
         }

@@ -68,6 +68,11 @@ pub struct Call {
     pub preview: str = ""
 }
 
+// Only the host that settles a call knows its outcome. Older receipts and
+// non-tool messages omit this field. The output itself is arbitrary data.
+@derive(Copy, Eq, std.Json)
+pub enum ToolOutcome { Succeeded, Failed, Denied, Cancelled, Unconfirmed, Reconciled }
+
 @derive(std.Json, Eq)
 pub struct Message {
     pub seq: u64 = 0
@@ -78,6 +83,22 @@ pub struct Message {
     pub calls: Vec<Call> = []
     pub reasoning: str = ""
     pub keep_from: u64 = 0
+    @std.Json(omit_empty: true) pub tool_outcome: Option<ToolOutcome> = .None
+}
+
+// A page may cut a call group in half. Never use another run, a later
+// assistant message, or an ambiguous duplicate as a receipt for this call.
+pub fn tool_receipt(messages: [Message], index: u64, id: str) -> Option<u64> {
+    if index >= messages.len || id.is_empty() { return .None }
+    let found = Option.None<u64>
+    for j in index + 1..messages.len {
+        let result = messages[j]
+        if result.role != "tool" || result.run != messages[index].run { break }
+        if result.call_id != id { continue }
+        if found.is_some() { return .None }
+        found = .Some(j)
+    }
+    found
 }
 
 @derive(std.Json, Eq)

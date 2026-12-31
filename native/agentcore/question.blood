@@ -33,7 +33,7 @@ priv fn respond(mut s: State, req: agent.Request, mut out: Vec<agent.Message>) -
     }
     if !req.seal.is_empty() || req.text.trim().is_empty() || req.text.contains("\0") { return "invalid" }
     invalidate(mut s)
-    report_tool(mut s, mut out, "The user answered in the next user message. This confers no tool permissions.")
+    report_tool(mut s, mut out, .Succeeded, "The user answered in the next user message. This confers no tool permissions.")
     s.objective.push("\n${req.text}")
     emit(mut s, mut out, agent.Message { role: "user", text: req.text.clone() })
     advance(mut s, mut out, false)

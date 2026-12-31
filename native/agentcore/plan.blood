@@ -63,7 +63,13 @@ priv fn finish_plan(mut s: State, mut out: Vec<agent.Message>, stopped: bool) {
         let n = s.graph.nodes[i]
         let text = if n.phase == "done" { s.reports[i].clone() } else { n.detail.clone() }
         if n.phase == "done" { success += 1 }
-        report_tool(mut s, mut out, "${agent.task_prefix(n)}$text")
+        let outcome: agent.ToolOutcome = match n.phase {
+            "done" => .Succeeded
+            "stopped" | "blocked" => .Cancelled
+            "interrupted" | "unknown" => .Unconfirmed
+            _ => .Failed
+        }
+        report_tool(mut s, mut out, outcome, "${agent.task_prefix(n)}$text")
     }
     s.reports.clear()
     let total = s.graph.nodes.len()

@@ -1,39 +1,81 @@
 namespace desktop
 
-priv const TOOL_STATUS_RUNNING: u64 = 0
-priv const TOOL_STATUS_DONE: u64 = 1
-priv const TOOL_STATUS_ERROR: u64 = 2
+@derive(Copy, Eq)
+priv enum ToolStatus {
+    Settled(agent.ToolOutcome), Legacy, Missing
+    Queued, Preparing, Approval, Running, Waiting, Paused, NeedsReview
+}
 
 priv struct ToolCallItem {
-    msg_index: u64
     msg_seq: u64
     call: agent.Call
     receipt: Option<u64>
+    status: ToolStatus
 }
 
-// A receipt belongs only to the immediately preceding group of calls in
-// this run. A history page can begin or end part way through such a group.
-priv fn paired_result(messages: [agent.Message], i: u64, id: str) -> Option<u64> {
-    if id.is_empty() { return .None }
-    for j in i + 1..messages.len() {
-        let receipt = messages[j]
-        if receipt.role != "tool" || receipt.run != messages[i].run { break }
-        if receipt.call_id == id { return .Some(j) }
+// Only the last group in the live run can borrow its phase. A historical
+// page can end before the corresponding result, even within the same run.
+priv fn current_tool_group(chat: Conversation, i: u64) -> bool {
+    let .Some(c) = chat.view else { return false }
+    let m = chat.messages[i]
+    if m.run.is_empty() || m.run != c.run || (m.role != "assistant" && m.role != "dispatch") ||
+        (!agent.active(c) && c.phase != "unknown") { return false }
+    for j in i + 1..chat.messages.len() {
+        if chat.messages[j].role != "tool" || chat.messages[j].run != m.run { return false }
     }
-    .None
+    true
 }
 
-priv fn tool_receipt_failed(text: str) -> bool {
-    let head = std.text.trim(text)
-    head.starts_with("Tool refused") || head.starts_with("Error:") || head.starts_with("error:") ||
-        head.starts_with("错误") || head.starts_with("失败") || head.starts_with("拒绝") ||
-        head.starts_with("已拒绝") || head.starts_with("Command failed")
+priv fn pending_tool_status(c: agent.Session, id: str) -> ToolStatus {
+    let target = c.pending is .Some(p) && p.id == id
+    if c.pending.is_some() && !target { return .Missing }
+    match c.phase {
+        "queued" => .Queued
+        "preparing" => .Preparing
+        "approval" if target => .Approval
+        "executing" => .Running
+        "waiting" => .Waiting
+        "paused" => .Paused
+        "unknown" if target => .NeedsReview
+        _ => .Missing
+    }
 }
 
-priv fn tool_item_status(state: Conversation, item: ToolCallItem) -> u64 {
-    let .Some(j) = item.receipt else { return TOOL_STATUS_RUNNING }
-    if j < state.messages.len() && tool_receipt_failed(state.messages[j].text) { return TOOL_STATUS_ERROR }
-    TOOL_STATUS_DONE
+priv fn receipt_status(m: agent.Message) -> ToolStatus {
+    if m.tool_outcome is .Some(outcome) { return .Settled(outcome) }
+    // Legacy host messages had no outcome field. Only recognize the host's
+    // own diagnostics for display, never treat arbitrary output as success.
+    let text = m.text
+    if text.starts_with("Tool failed:") || text.starts_with("Tool unavailable.") ||
+        text.starts_with("Tool call truncated due to") || text.starts_with("Independent review: rejected.") ||
+        text.starts_with("Delegation rejected:") || text.starts_with("Rejected. Submit finish_goal alone") ||
+        text.starts_with("Plan unchanged.") || text.starts_with("Plan updates are unavailable") ||
+        text.starts_with("Question invalid or superseded.") { return .Settled(.Failed) }
+    if text.starts_with("Tool refused:") || text.starts_with("User denied this request.") ||
+        text.starts_with("Policy denied this request:") || text.starts_with("Refused: this helper can only") {
+        return .Settled(.Denied)
+    }
+    if text.starts_with("Cancelled before execution:") || text.starts_with("Cancelled without execution.") {
+        return .Settled(.Cancelled)
+    }
+    if text.starts_with("Tool interrupted or cancelled.") || text.starts_with("Tool output too large.") {
+        return .Settled(.Unconfirmed)
+    }
+    if text.starts_with("User manually reconciled interrupted operation:") { return .Settled(.Reconciled) }
+    .Legacy
+}
+
+priv fn tool_status_priority(status: ToolStatus) -> u64 {
+    match status {
+        .NeedsReview | .Approval => 7
+        .Settled(.Failed) => 6
+        .Settled(.Denied) | .Settled(.Cancelled) | .Settled(.Unconfirmed) => 5
+        .Queued | .Preparing | .Running | .Waiting | .Paused => 4
+        .Missing => 3
+        .Settled(.Reconciled) => 2
+        .Legacy => 1
+        .Settled(.Succeeded) => 0
+    }
 }
 
 priv fn tool_field(call: agent.Call, name: str) -> str {
@@ -89,20 +131,14 @@ priv fn tool_group_summary(items: [ToolCallItem]) -> str {
         }
     }
     let parts: Vec<str> = []
-    if reads > 0 { parts.push("已读取 $reads 个文件") }
-    if searches > 0 { parts.push("检索 $searches 处") }
-    if edits > 0 { parts.push("修改 $edits 个文件") }
-    if commands > 0 { parts.push("执行 $commands 条命令") }
+    if reads > 0 { parts.push("读取 $reads 次") }
+    if searches > 0 { parts.push("检索 $searches 次") }
+    if edits > 0 { parts.push("写入请求 $edits 次") }
+    if commands > 0 { parts.push("命令 $commands 条") }
     if git_ops > 0 { parts.push("Git 检查 $git_ops 次") }
-    if delegates > 0 { parts.push("委派 $delegates 个子任务") }
-    if others > 0 { parts.push("调用 $others 次工具") }
-    if parts.is_empty() { return "已执行 ${items.len} 项操作" }
-    let out = ""
-    for i in 0..parts.len() {
-        if i > 0 { out.push(" · ") }
-        out.push(parts[i])
-    }
-    move out
+    if delegates > 0 { parts.push("委派请求 $delegates 次") }
+    if others > 0 { parts.push("其他工具 $others 次") }
+    std.text.join(parts, " · ")
 }
 
 priv fn tool_payload(mut feed: Transcript, key: str, peer: str, text: str, width: f32, page: u64) {
@@ -123,12 +159,11 @@ priv fn emit_single_tool(mut feed: Transcript, state: Conversation, item: ToolCa
     let raw_key = "call:${item.msg_seq}:${item.call.id}"
     let expand_key = if group_key.is_empty() { raw_key.clone() } else { "$group_key|$raw_key" }
     let peer = if item.receipt is .Some(j) { "result:${state.messages[j].seq}" } else { "" }
-    let status = tool_item_status(state, item)
     let (glyph, label) = tool_heading(item.call)
     let is_child = !group_key.is_empty()
     segment(mut feed, Segment { kind: "tool", decor: if is_child { "tool-child" } else { "" },
         label: move label, glyph, key: expand_key.clone(), peer: peer.clone(),
-        raw: group_key.clone(), pages: status, height: if is_child { 30.0 } else { 32.0 } })
+        raw: group_key.clone(), tool_status: item.status, height: if is_child { 30.0 } else { 32.0 } })
     if state.expanded != expand_key { return }
     if item.receipt is .Some(j) && state.tool_part == peer {
         tool_payload(mut feed, peer, raw_key, state.messages[j].text, width, state.tool_page)
@@ -146,14 +181,12 @@ priv fn emit_tool_items(mut feed: Transcript, state: Conversation, items: [ToolC
     let group_key = "toolgroup:${items[0].msg_seq}"
     let prefix = "$group_key|"
     let open = state.expanded == group_key || state.expanded.starts_with(prefix)
-    let group_status = TOOL_STATUS_DONE
+    let group_status = items[0].status
     for item in items {
-        let st = tool_item_status(state, item)
-        if st == TOOL_STATUS_ERROR { group_status = TOOL_STATUS_ERROR; break }
-        if st == TOOL_STATUS_RUNNING { group_status = TOOL_STATUS_RUNNING }
+        if tool_status_priority(item.status) > tool_status_priority(group_status) { group_status = item.status }
     }
     segment(mut feed, Segment { kind: "tool-group", label: tool_group_summary(items),
-        key: group_key.clone(), seq: items.len, pages: group_status, height: 32.0 })
+        key: group_key.clone(), seq: items.len, tool_status: group_status, height: 32.0 })
     if !open { return }
     for item in items {
         emit_single_tool(mut feed, state, item, width, group_key)
@@ -164,9 +197,8 @@ priv fn standalone_result(mut feed: Transcript, state: Conversation, m: agent.Me
     let key = "result:${m.seq}"
     let label = if m.call_id.is_empty() { "工具输出" } else { "工具输出 · ${visible_name(short(m.call_id, 64))}" }
     let meta = "${m.text.len()} B"
-    let status = if tool_receipt_failed(m.text) { TOOL_STATUS_ERROR } else { TOOL_STATUS_DONE }
     segment(mut feed, Segment { kind: "tool", glyph: .FileText, label: move label, raw: move meta,
-        key: key.clone(), pages: status, height: 32.0 })
+        key: key.clone(), tool_status: receipt_status(m), height: 32.0 })
     if state.expanded == key { tool_payload(mut feed, key, "", m.text, width, state.tool_page) }
 }
 
@@ -185,17 +217,40 @@ priv fn choose_tool_page(mut s: State, key: str, index: u64) {
     }
 }
 
-priv fn tool_status_pill(mut v: ui.View<Msg>, t: bloodlineui.Theme, status: u64, is_group: bool) {
-    let (ink, text): (u32, str) = if status == TOOL_STATUS_ERROR {
-        (t.danger, if is_group { "有失败" } else { "失败" })
-    } else if status == TOOL_STATUS_DONE {
-        (t.success, "已完成")
-    } else {
-        (t.accent, "执行中")
+priv fn tool_status_label(status: ToolStatus, group: bool) -> str {
+    match status {
+        .Settled(.Succeeded) => "已完成"
+        .Settled(.Failed) => if group { "有失败" } else { "失败" }
+        .Settled(.Denied) => if group { "含拒绝项" } else { "已拒绝" }
+        .Settled(.Cancelled) => if group { "含取消项" } else { "已取消" }
+        .Settled(.Unconfirmed) => "未确认"
+        .Settled(.Reconciled) => "已核实"
+        .Legacy => "已返回"
+        .Missing => "未见回执"
+        .Queued => "排队中"
+        .Preparing => "准备中"
+        .Approval => "待批准"
+        .Running => "执行中"
+        .Waiting => "等待中"
+        .Paused => "已暂停"
+        .NeedsReview => "待核实"
     }
+}
+
+priv fn tool_status_ink(status: ToolStatus, t: bloodlineui.Theme) -> u32 {
+    match status {
+        .Settled(.Succeeded) => t.success
+        .Settled(.Failed) => t.danger
+        .Approval | .NeedsReview | .Settled(.Denied) | .Settled(.Unconfirmed) => t.warning
+        .Running | .Preparing | .Waiting => t.accent
+        _ => t.muted
+    }
+}
+
+priv fn tool_status_pill(mut v: ui.View<Msg>, ink: u32, text: str, dark: bool) {
     v.row("status-pill", ui.Box { w: .Hug, h: .Fixed { pt: 19.0 }, gap: 4.0, align: .Center,
         pad: ui.Insets.xy(7.0, 0.0), style: v.style(ui.Style {
-            radius: 999.0, bg: .Some(ui.Color.from_rgb(ink, if t.dark { 0.16 } else { 0.10 }))
+            radius: 999.0, bg: .Some(ui.Color.from_rgb(ink, if dark { 0.16 } else { 0.10 }))
         }) }) { mut v =>
         dot(mut v, ink)
         v.text_box("state", text, .Hug, .Hug, v.style(ui.Style {
@@ -209,12 +264,13 @@ priv fn tool_status_pill(mut v: ui.View<Msg>, t: bloodlineui.Theme, status: u64,
 priv fn tool_group_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, expanded: str, offset: f32, column_width: f32) {
     let prefix = "${row.key}|"
     let open = expanded == row.key || expanded.starts_with(prefix)
-    let status = row.pages
-    let icon_sym: icons.Symbol = if status == TOOL_STATUS_ERROR { .AlertTriangle }
-        else if status == TOOL_STATUS_RUNNING { .Busy }
+    let status = row.tool_status
+    let state_label = tool_status_label(status, true)
+    let icon_sym: icons.Symbol = if status is .Settled(.Failed) { .AlertTriangle }
+        else if status == .Running { .Busy }
         else { .Layers }
-    let icon_ink = if status == TOOL_STATUS_ERROR { t.danger }
-        else if status == TOOL_STATUS_RUNNING { t.accent }
+    let icon_ink = if status is .Settled(.Failed) { t.danger }
+        else if status == .Running { t.accent }
         else { t.muted }
     v.row(key, ui.Box { h: .Fixed { pt: row.height }, align: .Center,
         pad: ui.Insets.xy(0.0, 2.0) }) { mut v =>
@@ -234,12 +290,12 @@ priv fn tool_group_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodline
                 color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
             }))
             v.decorative()
-            tool_status_pill(mut v, t, status, true)
+            tool_status_pill(mut v, tool_status_ink(status, t), state_label, t.dark)
             icons.icon(mut v, "arrow", if open { .ChevronDown } else { .ChevronRight }, 13.5, t.muted)
         }
         let target = if open { expanded.clone() } else { row.key.clone() }
         v.on_click(chat(.Expand { id: move target, part: "", y: offset }))
-        v.describe(if open { ui.EXPANDED } else { 0u8 }, "${row.seq} 项操作")
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, "${row.seq} 项操作，$state_label")
         v.describe_label(row.label)
         hint_for(mut v, if open { "收起工具步骤" } else { "展开查看 ${row.seq} 项工具步骤" }, t, "toggle")
     }
@@ -248,12 +304,13 @@ priv fn tool_group_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodline
 // A direct child of a virtual list is an AXRow. The interactive content
 // lives one level inside so it has its own keyboard and AXPress target.
 priv fn tool_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, open: bool, offset: f32, column_width: f32) {
-    let status = row.pages
+    let status = row.tool_status
+    let state_label = tool_status_label(status, false)
     let is_child = row.decor == "tool-child"
     let outer_pad = if is_child { ui.Insets { left: 16.0, right: 0.0, top: 2.0, bottom: 2.0 } }
         else { ui.Insets.xy(0.0, 2.0) }
-    let icon_ink = if status == TOOL_STATUS_ERROR { t.danger }
-        else if status == TOOL_STATUS_DONE { t.accent }
+    let icon_ink = if status is .Settled(.Failed) { t.danger }
+        else if status is .Settled(.Succeeded) { t.accent }
         else { t.muted }
     v.row(key, ui.Box { h: .Fixed { pt: row.height }, pad: outer_pad }) { mut v =>
         let style = v.style(ui.Style {
@@ -278,7 +335,7 @@ priv fn tool_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.The
                 }))
                 v.decorative()
             }
-            tool_status_pill(mut v, t, status, false)
+            tool_status_pill(mut v, tool_status_ink(status, t), state_label, t.dark)
             icons.icon(mut v, "arrow", if open { .ChevronDown } else { .ChevronRight }, 13.5, t.muted)
         }
         if open && is_child {
@@ -287,7 +344,7 @@ priv fn tool_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.The
             let result = if row.peer.is_empty() { row.key.clone() } else { row.peer.clone() }
             v.on_click(chat(.Expand { id: row.key.clone(), part: move result, y: offset }))
         }
-        v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, state_label)
         v.describe_label(row.label)
         let detail = if !row.peer.is_empty() { "查看参数与回执" } else if row.key.contains("call:") { "查看参数" } else { "查看输出" }
         hint_for(mut v, if open { "收起" } else { detail }, t, "toggle")

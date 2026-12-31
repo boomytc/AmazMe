@@ -205,7 +205,7 @@ priv fn model_answer(mut s: State, r: agent.Result, now: u64, mut out: Vec<agent
                 s.calls = r.calls.clone()
                 s.cursor = 0
                 while s.cursor < s.calls.len() {
-                    report_tool(mut s, mut out, "Tool call truncated due to output length limit. Split large arguments or edits into smaller steps and retry.")
+                    report_tool(mut s, mut out, .Failed, "Tool call truncated due to output length limit. Split large arguments or edits into smaller steps and retry.")
                 }
             } else {
                 if !partial_text.trim().is_empty() && partial_text.len() <= PREVIEW_BYTES &&
@@ -329,7 +329,7 @@ pub fn complete(mut s: State, w: agent.Work, r: agent.Result, now: u64, mut out:
         verify_result(mut s, r, mut out)
     } else if s.next == "prepare" && !s.steer.is_empty() {
         while s.cursor < s.calls.len() {
-            report_tool(mut s, mut out, "Cancelled before execution: the user changed the request.")
+            report_tool(mut s, mut out, .Cancelled, "Cancelled before execution: the user changed the request.")
         }
         advance(mut s, mut out, false)
     } else if s.next == "prepare" && !preview_seal.is_empty() &&
@@ -357,19 +357,19 @@ pub fn complete(mut s: State, w: agent.Work, r: agent.Result, now: u64, mut out:
             end(mut s, mut out, "done", "已撤销变更 ${s.undo}。撤销本次恢复可重新应用。")
         }
     } else {
-        let result = if r.failed {
+        let (outcome, result): (agent.ToolOutcome, str) = if r.failed {
             let reason = if r.detail.is_empty() { r.text.clone() } else { r.detail.clone() }
-            "Tool failed: $reason"
+            (.Failed, "Tool failed: $reason")
         } else if s.next == "prepare" {
-            "Tool refused: missing or invalid approval preview."
+            (.Denied, "Tool refused: missing or invalid approval preview.")
         } else if r.text.len() > PREVIEW_BYTES {
-            "Tool output too large. Request a narrower range."
-        } else { r.text.clone() }
+            (.Unconfirmed, "Tool output too large. Request a narrower range.")
+        } else { (.Succeeded, r.text.clone()) }
         if writing(s) { invalidate(mut s) }
-        if s.next == "tool" && !r.failed && r.text.len() <= PREVIEW_BYTES {
+        if s.next == "tool" && outcome == .Succeeded {
             remember_result(mut s, result, r.seal)
         }
-        report_tool(mut s, mut out, result)
+        report_tool(mut s, mut out, outcome, result)
         advance(mut s, mut out, false)
     }
     checkpoint(mut s)
@@ -392,7 +392,7 @@ pub fn deny_pending_by_policy(mut s: State, reason: str, mut out: Vec<agent.Mess
     if s.revision || s.transfer.is_some() || s.undo != 0 {
         end(mut s, mut out, "stopped", reason)
     } else {
-        report_tool(mut s, mut out, "Policy denied this request: $reason")
+        report_tool(mut s, mut out, .Denied, "Policy denied this request: $reason")
         advance(mut s, mut out, false)
     }
     checkpoint(mut s)
