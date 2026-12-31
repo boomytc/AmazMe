@@ -5,21 +5,32 @@ Exercises the complete AmazMe Native Plugin Process Wire Protocol (v1.0)
 over line-delimited JSON-RPC 2.0 stdio with zero third-party dependencies.
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import sys
 
 
 class ReferencePlugin:
-    def __init__(self, facet: str, plugin_id: str, data_owner: str, engine_req: str) -> None:
+    def __init__(
+        self,
+        facet: str,
+        plugin_id: str,
+        data_owner: str,
+        engine_req: str,
+        import_contracts: list[dict] | None = None,
+    ) -> None:
         self.facet = facet
         self.plugin_id = plugin_id
         self.data_owner = data_owner
         self.engine_req = engine_req
+        self.import_contracts = import_contracts or []
         self._cb_seq = 0
         self._clicks = 0
         self._last_key = ""
         self._last_state = {}
+        self._contract_events: list[dict] = []
 
     def _send(self, obj: dict) -> None:
         line = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
@@ -49,6 +60,8 @@ class ReferencePlugin:
                 if frame["method"] == "state.changed":
                     p = frame.get("params", {})
                     self._last_state[p.get("topic", "")] = p.get("value")
+                elif frame["method"] == "contract.event":
+                    self._contract_events.append(frame.get("params", {}))
                 continue
             if frame.get("id") == cb_id:
                 if "error" in frame:
@@ -80,7 +93,7 @@ class ReferencePlugin:
             "facet": self.facet,
             "capabilities": params.get("grantedCapabilities", []),
             "requires": [],
-            "contracts": {"exports": exports, "imports": []},
+            "contracts": {"exports": exports, "imports": self.import_contracts},
             "contributes": {
                 "providers": ["ref-cloud"] if self.facet == "service" else [],
                 "tools": ["ref_echo"] if self.facet == "session" else [],
@@ -279,16 +292,15 @@ class ReferencePlugin:
         else:
             raise KeyError(f"unknown contract method: {method}")
         self.call_host("storage.set", {"namespace": "math", "key": "last_result", "value": val})
-        self.notify(
-            "contract.event",
+        ok_emit, emit_res = self.call_host(
+            "contract.emit",
             {
                 "contract": "reference.math",
-                "version": "1.2.0",
                 "event": "computed",
-                "data": {"method": method, "value": val},
+                "payload": {"method": method, "value": val},
             },
         )
-        return {"value": val}
+        return {"value": val, "emitted": ok_emit, "emit": emit_res}
 
     # --- Session Facet Handlers ---
 
@@ -318,6 +330,8 @@ class ReferencePlugin:
                 {"name": "ref-status", "description": "Render declarative + ANSI status views"},
                 {"name": "ref-probe-denied", "description": "Probe ungranted host.exec capability"},
                 {"name": "ref-invoke-math", "description": "Call exported reference.math contract"},
+                {"name": "ref-emit-event", "description": "Emit a versioned contract event"},
+                {"name": "ref-get-events", "description": "Return received contract.event notifications"},
                 {"name": "ref-crash", "description": "Simulate unexpected crash"},
             ],
             "shortcuts": [{"key": "ctrl+shift+r", "description": "Toggle reference panel"}],
@@ -403,6 +417,19 @@ class ReferencePlugin:
                 },
             )
             return {"ok": ok, "result": res}
+        if name == "ref-emit-event":
+            raw_args = params.get("args", "").strip()
+            parts = raw_args.split(" ", 2) if raw_args else []
+            contract = parts[0] if len(parts) >= 1 and parts[0] else "reference.math"
+            event_name = parts[1] if len(parts) >= 2 and parts[1] else "computed"
+            payload = {"note": parts[2] if len(parts) >= 3 else "ping"}
+            ok, res = self.call_host(
+                "contract.emit",
+                {"contract": contract, "event": event_name, "payload": payload},
+            )
+            return {"ok": ok, "result": res}
+        if name == "ref-get-events":
+            return {"ok": True, "events": list(self._contract_events)}
         if name == "ref-status":
             _, state_res = self.call_host("state.get", {"topic": "model.selection"})
             model_val = state_res.get("value") or {}
@@ -525,6 +552,8 @@ class ReferencePlugin:
             if req_id is None:
                 if method == "state.changed":
                     self._last_state[params.get("topic", "")] = params.get("value")
+                elif method == "contract.event":
+                    self._contract_events.append(params)
                 continue
             try:
                 if method == "plugin.init":
@@ -570,8 +599,17 @@ def main() -> None:
     parser.add_argument("--id", default="amazme.reference-external")
     parser.add_argument("--data-owner", default="amazme.reference-data")
     parser.add_argument("--engine", default=">=0.1.0")
+    parser.add_argument("--import-contract", action="append", default=[])
     args = parser.parse_args()
-    ReferencePlugin(args.facet, args.id, args.data_owner, args.engine).serve()
+    imports = []
+    for raw in args.import_contract:
+        if ":" in raw:
+            cname, crange = raw.split(":", 1)
+        else:
+            cname, crange = raw, "*"
+        if cname.strip():
+            imports.append({"name": cname.strip(), "range": crange.strip() or "*", "optional": False})
+    ReferencePlugin(args.facet, args.id, args.data_owner, args.engine, imports).serve()
 
 
 if __name__ == "__main__":

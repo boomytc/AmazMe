@@ -220,7 +220,9 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
     if req.op == "plugin_kv_list" { return rpc_plugin_kv_list(mut store.db, req)? }
     if req.op == "plugin_table_query" { return rpc_plugin_table_query(mut store.db, req)? }
     if req.op == "packages_list" { return rpc_packages_list(mut store.db)? }
-    if req.op == "project_trust_list" { return rpc_project_trust_list(mut store.db, req)? }
+    if req.op == "project_trust_list" || req.op == "project_trust_set" {
+        return refusal("invalid") // 由 service 处理项目发现与信任门禁同步。
+    }
     if req.op == "plugin_migrate_owner" { return rpc_plugin_migrate_owner(mut store.db, req, now)? }
     match req.op {
         "plugin_kv_set" => {
@@ -251,11 +253,6 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
         "package_remove" => {
             return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
                 rpc_package_remove(mut db, req)?
-            })?
-        }
-        "project_trust_set" => {
-            return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-                rpc_project_trust_set(mut db, req, now)?
             })?
         }
         _ => {}

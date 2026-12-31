@@ -30,34 +30,9 @@ pub struct ContributionSlot {
     pub stack: Vec<ContributionOwner> = []
 }
 
-@derive(std.Json, Eq)
-pub struct ContractEndpoint {
-    pub plugin_id: str = ""
-    pub contract: str = ""
-    pub version: str = ""
-    pub methods: Vec<str> = []
-    pub events: Vec<str> = []
-}
-
-@derive(std.Json, Eq)
-pub struct ContractCallQuery {
-    pub caller_plugin_id: str = ""
-    pub contract: str = ""
-    pub range: str = "*"
-    pub method: str = ""
-}
-
-@derive(std.Json, Eq)
-pub struct ContractRouteResult {
-    pub ok: bool = false
-    pub target_plugin_id: str = ""
-    pub contract: str = ""
-    pub version: str = ""
-    pub error: str = ""
-}
-
 /// Unified in-memory registry covering built-in modules, built-in providers, native external plugins,
-/// and Pi packages, with versioned contract routing and Pi-CLI-style override/restore tracking.
+/// and Pi packages, with Pi-CLI-style override/restore tracking.
+/// (Runtime versioned contract routing lives canonically in `plugins.ContractRouter`.)
 @derive(std.Json, Eq)
 pub struct PluginRegistry {
     pub host_version: str = AMAZME_ENGINE_VERSION
@@ -309,108 +284,6 @@ pub fn overrides_owned_by_plugin(reg: PluginRegistry, plugin_id: str) -> Vec<Ove
                 by_plugin_title: top.plugin_title.clone()
                 original_plugin_id: orig.plugin_id.clone()
             })
-        }
-    }
-    move out
-}
-
-/// Lists all exported contract endpoints from currently enabled, healthy, trusted plugins.
-pub fn active_contract_endpoints(reg: PluginRegistry) -> Vec<ContractEndpoint> {
-    let out = Vec.new<ContractEndpoint>()
-    for p in reg.plugins {
-        if !p.healthy || !p.enabled || !p.trusted { continue }
-        for ex in p.manifest.contracts.exports {
-            out.push(ContractEndpoint {
-                plugin_id: p.manifest.id.clone()
-                contract: ex.name.clone()
-                version: ex.version.clone()
-                methods: ex.methods.clone()
-                events: ex.events.clone()
-            })
-        }
-    }
-    move out
-}
-
-/// Routes a versioned contract method invocation from `call.caller_plugin_id` to the highest compatible
-/// enabled exporter matching `call.range` and declaring `call.method`.
-pub fn resolve_contract_method(reg: PluginRegistry, call: ContractCallQuery) -> ContractRouteResult {
-    let caller_plugin_id = call.caller_plugin_id
-    let contract = call.contract
-    let range = call.range
-    let method = call.method
-    if !valid_contract_name(contract) || method.trim().is_empty() {
-        return ContractRouteResult { ok: false, contract: contract.clone(), error: "契约名或方法名无效" }
-    }
-    if !valid_semver_range(range) {
-        return ContractRouteResult { ok: false, contract: contract.clone(), error: "契约版本范围无效：$range" }
-    }
-    if !caller_plugin_id.is_empty() {
-        let .Some(cidx) = find_plugin_idx(reg, caller_plugin_id) else {
-            return ContractRouteResult { ok: false, contract: contract.clone(), error: "调用方插件未注册：$caller_plugin_id" }
-        }
-        let caller = reg.plugins[cidx]
-        if !caller.healthy || !caller.enabled || !caller.trusted {
-            return ContractRouteResult { ok: false, contract: contract.clone(), error: "调用方插件未启用或未受信任：$caller_plugin_id" }
-        }
-        if !is_builtin_source(caller.source) && !has_capability(caller.manifest.capabilities.view_of(), "contracts:call") {
-            return ContractRouteResult { ok: false, contract: contract.clone(), error: "调用方缺少 contracts:call 能力：$caller_plugin_id" }
-        }
-    }
-    let best_plugin = ""
-    let best_ver_str = ""
-    let best_ver = SemVer {}
-    let found_contract = false
-    let found_version = false
-    for ep in active_contract_endpoints(reg) {
-        if ep.contract != contract { continue }
-        found_contract = true
-        if !semver_matches_range(ep.version, range) { continue }
-        found_version = true
-        if !ep.methods.contains(method) { continue }
-        let .Some(parsed) = parse_semver(ep.version) else { continue }
-        if best_plugin.is_empty() || compare_semver(parsed, best_ver) == .Greater {
-            best_plugin = ep.plugin_id.clone()
-            best_ver_str = ep.version.clone()
-            best_ver = move parsed
-        }
-    }
-    if !best_plugin.is_empty() {
-        return ContractRouteResult {
-            ok: true, target_plugin_id: best_plugin, contract: contract.clone(), version: best_ver_str
-        }
-    }
-    let reason = if !found_contract {
-        "未找到已启用的契约提供方：$contract"
-    } else if !found_version {
-        "契约 $contract 版本不满足范围 $range"
-    } else {
-        "契约 $contract 未导出方法 $method"
-    }
-    ContractRouteResult { ok: false, contract: contract.clone(), error: reason }
-}
-
-/// Resolves all enabled subscriber plugin IDs for a versioned contract event published by `publisher_plugin_id`.
-pub fn resolve_contract_event_subscribers(reg: PluginRegistry, publisher_plugin_id: str, contract: str, event: str) -> Vec<str> {
-    let out = Vec.new<str>()
-    let .Some(pidx) = find_plugin_idx(reg, publisher_plugin_id) else { return move out }
-    let publisher = reg.plugins[pidx]
-    if !publisher.healthy || !publisher.enabled || !publisher.trusted { return move out }
-    let published_ver = ""
-    for ex in publisher.manifest.contracts.exports {
-        if ex.name == contract && ex.events.contains(event) {
-            published_ver = ex.version.clone()
-            break
-        }
-    }
-    if published_ver.is_empty() { return move out }
-    for p in reg.plugins {
-        if !p.healthy || !p.enabled || !p.trusted || p.manifest.id == publisher_plugin_id { continue }
-        for im in p.manifest.contracts.imports {
-            if im.name == contract && semver_matches_range(published_ver, im.range) {
-                out.push(p.manifest.id.clone())
-                break
-            }
         }
     }
     move out

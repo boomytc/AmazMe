@@ -377,7 +377,7 @@ priv fn matches_single_comparator(v: SemVer, comp: str) -> Option<bool> {
     .Some(compare_semver(v, t) == .Equal)
 }
 
-/// Validates a semver range expression (supports `*`, `=`, `>`, `>=`, `<`, `<=`, `^`, `~`, space-AND, `||`-OR).
+/// Validates a semver range expression (supports `*`, `=`, `>`, `>=`, `<`, `<=`, `^`, `~`, space/comma-AND, `||`-OR).
 pub fn valid_semver_range(range: str) -> bool {
     let trimmed = range.trim()
     if trimmed.is_empty() { return false }
@@ -386,8 +386,9 @@ pub fn valid_semver_range(range: str) -> bool {
     for clause in trimmed.split("||") {
         let c = clause.trim()
         if c.is_empty() { return false }
+        let normalized = c.replace(",", " ")
         let has_token = false
-        for tok in c.split(" ") {
+        for tok in normalized.split(" ") {
             let t = tok.trim()
             if t.is_empty() { continue }
             has_token = true
@@ -407,9 +408,10 @@ pub fn semver_matches_range(version: str, range: str) -> bool {
     for clause in trimmed.split("||") {
         let c = clause.trim()
         if c.is_empty() { continue }
+        let normalized = c.replace(",", " ")
         let clause_ok = true
         let has_token = false
-        for tok in c.split(" ") {
+        for tok in normalized.split(" ") {
             let t = tok.trim()
             if t.is_empty() { continue }
             has_token = true

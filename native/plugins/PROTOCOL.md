@@ -63,6 +63,7 @@ Capabilities declared in `amazme-plugin.json` and returned in `plugin.init` are 
 | `session:write` | `session.append_entry`, `session.append_usage`, `session.set_label`, `session.set_name`, `session.send_message`, `session.send_user_message`, `session.set_active_tools`, `session.set_model`, `session.set_thinking_level` |
 | `host:exec` | `host.exec` |
 | `contracts:call` | `contract.invoke` |
+| `contracts:export` | `contract.emit` (broadcasts versioned `contract.event` to matching importers) |
 
 ---
 
@@ -148,8 +149,8 @@ One shared process per AmazMe instance.
   `{"streamId": string}`
 - Plugin → Host notification `oauth.auth_url`:
   `{"provider": string, "url": string, "instructions"?: string}`
-- Plugin → Host notification `contract.event`:
-  `{"contract": string, "version": string, "event": string, "data": any}`
+- Host → Plugin notification `contract.event` (routed to running plugins whose `contracts.imports` match `contract` & `version`):
+  `{"contract": string, "version": string, "event": string, "payload": any, "from_plugin": string}`
 
 ### `ProviderDescriptor` Schema
 ```json
@@ -325,6 +326,7 @@ All Pi 1.12.0 lifecycle & mutating hooks are supported:
 | `session.set_thinking_level` | `session:write` | `{"sessionId": string, "level": string}` | `{"ok": boolean}` |
 | `host.exec` | `host:exec` | `{"command": string, "args": [string...], "cwd"?: string, "timeoutMs"?: number, "env"?: Record<string,string>}` | `{"stdout": string, "stderr": string, "code": number, "killed": boolean}` |
 | `contract.invoke` | `contracts:call` | `{"contract": string, "range": string, "method": string, "params": any}` | `{"providerPlugin": string, "version": string, "value": any}` |
+| `contract.emit` | `contracts:export` | `{"contract": string, "event": string, "payload": any}` | `{"ok": true, "contract": string, "version": string, "delivered": number}` |
 | `storage.get` | `storage:read` or `storage:rw` | `{"namespace"?: string, "key": string}` | `{"found": boolean, "value": any}` |
 | `storage.set` | `storage:rw` | `{"namespace"?: string, "key": string, "value": any}` | `{"ok": true}` |
 | `storage.delete` | `storage:rw` | `{"namespace"?: string, "key": string}` | `{"deleted": boolean}` |

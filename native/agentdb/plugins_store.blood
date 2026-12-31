@@ -132,7 +132,7 @@ priv struct V14ModelPrefs {
     thinking_by_model: Vec<V14KeyPair> = []
     fast_default: bool = false
     zdr_default: bool = false
-    prediction_model: str = ""
+    prediction_model: str = "" // 仅保留 v13 JSON 迁移兼容，无在线引用
     title_model: str = ""
     cross_provider_grants: Vec<str> = []
     providers: Vec<V14ProviderConfig> = []
@@ -1004,21 +1004,6 @@ priv fn rpc_package_remove(mut db: bsqlite.Database, req: agent.Request)
     let n = db.exec_params("DELETE FROM installed_packages WHERE id=?", [text(id)])?
     if n == 0 { return refusal("missing") }
     agent.Reply { status: "ok", content: id }
-}
-
-priv fn rpc_project_trust_list(mut db: bsqlite.Database, req: agent.Request)
-    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
-{
-    let items = list_trusted_project_packages_tx(mut db, req.folder)?
-    agent.Reply { status: "ok", content: std.json.encode(items) }
-}
-
-priv fn rpc_project_trust_set(mut db: bsqlite.Database, req: agent.Request, now: u64)
-    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
-{
-    let rec = std.json.decode<TrustedProjectPackage>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
-    if !set_project_package_trust_tx(mut db, rec, now)? { return refusal("invalid") }
-    agent.Reply { status: "ok", content: rec.package_path }
 }
 
 // --- Live Plugin Supervisor Integration Helpers ---

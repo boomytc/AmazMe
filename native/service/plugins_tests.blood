@@ -11,6 +11,30 @@ test "node version semver gate requires Node >= 22.19.0" {
     assert !node_version_meets_min("invalid")
 }
 
+test "resolve_provider_auth_with_meta expands env and command header values from models.json" {
+    provide { std.sys.SystemEnv, std.sys.SystemProcess } {
+        let contract = providers.ProviderContract {
+            info: providers.ProviderInfo {
+                id: "custom-hdr"
+                auth_kind: "none_local"
+                default_base_url: "https://api.example.com/v1"
+                headers: [
+                    providers.KeyPair { key: "X-From-Env", value: "$$PATH" }
+                    providers.KeyPair { key: "X-From-Cmd", value: "!echo hdr-cmd-ok" }
+                    providers.KeyPair { key: "X-Literal", value: "plain-val" }
+                ]
+            }
+            authorize: providers.AuthorizeSpec { kind: "none" }
+        }
+        let (auth, _) = resolve_provider_auth_with_meta(contract)
+        assert auth.ok
+        assert auth.headers.len() == 3
+        assert !auth.headers[0].value.is_empty() && !auth.headers[0].value.starts_with("$$")
+        assert auth.headers[1].value == "hdr-cmd-ok"
+        assert auth.headers[2].value == "plain-val"
+    }
+}
+
 test "plugin_ui_event normalizes slider and input to canonical PROTOCOL.md change kind" {
     assert normalize_ui_event_kind("slider") == "change"
     assert normalize_ui_event_kind("input") == "change"

@@ -368,7 +368,7 @@ pub fn method_allowed_on_facet(facet: str, method: str) -> bool {
             "provider.list" | "provider.refresh_models" | "provider.authorize" |
             "provider.oauth_login" | "provider.oauth_refresh" |
             "provider.stream_request" | "provider.stream_cancel" |
-            "provider.usage" | "contract.call" | "state.changed" | "ui.event" => true
+            "provider.usage" | "contract.call" | "contract.event" | "state.changed" | "ui.event" => true
             _ => false
         }
     }
@@ -376,7 +376,7 @@ pub fn method_allowed_on_facet(facet: str, method: str) -> bool {
         return match method {
             "session.init" | "session.hook" | "tool.execute" | "tool.cancel" |
             "command.execute" | "shortcut.trigger" | "ui.event" |
-            "render.message" | "state.changed" | "contract.call" => true
+            "render.message" | "state.changed" | "contract.call" | "contract.event" => true
             _ => false
         }
     }
@@ -398,6 +398,7 @@ pub fn required_capability_for_callback(method: str) -> Option<str> {
         "session.set_active_tools" | "session.set_model" | "session.set_thinking_level" => .Some("session:write")
         "host.exec" => .Some("host:exec")
         "contract.invoke" => .Some("contracts:call")
+        "contract.emit" => .Some("contracts:export")
         "storage.get" | "storage.query" => .Some("storage:read")
         "storage.set" | "storage.delete" => .Some("storage:rw")
         "provider.register" | "provider.unregister" => .Some("providers:register")

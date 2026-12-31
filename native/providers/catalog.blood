@@ -113,7 +113,7 @@ pub struct ModelPrefs {
     pub thinking_by_model: Vec<KeyPair> = []
     pub fast_default: bool = false
     pub zdr_default: bool = false
-    pub prediction_model: str = ""
+    pub prediction_model: str = "" // 仅保留旧版 JSON 反序列化兼容，无在线引用
     pub title_model: str = ""
     pub cross_provider_grants: Vec<str> = []
     pub providers: Vec<ProviderConfig> = []

@@ -244,6 +244,32 @@ priv fn write_oauth_wire_object(mut f: std.json.Writer, cred: vault.OAuthCredent
     }
 }
 
+priv fn resolve_spec_value(spec: providers.AuthorizeSpec) -> Option<str>
+    needs { std.sys.Env, std.sys.Process }
+{
+    match spec.kind {
+        "literal" => if spec.value.is_empty() { .None } else { .Some(spec.value.clone()) }
+        "env" => {
+            if spec.value.is_empty() { .None }
+            else { std.sys.Env.var_non_empty(spec.value) }
+        }
+        "command" => {
+            let cmd_line = spec.value.trim()
+            if cmd_line.is_empty() { .None } else {
+                let cmd = std.sys.command("/bin/sh")
+                cmd.args = ["-c", cmd_line]
+                cmd.timeout_ns = 5_000_000_000
+                let res = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .None }
+                if !res.timed_out && (res.status is .Code { code: 0 }) {
+                    let val = res.stdout.trim()
+                    if val.is_empty() { .None } else { .Some(move val) }
+                } else { .None }
+            }
+        }
+        _ => .None
+    }
+}
+
 priv fn resolve_provider_auth_with_meta(
     contract: providers.ProviderContract,
     override_base_url: str = "",
@@ -252,25 +278,7 @@ priv fn resolve_provider_auth_with_meta(
 {
     let pid = providers.canonical_provider_id(contract.info.id)
     let resolved_ext: Option<str> = match contract.authorize.kind {
-        "env" => {
-            if contract.authorize.value.is_empty() { .None }
-            else { std.sys.Env.var_non_empty(contract.authorize.value) }
-        }
-        "command" => {
-            let cmd_line = contract.authorize.value.trim()
-            if cmd_line.is_empty() { .None } else {
-                let cmd = std.sys.command("/bin/sh")
-                cmd.args = ["-c", cmd_line]
-                cmd.timeout_ns = 5_000_000_000
-                let res = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return (providers.AuthorizedRequest {
-                    ok: false, error: "凭据命令执行失败。"
-                }, .None) }
-                if !res.timed_out && (res.status is .Code { code: 0 }) {
-                    let val = res.stdout.trim()
-                    if val.is_empty() { .None } else { .Some(move val) }
-                } else { .None }
-            }
-        }
+        "env" | "command" => resolve_spec_value(contract.authorize)
         _ => .None
     }
     let oauth_cred = Option.None<vault.OAuthCredential>
@@ -289,6 +297,12 @@ priv fn resolve_provider_auth_with_meta(
         }
     }
     let auth = providers.resolve_authorize(contract, keychain_key, resolved_ext, override_base_url)
+    for i in 0..auth.headers.len() {
+        let hspec = providers.parse_auth_spec(auth.headers[i].value)
+        if hspec.kind == "env" || hspec.kind == "command" {
+            auth.headers[i].value = resolve_spec_value(hspec) ?? ""
+        }
+    }
     (move auth, move oauth_cred)
 }
 
@@ -386,24 +400,8 @@ priv fn resolve_provider_auth_live(
     move auth
 }
 
-priv fn parse_semver_triplet(raw: str) -> Option<(u64, u64, u64)> {
-    let s = raw.trim()
-    if s.starts_with("v") || s.starts_with("V") { s = s[1..s.len()].clone() }
-    let dash = s.find("-") catch { std.NotFound {} => s.len() }
-    s = s[0..dash].clone()
-    let parts = Vec.new<u64>()
-    for seg in s.split(".") {
-        let n = std.num.parse_u64(seg.trim()) catch { std.Malformed { .. } | std.Overflow {} => return .None }
-        parts.push(n)
-    }
-    if parts.len() < 2 { return .None }
-    let patch = if parts.len() >= 3 { parts[2] } else { 0u64 }
-    .Some((parts[0], parts[1], patch))
-}
-
 priv fn node_version_meets_min(ver_str: str) -> bool {
-    let .Some((maj, min, _)) = parse_semver_triplet(ver_str) else { return false }
-    maj > 22 || (maj == 22 && min >= 19)
+    providers.semver_matches_range(ver_str, ">=22.19.0")
 }
 
 priv fn probe_node_binary(path: str) -> Option<str> needs { std.sys.Process } {

@@ -55,6 +55,14 @@ pub struct ContractInvokeRequest {
 }
 
 @derive(Eq)
+pub struct ContractEmitRequest {
+    pub emitter_plugin: str = ""
+    pub contract: str = ""
+    pub event: str = ""
+    pub payload_json: str = "null"
+}
+
+@derive(Eq)
 pub struct PluginStatus {
     pub key: str = ""
     pub plugin_id: str = ""
@@ -1005,6 +1013,16 @@ priv fn PluginSupervisor.spawn_and_init(
             }
         }
     }
+    for imp in parsed.contracts.imports {
+        rt.host.contracts.register_import(pid, imp) catch {
+            ContractError.InvalidSemver | ContractError.InvalidRange | ContractError.ContractNotFound |
+            ContractError.MethodNotFound | ContractError.VersionMismatch | ContractError.DuplicateExport |
+            ContractError.EngineIncompatible | ContractError.MissingDependency => {
+                let _ = rt.remove_and_dispose(key, "invalid_contract_import")
+                fail .Protocol
+            }
+        }
+    }
 
     rt.record_status(PluginStatus {
         key
@@ -1127,6 +1145,48 @@ pub fn PluginSupervisor.invoke_contract(
     let _ = out.field_raw("value", val_raw) catch { std.json.Bad { .. } => fail .Protocol }
     out.end_object()
     std.json.Writer.finish(move out)
+}
+
+/// Emits a versioned `contract.event` JSON-RPC notification from `emitter_plugin` to every running
+/// plugin process whose `contracts.imports` matches `(contract, version)`.
+/// Returns `(exported_version, delivered_process_count)` or fails if `emitter_plugin` does not export `(contract, event)`.
+pub fn PluginSupervisor.emit_contract_event(
+    mut rt: PluginSupervisor,
+    req: ContractEmitRequest,
+) -> Result<(str, u64), (i64, str)> needs { std.sys.Clock } {
+    if req.contract.trim().is_empty() || req.event.trim().is_empty() {
+        return .Err((ERR_INVALID_PARAMS, "contract and event required"))
+    }
+    let .Some(version) = rt.host.contracts.resolve_event_export(req.emitter_plugin, req.contract, req.event) else {
+        return .Err((ERR_NOT_FOUND, "plugin ${req.emitter_plugin} does not export event ${req.contract}:${req.event}"))
+    }
+    let subscribers = rt.host.contracts.resolve_event_subscribers(req.emitter_plugin, req.contract, version)
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("contract", req.contract)
+    w.field_str("version", version)
+    w.field_str("event", req.event)
+    let clean = req.payload_json.replace("\r", "").replace("\n", "")
+    let _ = w.field_raw("payload", if clean.is_empty() { "null" } else { clean }) catch {
+        std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "invalid payload JSON"))
+    }
+    w.field_str("from_plugin", req.emitter_plugin)
+    w.end_object()
+    let params = std.json.Writer.finish(move w)
+    let .Some(frame) = (try encode_notification("contract.event", params)).ok() else {
+        return .Err((ERR_INTERNAL, "failed encoding contract.event notification"))
+    }
+
+    let delivered = 0u64
+    let count = rt.processes.len_linear()
+    for i in 0..count {
+        let pv = rt.processes.view_linear()[i]
+        if !subscribers.contains(pv.plugin_id) { continue }
+        if (try write_frame_to_child(mut rt.processes[i].child, frame, 2_000_000_000)).is_ok() {
+            delivered += 1
+        }
+    }
+    .Ok((move version, delivered))
 }
 
 /// Updates a read-only state topic and pushes `state.changed` notifications to subscribed plugins.
@@ -1408,6 +1468,13 @@ priv fn PluginSupervisor.pump_process(
                         parsed.params_json,
                         5_000_000_000,
                     )
+                } else if parsed.method == "contract.emit" {
+                    rt.handle_cross_plugin_contract_emit(
+                        plugin_id,
+                        granted,
+                        parsed.id_raw,
+                        parsed.params_json,
+                    )
                 } else {
                     match rt.host.dispatch_callback(
                         plugin_id,
@@ -1578,6 +1645,67 @@ priv fn PluginSupervisor.handle_cross_plugin_contract_invoke(
     move out
 }
 
+priv fn PluginSupervisor.handle_cross_plugin_contract_emit(
+    mut rt: PluginSupervisor,
+    emitter_plugin: str,
+    granted: Vec<str>,
+    id_raw: str,
+    params_json: str,
+) -> Option<str> needs { std.sys.Clock } {
+    if !has_capability(granted, "contracts:export") {
+        rt.host.denied_callbacks.push("$emitter_plugin:contract.emit:contracts:export")
+        let out: Option<str> = try encode_error_raw(id_raw, ERR_CAPABILITY_DENIED, "capability denied: contracts:export", "")
+        return move out
+    }
+    let doc = std.json.Cursor.new(params_json)
+    let .Ok(contract) = try doc.str_or("contract", "") else {
+        let out: Option<str> = try encode_error_raw(id_raw, ERR_INVALID_PARAMS, "bad contract", "")
+        return move out
+    }
+    let .Ok(event_name) = try doc.str_or("event", "") else {
+        let out: Option<str> = try encode_error_raw(id_raw, ERR_INVALID_PARAMS, "bad event", "")
+        return move out
+    }
+    let payload_raw = if (try doc.get_field("payload")) is .Ok(.Some(p)) {
+        let bytes = (try p.raw()).ok() ?? []
+        let txt = (try std.text.from_utf8_slice(bytes)).ok() ?? "null"
+        txt.replace("\r", "").replace("\n", "")
+    } else if (try doc.get_field("data")) is .Ok(.Some(d)) {
+        let bytes = (try d.raw()).ok() ?? []
+        let txt = (try std.text.from_utf8_slice(bytes)).ok() ?? "null"
+        txt.replace("\r", "").replace("\n", "")
+    } else {
+        "null"
+    }
+    match rt.emit_contract_event(ContractEmitRequest {
+        emitter_plugin: emitter_plugin.clone(), contract: contract.clone(), event: event_name, payload_json: payload_raw
+    }) {
+        .Ok((ver, delivered)) => {
+            let w = std.json.Writer.new()
+            w.begin_object()
+            w.field_bool("ok", true)
+            w.field_str("contract", contract)
+            w.field_str("version", ver)
+            w.field_u64("delivered", delivered)
+            w.end_object()
+            let out: Option<str> = try encode_result_raw(id_raw, std.json.Writer.finish(move w))
+            move out
+        }
+        .Err((code, msg)) => {
+            let out: Option<str> = try encode_error_raw(id_raw, code, msg, "")
+            move out
+        }
+    }
+}
+
+priv fn PluginSupervisor.has_other_process_for_plugin(rt: PluginSupervisor, plugin_id: str) -> bool {
+    let view = rt.processes.view_linear()
+    for i in 0..view.len {
+        if view[i].plugin_id == plugin_id { return true }
+    }
+    false
+}
+
 priv fn PluginSupervisor.touch_status_active(mut rt: PluginSupervisor, key: str, now_ns: u64) {
     for i in 0..rt.statuses.len() {
         if rt.statuses[i].key == key {
@@ -1623,9 +1751,11 @@ priv fn PluginSupervisor.isolate_crash(mut rt: PluginSupervisor, key: str, reaso
     if !plugin_id.is_empty() {
         if facet == "service" {
             if rt.host.slots.clear_plugin(plugin_id) > 0 { rt.host.ui_dirty = true }
-            rt.host.contracts.unregister_plugin(plugin_id)
         } else if !session_id.is_empty() {
             if rt.host.slots.clear_plugin_session(plugin_id, session_id) > 0 { rt.host.ui_dirty = true }
+        }
+        if !rt.has_other_process_for_plugin(plugin_id) {
+            rt.host.contracts.unregister_plugin(plugin_id)
         }
         rt.record_status(PluginStatus {
             key: key.clone()
@@ -1659,9 +1789,11 @@ pub fn PluginSupervisor.stop_plugin(mut rt: PluginSupervisor, key: str, reason: 
         let _ = rt.host.subscriptions.remove(key)
         if facet == "service" {
             if rt.host.slots.clear_plugin(plugin_id) > 0 { rt.host.ui_dirty = true }
-            rt.host.contracts.unregister_plugin(plugin_id)
         } else if !session_id.is_empty() {
             if rt.host.slots.clear_plugin_session(plugin_id, session_id) > 0 { rt.host.ui_dirty = true }
+        }
+        if !rt.has_other_process_for_plugin(plugin_id) {
+            rt.host.contracts.unregister_plugin(plugin_id)
         }
         rt.record_status(PluginStatus {
             key: key.clone()

@@ -25,6 +25,7 @@ priv fn ref_service_spec(script: str, plugin_id: str, data_owner: str, extra_arg
             "ui:views",
             "state:read",
             "contracts:call",
+            "contracts:export",
         ]
     }
 }
@@ -134,6 +135,10 @@ test "semver range matcher and engine compatibility check handle standard operat
     assert semver_satisfies("0.1.0", ">=0.1.0 <1.0.0")?
     assert semver_satisfies("2.1.0", "^1.0.0 || ^2.0.0")?
     assert !semver_satisfies("3.0.0", "^1.0.0 || ^2.0.0")?
+    assert semver_satisfies("1.2.3", ">=1.0.0, <2.0.0")?
+    assert !semver_satisfies("1.0.0-alpha.1", ">=1.0.0")?
+    let two_part: Option<providers.SemVer> = try parse_semver("1.2")
+    assert two_part.is_none()
 
     check_engine_compat(">=0.1.0", HOST_VERSION)?
     let bad: Option<()> = try check_engine_compat(">=2.0.0", HOST_VERSION)
@@ -717,10 +722,104 @@ test "package manager handles tilde expansion, atomic reinstall swap, npm nested
             std.sys.Fs.make_dir_all("$npm_pkg_dir/extensions")?
             std.sys.write_text("$npm_pkg_dir/package.json", "{\"name\":\"@acme/demo\",\"version\":\"1.2.3\"}")?
             std.sys.write_text("$npm_pkg_dir/extensions/index.mjs", "export default function(){}\n")?
-            let disc = discover_package_resources(npm_pkg_dir)?
+    let disc = discover_package_resources(npm_pkg_dir)?
             assert disc.name == "@acme/demo" && disc.extensions.len() == 1
             assert remove_package_dir_safe(inst, npm_pkg_dir)
             assert !std.sys.Fs.exists(npm_slug_dir)?
+        }?
+    }
+}
+
+test "cross-plugin versioned contract events route contract.emit to matching semver subscribers only" {
+    // 1. Unit test on ContractRouter event export & subscriber version matching
+    let router = ContractRouter.new()
+    router.register_export("plugin.emitter", ContractExportSpec {
+        name: "acme.bus", version: "1.3.0", methods: [], events: ["tick"]
+    })?
+    router.register_import("plugin.sub.v1", ContractImportSpec { name: "acme.bus", range: "^1.0.0" })?
+    router.register_import("plugin.sub.v2", ContractImportSpec { name: "acme.bus", range: "^2.0.0" })?
+    assert router.resolve_event_export("plugin.emitter", "acme.bus", "tick") == .Some("1.3.0")
+    assert router.resolve_event_export("plugin.emitter", "acme.bus", "other").is_none()
+    assert router.resolve_event_export("plugin.other", "acme.bus", "tick").is_none()
+    let subs = router.resolve_event_subscribers("plugin.emitter", "acme.bus", "1.3.0")
+    assert subs.len() == 1 && subs[0] == "plugin.sub.v1"
+
+    // 2. Live multi-plugin PluginSupervisor test using reference_plugin
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        std.test.with_temp_dir("plugins-contract-events") { base =>
+            let script = ref_plugin_script()
+            let sup = PluginSupervisor.new("$base/instance", 500_000_000)
+            defer PluginSupervisor.shutdown_all(move sup, "test_done")
+
+            let exporter = ref_service_spec(script, "amazme.math-exporter", "amazme.math-exporter", [])
+            let _ = sup.start_service(exporter, 5_000_000_000)?
+
+            let sub_match = PluginSpec {
+                id: "amazme.sub-match"
+                command: "/usr/bin/python3"
+                args: ["-u", script.clone(), "--facet=session", "--id=amazme.sub-match", "--data-owner=amazme.sub-match", "--import-contract=reference.math:^1.0.0"]
+                data_owner: "amazme.sub-match"
+                granted_capabilities: ["contracts:call", "contracts:export"]
+            }
+            let _ = sup.ensure_session(sub_match, "s1", "{\"sessionId\":\"s1\"}", 5_000_000_000)?
+
+            let sub_miss = PluginSpec {
+                id: "amazme.sub-miss"
+                command: "/usr/bin/python3"
+                args: ["-u", script.clone(), "--facet=session", "--id=amazme.sub-miss", "--data-owner=amazme.sub-miss", "--import-contract=reference.math:^2.0.0"]
+                data_owner: "amazme.sub-miss"
+                granted_capabilities: ["contracts:call"]
+            }
+            let _ = sup.ensure_session(sub_miss, "s1", "{\"sessionId\":\"s1\"}", 5_000_000_000)?
+
+            // Invoking exported `add` causes exporter to call `contract.emit` for `reference.math:computed` (1.2.0)
+            let inv = sup.call_session(
+                SessionTarget { plugin_id: "amazme.sub-match", session_id: "s1" },
+                "command.execute",
+                "{\"sessionId\":\"s1\",\"name\":\"ref-invoke-math\",\"args\":\"\",\"cwd\":\".\"}",
+                5_000_000_000,
+            )?
+            assert inv.contains("42")
+
+            // Matching subscriber (^1.0.0) received contract.event with version, payload, and from_plugin
+            let match_evs = sup.call_session(
+                SessionTarget { plugin_id: "amazme.sub-match", session_id: "s1" },
+                "command.execute",
+                "{\"sessionId\":\"s1\",\"name\":\"ref-get-events\",\"args\":\"\",\"cwd\":\".\"}",
+                5_000_000_000,
+            )?
+            assert match_evs.contains("\"contract\":\"reference.math\"")
+            assert match_evs.contains("\"version\":\"1.2.0\"")
+            assert match_evs.contains("\"event\":\"computed\"")
+            assert match_evs.contains("\"from_plugin\":\"amazme.math-exporter\"")
+            assert match_evs.contains("\"value\":42")
+
+            // Non-matching subscriber (^2.0.0) received zero events
+            let miss_evs = sup.call_session(
+                SessionTarget { plugin_id: "amazme.sub-miss", session_id: "s1" },
+                "command.execute",
+                "{\"sessionId\":\"s1\",\"name\":\"ref-get-events\",\"args\":\"\",\"cwd\":\".\"}",
+                5_000_000_000,
+            )?
+            assert miss_evs.contains("\"events\":[]")
+
+            // Capability denied when caller lacks `contracts:export`
+            let denied = sup.call_session(
+                SessionTarget { plugin_id: "amazme.sub-miss", session_id: "s1" },
+                "command.execute",
+                "{\"sessionId\":\"s1\",\"name\":\"ref-emit-event\",\"args\":\"reference.math computed hi\",\"cwd\":\".\"}",
+                5_000_000_000,
+            )?
+            assert denied.contains("\"ok\":false") && denied.contains("-32001")
+
+            // Export ownership check: sub-match has `contracts:export` but does NOT export `reference.math:computed`
+            let unowned = sup.call_session(
+                SessionTarget { plugin_id: "amazme.sub-match", session_id: "s1" },
+                "command.execute",
+                "{\"sessionId\":\"s1\",\"name\":\"ref-emit-event\",\"args\":\"reference.math computed hi\",\"cwd\":\".\"}",
+                5_000_000_000,
+            )?
+            assert unowned.contains("\"ok\":false") && unowned.contains("-32003")
         }?
     }
 }

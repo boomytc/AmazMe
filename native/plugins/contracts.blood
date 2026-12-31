@@ -12,125 +12,27 @@ pub enum ContractError {
     MissingDependency
 }
 
-@derive(Copy, Eq)
-pub struct Semver {
-    pub major: u64 = 0
-    pub minor: u64 = 0
-    pub patch: u64 = 0
+/// Parses a strict 3-part SemVer string using the canonical `providers.parse_semver` implementation.
+pub fn parse_semver(raw: str) -> providers.SemVer fails { ContractError } {
+    let .Some(v) = providers.parse_semver(raw) else { fail .InvalidSemver }
+    move v
 }
 
-pub fn parse_semver(raw: str) -> Semver fails { ContractError } {
-    let trimmed = raw.trim()
-    let clean = if trimmed.starts_with("v") || trimmed.starts_with("V") {
-        trimmed[1..trimmed.len()].clone()
-    } else {
-        trimmed
+pub fn semver_cmp(a: providers.SemVer, b: providers.SemVer) -> i64 {
+    match providers.compare_semver(a, b) {
+        .Less => -1
+        .Equal => 0
+        .Greater => 1
     }
-    if clean.is_empty() { fail .InvalidSemver }
-    // Strip optional prerelease (-...) or build metadata (+...) for numeric core comparison
-    let core = clean.split("+")[0].split("-")[0]
-    let parts = core.split(".")
-    if parts.len() == 0 || parts.len() > 3 { fail .InvalidSemver }
-    let major = std.num.parse_u64(parts[0]) catch {
-        std.Malformed { .. } | std.Overflow { .. } => fail .InvalidSemver
-    }
-    let minor = if parts.len() >= 2 {
-        std.num.parse_u64(parts[1]) catch {
-            std.Malformed { .. } | std.Overflow { .. } => fail .InvalidSemver
-        }
-    } else {
-        0
-    }
-    let patch = if parts.len() >= 3 {
-        std.num.parse_u64(parts[2]) catch {
-            std.Malformed { .. } | std.Overflow { .. } => fail .InvalidSemver
-        }
-    } else {
-        0
-    }
-    Semver { major, minor, patch }
 }
 
-pub fn semver_cmp(a: Semver, b: Semver) -> i64 {
-    if a.major != b.major { return if a.major < b.major { -1 } else { 1 } }
-    if a.minor != b.minor { return if a.minor < b.minor { -1 } else { 1 } }
-    if a.patch != b.patch { return if a.patch < b.patch { -1 } else { 1 } }
-    0
-}
-
-priv fn match_atom(ver: Semver, atom: str) -> bool fails { ContractError } {
-    let t = atom.trim()
-    if t.is_empty() || t == "*" || t == "x" || t == "X" { return true }
-    if t.starts_with(">=") {
-        let bound = parse_semver(t[2..t.len()])?
-        return semver_cmp(ver, bound) >= 0
-    }
-    if t.starts_with("<=") {
-        let bound = parse_semver(t[2..t.len()])?
-        return semver_cmp(ver, bound) <= 0
-    }
-    if t.starts_with(">") {
-        let bound = parse_semver(t[1..t.len()])?
-        return semver_cmp(ver, bound) > 0
-    }
-    if t.starts_with("<") {
-        let bound = parse_semver(t[1..t.len()])?
-        return semver_cmp(ver, bound) < 0
-    }
-    if t.starts_with("^") {
-        let bound = parse_semver(t[1..t.len()])?
-        if semver_cmp(ver, bound) < 0 { return false }
-        let upper = if bound.major > 0 {
-            Semver { major: bound.major + 1, minor: 0, patch: 0 }
-        } else if bound.minor > 0 {
-            Semver { major: 0, minor: bound.minor + 1, patch: 0 }
-        } else {
-            Semver { major: 0, minor: 0, patch: bound.patch + 1 }
-        }
-        return semver_cmp(ver, upper) < 0
-    }
-    if t.starts_with("~") {
-        let bound = parse_semver(t[1..t.len()])?
-        if semver_cmp(ver, bound) < 0 { return false }
-        let upper = Semver { major: bound.major, minor: bound.minor + 1, patch: 0 }
-        return semver_cmp(ver, upper) < 0
-    }
-    if t.starts_with("=") {
-        let bound = parse_semver(t[1..t.len()])?
-        return semver_cmp(ver, bound) == 0
-    }
-    let bound = parse_semver(t)?
-    semver_cmp(ver, bound) == 0
-}
-
-/// Evaluates whether `version` satisfies a semver `range`.
-/// Supports `*`, exact `1.2.3`, `^1.2.3`, `~1.2.3`, `>=`, `>`, `<=`, `<`, `=`,
-/// space/comma-separated AND clauses, and `||`-separated OR alternatives.
+/// Evaluates whether `version` satisfies a semver `range` via canonical `providers.semver_matches_range`.
 pub fn semver_satisfies(version: str, range: str) -> bool fails { ContractError } {
-    let ver = parse_semver(version)?
+    let _ = parse_semver(version)?
     let trimmed = range.trim()
     if trimmed.is_empty() || trimmed == "*" { return true }
-    let branches = trimmed.split("||")
-    for branch in branches {
-        let b = branch.trim()
-        if b.is_empty() { fail .InvalidRange }
-        let normalized = b.replace(",", " ")
-        let tokens = normalized.split(" ")
-        let all_ok = true
-        let saw_atom = false
-        for tok in tokens {
-            let clean = tok.trim()
-            if clean.is_empty() { continue }
-            saw_atom = true
-            if !match_atom(ver, clean)? {
-                all_ok = false
-                break
-            }
-        }
-        if !saw_atom { fail .InvalidRange }
-        if all_ok { return true }
-    }
-    false
+    if !providers.valid_semver_range(trimmed) { fail .InvalidRange }
+    providers.semver_matches_range(version, trimmed)
 }
 
 /// Checks whether a plugin's `engines.amazme` constraint allows `host_version`.
@@ -170,8 +72,17 @@ pub struct DependencyIssue {
     pub reason: str = ""
 }
 
+@derive(Eq)
+pub struct ContractImportRegistration {
+    pub subscriber_plugin: str = ""
+    pub contract: str = ""
+    pub range: str = "*"
+    pub optional: bool = false
+}
+
 pub struct ContractRouter {
     pub exports: Vec<ContractRegistration> = []
+    pub imports: Vec<ContractImportRegistration> = []
     pub installed_versions: Map<str, str> = Map.new()
 }
 
@@ -208,6 +119,33 @@ pub fn ContractRouter.register_export(
     })
 }
 
+pub fn ContractRouter.register_import(
+    mut rt: ContractRouter,
+    subscriber_plugin: str,
+    spec: ContractImportSpec,
+) fails { ContractError } {
+    if spec.name.trim().is_empty() { fail .ContractNotFound }
+    let range = spec.range.trim()
+    if !range.is_empty() && range != "*" && !providers.valid_semver_range(range) {
+        fail .InvalidRange
+    }
+    let eff_range = if range.is_empty() { "*" } else { range }
+    for existing in rt.imports {
+        if existing.subscriber_plugin == subscriber_plugin &&
+            existing.contract == spec.name &&
+            existing.range == eff_range
+        {
+            return
+        }
+    }
+    rt.imports.push(ContractImportRegistration {
+        subscriber_plugin: subscriber_plugin.clone()
+        contract: spec.name.clone()
+        range: eff_range
+        optional: spec.optional
+    })
+}
+
 pub fn ContractRouter.unregister_plugin(mut rt: ContractRouter, plugin_id: str) {
     let _ = rt.installed_versions.remove(plugin_id)
     let kept = Vec.new<ContractRegistration>()
@@ -217,6 +155,13 @@ pub fn ContractRouter.unregister_plugin(mut rt: ContractRouter, plugin_id: str) 
         }
     }
     rt.exports = move kept
+    let kept_imports = Vec.new<ContractImportRegistration>()
+    for imp in rt.imports {
+        if imp.subscriber_plugin != plugin_id {
+            kept_imports.push(imp.clone())
+        }
+    }
+    rt.imports = move kept_imports
 }
 
 /// Resolves the highest matching exported contract version for `(contract, range, method)`.
@@ -226,7 +171,7 @@ pub fn ContractRouter.resolve_method(rt: ContractRouter, contract: str, range: s
     let found_contract = false
     let found_version = false
     let best_idx: Option<u64> = .None
-    let best_ver = Semver {}
+    let best_ver = providers.SemVer {}
 
     for i in 0..rt.exports.len() {
         let reg = rt.exports[i]
@@ -271,6 +216,46 @@ pub fn ContractRouter.has_event(rt: ContractRouter, contract: str, version: str,
         }
     }
     false
+}
+
+/// Verifies that `emitter_plugin` exports `(contract, event_name)` and returns the highest exported version.
+pub fn ContractRouter.resolve_event_export(
+    rt: ContractRouter,
+    emitter_plugin: str,
+    contract: str,
+    event_name: str,
+) -> Option<str> {
+    let best_ver_str = ""
+    let best_ver = providers.SemVer {}
+    for reg in rt.exports {
+        if reg.provider_plugin != emitter_plugin || reg.contract != contract { continue }
+        if !reg.events.contains(event_name) { continue }
+        let .Some(parsed) = providers.parse_semver(reg.version) else { continue }
+        if best_ver_str.is_empty() || providers.compare_semver(parsed, best_ver) == .Greater {
+            best_ver_str = reg.version.clone()
+            best_ver = move parsed
+        }
+    }
+    if best_ver_str.is_empty() { .None } else { .Some(move best_ver_str) }
+}
+
+/// Returns deduplicated subscriber plugin IDs whose registered `contracts.imports` match `(contract, version)`.
+pub fn ContractRouter.resolve_event_subscribers(
+    rt: ContractRouter,
+    emitter_plugin: str,
+    contract: str,
+    version: str,
+) -> Vec<str> {
+    let out = Vec.new<str>()
+    for imp in rt.imports {
+        if imp.subscriber_plugin == emitter_plugin || imp.contract != contract { continue }
+        if (try semver_satisfies(version, imp.range)) is .Ok(true) {
+            if !out.contains(imp.subscriber_plugin) {
+                out.push(imp.subscriber_plugin.clone())
+            }
+        }
+    }
+    move out
 }
 
 /// Validates a plugin's `requires` and `contracts.imports` against the router state.
