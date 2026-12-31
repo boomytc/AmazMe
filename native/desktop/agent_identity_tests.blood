@@ -1,0 +1,199 @@
+namespace desktop
+
+priv fn identity_demo(width: f32) -> State {
+    let s = seeded_chat(agent.Session {
+        id: "team", folder: "/sample", branch: "main", run: "check", phase: "waiting", seq: 12
+        title: "桌面工作台交互复核", children: ["child-1", "child-2", "child-3", "child-4"]
+    })
+    s.conversation.viewport = width
+    s.conversation.waiting_on = [
+        agent.Session { parent: "team", id: "child-1", folder: "/sample", readonly: true, run: "r1",
+            title: "检查侧边栏与项目切换", phase: "generating", turn: 2, rounds: 8 }
+        agent.Session { parent: "team", id: "child-2", folder: "/sample", readonly: true, run: "r2",
+            title: "检查侧边栏与项目切换", phase: "executing", turn: 4, rounds: 8 }
+        agent.Session { parent: "team", id: "child-3", folder: "/sample", readonly: true, run: "r3",
+            title: "校验键盘导航与输入法组合文字的快捷键边界", phase: "queued", rounds: 6 }
+        agent.Session { parent: "team", id: "child-4", folder: "/sample", readonly: true, run: "r4",
+            title: "复核更改范围", phase: "approval", review: true, turn: 1, rounds: 4 }
+    ]
+    s.bg_terminals.jobs = [agent.BgJob { job_id: "build", sid: "team", run: "check", cmd: "./start.sh check --offline", start_ns: 30 }]
+    if width >= RIGHT_BREAKPOINT { set_right_pane(mut s, "activity") }
+    else { s.controls.running_tasks_open = true }
+    move s
+}
+
+priv fn identity_rows(width: f32) -> ui.Id {
+    if width < RIGHT_BREAKPOINT { popover_anchor().child("running-tasks-popover").child("tasks") }
+    else { ui.key("root").child("right-pane").child("right-body:activity").child("subagents-card") }
+}
+
+priv fn identity_value(scene: ui.Scene<Msg>, id: ui.Id, expected: str) -> bool {
+    let .Some(node) = scene.a11y.node(id) else { return false }
+    let at = node.value_at.to_u64()
+    scene.a11y.curr.name_bytes()[at..at + node.value_len.to_u64()] == std.bytes.of_str(expected)
+}
+
+test "task marks survive sidebar reordering, paging, sibling completion and preview refresh" {
+    let s = identity_demo(1120.0)
+    let fallback = child_mark(s, "pending-list-item")
+    let first = s.conversation.waiting_on[0].clone()
+    let second = s.conversation.waiting_on[1].clone()
+    assert first.title == second.title && child_mark(s, first.id) == "A" && child_mark(s, second.id) == "B"
+    s.conversation.sessions = [second.clone(), first.clone()]
+    s.conversation.waiting_on = [second.clone(), first.clone()]
+    assert child_mark(s, second.id) == "B" && running_children(s) == 2
+    s.conversation.waiting_on = [second.clone()]
+    assert running_children(s) == 1 && child_mark(s, second.id) == "B"
+    act(mut s, .Sessions { offset: agent.PAGE })
+    assert child_mark(s, second.id) == "B" && running_children(s) == 1
+    act(mut s, control(.InspectSubagent { id: second.id.clone() }))
+    assert s.child_preview.mark == "B" && s.child_preview.phase == "执行工具 · 第 4 轮"
+    let request = agent.Request { op: "show", session: second.id.clone(), call: s.child_preview.ticket.clone() }
+    s.conversation.waiting_on.clear()
+    let updated = agent.Session { title: "复核结束", turn: 5, phase: "done", seq: 8, ..second.clone() }
+    child_received(mut s, request, agent.Reply { status: "ok", view: .Some(move updated) }, 2)
+    assert s.child_preview.mark == "B" && s.child_preview.finished && s.child_preview.title == "复核结束"
+    assert s.child_preview.phase == "已完成 · 第 5 轮"
+    assert fallback.len() == 2 && child_mark(s, "pending-list-item") == fallback
+}
+
+test "task statuses use only the matching non-stale run and never fake completion from a round budget" {
+    let s = identity_demo(600.0)
+    let waiting = agent.Session { phase: "queued", turn: 0, seq: 5, ..s.conversation.waiting_on[0].clone() }
+    s.conversation.waiting_on = [waiting.clone()]
+    let latest = agent.Session { seq: 8, turn: 8, phase: "executing", ..waiting.clone() }
+    for other in [
+        agent.Session { seq: 4, ..latest.clone() }, agent.Session { run: "different", ..latest.clone() },
+        agent.Session { parent: "elsewhere", ..latest.clone() }, agent.Session { id: "child-2", ..latest.clone() }
+    ] {
+        s.conversation.sessions = [other.clone()]
+        assert child_status(child_snapshot(s, waiting)) == "排队中"
+    }
+    s.conversation.sessions = [latest.clone()]
+    assert child_status(child_snapshot(s, waiting)) == "执行工具 · 第 8 轮" && running_children(s) == 1
+    s.conversation.sessions = [agent.Session { phase: "done", ..latest.clone() }]
+    assert running_children(s) == 0
+    act(mut s, control(.StopSubagent { id: waiting.id.clone(), run: waiting.run.clone() }))
+    assert s.conversation.plan.is_none()
+}
+
+test "child controls reserve the title width and expose matching status, stop and preview targets" {
+    for width in [600.0f32, 1079.0f32, 1080.0f32, 1200.0f32] {
+        let s = identity_demo(width)
+        s.book.dark = width == 1079.0 || width == 1080.0
+        let scene = ui.Scene.open<Msg>(4096, width, 540.0)
+        defer scene.close()
+        let sh = ui.FakeShell {}
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let rows = identity_rows(width)
+        let first = rows.child("ch:child-1")
+        let second = rows.child("ch:child-2")
+        let open = second.child("open")
+        let stop = second.child("stop")
+        let status = "助手 B，执行工具 · 第 4 轮"
+        assert sidebar_button(scene, open, "查看子任务 检查侧边栏与项目切换") && identity_value(scene, open, status)
+        assert sidebar_button(scene, stop, "停止子任务 检查侧边栏与项目切换") && identity_value(scene, stop, status)
+        assert identity_value(scene, first.child("open"), "助手 A，正在回复 · 第 2 轮")
+        let before = box(scene, stop)
+        let prior = box(scene, open)
+        assert before.w == 26.0 && before.h == 26.0 && prior.h == CHILD_TASK_HEIGHT
+        assert prior.x + prior.w < before.x && scene.rect_of(stop.child("glyph")).is_none()
+        hover_control(mut scene, mut s, open)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(stop.child("glyph")).is_some() && box(scene, stop) == before && box(scene, open) == prior
+        assert scene.rect_of(first.child("stop").child("glyph")).is_none()
+        if width == 600.0 || width == 1080.0 {
+            click(mut scene, mut s, stop)
+            assert s.conversation.plan is .Some(r) && r.op == "stop" && r.session == "child-2" && r.expected == "r2"
+            assert s.child_preview.id.is_empty()
+        } else {
+            if width < RIGHT_BREAKPOINT { click(mut scene, mut s, open.child("icon")) }
+            else {
+                scene.input(mut s, .Focus { id: open })
+                scene.input(mut s, .Key { key: .Enter })
+            }
+            assert s.child_preview.id == "child-2" && s.child_preview.mark == "B" && s.conversation.plan.is_none()
+            assert s.book.session == "team"
+        }
+    }
+}
+
+test "native child rows preserve both text baselines, their title inset and the compact list height" {
+    provide { ui.WindowHost } {
+        for width in [600.0f32, 1080.0f32, 1280.0f32] {
+            let win = ui.Window.open(width, 540.0, "Task layout", .Light, .Headless { scale: .Scale1x })
+            defer win.close()
+            let scene = ui.Scene.open<Msg>(4096, width, 540.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let s = identity_demo(width)
+            s.book.dark = width == 1080.0
+            s.swarm_panel.runs = [agent.SwarmRun { sid: "team", swarm_id: "group", status: "running" }]
+            let _ = scene.step_host(s, mut win)
+            let rows = identity_rows(width)
+            let prior = 0.0f32
+            for idx in 1..5 {
+                let row = rows.child("ch:child-$idx")
+                let open = row.child("open")
+                let frame = box(scene, row)
+                let area = box(scene, open)
+                let icon = box(scene, open.child("icon"))
+                let title = box(scene, open.child("content").child("name"))
+                let meta = box(scene, open.child("content").child("status").child("meta"))
+                assert frame.h == CHILD_TASK_HEIGHT && frame.y >= prior && area.h == frame.h
+                assert icon.w == 18.0 && icon.h == icon.w && aligned(icon.y + icon.h / 2.0, frame.y + frame.h / 2.0)
+                assert aligned(title.x, area.x + 27.0) && icon.x + icon.w < title.x
+                assert aligned(title.x + title.w, area.x + area.w - 6.0)
+                assert title.y >= area.y && title.y + title.h <= meta.y && meta.y + meta.h <= area.y + area.h
+                assert title.x + title.w < box(scene, row.child("stop")).x
+                prior = frame.y + frame.h
+            }
+            let long_name = rows.child("ch:child-3").child("open")
+            hover_control(mut scene, mut s, long_name)
+            let _ = scene.step_host(s, mut win)
+            if width >= RIGHT_BREAKPOINT {
+                assert s.hint.text == s.conversation.waiting_on[2].title && hint_present(s.hint, scene)
+            } else { assert s.hint.text.is_empty() }
+            if width < RIGHT_BREAKPOINT {
+                let list = box(scene, rows)
+                assert list.h == 4.0 * CHILD_TASK_HEIGHT + 2.0 * 34.0 + 53.0
+                assert list.h == task_layout(s, width, 540.0).list
+                let last = box(scene, rows.child("bg:build"))
+                assert prior <= last.y && last.y + last.h <= list.y + list.h
+                assert list.y > NAV_BAR_HEIGHT && list.y + list.h < box(scene, ui.key("root").child("body").child("composer")).y
+            }
+        }
+    }
+}
+
+test "long task lists scroll to the last action and an offline stop remains disabled" {
+    let s = identity_demo(600.0)
+    for i in 5..13 {
+        s.conversation.waiting_on.push(agent.Session {
+            parent: "team", id: "child-$i", folder: "/sample", readonly: true, run: "r$i"
+            title: "检查任务 $i", phase: "executing", turn: i
+        })
+    }
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let rows = identity_rows(600.0)
+    let list = box(scene, rows)
+    assert list.h <= 360.0 && list.y > NAV_BAR_HEIGHT
+    scene.input(mut s, .Wheel { x: list.x + 80.0, y: list.y + 20.0, dy: 10000.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let last = box(scene, rows.child("bg:build"))
+    assert last.y + last.h <= list.y + list.h + 1.0 && last.y >= list.y
+    let stop = rows.child("ch:child-12").child("stop")
+    let rect = box(scene, stop)
+    assert rect.y >= list.y && rect.y + rect.h < last.y
+    s.online = false
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.a11y.node(stop.child("disabled")) is .Some(node) && node.flags & ui.DISABLED != 0u8
+    click(mut scene, mut s, stop)
+    assert s.conversation.plan.is_none() && s.child_preview.id.is_empty()
+}

@@ -144,12 +144,17 @@ priv fn job_time(s: State, job: agent.BgJob) -> str {
     if job.deadline_ms != 0 { "剩余 $duration" } else { "最多等待 $duration" }
 }
 
-priv fn task_summary(s: State) -> str {
+priv fn running_groups(s: State) -> u64 {
     let groups = 0u64
     if ext_enabled(s, "amazme.swarm") {
         for r in s.swarm_panel.runs { if r.status == "running" { groups += 1 } }
     }
-    let children = running_subagents_count(s).saturating_sub(groups)
+    groups
+}
+
+priv fn task_summary(s: State) -> str {
+    let groups = running_groups(s)
+    let children = running_children(s)
     let bg = running_bg_jobs_count(s)
     let pieces: Vec<str> = []
     if children > 0 {
@@ -186,9 +191,12 @@ priv struct TaskLayout {
 }
 
 priv fn task_layout(s: State, width: f32, height: f32) -> TaskLayout {
-    let total = running_tasks_count(s)
-    let both = running_bg_jobs_count(s) > 0 && running_subagents_count(s) > 0
-    let content = total.to_f32() * 34.0 + (if both { 53.0f32 } else { 26.0f32 })
+    let groups = running_groups(s)
+    let children = running_children(s)
+    let bg = running_bg_jobs_count(s)
+    let both = bg > 0 && (groups + children) > 0
+    let content = (groups + bg).to_f32() * 34.0 + children.to_f32() * CHILD_TASK_HEIGHT +
+        (if both { 53.0f32 } else { 26.0f32 })
     let limit = std.f32.min(360.0, content)
     let base = composer_popover_bottom(s, width, height)
     let bottom = base
@@ -205,7 +213,8 @@ priv fn task_layout(s: State, width: f32, height: f32) -> TaskLayout {
         }
     }
     let room = height - bottom - NAV_BAR_HEIGHT - 24.0
-    TaskLayout { list: std.f32.max(34.0, std.f32.min(limit, room)), bottom }
+    let minimum = if children > 0 { CHILD_TASK_HEIGHT } else { 34.0f32 }
+    TaskLayout { list: std.f32.max(minimum, std.f32.min(limit, room)), bottom }
 }
 
 // A delayed sidebar list must not resurrect a delegate whose report has
@@ -213,15 +222,17 @@ priv fn task_layout(s: State, width: f32, height: f32) -> TaskLayout {
 priv fn sidebar_child(s: State, row: agent.Session) -> bool {
     if !standalone_child(s, row) { return false }
     if s.conversation.view is .Some(c) && c.children.contains(row.id) { return false }
+    for pending in s.conversation.waiting_on { if pending.id == row.id { return false } }
     true
 }
 
-priv fn task_children(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn task_children(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, popover_width: f32 = 0.0) {
+    let width = if popover_width > 0.0 { popover_width - 14.0 } else { RIGHT_SIDEBAR_WIDTH - 36.0 }
     for row in s.conversation.waiting_on {
-        if standalone_child(s, row) { child_task_row(s, mut v, t, row) }
+        if standalone_child(s, row) { child_task_row(s, mut v, t, row, width) }
     }
     for row in s.conversation.sessions {
-        if sidebar_child(s, row) { child_task_row(s, mut v, t, row) }
+        if sidebar_child(s, row) { child_task_row(s, mut v, t, row, width) }
     }
 }
 

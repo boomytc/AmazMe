@@ -6,6 +6,8 @@ priv struct ChildPreview {
     folder: str = ""
     title: str = ""
     phase: str = ""
+    phase_code: str = ""
+    mark: str = ""
     body: str = ""
     ticket: str = ""
     seq: u64 = 0
@@ -14,14 +16,17 @@ priv struct ChildPreview {
 }
 
 priv fn open_child_preview(mut s: State, id: str) {
-    let .Some(row) = find_sidebar_session(s, id) else { return }
+    let .Some(source) = find_sidebar_session(s, id) else { return }
+    let row = child_snapshot(s, source)
     if s.book.session.is_empty() || row.parent != s.book.session || composing(s.note) { return }
-    close_composer_popovers(mut s)
-    s.side_ticket += 1
-    s.child_preview = ChildPreview {
+    let ticket = s.side_ticket + 1
+    let preview = ChildPreview {
         id: id.clone(), folder: row.folder.clone(), title: visible_name(row.title)
-        phase: chat_phase(row), ticket: "${s.side_ticket}"
+        phase: child_status(row), phase_code: row.phase.clone(), mark: child_mark(s, id), ticket: "$ticket"
     }
+    close_composer_popovers(mut s)
+    s.side_ticket = ticket
+    s.child_preview = move preview
 }
 
 priv fn child_received(mut s: State, req: agent.Request, move reply: agent.Reply, now: u64) {
@@ -29,7 +34,9 @@ priv fn child_received(mut s: State, req: agent.Request, move reply: agent.Reply
     s.child_preview.due = now + 1_500_000_000
     if reply.status == "unchanged" { return }
     if reply.status == "ok" && reply.view is .Some(c) && c.id == req.session && c.parent == s.book.session {
-        s.child_preview.phase = chat_phase(c)
+        s.child_preview.phase = child_status(c)
+        s.child_preview.phase_code = c.phase.clone()
+        if !c.title.trim().is_empty() { s.child_preview.title = visible_name(c.title.trim()) }
         s.child_preview.seq = c.seq
         s.child_preview.finished = !agent.active(c) && c.phase != "unknown"
         let body = c.preview.clone()
@@ -43,6 +50,7 @@ priv fn child_received(mut s: State, req: agent.Request, move reply: agent.Reply
     }
     s.child_preview.finished = true
     s.child_preview.phase = "读取失败"
+    s.child_preview.phase_code = "failed"
     s.child_preview.body = if reply.status == "ok" { "子任务已不可用" } else { problem(reply) }
 }
 
@@ -62,13 +70,14 @@ priv fn task_detail(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }) { mut v =>
         v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
         v.row("bar", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            icons.icon(mut v, "icon", .Team, 15.0, t.muted)
+            child_badge(mut v, t, child.mark)
             line(mut v, "title", nav_label(mut v, title, 222.0, ui.Font { size_pt: 14.0 }, true), t.text, 13.5, true)
+            v.describe(0u8, "助手 ${child.mark}")
             hint_for(mut v, title, t, "title")
             icon_button(mut v, "close", .Close, "关闭子任务预览", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
         }
-        line(mut v, "phase", child.phase, t.muted, 12.5, false)
+        child_status_line(mut v, t, child.phase, chat_ink(agent.Session { phase: child.phase_code.clone() }, t))
         v.scroll("reply:${child.id}", ui.Box { h: .Fill }) { mut v =>
             let at = 0u64
             let i = 0u64

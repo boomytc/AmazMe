@@ -1,0 +1,66 @@
+namespace desktop
+
+priv const CHILD_TASK_HEIGHT: f32 = 40.0
+
+// The parent records the launch order, including children that have already
+// returned. Never renumber siblings from the sorted or filtered sidebar.
+priv fn child_mark(s: State, id: str) -> str {
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    if s.conversation.view is .Some(parent) && parent.id == s.book.session {
+        for i in 0..std.num.min(parent.children.len(), letters.len()) {
+            if parent.children[i] == id { return letters[i..i+1].clone() }
+        }
+    }
+    // A sidebar-only task can arrive before the parent snapshot.
+    let key = std.hash.crc32(std.bytes.of_str(id)).to_u64()
+    let a = key % letters.len()
+    let b = key / letters.len() % letters.len()
+    "${letters[a..a+1]}${letters[b..b+1]}"
+}
+
+priv fn child_badge(mut v: ui.View<Msg>, t: bloodlineui.Theme, mark: str) {
+    if mark.is_empty() { icons.icon(mut v, "icon", .Team, 18.0, t.muted); return }
+    let tones = [0x5880acu32, 0x8a6aabu32, 0x41867fu32, 0xaa7651u32, 0x59767fu32, 0xa56684u32]
+    let tint = bloodlineui.color(tones[mark.byte(0).to_u64().saturating_sub(65) % 6])
+    let fg = tint.mix_srgb(bloodlineui.color(t.text), if t.dark { 0.63 } else { 0.36 })
+    let bg = bloodlineui.color(popover_surface(t)).mix_srgb(tint, if t.dark { 0.28 } else { 0.14 })
+    v.row("icon", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, align: .Center,
+        style: v.style(ui.Style {
+            bg: .Some(bg)
+            radius: 6.0, squircle: true, corners: .Squircle
+        })
+    }) { mut v =>
+        v.text_box("label", mark, .Fill, .Hug, v.style(ui.Style {
+            color: .Some(fg), text_align: .Some(.Center), text_trim: .Cap
+            font: ui.Font { size_pt: if mark.len() == 1 { 11.5 } else { 9.0 }, face: ui.FACE_SEMIBOLD }
+        }))
+        v.decorative()
+    }
+}
+
+// The parent's compact waiting snapshot can omit the turn. Supplement it
+// only from a matching current run, never an older or unrelated list entry.
+priv fn child_snapshot(s: State, row: agent.Session) -> view agent.Session from { s, row } {
+    if !row.run.is_empty() && row.parent == s.book.session {
+        for item in s.conversation.sessions {
+            if item.id != row.id || item.parent != row.parent || item.run != row.run { continue }
+            if item.seq > row.seq || (item.seq == row.seq && item.phase == row.phase && item.turn > row.turn) {
+                return item
+            }
+        }
+    }
+    row
+}
+
+priv fn child_status(row: agent.Session) -> str {
+    let phase = chat_phase(row)
+    if row.turn == 0 || row.run.is_empty() { return move phase }
+    "$phase · 第 ${row.turn} 轮"
+}
+
+priv fn child_status_line(mut v: ui.View<Msg>, t: bloodlineui.Theme, label: str, ink: u32) {
+    v.row("status", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        icons.icon(mut v, "dot", .FilledDot, 5.0, ink)
+        line(mut v, "meta", label, t.muted, 11.5, false)
+    }
+}

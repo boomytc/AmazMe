@@ -2487,8 +2487,10 @@ priv fn can_stop_task(s: State, op: str, id: str) -> bool {
         !control_request_pending(s, op, id)
 }
 
-priv fn standalone_child(s: State, row: agent.Session) -> bool {
-    if s.book.session.is_empty() || row.parent != s.book.session || (!agent.active(row) && row.phase != "unknown") { return false }
+priv fn standalone_child(s: State, source: agent.Session) -> bool {
+    if s.book.session.is_empty() || source.parent != s.book.session { return false }
+    let row = child_snapshot(s, source)
+    if !agent.active(row) && row.phase != "unknown" { return false }
     if row.id.starts_with("swarm-") {
         for run in s.swarm_panel.runs {
             if agent.swarm_child_matches(run, row.id) { return false }
@@ -2499,12 +2501,11 @@ priv fn standalone_child(s: State, row: agent.Session) -> bool {
 
 // Each group is one actionable task even when it has multiple workers.
 priv fn running_subagents_count(s: State) -> u64 {
+    running_groups(s) + running_children(s)
+}
+
+priv fn running_children(s: State) -> u64 {
     let count = 0u64
-    if ext_enabled(s, "amazme.swarm") {
-        for run in s.swarm_panel.runs {
-            if run.status == "running" { count += 1 }
-        }
-    }
     for row in s.conversation.waiting_on {
         if standalone_child(s, row) { count += 1 }
     }
@@ -2605,30 +2606,37 @@ priv fn composer_popover_bottom(s: State, width: f32, height: f32) -> f32 {
     composer_margin(s, width, height) + composer_height(s, width) + inline_strip_height(s, width, height) + 8.0
 }
 
-priv fn child_task_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: agent.Session) {
+priv fn child_task_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, source: agent.Session, width: f32) {
+    let row = child_snapshot(s, source)
     let label = visible_name(if row.title.trim().is_empty() { row.id.clone() } else { row.title.trim() })
+    let mark = child_mark(s, row.id)
+    let status = child_status(row)
     let key = "ch:${row.id}"
     let hot = task_hover(s, mut v, v.scope_id().child(key))
-    v.row(key, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 4.0,
+    v.row(key, ui.Box { h: .Fixed { pt: CHILD_TASK_HEIGHT }, align: .Center, gap: 4.0,
         style: v.style(ui.Style { radius: 8.0, bg: .Some(if hot { glass_hover_bg(t) } else { ui.Color.clear() }) }) }) { mut v =>
         v.row("open", ui.Box {
-            h: .Fill, align: .Center, gap: 7.0, pad: ui.Insets.xy(6.0, 0.0)
+            h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets { left: 3.0, right: 6.0 }
             style: v.style(ui.Style { radius: 7.0, focus_for: v.scope_id().child("open"), pressed_bg: .Some(glass_pressed_bg(t)) })
         }) { mut v =>
-            icons.icon(mut v, "icon", .Team, 14.0, t.muted)
-            line(mut v, "name", label, if hot { t.text } else { t.muted }, 13.0, hot)
-            if row.phase == "paused" || row.phase == "question" || row.phase == "approval" {
-                bloodlineui.text(mut v, "meta", chat_phase(row), t, bloodlineui.Text { size: 11.5, muted: true })
+            child_badge(mut v, t, mark)
+            v.col("content", ui.Box { h: .Fill, justify: .Center, gap: 1.5 }) { mut v =>
+                line(mut v, "name", label, t.text, 13.0, false)
+                child_status_line(mut v, t, status, chat_ink(row, t))
             }
         }
         v.on_click(control(.InspectSubagent { id: row.id.clone() }))
         v.describe_label("查看子任务 $label")
-        if agent.active(row) {
+        v.describe(0u8, "助手 $mark，$status")
+        let active = agent.active(row)
+        let room = width - 27.0 - 6.0 - (if active { 30.0f32 } else { 0.0f32 })
+        if v.measure_text(label, ui.Font { size_pt: 13.0 }) > room { hint_for(mut v, label, t, "open") }
+        if active {
+            let disabled = !s.online || blocked(s)
             icon_button(mut v, "stop", .Stop, "停止子任务 $label", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: !s.online || blocked(s) },
-                control(.StopSubagent { id: row.id.clone(), run: row.run.clone() }), "", hot)
-        } else {
-            bloodlineui.text(mut v, "unknown", "待确认", t, bloodlineui.Text { size: 11.5, muted: true })
+                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled },
+                control(.StopSubagent { id: row.id.clone(), run: row.run.clone() }), "助手 $mark", hot)
+            if !disabled { v.describe(0u8, "助手 $mark，$status") }
         }
     }
 }
@@ -2651,7 +2659,7 @@ priv fn running_tasks_popover_view(s: State, mut v: ui.View<Msg>, t: bloodlineui
                     if run.status == "running" { swarm_row(mut v, t, run) }
                 }
             }
-            task_children(s, mut v, t)
+            task_children(s, mut v, t, card_w)
             if running_bg_jobs_count(s) > 0 {
                 if sub > 0 { bloodlineui.divider(mut v, "separator", t, false) }
                 task_section(mut v, "background", "后台任务", t, sub == 0)
