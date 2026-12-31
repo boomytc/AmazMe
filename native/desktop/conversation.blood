@@ -20,7 +20,7 @@ priv enum ChatCmd {
     Evidence { action: EvidenceAction }
     Panel { name: str }
     BranchName { value: str }, FocusSummary
-    ChooseAnswer { at: u64, index: u64 }
+    Question { revision: u64, target: QuestionTarget, action: QuestionAction }
     FillPlan, Parallel { n: u64 }, TaskInfo { key: str }
     OpenTask { run: str, key: str }
     Intent { name: str, at: u64 = 0 }
@@ -414,10 +414,9 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
             s.conversation.archived_due = 0
         }
         .History { older } => turn_history(mut s, older)
-        .ChooseAnswer { at, index } => use_choice(mut s, at, index)
+        .Question { revision, target, action } => if revision == s.revision { handle_question(mut s, target, action) }
         .Intent { name, at } => if !blocked(s) && !composing(s.note) {
-            if name == "answer" && !(s.conversation.view is .Some(c) && c.phase == "question" &&
-                c.question is .Some(q) && q.at == at) { return }
+            if name == "answer" { return }
             set_intent(mut s, name, at)
         }
         .Review { session, run, call, seal } => {
@@ -439,6 +438,7 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
             }
         }
         .Command { request } => {
+            if (request.op == "approve" || request.op == "deny") && s.conversation.panel != "review" { return }
             if showing_inbox(s) && request.op != "stop" { return }
             if !s.online || blocked(s) || composing(s.note) { return }
             if !s.conversation.stale && s.conversation.view is .Some(c) && matches_view(c, request, s.conversation.reviewing) {

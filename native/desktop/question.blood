@@ -5,13 +5,55 @@ priv fn answering(s: State, c: agent.Session) -> bool {
         c.question is .Some(q) && q.at == s.book.fork_at
 }
 
-priv fn use_choice(mut s: State, at: u64, index: u64) {
+// Sequence numbers are local to a session. Delayed clicks from an earlier
+// visit must never address another question or carry an authorization command.
+@derive(Eq)
+priv struct QuestionTarget {
+    session: str
+    branch: str
+    run: str
+    call: str
+    at: u64
+}
+
+priv enum QuestionAction {
+    Open
+    Dismiss
+    Fill { text: str }
+    Send { text: str }
+}
+
+priv fn question_target(c: agent.Session, q: agent.Question) -> QuestionTarget {
+    QuestionTarget { session: c.id.clone(), branch: c.branch.clone(),
+        run: c.run.clone(), call: q.call.clone(), at: q.at }
+}
+
+priv fn question_message(s: State, c: agent.Session, q: agent.Question, move action: QuestionAction) -> Msg {
+    chat(.Question { revision: s.revision, target: question_target(c, q), action: move action })
+}
+
+priv fn handle_question(mut s: State, target: QuestionTarget, action: QuestionAction) {
     let .Some(c) = s.conversation.view else { return }
     let .Some(q) = c.question else { return }
-    if !writable(s) || !answering(s, c) || at != q.at || index >= q.options.len() || s.note.doc.len() > 0 { return }
-    add_text(mut s, q.options[index])
-    remember(mut s)
-    s.focus_on_open = true
+    if s.nav && s.conversation.viewport < BREAKPOINT { return }
+    if c.phase != "question" || c.id != s.book.session || c.branch != s.book.branch || !writable(s) || !s.conversation.panel.is_empty() ||
+        target != question_target(c, q) { return }
+    match action {
+        .Open => set_intent(mut s, "answer", q.at)
+        .Fill { text } => {
+            if !answering(s, c) || !q.options.contains(text) || s.note.doc.len() > 0 { return }
+            add_text(mut s, text)
+            remember(mut s)
+            s.focus_on_open = true
+        }
+        .Dismiss => {
+            if show_quick_replies(s, s.conversation.viewport) { s.dismissed_question = .Some(target.clone()) }
+        }
+        .Send { text } => {
+            if !q.options.contains(text) || !show_quick_replies(s, s.conversation.viewport) { return }
+            s.conversation.plan = .Some(answer_request(c, q, text))
+        }
+    }
 }
 
 priv fn question_form(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
@@ -37,7 +79,7 @@ priv fn question_form(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: ag
                         }
                         icons.icon(mut v, "use", .ArrowDown, 16.0, if disabled { t.muted } else { t.accent })
                     }
-                    if !disabled { v.on_click(chat(.ChooseAnswer { at: q.at, index })) }
+                    if !disabled { v.on_click(question_message(s, c, q, .Fill { text: label.clone() })) }
                     v.describe(if disabled { ui.DISABLED } else { 0u8 }, label)
                     v.describe_click_label("填入回答，不发送")
                     hint_for(mut v, if disabled && s.note.doc.len() > 0 { "输入框已有内容，请先清空" } else { "填入回答，不发送" }, t, name)
@@ -54,7 +96,7 @@ priv fn question_form(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: ag
 priv fn answer_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
     let disabled = blocked(s) || composing(s.note)
     icon_button(mut v, "cancel-intent", .Back, "返回对话", t, bloodlineui.Action { kind: .Ghost, disabled },
-        chat(.Intent { name: "send" }))
+        chat(.Intent { name: "send" }), "Esc")
     v.spacer("help", .Fill, .Fixed { pt: 1.0 })
     if answering(s, c) {
         icon_button(mut v, "stop", .Stop, "停止", t, bloodlineui.Action { disabled: disabled || !s.online }, command(c, "stop"))

@@ -2,20 +2,36 @@ namespace desktop
 
 priv const REPLY_HEIGHT: f32 = 30.0
 
+// An inline choice must read exactly as the text that will be sent. The full
+// form can show ambiguous labels for review without submitting on click.
+priv fn direct_answer_label(option: str) -> bool {
+    if option.is_empty() || option.trim() != option || option.contains("  ") || std.text.char_count(option) > 32 { return false }
+    for ch in std.text.chars(option) {
+        if ch < 32 || (ch >= 0x7f && ch <= 0x9f) || (ch != ' ' && std.text.is_whitespace(ch)) ||
+            (ch >= 0x202a && ch <= 0x202e) || (ch >= 0x2060 && ch <= 0x206f) ||
+            (ch >= 0x200b && ch <= 0x200f) || ch == 0xad || ch == 0x061c || ch == 0xfeff { return false }
+    }
+    true
+}
+
 // The live question owns the choices. Approvals always use inspect_call and
 // cannot be represented by an answer button.
 priv fn show_quick_replies(s: State, width: f32) -> bool {
-    if s.book.intent != "send" || !s.conversation.panel.is_empty() || composing(s.note) ||
+    if !s.online || !s.book.chat || s.conversation.stale || blocked(s) ||
+        s.book.intent != "send" || !s.conversation.panel.is_empty() || composing(s.note) ||
         !ext_enabled(s, "amazme.reply-dock") || reading_history(s) || !s.conversation.tail { return false }
     let .Some(c) = s.conversation.view else { return false }
     if c.id != s.book.session || c.branch != s.book.branch || c.phase != "question" || c.readonly || c.archived { return false }
     let .Some(q) = c.question else { return false }
     if q.call.is_empty() || q.options.is_empty() || q.options.len() > 4 ||
-        s.dismissed_question is .Some(hidden) && hidden == q { return false }
+        s.dismissed_question is .Some(hidden) && hidden == question_target(c, q) { return false }
     let need = 118.0f32
-    for option in q.options {
-        if option.len() > 36 || option.trim().is_empty() || option.contains("\n") || option.contains("\r") { return false }
-        need += 30.0 + ui.tokens.str_width_with(option, .Unicode).to_f32() * 11.0
+    for i in 0..q.options.len() {
+        let option = q.options[i]
+        if !direct_answer_label(option) { return false }
+        for j in 0..i { if q.options[j] == option { return false } }
+        // Reserve both quote glyphs, control insets and the inter-button gap.
+        need += 54.0 + ui.tokens.str_width_with(option, .Unicode).to_f32() * std.f32.max(10.0, reading_unit(option))
     }
     need <= content_width_for(s, width)
 }
@@ -25,31 +41,23 @@ priv fn answer_request(c: agent.Session, q: agent.Question, text: str) -> agent.
         call: q.call.clone(), text: text.clone() }
 }
 
-priv fn send_quick_reply(mut s: State, at: u64, request: agent.Request) {
-    if !writable(s) || !show_quick_replies(s, s.conversation.viewport) { return }
-    let .Some(c) = s.conversation.view else { return }
-    let .Some(q) = c.question else { return }
-    if q.at != at || !q.options.contains(request.text) || request != answer_request(c, q, request.text) { return }
-    s.conversation.plan = .Some(request.clone())
-}
-
 priv fn reply_dock_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if !show_quick_replies(s, v.width()) { return }
     let .Some(c) = s.conversation.view else { return }
     let .Some(q) = c.question else { return }
     v.row("reply-dock", ui.Box { h: .Fixed { pt: REPLY_HEIGHT }, gap: 6.0, align: .Center }) { mut v =>
-        bloodlineui.text(mut v, "hint", "直接回复", t, bloodlineui.Text { size: 12.0, muted: true })
+        bloodlineui.text(mut v, "hint", "直接答复", t, bloodlineui.Text { size: 12.0, muted: true })
         for i in 0..q.options.len() {
             let option = q.options[i]
-            let request = answer_request(c, q, option)
-            bloodlineui.action(mut v, "opt:$i", option, t,
+            bloodlineui.action(mut v, "opt:$i", "「$option」", t,
                 bloodlineui.Action { height: 28.0, disabled: !writable(s) },
-                control(.SendQuickReply { at: q.at, request: move request }))
+                question_message(s, c, q, .Send { text: option.clone() }))
+            v.describe_label("答复「$option」")
             v.describe_click_label("直接发送此回答")
             hint_for(mut v, "立即回复，保留当前草稿", t, "opt:$i")
         }
         v.spacer("space", .Fill, .Hug)
         icon_button(mut v, "dismiss", .Close, "收起快捷答复", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
-            control(.DismissQuickReplies { at: q.at }), "Esc")
+            question_message(s, c, q, .Dismiss), "Esc")
     }
 }

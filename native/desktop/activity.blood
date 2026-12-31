@@ -22,6 +22,7 @@ priv fn phase_label(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agen
     let verified = verified_link(s, c)
     let ink = if s.conversation.stale { t.muted }
         else if thinking { thinking_accent(t) }
+        else if c.phase == "question" { t.accent }
         else { chat_ink(c, t) }
     let style = if verified {
         v.style(ui.Style {
@@ -43,6 +44,8 @@ priv fn phase_label(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agen
         if verified { icons.icon(mut v, "check", .CheckCircle, 14.0, ink) }
         else if calling { icons.icon(mut v, "busy", .Terminal, 13.0, ink) }
         else if running_live { icons.icon(mut v, "busy", .Busy, 13.5, ink) }
+        else if c.phase == "question" { icons.icon(mut v, "ask", .Chat, 15.0, ink) }
+        else if c.phase == "approval" || c.phase == "unknown" { icons.icon(mut v, "guard", .Shield, 15.0, ink) }
         else { dot(mut v, ink) }
         v.text_box("phase", title, .Hug, .Hug, v.style(ui.Style {
             font: ui.Font { size_pt: 12.0, face: if verified || running_live { ui.FACE_MEDIUM } else { ui.FACE_REGULAR } }
@@ -78,8 +81,8 @@ priv fn run_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: age
     if agent.can_pause(c) {
         icon_button(mut v, "pause", .Pause, "暂停", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: !writable(s) }, command(c, "pause"))
     } else if c.phase == "question" && c.question is .Some(q) {
-        bloodlineui.action(mut v, "reply", "回答问题", t, bloodlineui.Action { kind: .Primary, height: 30.0 },
-            chat(.Intent { name: "answer", at: q.at }))
+        bloodlineui.action(mut v, "reply", "回答问题", t, bloodlineui.Action { kind: .Primary, height: 30.0, disabled: !writable(s) },
+            question_message(s, c, q, .Open))
     } else if c.pending is .Some(p) && (c.phase == "approval" || c.phase == "unknown") {
         bloodlineui.action(mut v, "review", if c.phase == "unknown" { "核实结果" } else { "查看请求" }, t,
             bloodlineui.Action { kind: .Primary, height: 30.0 }, inspect_call(c, p))
@@ -99,17 +102,34 @@ priv fn inline_activity(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: 
     run_controls(s, mut v, t, c)
 }
 
+priv fn pending_request(c: agent.Session) -> bool {
+    c.phase == "approval" || c.phase == "unknown" || c.phase == "question"
+}
+
+priv fn status_height(c: agent.Session) -> f32 {
+    if pending_request(c) { 40.0 } else { STATUS_HEIGHT }
+}
+
+priv fn dock_request(s: State, c: agent.Session) -> bool {
+    let available = if c.phase == "question" { c.question.is_some() } else { c.pending.is_some() }
+    available && pending_request(c) && c.id == s.book.session && c.branch == s.book.branch &&
+        s.book.intent == "send" && s.conversation.panel.is_empty() && !completing(s) &&
+        !reading_history(s) && ext_enabled(s, "amazme.reply-dock")
+}
+
 priv fn attention_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
-    let urgent = c.phase == "approval" || c.phase == "unknown" || c.phase == "question"
+    let urgent = pending_request(c)
     let has_goal = !urgent && !c.goal.is_empty() && !c.verified && !(c.phase == "queued" && !c.detail.is_empty())
+    let tint = if c.phase == "question" { t.accent } else { t.warning }
     let bg = if urgent {
-        ui.Color.from_rgb(t.warning, if t.dark { 0.12 } else { 0.07 })
+        ui.Color.from_rgb(tint, if t.dark { 0.10 } else { 0.045 })
     } else { ui.Color.from_rgb(t.text, if t.dark { 0.045 } else { 0.03 }) }
-    let border = if urgent { ui.Color.from_rgb(t.warning, if t.dark { 0.48 } else { 0.40 }) } else { glass_hairline(t) }
+    let border = if urgent { ui.Color.from_rgb(tint, if t.dark { 0.38 } else { 0.24 }) } else { glass_hairline(t) }
     v.row("status", ui.Box {
-        h: .Fixed { pt: STATUS_HEIGHT }, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
+        h: .Fixed { pt: status_height(c) }, gap: 8.0, align: .Center
+        pad: ui.Insets { left: 12.0, right: if urgent { 5.0 } else { 10.0 } }
         style: v.style(ui.Style {
-            radius: 9.0, squircle: true, corners: .Squircle, bg: .Some(bg)
+            radius: if urgent { 12.0 } else { 9.0 }, squircle: true, corners: .Squircle, bg: .Some(bg)
             border_w: 0.75, border: .Some(border)
         })
     }) { mut v =>
@@ -118,10 +138,11 @@ priv fn attention_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: ag
         let status = if (c.phase == "approval" || c.phase == "unknown") && c.pending is .Some(p) {
             let (_, item) = tool_heading(p)
             item
-        } else if c.phase == "queued" && !c.detail.is_empty() { c.detail.clone() }
+        } else if c.phase == "question" && c.question is .Some(q) { visible_name(short(q.text, 320)) }
+        else if c.phase == "queued" && !c.detail.is_empty() { c.detail.clone() }
         else if !c.goal.is_empty() && !c.verified { c.goal.clone() }
         else { "" }
-        line(mut v, "summary", status, if urgent { t.text } else { t.muted }, 12.5, urgent)
+        line(mut v, "summary", status, if urgent { t.text } else { t.muted }, 12.5, urgent && c.phase != "question")
         if c.phase == "idle" && !c.goal.is_empty() { hint_for(mut v, "目标已保存，发送消息后开始执行", t) }
         else if !status.is_empty() { hint_for(mut v, status, t, "summary") }
         run_controls(s, mut v, t, c)

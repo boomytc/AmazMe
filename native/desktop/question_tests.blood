@@ -17,22 +17,205 @@ test "choosing an answer only fills its own draft, stale choices never answer a 
     click(mut scene, mut s, body.child("question").child("choice:1").child("use"))
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert s.conversation.plan.is_none() && s.note.doc.text() == "JSON" && can_post(s)
-    act(mut s, chat(.ChooseAnswer { at: 8, index: 0 }))
+    let fill = question_message(s, c, q, .Fill { text: "CSV" })
+    act(mut s, fill)
     assert s.note.doc.text() == "JSON"
     act(mut s, .Start)
     assert s.conversation.plan is .Some(a) && a.op == "answer" && a.call == q.call && a.expected == "r" && a.text == "JSON"
     s.conversation.plan = .None
     let next = c.clone()
     next.seq = 14
-    next.question = .Some(agent.Question { at: 14, call: "other", text: "文件名？" })
+    let later = agent.Question { at: 14, call: "other", text: "文件名？" }
+    next.question = .Some(later.clone())
+    let open_later = question_message(s, next, later, .Open)
+    let open_prior = question_message(s, c, q, .Open)
     install_chat(mut s, agent.Reply { status: "ok", view: .Some(move next) })
     assert !can_post(s)
     act(mut s, .Start)
     assert s.conversation.plan.is_none()
     act(mut s, chat(.Intent { name: "send" }))
     assert s.note.doc.text() == "保留原来的话"
-    act(mut s, chat(.Intent { name: "answer", at: 8 }))
+    act(mut s, open_prior)
     assert s.book.intent == "send"
-    act(mut s, chat(.Intent { name: "answer", at: 14 }))
-    assert s.note.doc.len() == 0
+    act(mut s, open_later)
+    assert s.book.intent == "answer" && s.book.fork_at == later.at && s.note.doc.len() == 0
+}
+
+test "question clicks cannot cross a session, branch, run, or visit with the same sequence" {
+    let q = agent.Question { at: 5, call: "prompt", text: "格式？", options: ["CSV", "JSON"] }
+    let a = agent.Session { id: "a", folder: "/demo", run: "r", phase: "question", seq: 5, question: .Some(q.clone()) }
+    let s = seeded_chat(a.clone())
+    let open = question_message(s, a, q, .Open)
+    let fill = question_message(s, a, q, .Fill { text: "JSON" })
+    let send = question_message(s, a, q, .Send { text: "JSON" })
+    let hide = question_message(s, a, q, .Dismiss)
+    for b in [agent.Session { branch: "next", ..a.clone() }, agent.Session { run: "next", ..a.clone() },
+        agent.Session { id: "b", ..a.clone() }, a.clone()] {
+        if b.id != s.book.session { navigate(mut s, b.id, b.folder) }
+        install_chat(mut s, agent.Reply { status: "ok", view: .Some(b.clone()) })
+        assert show_quick_replies(s, 600.0)
+        act(mut s, hide)
+        assert show_quick_replies(s, 600.0)
+        act(mut s, send)
+        act(mut s, open)
+        assert s.book.intent == "send" && s.conversation.plan.is_none()
+        let current = question_message(s, b, q, .Open)
+        act(mut s, current)
+        act(mut s, fill)
+        assert s.book.intent == "answer" && s.note.doc.len() == 0
+        act(mut s, control(.RewindEscape))
+    }
+}
+
+test "escape closes only the topmost pending action and keeps separate answer and chat drafts" {
+    let q = agent.Question { at: 4, call: "clarify", text: "如何处理？", options: ["保留", "重命名"] }
+    let c = agent.Session { id: "s", run: "r", phase: "question", seq: 4, folder: "/demo", question: .Some(q) }
+    let s = seeded_chat(move c)
+    act(mut s, .Typed { value: "对话草稿" })
+    let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let reply = body.child("status").child("reply")
+    let note = body.child("composer").child("note")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, reply)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == note
+    click(mut scene, mut s, body.child("question").child("choice:1"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == note
+    assert s.note.doc.text() == "重命名" && s.conversation.plan.is_none()
+    s.note.marked = "ming"
+    act(mut s, control(.RewindEscape))
+    assert s.book.intent == "answer"
+    s.note.marked = ""
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.book.intent == "send" && s.note.doc.text() == "对话草稿"
+    assert scene.focused() == note
+    click(mut scene, mut s, reply)
+    assert s.note.doc.text() == "重命名" && s.conversation.plan.is_none()
+}
+
+test "leaving an approval page cannot approve, decline, or accept a late decision" {
+    let call = agent.Call { id: "sample", name: "write", preview: "合成预览", seal: "preview" }
+    let c = agent.Session { id: "s", folder: "/demo", run: "r", seq: 3, phase: "approval", pending: .Some(call.clone()) }
+    let s = seeded_chat(c.clone())
+    act(mut s, .Typed { value: "尚未发送" })
+    let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    for escape in [true, false] {
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(body.child("reply-dock")).is_none()
+        click(mut scene, mut s, body.child("status").child("review"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(body.child("decision").child("approve")).is_some()
+        if escape { scene.input(mut s, .Key { key: .Escape }) }
+        else { click(mut scene, mut s, body.child("panel-title").child("close")) }
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == body.child("composer").child("note")
+        act(mut s, decision(c, call, "approve"))
+        act(mut s, decision(c, call, "deny"))
+        assert s.conversation.panel.is_empty() && s.conversation.plan.is_none() && s.note.doc.text() == "尚未发送"
+    }
+}
+
+test "only distinct readable options fit for direct reply and their exact text cannot authorize tools" {
+    let q = agent.Question { at: 6, call: "format", text: "请选择一段文字", options: ["允许一次", "拒绝答复"] }
+    let c = agent.Session { id: "s", run: "r", phase: "question", seq: 6, folder: "/demo", question: .Some(q.clone()) }
+    for labels in [["相同", "相同"], ["安全", " 安全"], ["A  B", "C"], ["A\nB", "B"],
+        ["A\tB", "AB"], ["a${std.text.from_scalar(0x202e)}b", "b"],
+        ["A${std.text.from_scalar(0x2060)}B", "AB"], ["A${std.text.from_scalar(0xad)}B", "AB"],
+        ["WWWWWWWWWWWWWWWA", "WWWWWWWWWWWWWWWB"]] {
+        let options: Vec<str> = [labels[0].clone(), labels[1].clone()]
+        let ask = agent.Question { options: move options, ..q.clone() }
+        let current = agent.Session { question: .Some(ask.clone()), ..c.clone() }
+        let s = seeded_chat(current.clone())
+        s.conversation.viewport = 600.0
+        assert !show_quick_replies(s, 600.0)
+        let send = question_message(s, current, ask, .Send { text: labels[0].clone() })
+        act(mut s, send)
+        assert s.conversation.plan.is_none()
+        let open = question_message(s, current, ask, .Open)
+        act(mut s, open)
+        assert answering(s, current)
+    }
+    let s = seeded_chat(c.clone())
+    s.conversation.viewport = 600.0
+    let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let dock = ui.key("root").child("body").child("reply-dock")
+    let option = dock.child("opt:0")
+    let area = box(scene, dock)
+    let button = box(scene, option)
+    assert button.x >= area.x && button.x + button.w < box(scene, dock.child("dismiss")).x
+    click(mut scene, mut s, option)
+    assert s.conversation.plan is .Some(req) && req == answer_request(c, q, "允许一次") && req.op == "answer" && req.seal.is_empty()
+    assert !show_quick_replies(s, 600.0)
+}
+
+test "a list refresh keeps the same question dismissed until the next question arrives" {
+    let q = agent.Question { at: 5, call: "prompt", text: "格式？", options: ["CSV", "JSON"] }
+    let c = agent.Session { id: "a", folder: "/demo", run: "r", phase: "question", seq: 5, question: .Some(q.clone()) }
+    let s = seeded_chat(c.clone())
+    let dismiss = question_message(s, c, q, .Dismiss)
+    act(mut s, dismiss)
+    assert !show_quick_replies(s, 600.0)
+    act(mut s, chat(.Search))
+    act(mut s, chat(.Find { value: "项目" }))
+    act(mut s, chat(.SearchDone))
+    assert !show_quick_replies(s, 600.0)
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()) })
+    assert !show_quick_replies(s, 600.0)
+    let next = agent.Question { at: 6, call: "other", ..q.clone() }
+    let updated = agent.Session { seq: 6, question: .Some(move next), ..c.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(move updated) })
+    assert show_quick_replies(s, 600.0)
+}
+
+test "the active request sits next to the draft with a distinct inset action and no implicit grant" {
+    let q = agent.Question { at: 5, call: "prompt", text: std.text.repeat("选择格式？", 25), options: ["CSV", "JSON"] }
+    let call = agent.Call { id: "write", name: "write", seal: "seal", preview: "更新项目" }
+    let base = agent.Session { id: "s", folder: "/demo", run: "run", seq: 5 }
+    for width in [600.0f32, 824.0, 1080.0, 1120.0] {
+        for c in [agent.Session { phase: "question", question: .Some(q.clone()), ..base.clone() },
+            agent.Session { phase: "approval", pending: .Some(call.clone()), ..base.clone() }] {
+            let s = seeded_dialogue_chat(c.clone())
+            s.conversation.viewport = width
+            s.book.right_pane = "new"
+            let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+            defer scene.close()
+            let sh = ui.FakeShell {}
+            scene.prefer(.Instant)
+            let body = ui.key("root").child("body")
+            let id = body.child("status")
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            let prompt = box(scene, id)
+            let action = box(scene, id.child(if c.phase == "question" { "reply" } else { "review" }))
+            let list = box(scene, body.child("dialogue"))
+            let editor = box(scene, body.child("composer"))
+            assert list.y + list.h <= prompt.y && prompt.y + prompt.h <= editor.y
+            assert aligned(list.h, transcript_height(s, 520.0, width))
+            assert action.y >= prompt.y + 4.0 && action.y + action.h <= prompt.y + prompt.h - 4.0
+            assert action.x + action.w <= prompt.x + prompt.w - 4.0
+            let summary = box(scene, id.child("summary"))
+            assert summary.w > 20.0 && summary.x + summary.w <= action.x
+            if c.phase == "question" {
+                let dock = box(scene, body.child("reply-dock"))
+                assert prompt.y + prompt.h <= dock.y && dock.y + dock.h <= editor.y
+            } else {
+                assert scene.rect_of(body.child("reply-dock")).is_none()
+                assert scene.rect_of(body.child("decision")).is_none()
+            }
+            assert s.conversation.plan.is_none()
+        }
+    }
 }

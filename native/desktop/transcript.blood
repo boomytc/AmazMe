@@ -946,7 +946,7 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
 /// Reserve only visible controls. The virtual list and actual viewport must agree.
 priv fn transcript_slot(s: State, height: f32, width: f32) -> f32 {
     let gap = body_gap(height)
-    let bar = if s.conversation.view is .Some(c) && needs_status(s, c) { STATUS_HEIGHT + gap } else { 0.0f32 }
+    let bar = if s.conversation.view is .Some(c) && needs_status(s, c) { status_height(c) + gap } else { 0.0f32 }
     let hdr_h = plugin_slot_strip_height(s, "session.header")
     let tool_h = plugin_slot_strip_height(s, "tool.card")
     let foot_h = plugin_slot_strip_height(s, "message.foot")
@@ -974,7 +974,7 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
     if has_slot_views(s, "session.header") {
         render_plugin_slot(s, "session.header", mut v, t, col_w, false, true)
     }
-    if needs_status(s, c) { attention_row(s, mut v, t, c) }
+    if needs_status(s, c) && !dock_request(s, c) { attention_row(s, mut v, t, c) }
     if feed.rows.is_empty() {
         v.spacer("blank", .Fill, .Fill)
         if has_slot_views(s, "tool.card") {

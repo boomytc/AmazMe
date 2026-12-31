@@ -46,7 +46,9 @@ test "the entire option row fills only its answer draft and a second click canno
             options: ["保留源文件。", "生成一份带日期的新文件，保留当前文件以便对比，并验证导出结果中的列顺序、编码和金额。"] }
         let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "question", question: .Some(q.clone()) })
         s.book.dark = width == 824.0
-        act(mut s, chat(.Intent { name: "answer", at: 7 }))
+        let .Some(c) = s.conversation.view else { assert false; return }
+        let open = question_message(s, c, q, .Open)
+        act(mut s, open)
         let scene = ui.Scene.open<Msg>(1024, width, 520.0)
         scene.prefer(.Instant)
         let sh = ui.FakeShell {}

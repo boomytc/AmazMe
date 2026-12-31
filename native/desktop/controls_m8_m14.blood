@@ -115,8 +115,6 @@ priv enum ControlAction {
     RefreshContext
     CompactContext
     // M9 Quick Reply Dock & Policy / Autonomy Switcher
-    SendQuickReply { at: u64, request: agent.Request }
-    DismissQuickReplies { at: u64 }
     TogglePolicyPopover
     SetPolicyMode { mode: str }
     RevokePolicy
@@ -1339,7 +1337,9 @@ priv fn apply_session_model(mut picker: ModelPickerState, c: agent.Session) {
 
 priv fn sync_controls_with_session(mut s: State, c: agent.Session) {
     if !s.model_picker.open && !s.model_picker.switching_lock { apply_session_model(mut s.model_picker, c) }
-    if s.dismissed_question != c.question { s.dismissed_question = .None }
+    if s.dismissed_question is .Some(old) && !(c.question is .Some(q) && old == question_target(c, q)) {
+        s.dismissed_question = .None
+    }
     s.context_monitor.metrics.session_input = c.input
     s.context_monitor.metrics.session_output = c.output
     // Keep live context fill ring synchronized even before opening the detail popover.
@@ -2142,12 +2142,6 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 set_intent(mut s, "compact", 0)
             }
         }
-        .SendQuickReply { at, request } => send_quick_reply(mut s, at, request)
-        .DismissQuickReplies { at } => {
-            if s.conversation.view is .Some(c) && c.question is .Some(q) && q.at == at {
-                s.dismissed_question = .Some(q.clone())
-            }
-        }
         .TogglePolicyPopover => {
             let opening = !s.controls.policy_open
             close_composer_popovers(mut s)
@@ -2218,8 +2212,13 @@ priv fn control_action(mut s: State, action: ControlAction) {
             if s.controls.policy_open { s.controls.policy_open = false; s.focus_on_open = true; return }
             if s.controls.running_tasks_open { s.controls.running_tasks_open = false; s.focus_on_open = true; return }
             if showing_task(s) { close_composer_popovers(mut s); s.focus_on_open = true; return }
-            if show_quick_replies(s, s.conversation.viewport) && s.conversation.view is .Some(c) {
-                s.dismissed_question = c.question.clone()
+            if s.conversation.panel == "review" { chat_action(mut s, .Panel { name: "" }); return }
+            if s.conversation.panel.is_empty() && s.book.intent == "answer" && !blocked(s) {
+                set_intent(mut s, "send", 0)
+                return
+            }
+            if show_quick_replies(s, s.conversation.viewport) && s.conversation.view is .Some(c) && c.question is .Some(q) {
+                s.dismissed_question = .Some(question_target(c, q))
                 return
             }
         }
@@ -2685,6 +2684,7 @@ priv fn composer_inline_strips(s: State, mut v: ui.View<Msg>, t: bloodlineui.The
     let strip_w = content_width_for(s, v.width())
     render_plugin_slot(s, "composer.controls", mut v, t, strip_w, false, true)
     running_tasks_trigger_view(s, mut v, t)
+    if s.conversation.view is .Some(c) && dock_request(s, c) { attention_row(s, mut v, t, c) }
     reply_dock_view(s, mut v, t)
     media_preview_strip(s.media_preview, mut v, t)
     voice_bar_view(s, s.voice, mut v, t)

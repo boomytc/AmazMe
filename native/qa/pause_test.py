@@ -81,20 +81,27 @@ def question_window(dest, clients):
         ui = Workbench(lab)
         draft = "保留下一条消息"
         with ui.open("--session", "s", isolated=True):
-            ui.visible("回答问题", "直接回复", "CSV", "JSON")
+            ui.visible("回答问题", "直接答复", "答复「CSV」", "答复「JSON」")
             assert "待处理 (1)" not in ui.labels() and "提问" not in ui.labels()
             ui.act("type", draft)
             until(lambda: ui.drafts() == [draft], "ordinary draft persisted")
+            ui.evidence("quick-reply")
             ui.act("press", "回答问题")
             ui.visible("发送回答")
-            assert "直接回复" not in ui.labels()
+            assert "直接答复" not in ui.labels()
+            ui.act("escape")
+            ui.visible("直接答复")
+            until(lambda: ui.note() == draft, "Escape restores unsent chat text")
+            assert lab.view()["phase"] == "question"
+            ui.act("press", "回答问题")
+            ui.visible("发送回答")
             ui.act("press", "返回对话")
-            ui.visible("直接回复")
-            ui.act("press", "JSON")
+            ui.visible("直接答复")
+            ui.act("press", "答复「JSON」")
             until(lambda: lab.view()["phase"] != "question", "service accepted the selected answer")
             messages = lab.agent("show", "s")["messages"]
             assert [m["text"] for m in messages if m["role"] == "user"][-1] == "JSON"
-            until(lambda: "直接回复" not in ui.labels(), "question no longer pending")
+            until(lambda: "直接答复" not in ui.labels(), "question no longer pending")
             assert ui.drafts() == [draft]
     print("ok • one-tap quick reply sent against the live question without consuming the draft")
 
