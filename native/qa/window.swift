@@ -216,6 +216,8 @@ case "close":
     requireFocus()
     guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { stop("AX close failed") }
 case "cmd-return": send(36, .maskCommand)
+case "cmd-f": send(3, .maskCommand)
+case "cmd-shift-a": send(0, [.maskCommand, .maskShift])
 case "ctrl-c": send(8, .maskControl)
 case "tab": send(48)
 case "right": send(124)

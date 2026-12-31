@@ -14,6 +14,7 @@ priv enum Destination {
 priv struct Reminder { session: str, run: str, phase: str }
 
 priv struct Navigation {
+    revealed: bool = false
     attention: bool = false
     pending_known: bool = false
     pending_count: u64 = 0
@@ -36,10 +37,52 @@ priv fn restart_search(mut s: State) {
     s.revision += 1
 }
 
-priv fn filter_attention(mut s: State, enabled: bool) {
-    s.navigation.attention = enabled
-    s.conversation.archive = false
+// A shortcut can reveal a hidden search field without changing the saved
+// sidebar preference. In compact mode the same field takes the whole page.
+priv fn reveal_navigation(mut s: State) {
+    if !sidebar_shown(s, s.conversation.viewport) { s.navigation.revealed = true }
     s.nav = s.conversation.viewport < BREAKPOINT
+    if has_open_popover(s) { close_composer_popovers(mut s) }
+}
+
+priv fn end_search(mut s: State, clear_attention: bool = false) {
+    let refresh = !s.conversation.query.is_empty() || (clear_attention && s.navigation.attention)
+    if clear_attention { s.navigation.attention = false }
+    s.conversation.searching = false
+    s.conversation.search_focused = false
+    s.conversation.focus_search = false
+    s.conversation.query = ""
+    if s.navigation.revealed && !s.navigation.attention {
+        s.navigation.revealed = false
+        s.nav = false
+    }
+    if refresh { restart_search(mut s) }
+    s.focus_on_open = !inspecting(s) && !finding_text(s) && !in_settings(s)
+}
+
+priv fn finish_navigation(mut s: State) {
+    if s.navigation.revealed { end_search(mut s, true) }
+}
+
+priv fn resize_navigation(mut s: State, width: f32) {
+    if (width < BREAKPOINT) == (s.conversation.viewport < BREAKPOINT) { return }
+    if s.conversation.search_focused { s.navigation.revealed = true }
+    if s.navigation.revealed {
+        s.nav = width < BREAKPOINT && (!finding_text(s) || s.conversation.search_focused)
+    }
+}
+
+priv fn filter_attention(mut s: State, enabled: bool) {
+    s.conversation.archive = false
+    if !enabled && !s.conversation.searching && s.navigation.revealed {
+        finish_navigation(mut s)
+        return
+    }
+    s.navigation.attention = enabled
+    if enabled {
+        if in_settings(s) { s.conversation.panel = "" }
+        reveal_navigation(mut s)
+    }
     restart_search(mut s)
 }
 

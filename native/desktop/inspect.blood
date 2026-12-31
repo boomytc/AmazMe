@@ -120,6 +120,7 @@ priv fn pick_tab(mut s: State, tab: str) {
 
 priv fn open_inspector(mut s: State, tab: str) {
     if !s.book.chat || s.book.folder.is_empty() || composing(s.note) || blocked(s) { return }
+    finish_navigation(mut s)
     s.nav = false
     if s.book.session.is_empty() {
         s.conversation.plan = .Some(agent.Request { op: "create", text: tab.clone() })

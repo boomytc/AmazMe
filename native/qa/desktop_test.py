@@ -148,6 +148,29 @@ class Workbench:
 
 
 def titlebar(bindir):
+    def hidden_navigation(ui, collapsed):
+        draft = "暂存的项目草稿"
+        until(lambda: ui.info().get("focused", {}).get("description") == "对话输入", "draft has focus")
+        if not ui.note():
+            ui.act("type", draft)
+        until(lambda: ui.note() == draft and ui.drafts() == [draft], "saved draft before search")
+        ui.act("cmd-f")
+        ui.visible("查找正文", "结束")
+        until(lambda: ui.info().get("focused", {}).get("description") == "会话或目录", "visible search has focus")
+        ui.act("type", "搜索词")
+        until(lambda: ui.note() == "搜索词", "search query isolated from draft")
+        ui.act("escape")
+        ui.visible(collapsed)
+        until(lambda: ui.note() == draft, "back to draft after search")
+        ui.act("cmd-shift-a")
+        ui.visible("暂无待处理会话", "待处理")
+        ui.act("escape")
+        ui.visible(collapsed)
+        until(lambda: ui.note() == draft, "back to draft after pending filter")
+        assert ui.drafts() == [draft] and not lab.agent("list")["sessions"]
+        assert "查找正文" not in ui.labels() and "待处理" not in ui.labels()
+        assert json.loads(ui.book.read_text())["sidebar_collapsed"] is True
+
     with Lab(bindir) as lab:
         ui = Workbench(lab)
         with ui.open("--folder", lab.folder, "--width", "1120", isolated=True):
@@ -170,9 +193,11 @@ def titlebar(bindir):
             ui.act("press", "收起侧栏")
             ui.visible("展开侧栏")
             ui.check_titlebar("展开侧栏", "工作区", "概览")
+            hidden_navigation(ui, "展开侧栏")
         with ui.open("--folder", lab.folder, "--width", "600", "--dark", isolated=True):
             ui.check_titlebar("会话", "工作区")
-    print("ok • navigation centers match native window buttons across sidebar states and compact mode")
+            hidden_navigation(ui, "会话")
+    print("ok • titlebar alignment, temporary sidebar shortcuts, saved width and draft focus in both sizes")
 
 
 def main(bindir):

@@ -109,6 +109,14 @@ priv fn leave_lookup(mut s: State, quote: bool) {
     }
     s.focus_on_open = s.conversation.panel.is_empty()
     s.conversation.search_focused = false
+    if s.navigation.revealed {
+        if quote { finish_navigation(mut s) }
+        else {
+            s.nav = s.conversation.viewport < BREAKPOINT
+            s.conversation.focus_search = s.conversation.searching
+            s.focus_on_open = false
+        }
+    }
     s.revision += 1
 }
 

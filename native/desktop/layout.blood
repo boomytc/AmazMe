@@ -28,11 +28,11 @@ priv const TRAFFIC_LIGHT_INSET: f32 = 68.0
 priv fn body_gap(height: f32) -> f32 { if height < 640.0 { 6.0 } else { 6.0 } }
 
 priv fn sidebar_shown(s: State, width: f32) -> bool {
-    if width < BREAKPOINT { s.nav } else { !s.book.sidebar_collapsed }
+    if width < BREAKPOINT { s.nav } else { s.navigation.revealed || !s.book.sidebar_collapsed }
 }
 
 priv fn sidebar_span(s: State, width: f32) -> f32 {
-    if width < BREAKPOINT || s.book.sidebar_collapsed { 0.0f32 } else { SIDEBAR_WIDTH + 1.0 }
+    if width < BREAKPOINT || !sidebar_shown(s, width) { 0.0f32 } else { SIDEBAR_WIDTH + 1.0 }
 }
 
 priv fn conversation_page(s: State) -> bool {

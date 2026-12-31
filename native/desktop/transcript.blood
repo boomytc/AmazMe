@@ -505,6 +505,7 @@ priv fn collect_message_tools(s: State, chat: Conversation, i: u64, rows: u64, t
 }
 
 priv fn rebuild_feed(mut s: State, width: f32) {
+    resize_navigation(mut s, width)
     let column = content_width_for(s, width)
     if !s.inspector.resources.selected.is_empty() && s.inspector.resources.column_width != column {
         format_resource(mut s.inspector.resources, column)

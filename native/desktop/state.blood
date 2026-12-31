@@ -231,6 +231,7 @@ priv fn clear_page(mut s: State) {
 }
 
 priv fn navigate(mut s: State, session: str, folder: str) {
+    finish_navigation(mut s)
     s.nav = false
     s.feedback = .None
     s.navigation.reminder = .None
@@ -428,11 +429,15 @@ priv fn editing(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
 
 priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let before = temporary_sidebar(s)
+    let width = s.conversation.viewport
+    let left = sidebar_span(s, width)
     handle_input(mut s, msg, mut cmds)
+    if in_settings(s) { finish_navigation(mut s) }
     if !s.controls.compact_panel.is_empty() && !compact_panels_shown(s, s.conversation.viewport) {
         s.controls.compact_panel = ""
     }
-    sync_detail_width(mut s, before)
+    if left != sidebar_span(s, width) { rebuild_feed(mut s, width) }
+    else { sync_detail_width(mut s, before) }
 }
 
 priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
@@ -546,8 +551,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .New => if !composing(s.note) && !blocked(s) {
             if s.book.chat {
-                chat_action(mut s, .SearchDone)
-                s.navigation.attention = false
+                end_search(mut s, true)
                 s.conversation.archive = false
                 s.conversation.panel = ""
                 s.session_offset = 0
@@ -562,15 +566,15 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             navigate(mut s, session, folder)
         }
         .Theme => { s.book.dark = !s.book.dark; s.dirty = true; sync_plugin_state_broadcasts(mut s) }
-        .Sidebar => s.nav = !s.nav
+        .Sidebar => if s.navigation.revealed { finish_navigation(mut s) } else { s.nav = !s.nav }
         .ToggleSidebar => {
-            if s.conversation.viewport < BREAKPOINT {
+            if s.navigation.revealed {
+                finish_navigation(mut s)
+            } else if s.conversation.viewport < BREAKPOINT {
                 s.nav = !s.nav
             } else {
                 s.book.sidebar_collapsed = !s.book.sidebar_collapsed
                 s.dirty = true
-                let w = s.conversation.viewport
-                rebuild_feed(mut s, w)
             }
         }
         .ToggleRightPane => toggle_right_pane(mut s)

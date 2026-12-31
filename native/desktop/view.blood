@@ -280,17 +280,19 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: in_settings(s) }, chat(.Panel { name: "settings" }), "⌘,")
                 v.spacer("space", .Fill, .Hug)
                 let waiting = has_attention(s)
-                icon_button(mut v, "pending", .Bell, "待处理", if waiting { bloodlineui.Theme { text: t.warning, ..t } } else { t },
-                    bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: s.navigation.attention }, navigation(.Attention), "⌘⇧A")
+                if s.navigation.attention {
+                    icon_pill(mut v, "pending", .Bell, "待处理", t,
+                        bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: true }, navigation(.Attention), "取消待处理筛选")
+                } else {
+                    icon_button(mut v, "pending", .Bell, "待处理", if waiting { bloodlineui.Theme { text: t.warning, ..t } } else { t },
+                        bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, navigation(.Attention), "⌘⇧A")
+                }
                 if waiting {
                     v.row("pending-dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 },
                         style: v.style(ui.Style { radius: 3.0, bg: .Some(bloodlineui.color(t.warning)) }) }) { _ => }
                 }
                 icon_button(mut v, "archive", .Archive, "归档", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL,
                     selected: s.conversation.archive }, chat(.Archive))
-                if s.navigation.attention {
-                    line(mut v, "filter", "待处理", t.muted, 13.0, false)
-                }
             }
         }
     }
@@ -305,7 +307,7 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bo
             v.spacer("traffic-clearance", .Fixed { pt: TRAFFIC_LIGHT_INSET }, .Hug)
             icon_button(mut v, "nav", .Sidebar, if in_settings(s) { "设置分类" } else { "会话" }, t,
                 bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.Sidebar)
-        } else if s.book.sidebar_collapsed && !in_settings(s) {
+        } else if !sidebar_shown(s, v.width()) && !in_settings(s) {
             let pad = body_padding_for(s, v.width())
             let pin_clear = std.f32.max(0.0, TRAFFIC_LIGHT_INSET + 14.0 + NAV_CONTROL + 10.0 - pad)
             if pin_clear > 0.0 {
@@ -409,7 +411,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         if compact { 14.0 } else { centered_padding(vw, main_w, 24.0) }
     } else { body_padding_for(s, vw) }
     v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
-        if !compact && !in_set && s.book.sidebar_collapsed && s.buffer.is_none() {
+        if !compact && !in_set && !show_side && s.buffer.is_none() {
             v.col("collapsed-nav-pin", ui.Box {
                 w: .Fixed { pt: 0.0 }, h: .Fill
                 style: v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
@@ -520,6 +522,9 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         if s.conversation.view.is_some() {
             v.key(.Char { ch: 'b' }, cmd, chat(.Panel { name: "branches" }))
         }
+        let dismiss_nav = s.navigation.revealed && show_side && !has_open_popover(s) && !s.context_menu.open &&
+            !composing(s.note) && !completing(s) && (!finding_text(s) || compact) && !s.side_search.focused && !in_settings(s)
+        if dismiss_nav { v.key(.Escape, ui.Mods {}, .ToggleSidebar) }
         if !s.book.folder.is_empty() {
             let shifted = ui.Mods { cmd: true, shift: true }
             if voice_available(s) || s.voice.phase == .Recording {
@@ -529,8 +534,8 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
             v.key(.Char { ch: 'f' }, shifted, browse(.Open { tab: "grep" }))
             v.key(.Char { ch: 'g' }, shifted, browse(.Open { tab: "git_status" }))
             v.key(.Char { ch: 'k' }, shifted, browse(.Open { tab: "resources" }))
-            if inspecting(s) { v.key(.Escape, ui.Mods {}, browse(.Back)) }
-            else if !completing(s) && !composing(s.note) && !finding_text(s) && !s.context_menu.open && !s.side_search.focused {
+            if !dismiss_nav && inspecting(s) { v.key(.Escape, ui.Mods {}, browse(.Back)) }
+            else if !dismiss_nav && !completing(s) && !composing(s.note) && !finding_text(s) && !s.context_menu.open && !s.side_search.focused {
                 v.key(.Escape, ui.Mods {}, control(.RewindEscape))
             }
         }
