@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -68,8 +69,12 @@ def blood_env() -> dict[str, str]:
 def run_blood_plugin_ui_tests() -> None:
     compiler = blood_bin()
     env = blood_env()
+    cmd = [compiler, "test", "--guard", "--frozen"]
+    if os.environ.get("BLOOD_OFFLINE") == "1":
+        cmd.append("--offline")
+    cmd.append("desktop")
     proc = subprocess.run(
-        [compiler, "test", "--guard", "--frozen", "desktop"],
+        cmd,
         cwd=str(NATIVE),
         env=env,
         capture_output=True,
@@ -79,9 +84,9 @@ def run_blood_plugin_ui_tests() -> None:
     assert proc.returncode == 0, f"desktop Blood tests failed:\n{proc.stdout}\n{proc.stderr}"
 
 
-def verify_narrow_600px_snapshot() -> None:
-    desktop_exe = NATIVE / "build/desktop"
-    ctl_exe = NATIVE / "build/ctl"
+def verify_narrow_600px_snapshot(bindir: Path) -> None:
+    desktop_exe = bindir / "desktop"
+    ctl_exe = bindir / "ctl"
     if not desktop_exe.exists() or not ctl_exe.exists():
         return
     with tempfile.TemporaryDirectory(prefix="amazme-plugin-ui-qa-") as tmp:
@@ -124,9 +129,10 @@ def verify_narrow_600px_snapshot() -> None:
 
 
 def main() -> None:
+    bindir = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else NATIVE / "build"
     check_canonical_provider_ids()
     run_blood_plugin_ui_tests()
-    verify_narrow_600px_snapshot()
+    verify_narrow_600px_snapshot(bindir)
     print("plugin_ui_test: PASS")
 
 

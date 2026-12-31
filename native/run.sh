@@ -101,9 +101,18 @@ case "$action" in
             "$blood" check --frozen --offline
             "$blood" lint --frozen
         else
-            if [[ "$action" == test ]]; then "$blood" test --guard --frozen; fi
+            if [[ "$action" == test ]]; then
+                if [[ "$offline" == 1 ]]; then
+                    "$blood" test --guard --frozen --offline
+                else
+                    "$blood" test --guard --frozen
+                fi
+            fi
             build_all
-            if [[ "$action" == build ]]; then BLOOD_OFFLINE="$offline" "$here/mac/bundle.sh" "$bin"; fi
+            if [[ "$action" == build ]]; then
+                BLOOD_OFFLINE="$offline" "$here/mac/bundle.sh" "$bin"
+                /usr/bin/python3 -B qa/bundle_test.py --static "$bin/AmazMe.app"
+            fi
             if [[ "$action" == test ]]; then
                 /bin/bash qa/build_version_test.sh
                 /usr/bin/python3 -B qa/service_test.py "$bin"
@@ -122,6 +131,11 @@ case "$action" in
                 /usr/bin/python3 -B qa/ax_bridge_test.py "$bin"
                 /usr/bin/python3 -B qa/gateway_test.py "$bin"
                 /usr/bin/python3 -B qa/m15_e2e_test.py "$bin"
+                /usr/bin/python3 -B qa/plugins_e2e_test.py "$bin"
+                BLOOD="$blood" BLOOD_OFFLINE="$offline" /usr/bin/python3 -B qa/plugin_ui_test.py "$bin"
+                if [[ -d "$bin/AmazMe.app" ]]; then
+                    /usr/bin/python3 -B qa/bundle_test.py --static "$bin/AmazMe.app"
+                fi
                 /usr/bin/python3 -B qa/fault_recovery_test.py "$bin"
                 BLOOD="$blood" /usr/bin/python3 -B qa/transport_test.py
                 BLOOD="$blood" /usr/bin/python3 -B qa/providers_test.py

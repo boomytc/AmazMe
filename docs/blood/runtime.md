@@ -31,11 +31,11 @@
 
 ### 插件审批接管与信任边界
 
-- **受信插件治理工具调用（`approve:tools`）**：默认文件修改和 Bash 命令逐次人工审批；同时，已信任且在清单 `amazme-plugin.json` 中声明 `approve:tools` 能力的插件或 Pi 扩展，可通过 `tool_call` 钩子按 Pi 1.12.0 语义治理工具调用——自动放行（跳过人工确认）、拦截并附原因，或改写调用参数（`input`）。未声明 `approve:tools` 或未受信任的插件尝试拦截、放行或改写时，宿主一律拒绝（`-32001`）。
+- **受信插件治理工具调用（`approve:tools`）**：默认文件修改和 Bash 命令逐次人工审批；同时，已信任且在清单 `amazme-plugin.json` 中声明 `approve:tools` 能力的插件或 Pi 扩展，可通过 `tool_call` 钩子按 Pi 1.12.0 语义治理工具调用——显式放行（`allow: true` / `approved: true` 或在钩子中经用户确认 `ui.dialog`，被动观察返回 `{}` 不会绕过人工审批）、拦截并附原因（可选 `terminate: true` 终止当前轮次），或改写调用参数（`input`）。未声明 `approve:tools` 或未受信任的插件尝试拦截、终止、放行或改写时，直接监管调用返回 `CapabilityDenied`（`-32001`），服务运行时钩子管线则记录拒权审计（`denied_callbacks`）并忽略未授权变更，绝不绕过 AmazMe 审批门禁。
 - **全局安装信任 vs 项目级信任**：
   - 通过包管理安装全局 Pi 包（支持 `npm:` / `git:` / 本地路径，装入 `<instance>/pi-packages/`）前会展示来源与版本，用户确认安装即授予信任。
   - 项目目录内的 `.pi/` 与 `.amazme/` 扩展或包**默认不自动加载**，必须由用户显式信任该项目后才会加载执行。
-- **声明式能力校验**：`amazme-plugin.json` 声明 `engines.amazme`、`data_owner`、`requires` 与 `capabilities`（如 `network:hosts`、`fs:project`、`approve:tools`、`secrets:provider/<id>`、`providers:register`、`storage:read|rw`、`ui:*`、`state:read`、`session:read|write`、`host:exec`、`contracts:call`）。能力声明用于安装前展示和运行时接口校验——它不构成操作系统级沙盒，但宿主会拒绝任何未声明能力的回调或改写请求。
+- **声明式能力校验**：`amazme-plugin.json` 声明 `engines.amazme`、`data_owner`、`requires` 与 `capabilities`（如 `network:hosts`、`fs:project`、`approve:tools`、`secrets:provider/<id>`、`providers:register`、`storage:read|rw`、`ui:*`、`state:read`、`session:read|write`、`host:exec`、`contracts:call`、`contracts:export`）。能力声明用于安装前展示和运行时接口校验——它不构成操作系统级沙盒，但宿主会拒绝任何未声明能力的回调或改写请求。
 - **仅钥匙串保存凭据**：所有供应商 API Key 与 OAuth 令牌均由宿主统一存入 macOS 钥匙串（[vault](../../native/vault/keychain.blood)），按规范供应商 ID 隔离并保留旧 ID 别名读取；`models.json` 支持字面量、`$ENV`、`!command` 三种密钥写法并仅由 `service` 解析。插件不得将 OAuth 令牌或 API Key 明文落盘。
 - **从 Pi 导入包列表**：用户可手动触发并确认「从 Pi 导入包列表」，该操作**仅读取** `~/.pi/agent/settings.json` 中的包来源清单用于预览，并在确认后独立安装到 AmazMe 的 `<instance>/pi-packages/`；绝不修改 `~/.pi`、不连接或干扰 Pi 进程/端口/存储，也不读取或触碰任何 Pi 凭据。
 
