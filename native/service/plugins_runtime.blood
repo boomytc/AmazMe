@@ -162,8 +162,14 @@ priv fn shutdown_plugin_manager(move pm: PluginManager) needs { std.sys.Process,
 }
 
 priv fn plugins_busy(pm: PluginManager) -> bool {
-    !pm.active_streams.is_empty() || pm.active_oauth.is_some() || !pm.active_rpcs.is_empty() ||
-        !pm.active_tool_call_evals.is_empty() || !pm.active_plugin_tools.is_empty()
+    if !pm.active_streams.is_empty() || pm.active_oauth.is_some() ||
+        !pm.active_tool_call_evals.is_empty() || !pm.active_plugin_tools.is_empty() { return true }
+    // The idle pump wakes on client input. Drain pending calls from a
+    // stopped process before there are no more plugins to poll.
+    for active in pm.active_rpcs {
+        if active.rpc.view_wait_ns == 0 || !pm.sup.is_running(active.rpc.key) { return true }
+    }
+    false
 }
 
 // ============================================================================

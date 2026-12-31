@@ -35,6 +35,33 @@ test "resolve_provider_auth_with_meta expands env and command header values from
     }
 }
 
+test "an extension waiting for user input can idle until a new event, active RPC or process exit" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        std.test.with_temp_dir("plugin-idle") { base =>
+            let pm = new_plugin_manager(base)
+            defer shutdown_plugin_manager(move pm)
+            let script = std.sys.Fs.resolve("plugins/reference_plugin/plugin.py")?
+            let spec = plugins.PluginSpec {
+                id: "amazme.idle", data_owner: "amazme.idle", command: "/usr/bin/python3"
+                args: ["-u", script, "--facet=session", "--id=amazme.idle", "--data-owner=amazme.idle"]
+            }
+            let _ = pm.sup.ensure_session(spec, "a", "{\"sessionId\":\"a\",\"hasUI\":true}", 5_000_000_000)?
+            let key = plugins.session_key(spec.id, "a")
+            assert !plugins_busy(pm)
+            pm.active_rpcs.push(PendingAsyncPluginRpc {
+                kind: "command.execute", rpc: plugins.PendingRpcCall { key: key.clone(), view_wait_ns: 1 }
+            })
+            assert !plugins_busy(pm)
+            pm.active_rpcs.push(PendingAsyncPluginRpc { kind: "ui.event", rpc: plugins.PendingRpcCall { key: key.clone() } })
+            assert plugins_busy(pm)
+            pm.active_rpcs[1].rpc.view_wait_ns = 2
+            assert !plugins_busy(pm)
+            assert pm.sup.stop_plugin(key, "test")
+            assert plugins_busy(pm)
+        }?
+    }
+}
+
 test "plugin_ui_event normalizes slider and input to canonical PROTOCOL.md change kind" {
     assert normalize_ui_event_kind("slider") == "change"
     assert normalize_ui_event_kind("input") == "change"
