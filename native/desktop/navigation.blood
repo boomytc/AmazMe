@@ -19,7 +19,6 @@ priv struct Reminder { session: str, run: str, phase: str }
 
 priv struct Navigation {
     collapsed: Vec<str> = []
-    archived_collapsed: Vec<str> = []
     pinned_collapsed: bool = false
     attention: bool = false
     pending_known: bool = false
@@ -60,7 +59,7 @@ priv fn expand_group(mut s: State, folder: str) {
 }
 
 priv fn archived_folded(s: State, folder: str) -> bool {
-    for key in s.navigation.archived_collapsed { if key == folder { return true } }
+    for key in s.book.archived_collapsed { if key == folder { return true } }
     false
 }
 
@@ -161,10 +160,14 @@ priv fn point_to(mut s: State, item: Destination, mut cmds: ui.Cmds<Msg>) {
     }
     if item is .FoldArchived { folder } {
         if archived_folded(s, folder) {
-            s.navigation.archived_collapsed.retain(|key: str| -> bool { key != folder })
+            s.book.archived_collapsed.retain(|key: str| -> bool { key != folder })
         } else {
-            s.navigation.archived_collapsed.push(folder.clone())
+            if s.book.archived_collapsed.len() >= 256 {
+                s.book.archived_collapsed = s.book.archived_collapsed.slice(1, s.book.archived_collapsed.len())
+            }
+            s.book.archived_collapsed.push(folder.clone())
         }
+        s.dirty = true
         return
     }
     if item is .FoldPinned {
@@ -417,8 +420,19 @@ priv fn project_list(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }
 }
 
-priv fn archived_dock_height(viewport_h: f32) -> f32 {
-    std.f32.min(220.0, std.f32.max(108.0, viewport_h * 0.30))
+priv const ARCHIVE_GAP: f32 = 2.0
+priv const ARCHIVE_ACTION: f32 = 26.0
+
+priv fn archived_list_height(s: State, folders: [str], viewport_h: f32) -> f32 {
+    if folders.is_empty() { return 34.0 }
+    let rows = folders.len()
+    for c in s.conversation.archived_sessions {
+        if !archived_folded(s, c.folder) { rows += 1 }
+    }
+    let content = rows.to_f32() * NAV_CONTROL + (folders.len()-1).to_f32() * ARCHIVE_GAP
+    // The cap includes both actions, the divider, padding and three gaps.
+    let chrome = 2.0 * ARCHIVE_ACTION + 1.0 + 6.0 + 3.0 * 4.0
+    std.f32.min(content, std.f32.max(NAV_CONTROL, viewport_h * 0.5 - chrome))
 }
 
 priv fn archived_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folder: str) {
@@ -428,7 +442,7 @@ priv fn archived_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, fold
     let room = nav_space(v.width()) - NAV_CONTROL - 2.0 * bloodlineui.SPACE_SM - 16.0 - 6.0
     let group = nav_label(mut v, name, room - 2.0, font)
     v.col("archived-project:$folder", ui.Box {}) { mut v =>
-        v.row("header", ui.Box { align: .Center, h: .Fixed { pt: 30.0 } }) { mut v =>
+        v.row("header", ui.Box { align: .Center, h: .Fixed { pt: NAV_CONTROL } }) { mut v =>
             let toggle = navigation(.FoldArchived { folder: folder.clone() })
             let st = v.style(ui.Style { radius: row_radius(s), squircle: true, corners: .Squircle,
                 focus_for: v.scope_id().child("toggle"), bg: .Some(ui.Color.clear()),
@@ -457,11 +471,15 @@ priv fn archived_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, fold
 }
 
 priv fn archived_dock(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let scroll_h = archived_dock_height(v.height())
+    let folders: Vec<str> = []
+    for c in s.conversation.archived_sessions {
+        if !folders.contains(c.folder) { folders.push(c.folder.clone()) }
+    }
+    let scroll_h = archived_list_height(s, folders.view_of(), v.height())
     v.col("archived-dock", ui.Box { gap: 4.0, pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: 6.0 },
         style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) }) { mut v =>
         bloodlineui.divider(mut v, "edge", t, false)
-        v.row("header", ui.Box { align: .Center, gap: 6.0, h: .Fixed { pt: 26.0 },
+        v.row("header", ui.Box { align: .Center, gap: 6.0, h: .Fixed { pt: ARCHIVE_ACTION },
             pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0) }) { mut v =>
             icons.icon(mut v, "icon", .Archive, 13.0, t.muted)
             let count = s.conversation.archived_sessions.len()
@@ -480,23 +498,17 @@ priv fn archived_dock(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     bloodlineui.Action { kind: .Ghost, height: 24.0 }, chat(.ArchivedPage { offset: next }))
             }
         }
-        v.scroll("archived-list", ui.Box { h: .Fixed { pt: scroll_h }, gap: 2.0 }) { mut v =>
+        v.scroll("archived-list", ui.Box { h: .Fixed { pt: scroll_h }, gap: ARCHIVE_GAP }) { mut v =>
             if s.conversation.archived_sessions.is_empty() {
                 v.col("empty", ui.Box { pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
                     bloodlineui.text(mut v, "hint", "没有归档会话", t, bloodlineui.Text { muted: true, fill: true, size: 13.0 })
                 }
             } else {
-                let seen: Vec<str> = []
-                for c in s.conversation.archived_sessions {
-                    let found = for key in seen { if key == c.folder { break true } } else { false }
-                    if found { continue }
-                    seen.push(c.folder.clone())
-                    archived_group(s, mut v, t, c.folder)
-                }
+                for folder in folders { archived_group(s, mut v, t, folder) }
             }
         }
         v.row("manage-archived", ui.Box {
-            h: .Fixed { pt: 26.0 }, align: .Center, gap: 6.0
+            h: .Fixed { pt: ARCHIVE_ACTION }, align: .Center, gap: 6.0
             pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0)
             style: v.style(ui.Style {
                 radius: row_radius(s), squircle: true, corners: .Squircle

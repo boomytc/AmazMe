@@ -36,6 +36,7 @@ priv struct Book {
     dark: bool = false
     sidebar_collapsed: bool = false
     right_pane: str = ""
+    archived_collapsed: Vec<str> = []
     goal_mode: bool = false
     command_enter: bool = false
     task_tracker: bool = true

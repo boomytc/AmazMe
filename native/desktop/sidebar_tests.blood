@@ -396,3 +396,18 @@ test "right pane yields to full pages, restores the selected tab and does not du
     assert scene.rect_of(pane).is_none() && scene.rect_of(header.child("project").child("branch")).is_none()
     assert scene.rect_of(root.child("body").child("branches:visible").child("branches")).is_some()
 }
+
+test "archive folds survive reopening and short groups give space back to active conversations" {
+    let s = reading_demo()
+    let folders: Vec<str> = ["/demo"]
+    let one = agent.Session { id: "old", folder: "/demo", archived: true }
+    s.conversation.archived_sessions.push(one.clone())
+    assert archived_list_height(s, folders.view_of(), 520.0) == 60.0
+    act(mut s, navigation(.FoldArchived { folder: "/demo" }))
+    assert archived_list_height(s, folders.view_of(), 520.0) == 30.0
+    let saved = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+    assert archived_folded(saved, "/demo")
+    act(mut s, navigation(.FoldArchived { folder: "/demo" }))
+    for _ in 0..30 { s.conversation.archived_sessions.push(one.clone()) }
+    assert archived_list_height(s, folders.view_of(), 520.0) + 71.0 <= 260.0
+}
