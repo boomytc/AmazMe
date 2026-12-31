@@ -535,7 +535,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
             v.key(.Char { ch: 'g' }, shifted, browse(.Open { tab: "git_status" }))
             v.key(.Char { ch: 'k' }, shifted, browse(.Open { tab: "resources" }))
             if !dismiss_nav && inspecting(s) { v.key(.Escape, ui.Mods {}, browse(.Back)) }
-            else if !dismiss_nav && !completing(s) && !composing(s.note) && !finding_text(s) && !s.context_menu.open && !s.side_search.focused {
+            else if !in_set && !dismiss_nav && !completing(s) && !composing(s.note) && !finding_text(s) && !s.context_menu.open && !s.side_search.focused {
                 v.key(.Escape, ui.Mods {}, control(.RewindEscape))
             }
         }
@@ -543,8 +543,12 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'f' }, cmd, chat(.Search))
         v.key(.Char { ch: ',' }, cmd, chat(.Panel { name: "settings" }))
         v.key(.Char { ch: '/' }, cmd, control(.OpenShortcutsSettings))
-        if in_settings(s) && !(s.setup.stage is .Confirm) {
-            if s.controls.settings_tab == "appearance" && s.icon_editor.editing {
+        if in_set && !(s.setup.stage is .Confirm) {
+            if compact && s.nav {
+                v.key(.Escape, ui.Mods {}, .Sidebar)
+            } else if s.controls.settings_tab == "providers" && s.controls.adding_custom_provider {
+                v.key(.Escape, ui.Mods {}, control(.ShowProviderForm { show: false }))
+            } else if s.controls.settings_tab == "appearance" && s.icon_editor.editing {
                 v.key(.Char { ch: 'z' }, cmd, icon_msg(.Undo))
                 v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, icon_msg(.Redo))
                 v.key(.Escape, ui.Mods {}, icon_msg(.Editor { show: false }))

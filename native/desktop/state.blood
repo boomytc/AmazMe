@@ -497,7 +497,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let planned = s.conversation.plan.is_some()
     let picker_open = s.model_picker.open
     let catalog_open = s.model_picker.layer == "catalog"
-    let was_review = s.conversation.panel == "review"
+    let returning_panel = s.conversation.panel == "review" || in_settings(s)
     let was_answer = s.book.intent == "answer"
     match msg {
         .CreateProject { .. } | .Draft { .. } | .Confirm { .. } | .PluginUi { .. } | .Connection { .. } | .PickText { .. } | .ContextMenu { .. } => {}
@@ -641,7 +641,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         cmds.focus(ui.key("root").child("body").child("settings").child("add-custom-provider-card").child("r1").child("cp-id"))
     }
     if s.focus_on_open && s.conversation.panel.is_empty() &&
-        (was_review || was_answer != (s.book.intent == "answer") ||
+        (returning_panel || was_answer != (s.book.intent == "answer") ||
         (was_answer && msg is .Chat { cmd: .Question { action: .Fill { .. }, .. } } && rev != s.note.doc.rev())) {
         cmds.focus(ui.key("root").child("body").child("composer").child("note"))
     }

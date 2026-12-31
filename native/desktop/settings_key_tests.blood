@@ -171,3 +171,52 @@ test "credential validation uses an inert private channel, supports arbitrary pr
     writes.close()
     assert queue_key(.Some("synthetic_test_fixture"), writes) is .Failed
 }
+
+test "Escape belongs to the innermost setting, closing the page restores the existing draft with no timer" {
+    for width in [600.0f32, 824.0, 1120.0] {
+        let s = chat_demo()
+        s.conversation.viewport = width
+        act(mut s, .Typed { value: "项目草稿" })
+        act(mut s, .Edit { key: .Left, mods: ui.Mods {} })
+        let scene = ui.Scene.open<Msg>(4096, width, 620.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let body = ui.key("root").child("body")
+        let note = body.child("composer").child("note")
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        let open = ui.Input.Key { key: .Char { ch: ',' }, mods: ui.Mods { cmd: true } }
+        let esc = ui.Input.Key { key: .Escape }
+        for way in ["escape", "button", "toggle"] {
+            scene.input(mut s, open)
+            let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+            assert in_settings(s) && scene.rect_of(note).is_none()
+            if way == "escape" { scene.input(mut s, esc) }
+            else if way == "button" { click(mut scene, mut s, body.child("header").child("close")) }
+            else { scene.input(mut s, open) }
+            let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+            assert !in_settings(s) && scene.focused() == note && s.note.selected.caret == "项目草".len()
+        }
+        scene.input(mut s, .Commit { text: "新", composed: false })
+        assert s.note.doc.text() == "项目草新稿" && s.conversation.plan.is_none()
+        scene.input(mut s, open)
+        act(mut s, control(.SelectSettingsTab { tab: "providers" }))
+        act(mut s, control(.ShowProviderForm { show: true }))
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        scene.input(mut s, esc)
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        assert in_settings(s) && !s.controls.adding_custom_provider
+        if width < BREAKPOINT {
+            act(mut s, .Sidebar)
+            scene.invalidate()
+            let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+            scene.input(mut s, esc)
+            let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+            assert in_settings(s) && !s.nav
+        }
+        scene.input(mut s, esc)
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        assert !in_settings(s) && scene.focused() == note && s.note.doc.text() == "项目草新稿"
+    }
+}
