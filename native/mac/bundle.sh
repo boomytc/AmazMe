@@ -24,6 +24,117 @@ release_ver="$(/bin/bash "$here/build_version.sh" "$bin")"
 plutil -lint "$app/Contents/Info.plist"
 
 cp "$here/../../LICENSE" "$res/LICENSE"
+
+# Stage Pi 1.12.0 compatibility host (amazme.pi-compat) into Contents/Resources/picompat.
+# Core AmazMe builds and runs without Node; Pi extensions launch this resource on demand
+# with the user's Node (>= 22.19). Production node_modules are staged cleanly when present
+# or when AMAZME_PICOMPAT_STAGE_DEPS=1 is requested (never devDependencies, test/, or .DS_Store).
+stage_picompat() {
+    local src="$here/../picompat"
+    local dst="$res/picompat"
+    [[ -d "$src" && -f "$src/amazme-plugin.json" && -f "$src/package.json" && -f "$src/package-lock.json" && -d "$src/src" ]] || {
+        echo "Missing native/picompat runtime files" >&2
+        exit 1
+    }
+    mkdir -p "$dst"
+    cp "$src/amazme-plugin.json" "$src/package.json" "$src/package-lock.json" "$dst/"
+    /usr/bin/python3 -B - "$src" "$dst" "${AMAZME_PICOMPAT_NODE_MODULES:-}" <<'PY'
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+
+src = Path(sys.argv[1]).resolve()
+dst = Path(sys.argv[2]).resolve()
+nm_override = sys.argv[3].strip()
+
+SKIP_NAMES = {".DS_Store", ".gitignore", ".bin", ".package-lock.json"}
+SKIP_SUFFIXES = (".log", ".bak", ".node")
+MACHO_MAGICS = (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
+
+def is_macho(path: Path) -> bool:
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(4)
+        return head in MACHO_MAGICS
+    except OSError:
+        return False
+
+def copy_clean_tree(src_dir: Path, dst_dir: Path):
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for root, dirs, files in os.walk(src_dir, followlinks=False):
+        root_path = Path(root)
+        rel = root_path.relative_to(src_dir)
+        dirs[:] = [
+            d for d in dirs
+            if d not in SKIP_NAMES and d != "node_modules" and not (root_path / d).is_symlink()
+        ]
+        target_root = dst_dir / rel
+        target_root.mkdir(parents=True, exist_ok=True)
+        for f in files:
+            if f in SKIP_NAMES or f.endswith(SKIP_SUFFIXES):
+                continue
+            fp = root_path / f
+            if fp.is_symlink() or not fp.is_file():
+                continue
+            if is_macho(fp):
+                raise SystemExit(f"Unexpected Mach-O binary in picompat resources: {fp}")
+            shutil.copy2(fp, target_root / f)
+
+copy_clean_tree(src / "src", dst / "src")
+
+nm_src = Path(nm_override).resolve() if nm_override else (src / "node_modules")
+if nm_src.is_dir():
+    lock = json.loads((src / "package-lock.json").read_text(encoding="utf-8"))
+    packages = lock.get("packages", {})
+    prod_rel_paths = sorted(
+        k for k, v in packages.items()
+        if k.startswith("node_modules/") and not v.get("dev", False)
+    )
+    for rel_key in prod_rel_paths:
+        pkg_rel = Path(rel_key).relative_to("node_modules")
+        pkg_src = nm_src / pkg_rel
+        if not pkg_src.is_dir() or pkg_src.is_symlink():
+            continue
+        copy_clean_tree(pkg_src, dst / "node_modules" / pkg_rel)
+PY
+
+    if [[ "${AMAZME_PICOMPAT_STAGE_DEPS:-0}" == "1" && ! -d "$dst/node_modules" ]]; then
+        local npm_bin
+        npm_bin="$(command -v npm || true)"
+        [[ -n "$npm_bin" ]] || { echo "AMAZME_PICOMPAT_STAGE_DEPS=1 requires npm in PATH" >&2; exit 1; }
+        local npm_args=(ci --omit=dev --ignore-scripts --no-audit --no-fund)
+        if [[ "${BLOOD_OFFLINE:-0}" == "1" ]]; then npm_args+=(--offline); fi
+        (cd "$dst" && "$npm_bin" "${npm_args[@]}")
+        find "$dst/node_modules" -name '.bin' -type d -prune -exec rm -rf {} +
+        rm -f "$dst/node_modules/.package-lock.json"
+        find "$dst" -name '.DS_Store' -delete
+    fi
+}
+
+verify_picompat() {
+    local dir="$1"
+    [[ -f "$dir/amazme-plugin.json" && -f "$dir/package.json" && -f "$dir/package-lock.json" && -f "$dir/src/cli.mjs" ]] || {
+        echo "Incomplete picompat resources in $dir" >&2
+        exit 1
+    }
+    [[ ! -e "$dir/test" && ! -e "$dir/.gitignore" ]] || {
+        echo "Unexpected dev/test files in $dir" >&2
+        exit 1
+    }
+    if find "$dir" \( -name '.DS_Store' -o -name '*.log' -o -type l \) -print -quit | grep -q .; then
+        echo "Unexpected .DS_Store, log, or symlink in $dir" >&2
+        exit 1
+    fi
+    if grep -rnE '(/Users/|/home/)' "$dir/amazme-plugin.json" "$dir/package.json" "$dir/package-lock.json" "$dir/src" >/dev/null 2>&1; then
+        echo "Machine path leaked into $dir" >&2
+        exit 1
+    fi
+}
+
+stage_picompat
+verify_picompat "$res/picompat"
 sips -s format png "$here/mark.svg" --out "$tmp/mark.png" >/dev/null
 for size in 16 32 128 256 512; do
     for scale in 1 2; do
@@ -74,6 +185,7 @@ fi
 /usr/bin/ditto -x -k "$tmp/$archive" "$unpacked"
 copy="$unpacked/AmazMe.app"
 codesign --verify --strict --deep "$copy"
+verify_picompat "$copy/Contents/Resources/picompat"
 for binary in "$copy/Contents/MacOS/"*; do
     [[ -x "$binary" && "$(lipo -archs "$binary")" == arm64 ]]
     cmp "$code/${binary##*/}" "$binary"

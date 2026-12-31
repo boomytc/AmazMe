@@ -13,7 +13,36 @@ import time
 from service_test import until, terminate
 
 
-def check(source, tmp):
+def verify_picompat_resources(picompat: Path):
+    assert picompat.is_dir(), "missing Contents/Resources/picompat"
+    manifest = json.loads((picompat / "amazme-plugin.json").read_text(encoding="utf-8"))
+    assert manifest["id"] == "amazme.pi-compat"
+    pkg = json.loads((picompat / "package.json").read_text(encoding="utf-8"))
+    assert pkg["name"] == "@amazme/pi-compat"
+    assert (picompat / "package-lock.json").is_file()
+    assert (picompat / "src" / "cli.mjs").is_file()
+    assert not (picompat / "test").exists()
+    assert not (picompat / ".gitignore").exists()
+    lock = json.loads((picompat / "package-lock.json").read_text(encoding="utf-8"))
+    dev_only_paths = [
+        k[len("node_modules/"):] for k, v in lock.get("packages", {}).items()
+        if k.startswith("node_modules/") and v.get("dev", False)
+    ]
+    for entry in picompat.rglob("*"):
+        assert not entry.is_symlink(), f"unexpected symlink in picompat: {entry}"
+        assert entry.name != ".DS_Store" and not entry.name.endswith(".log"), f"unexpected artifact: {entry}"
+        assert not entry.name.endswith(".node"), f"unexpected native addon in picompat: {entry}"
+    for text_file in [picompat / "amazme-plugin.json", picompat / "package.json", picompat / "package-lock.json", *(picompat / "src").rglob("*")]:
+        if text_file.is_file():
+            content = text_file.read_text(encoding="utf-8", errors="ignore")
+            assert "/Users/" not in content and "/home/" not in content, f"machine path in {text_file}"
+    nm = picompat / "node_modules"
+    if nm.is_dir():
+        for dev_rel in dev_only_paths:
+            assert not (nm / dev_rel).exists(), f"dev-only dependency leaked into bundle: {dev_rel}"
+
+
+def check(source, tmp, static_only=False):
     bundle = tmp / "AmazMe.app"
     if source.suffix == ".zip":
         subprocess.run(["/usr/bin/shasum", "-a", "256", "-c", source.name + ".sha256"],
@@ -28,14 +57,19 @@ def check(source, tmp):
     app = code / "AmazMe"
     expected = {"AmazMe", "console", "ctl", "service", "model", "scan", "executor", "runner", "gateway", "maintenance", "terminal", "amazme-voice", "amazme-ax"}
     assert {entry.name for entry in code.iterdir()} == expected
-    assert {entry.name for entry in (bundle / "Contents/Resources").iterdir()} == {"LICENSE", "AmazMe.icns"}
+    assert {entry.name for entry in (bundle / "Contents/Resources").iterdir()} == {"LICENSE", "AmazMe.icns", "picompat"}
+    license_text = (bundle / "Contents/Resources/LICENSE").read_text(encoding="utf-8")
+    assert "Earendil Inc." in license_text and "AmazingBoom / AmazMe Contributors" in license_text
+    verify_picompat_resources(bundle / "Contents/Resources/picompat")
     for program in code.iterdir():
         assert not program.is_symlink() and os.access(program, os.X_OK)
         assert subprocess.check_output(["/usr/bin/lipo", "-archs", program], text=True).strip() == "arm64"
         linked = subprocess.check_output(["/usr/bin/otool", "-L", program], text=True)
         assert all(row.strip().startswith(("/usr/lib/", "/System/Library/")) for row in linked.splitlines()[1:])
         assert not any(token in linked for token in ("libnode", "/Electron.framework/", "/WebKit.framework/"))
-    print("ok • verified arm64 app and twelve helpers with only system libraries", flush=True)
+    print("ok • verified arm64 app, twelve helpers with only system libraries, LICENSE and picompat resources", flush=True)
+    if static_only:
+        return
     helper = tmp / "window"
     subprocess.run(["/usr/bin/swiftc", Path(__file__).with_name("window.swift"), "-o", helper], check=True)
     home = tmp / "private profile"
@@ -98,5 +132,7 @@ def check(source, tmp):
 
 
 if __name__ == "__main__":
+    args = [a for a in sys.argv[1:] if a != "--static"]
+    static_only = "--static" in sys.argv[1:]
     with tempfile.TemporaryDirectory(prefix="am-bundle-", dir="/tmp") as folder:
-        check(Path(sys.argv[1]).resolve(strict=True), Path(folder).resolve())
+        check(Path(args[0]).resolve(strict=True), Path(folder).resolve(), static_only=static_only)

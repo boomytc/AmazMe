@@ -19,15 +19,25 @@
 | 边界 | 运行中的含义 |
 | --- | --- |
 | [目录检查](../../native/journal/storage.blood) | `events.sqlite` 按会话和序号存放事件，命令号在会话内唯一。一次运行可以有多次只读尝试。条目按会话、运行、尝试、路径区分。客户端可以读取事件和快照 |
-| [编程会话](../../native/agentdb/storage.blood) | `conversations.sqlite` 保存当前状态、事件、命令、历史、分支、就绪队列和尝试等数据。依靠状态表和关系记录一起恢复。只有事件列表不足以重建全库 |
+| [编程会话](../../native/agentdb/storage.blood) | `conversations.sqlite`（v14）保存当前状态、事件、命令、历史、分支、就绪队列、尝试、多供应商配置、按 `data_owner` 隔离的插件存储、会话自定义条目/标签及包与项目信任记录。依靠状态表和关系记录一起恢复，只有事件列表不足以重建全库 |
 | 会话、分支、成员 | 分支共享可见的消息前缀与项目目录。每个成员单独建会话，有自己的序号。跨会话依靠显式关联，没有共用的全局顺序 |
 | [读取](../../native/agentdb/transcript.blood) | 使用有界轮询。最新一页最多 32 条消息，`after` 与当前序号相同可返回未变化。桌面阅读历史时用消息序号 `at` 固定页边界，只更新当前控制状态和未读边界。历史分支不提供当前分支的批准凭据 |
 | 并发 | 同一会话同时至多一个派发。全实例最多 4 个编程工作进程和 2 个目录检查进程。审批、澄清、手动暂停和等待前置任务时不占用这些进程。单独打开的交互终端不受该队列管理 |
 | [流式预览](../../native/agentcore/execution.blood) | 只接受当前尝试追加的前缀，最多 128 KiB。定期保存预览，结束后以已提交的消息为准。未完成的预览不能当作完成回执 |
 
-## 权限与故障恢复
+## 权限、插件信任与故障恢复
 
-`list`、`read`、`find`、`grep`、`git_status`、`git_diff` 走只读路径。文件写入、编辑、命令、MCP 发现与调用都要先预览、后批准。手动编辑、撤销、隔离作者和整合也须重新核对授权。模型不能提交审批。用户在独立 PTY 里亲自运行的命令拥有当前账户权限。
+`list`、`read`、`find`、`grep`、`git_status`、`git_diff` 走只读路径。默认情况下（逐次审批模式），文件写入、编辑、Bash 命令、MCP 发现与调用都要先预览、后批准（亦可按会话切换为 `readonly` / `ask_each` / `workspace_auto` / `isolated_auto` 四级策略）。手动编辑、撤销、隔离作者和整合也须重新核对授权。模型本身不能提交审批。用户在独立 PTY 里亲自运行的命令拥有当前账户权限。
+
+### 插件审批接管与信任边界
+
+- **受信插件治理工具调用（`approve:tools`）**：默认文件修改和 Bash 命令逐次人工审批；同时，已信任且在清单 `amazme-plugin.json` 中声明 `approve:tools` 能力的插件或 Pi 扩展，可通过 `tool_call` 钩子按 Pi 1.12.0 语义治理工具调用——自动放行（跳过人工确认）、拦截并附原因，或改写调用参数（`input`）。未声明 `approve:tools` 或未受信任的插件尝试拦截、放行或改写时，宿主一律拒绝（`-32001`）。
+- **全局安装信任 vs 项目级信任**：
+  - 通过包管理安装全局 Pi 包（支持 `npm:` / `git:` / 本地路径，装入 `<instance>/pi-packages/`）前会展示来源与版本，用户确认安装即授予信任。
+  - 项目目录内的 `.pi/` 与 `.amazme/` 扩展或包**默认不自动加载**，必须由用户显式信任该项目后才会加载执行。
+- **声明式能力校验**：`amazme-plugin.json` 声明 `engines.amazme`、`data_owner`、`requires` 与 `capabilities`（如 `network:hosts`、`fs:project`、`approve:tools`、`secrets:provider/<id>`、`providers:register`、`storage:read|rw`、`ui:*`、`state:read`、`session:read|write`、`host:exec`、`contracts:call`）。能力声明用于安装前展示和运行时接口校验——它不构成操作系统级沙盒，但宿主会拒绝任何未声明能力的回调或改写请求。
+- **仅钥匙串保存凭据**：所有供应商 API Key 与 OAuth 令牌均由宿主统一存入 macOS 钥匙串（[vault](../../native/vault/keychain.blood)），按规范供应商 ID 隔离并保留旧 ID 别名读取；`models.json` 支持字面量、`$ENV`、`!command` 三种密钥写法并仅由 `service` 解析。插件不得将 OAuth 令牌或 API Key 明文落盘。
+- **从 Pi 导入包列表**：用户可手动触发并确认「从 Pi 导入包列表」，该操作**仅读取** `~/.pi/agent/settings.json` 中的包来源清单用于预览，并在确认后独立安装到 AmazMe 的 `<instance>/pi-packages/`；绝不修改 `~/.pi`、不连接或干扰 Pi 进程/端口/存储，也不读取或触碰任何 Pi 凭据。
 
 [一次批准](../../native/agent/approval.blood)绑定具体运行、调用和带尝试号的预览。执行器再次检查目录身份、工具参数和适用的文件版本。过期或在暂停时尚未执行的批准会重新预览。同一实例中，对同一个目录标识、相同或有包含关系的目录路径以及相关作者工作区的写入会互斥。比较处理系统目录别名、尾部斜杠与点路径，不能覆盖所有卷的大小写与 Unicode 行为。外部编辑器和其他实例不受这把锁约束。
 

@@ -4,7 +4,10 @@ AmazMe 已切换到 Blood 0.0.26 和锁定的 BloodlineUI。工作台、命令�
 
 ## 当前进度
 
-2026 年 12 月 29 日已完成 M0–M15 全路线图原生落地，全部离线、前台实窗（`--window`）、持久化/渲染负载与 11 二进制压缩包解包验收通过（schema v13、462 项工作区单测 + 8 项 MCP 测试、lint 0 问题）。外部环境待补验项（收费模型实调、Apple Developer ID 公证与全新物理 Mac 实机验收）详见[交接清单](handoff.md)与[能力与验收](acceptance.md)。下方里程碑表保留 M0–M6 基线及 M7–M15 演进概览。
+- **M0–M15 原生主线（已完成）**：2026 年 12 月 29–30 日已完成 M0–M15 全路线图原生落地（13 个 arm64 Mach-O 二进制含 `amazme-voice`/`amazme-ax`、离线/多进程/负载/打包验收通过）。
+- **插件平台与 Pi 1.12.0 兼容（P0–P5，推进收口中）**：在 `feat/plugin-platform` 上已落地 Wave 1 核心底座——新增 `native/plugins/`（第 30 个 Blood 包）与 `native/picompat/`、升级 `conversations.sqlite` 至 **v14** schema、完成统一清单/契约路由/四层供应商注册表/`pi-ai` 1.12.0 生成目录/按 `api`+`compat` 原生分派/JSON-RPC 2.0 stdio 进程监管与参考插件/Pi 1.12.0 兼容宿主与 79 示例门禁，并同步完成 `AmazMe.app/Contents/Resources/picompat/` 打包与文档更新；Wave 2 正在完成 `service` 端到端接线与 `desktop` 14 插槽声明式视图/ANSI 面板渲染接线。
+
+外部环境待补验项（收费模型 `deepseek-flash` 实调、Apple Developer ID 公证与全新物理 Mac 实机验收）详见[交接清单](handoff.md)与[能力与验收](acceptance.md)。下方里程碑表保留 M0–M6 基线、M7–M15 演进概览及 P0–P5 插件平台交付进度。
 
 | 阶段 | 当前结果 | 后续工作 |
 | --- | --- | --- |
@@ -113,3 +116,16 @@ M6 收口后，沿用本路线图向完整独立产品持续推进。三方能�
 | M13 | 持久化定时/周期/事件调度、受控批量工具编排、持久与 HTTP/SSE MCP、BloodlineUI 声明式视图与主题工作室、本地离线语音输入、受控 Mac Computer Use 与人工接管守卫 |
 | M14 | 默认关闭、仅回环监听的独立 Blood Web 漫游网关（Tailscale Serve 优先、扫码配对、设备凭证与即时吊销、SSE 游标补读） |
 | M15 | Developer ID 签名公证、干净 Mac 安装升级回退卸载、缩放/高对比度/VoiceOver 完善与三方对标真实任务综合验收 |
+
+## 插件平台与 Pi 1.12.0 兼容（P0–P5）
+
+M15 后新增双线并行的插件平台里程碑：A 线重构供应商底座，B/C 线落地统一原生插件平台与 Pi CLI 1.12.0 兼容宿主（核心工作台仍无需 Node；仅启用 Pi 扩展或非原生 Pi-AI 供应商时按需调用用户 Node `>= 22.19`；不兼容 Pi Roam 插件）。
+
+| 阶段 | A 线：供应商底座 | B/C 线：原生插件平台与 Pi 1.12.0 兼容 | 状态 |
+| --- | --- | --- | --- |
+| P0 | 统一清单 `amazme-plugin.json`、`PluginRegistry`、契约路由、`data_owner` 存储（schema v14）、插件管理页重做 | 同左 | Wave 1 已落地 |
+| P1 | `pi-ai` 1.12.0 目录生成器、内置供应商包、四层注册表合并、收拢硬编码、prefs v14 迁移与钥匙串别名 | JSON-RPC 2.0 stdio 协议（[PROTOCOL.md](../../native/plugins/PROTOCOL.md)）、外部插件监管、参考外部插件与契约测试 | Wave 1 已落地 |
+| P2 | 原生 `model` 进程按 `api` + `compat` 分派、生成域名白名单、用量/Fast/过滤/覆盖能力 | `native/picompat/` 兼容宿主、独立包管理（`<instance>/pi-packages/`）与项目信任、共享进程供应商登记、应用包 `Contents/Resources/picompat/` 打包 | 核心与打包已落地，服务/桌面接线收口中 |
+| P3 | OAuth 流程（仅钥匙串存令牌）、动态目录刷新 | 会话进程：事件钩子（含 `approve:tools` 治理 `tool_call`）、自定义/覆盖工具与恢复、命令与 SQLite 会话投影 | 核心桥接已落地，服务接线收口中 |
+| P4 | — | BloodlineUI 10 原语声明式视图、14 插槽、7 主题只读状态订阅、原生 ANSI 面板与 `ctx.ui` 映射 | 协议与桥接已落地，桌面视图接线收口中 |
+| P5 | — | 79 个 Pi 官方示例扩展兼容门禁、跨插件带版本契约导出与依赖解析 | 门禁已落地，整合并网收口中 |

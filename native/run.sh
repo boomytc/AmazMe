@@ -103,7 +103,7 @@ case "$action" in
         else
             if [[ "$action" == test ]]; then "$blood" test --guard --frozen; fi
             build_all
-            if [[ "$action" == build ]]; then "$here/mac/bundle.sh" "$bin"; fi
+            if [[ "$action" == build ]]; then BLOOD_OFFLINE="$offline" "$here/mac/bundle.sh" "$bin"; fi
             if [[ "$action" == test ]]; then
                 /bin/bash qa/build_version_test.sh
                 /usr/bin/python3 -B qa/service_test.py "$bin"

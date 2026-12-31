@@ -14,11 +14,11 @@ open native/build/AmazMe.app
 
 首次构建需要 macOS 开发工具、[Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) 以及访问公开依赖的网络。可用 `BLOOD` 指定编译器。锁定的 [BloodlineUI](https://github.com/boomytc/BloodlineUI/tree/a0a0a76957a969b543a4b62d9f5e464d1e0404cd/packages/kit) 直接从公开源获取。有缓存时可用 `./start.sh build --offline`。应用在本地签名，可以独立于源码和编译器运行。
 
-构建同时生成 `native/build/AmazMe-macOS-arm64.zip` 和同名的 `.sha256` 校验文件。压缩包只含应用，解压后可从任意本地目录运行。当前使用本机临时签名，未做 Developer ID 签名和公证。替换运行中的版本前，先处理正在执行的操作，退出工作台并停止对应服务。关窗本身不会停止服务。
+构建同时生成 `native/build/AmazMe-macOS-arm64.zip` 和同名的 `.sha256` 校验文件。压缩包只含应用（含 `Contents/Resources/picompat/` 运行时清单与源码；如需内置 Pi 兼容生产依赖，可在打包前于 `native/picompat/` 执行 `npm ci --omit=dev --ignore-scripts`，或在联网打包时设置 `AMAZME_PICOMPAT_STAGE_DEPS=1`），解压后可从任意本地目录运行。当前使用本机临时签名，未做 Developer ID 签名和公证。替换运行中的版本前，先处理正在执行的操作，退出工作台并停止对应服务。关窗本身不会停止服务。
 
-`auth` 以隐藏输入读取密钥，写入本机专用钥匙串项目。已配置时可跳过这一步。也可以在桌面“设置”中从剪贴板配置或更换密钥。按“确认保存”时才读取当前剪贴板。保存后请自行清理剪贴板。不要把密钥发到对话中。
+`auth` 以隐藏输入读取密钥，写入本机专用钥匙串项目。已配置时可跳过这一步。也可以在桌面“设置”中从剪贴板配置、更换各供应商 API 密钥或发起 OAuth 登录（所有 API Key 与 OAuth 令牌均只保存在 macOS 钥匙串中，不以明文落盘）。按“确认保存”时才读取当前剪贴板。保存后请自行清理剪贴板。不要把密钥发到对话中。
 
-编程助手使用 `deepseek-flash`，模型调用按供应商用量计费。任务、项目根目录的 `AGENTS.md` 指令（最多 32 KiB）、选取的历史和工具结果会发送给模型。只选择允许读取的项目。每个文件变更和 Bash 命令均需审批。命令可在项目内改动多个文件，只批准你理解的命令。
+工作台内置由 Pi-AI 1.12.0 目录生成的多供应商模型包，也支持实例目录 `models.json` 与扩展注册供应商；真实验收默认使用 `deepseek-flash`，模型调用按供应商用量计费。任务、项目根目录的 `AGENTS.md` 指令（最多 32 KiB）、选取的历史和工具结果会发送给模型。只选择允许读取的项目。默认情况下，每个文件变更和 Bash 命令均需逐次审批；若你显式启用了声明 `approve:tools` 能力的受信扩展，该扩展也可按 Pi 语义自动放行、拦截或改写工具调用。命令可在项目内改动多个文件，只批准你理解的命令与受信扩展。
 
 | 需要做什么 | 操作 |
 | --- | --- |
@@ -57,7 +57,7 @@ open native/build/AmazMe.app
 | 管理后台 | `./start.sh start`、`./start.sh status`、`./start.sh stop` |
 | 备份和恢复 | 先停止服务，使用 `doctor`、`backup`、`verify` 和 `restore`。[操作方法与备份范围](native/maintenance/README.md) |
 
-默认实例位于 `~/Library/Application Support/AmazMe/native/v1/dev`。用 `AMAZME_NATIVE_INSTANCE` 选择实例，或用 `AMAZME_NATIVE_HOME` 指定绝对路径。新实例可以使用尚未创建的路径，或当前用户拥有、权限为 0700 的空目录。双击应用、命令行和维护工具都会检查路径拼写、权限和目录身份，拒绝符号链接、其他用户可写的父目录和 Pi 专属路径。仅查询状态不会创建目录。旧版会话、插件和 Pi 服务不参与运行。
+默认实例位于 `~/Library/Application Support/AmazMe/native/v1/dev`。用 `AMAZME_NATIVE_INSTANCE` 选择实例，或用 `AMAZME_NATIVE_HOME` 指定绝对路径。新实例可以使用尚未创建的路径，或当前用户拥有、权限为 0700 的空目录。双击应用、命令行和维护工具都会检查路径拼写、权限和目录身份，拒绝符号链接、其他用户可写的父目录和 Pi 专属路径。仅查询状态不会创建目录。旧版 AmazMe 会话/插件与 Pi 本身的进程、存储和凭据均不参与运行。
 
 `./start.sh status` 显示正在执行的目录检查和编程助手工作进程。挂起任务、等待批准和等待回答的会话不占用工作进程。在桌面按 ⌘⇧A 查看等待你操作的会话。
 
@@ -80,11 +80,18 @@ open native/build/AmazMe.app
 
 终端命令拥有当前账户的文件及网络权限，修改没有自动备份。请核对实际输入，尤其是从助手回复粘贴的命令。模型申请的 Bash 继续经过单独的审批和受限执行器。
 
-## 本地扩展
+## 本地扩展与插件平台
 
 使用 [Markdown 技能和模板](native/ctl/README.md#技能与提示词模板)复用项目规范或常用请求。例如把审查要求写在 `.amazme/skills/review/SKILL.md`，在新消息开头输入 `/skill:review` 并补充任务。预览和插入只在本机完成，发送时才会把正文提供给模型。
 
-按 [MCP 配置说明](native/mcp/README.md) 在实例私有目录登记本机原生 stdio 工具。首次运行没有默认服务。助手获取工具清单或调用工具都需要单独审批。所选项目内的配置不会自动启动外部程序。
+按 [MCP 配置说明](native/mcp/README.md) 在实例私有目录登记本机原生 stdio 或 Streamable HTTP/SSE 工具。首次运行没有默认服务。助手获取工具清单或调用工具都需要单独审批。所选项目内的配置不会自动启动外部程序。
+
+AmazMe 提供统一插件平台（协议规范见 [native/plugins/PROTOCOL.md](native/plugins/PROTOCOL.md)），用同一注册表和契约同时承载进程内 Blood 内置插件、任意语言的独立进程 JSON-RPC 2.0 原生外部插件，以及内置 Pi CLI 1.12.0 兼容宿主 `amazme.pi-compat`：
+
+- **零强制 Node 依赖**：核心工作台与原生多供应商适配器不依赖 Node、Electron 或 WebView。仅当启用 Pi 扩展或非原生 Pi-AI 供应商时，服务才通过用户本机安装的 Node（`>= 22.19`，可在设置中指定路径）按需启动外部 `amazme.pi-compat` 进程。
+- **信任与能力边界**：安装全局 Pi 包（`npm:` / `git:` / 本地路径，装在 `<instance>/pi-packages/`）前会展示来源和版本，确认安装即视为信任；项目内的 `.pi/` 与 `.amazme/` 包默认不加载，需显式信任该项目后才会启用。插件能力（含 `approve:tools`、`secrets:provider/<id>`、`ui:*` 等）在清单声明并由宿主在运行时强制校验（未声明能力的调用会被拒绝）。
+- **审批接管与凭据隔离**：默认文件修改和 Bash 仍逐次人工审批；具备 `approve:tools` 能力的受信扩展可按 Pi 语义自动放行、拦截或改写 `tool_call`。API Key 与 OAuth 令牌统一保存在 macOS 钥匙串中，不以明文落盘。
+- **从 Pi 导入包列表**：可在“设置 → 插件”手动发起并确认导入，该操作**只读取** `~/.pi/agent/settings.json` 中的包来源清单并安装到 AmazMe 私有目录，绝不修改 `~/.pi` 或读取任何 Pi 凭据。
 
 ## 验收
 
