@@ -67,6 +67,73 @@ pub struct PluginStatus {
     pub last_active_ns: u64 = 0
 }
 
+@derive(Eq)
+pub struct StorageMutation {
+    pub data_owner: str = ""
+    pub ns: str = "kv"
+    pub key: str = ""
+    pub value_json: str = "null"
+    pub deleted: bool = false
+}
+
+@derive(Eq)
+pub struct EditorActionEvent {
+    pub action: str = ""
+    pub text: str = ""
+}
+
+@derive(Eq)
+pub struct SessionLabelMutation {
+    pub session_id: str = ""
+    pub entry_id: str = ""
+    pub label: str = ""
+}
+
+@derive(Eq)
+pub struct SessionNameMutation {
+    pub session_id: str = ""
+    pub name: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct PendingUiDialog {
+    pub dialog_id: str = ""
+    pub plugin_id: str = ""
+    pub session_id: str = ""
+    pub process_key: str = ""
+    pub cb_id_raw: str = ""
+    pub kind: str = ""
+    pub title: str = ""
+    pub message: str = ""
+    pub options: Vec<str> = []
+    pub placeholder: str = ""
+    pub prefill: str = ""
+    pub timeout_ms: u64 = 0
+    pub created_ms: u64 = 0
+}
+
+@derive(Eq)
+pub struct PendingRpcCall {
+    pub key: str = ""
+    pub req_id_str: str = ""
+    pub method: str = ""
+    pub started_ns: u64 = 0
+    pub timeout_ns: u64 = DEFAULT_RPC_TIMEOUT_NS
+    pub frames_seen: u64 = 0
+    pub pending_dialog: Option<PendingUiDialog> = .None
+    pub stream_events: Vec<str> = []
+    pub oauth_auth_urls: Vec<str> = []
+    pub tool_updates: Vec<str> = []
+}
+
+pub enum RpcPollStatus {
+    Pending
+    WaitingDialog { dialog: PendingUiDialog }
+    Done { result_json: str }
+    RpcErr { code: i64, message: str }
+    Failed { err: TransportError }
+}
+
 // ============================================================================
 // Host Callback Runtime (Capability-Checked, data_owner-Scoped)
 // ============================================================================
@@ -86,6 +153,7 @@ pub struct HostRuntime {
     pub session_entries: Vec<SessionCustomEntry> = []
     pub session_labels: Map<str, str> = Map.new()
     pub session_names: Map<str, str> = Map.new()
+    pub session_snapshots: Map<str, str> = Map.new()
     pub session_active_tools: Map<str, Vec<str>> = Map.new()
     pub session_models: Map<str, str> = Map.new()
     pub session_thinking_levels: Map<str, str> = Map.new()
@@ -93,8 +161,16 @@ pub struct HostRuntime {
     pub session_usage_records: Vec<str> = []
     pub dialog_responses: Map<str, UiDialogResult> = Map.new()
     pub dynamic_providers: Map<str, str> = Map.new()
+    pub unregistered_providers: Vec<str> = []
     pub denied_callbacks: Vec<str> = []
     pub next_entry_seq: u64 = 1
+    pub next_dialog_seq: u64 = 1
+    pub dirty_storage: Vec<StorageMutation> = []
+    pub dirty_entries: Vec<SessionCustomEntry> = []
+    pub dirty_labels: Vec<SessionLabelMutation> = []
+    pub dirty_names: Vec<SessionNameMutation> = []
+    pub dirty_editor_actions: Vec<EditorActionEvent> = []
+    pub ui_dirty: bool = false
 }
 
 pub fn HostRuntime.new(instance_home: str) -> HostRuntime {
@@ -217,7 +293,10 @@ priv fn HostRuntime.handle_storage_set(mut rt: HostRuntime, data_owner: str, doc
     } else {
         "null"
     }
-    rt.storage.insert(HostRuntime.storage_key(data_owner, ns, key), move val_raw)
+    rt.storage.insert(HostRuntime.storage_key(data_owner, ns, key), val_raw.clone())
+    rt.dirty_storage.push(StorageMutation {
+        data_owner: data_owner.clone(), ns, key, value_json: move val_raw, deleted: false
+    })
     .Ok("{\"ok\":true}")
 }
 
@@ -226,6 +305,11 @@ priv fn HostRuntime.handle_storage_delete(mut rt: HostRuntime, data_owner: str, 
     let key = doc.str_or("key", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad key")) }
     if key.is_empty() { return .Err((ERR_INVALID_PARAMS, "missing key")) }
     let existed = rt.storage.remove(HostRuntime.storage_key(data_owner, ns, key)).is_some()
+    if existed {
+        rt.dirty_storage.push(StorageMutation {
+            data_owner: data_owner.clone(), ns, key, value_json: "null", deleted: true
+        })
+    }
     let flag = if existed { "true" } else { "false" }
     .Ok("{\"deleted\":$flag}")
 }
@@ -293,12 +377,14 @@ priv fn HostRuntime.handle_ui_status(mut rt: HostRuntime, doc: std.json.Cursor) 
     } else {
         let _ = rt.statuses.remove(key)
     }
+    rt.ui_dirty = true
     .Ok("{\"ok\":true}")
 }
 
 priv fn HostRuntime.handle_ui_title(mut rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
     let title = doc.str_or("title", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad title")) }
     rt.window_title = move title
+    rt.ui_dirty = true
     .Ok("{\"ok\":true}")
 }
 
@@ -306,9 +392,13 @@ priv fn HostRuntime.handle_ui_editor_text(mut rt: HostRuntime, doc: std.json.Cur
     let action = doc.str_or("action", "get") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad action")) }
     let text = doc.str_or("text", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad text")) }
     if action == "set" {
-        rt.editor_text = move text
+        rt.editor_text = text.clone()
+        rt.dirty_editor_actions.push(EditorActionEvent { action: "set", text: move text })
+        rt.ui_dirty = true
     } else if action == "paste" {
         rt.editor_text.push(text)
+        rt.dirty_editor_actions.push(EditorActionEvent { action: "paste", text: move text })
+        rt.ui_dirty = true
     } else if action != "get" {
         return .Err((ERR_INVALID_PARAMS, "unknown editor_text action: $action"))
     }
@@ -334,6 +424,7 @@ priv fn HostRuntime.handle_ui_view_update(mut rt: HostRuntime, plugin_id: str, d
         let nk = nv.kind() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad node")) }
         if nk is .Null {
             let _ = rt.slots.remove(skey)
+            rt.ui_dirty = true
             return .Ok("{\"ok\":true}")
         }
         let bytes = nv.raw() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad node raw")) }
@@ -344,9 +435,11 @@ priv fn HostRuntime.handle_ui_view_update(mut rt: HostRuntime, plugin_id: str, d
         let _ = rt.slots.upsert(SlotViewSpec { key: skey, placement, title, node }) catch {
             _ => return .Err((ERR_INVALID_PARAMS, "slot upsert rejected"))
         }
+        rt.ui_dirty = true
         return .Ok("{\"ok\":true}")
     }
     let _ = rt.slots.remove(skey)
+    rt.ui_dirty = true
     .Ok("{\"ok\":true}")
 }
 
@@ -396,6 +489,9 @@ priv fn HostRuntime.handle_state_get(rt: HostRuntime, doc: std.json.Cursor) -> R
 
 priv fn HostRuntime.handle_session_snapshot(rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
     let sid = doc.str_or("sessionId", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad sessionId")) }
+    if rt.session_snapshots.lookup(sid) is .Some(prebuilt) && !prebuilt.is_empty() {
+        return .Ok(prebuilt)
+    }
     let name = rt.session_names.lookup(sid) ?? ""
     let w = std.json.Writer.new()
     w.begin_object()
@@ -442,12 +538,14 @@ priv fn HostRuntime.handle_session_append_entry(mut rt: HostRuntime, doc: std.js
     }
     let eid = "entry-${rt.next_entry_seq}"
     rt.next_entry_seq += 1
-    rt.session_entries.push(SessionCustomEntry {
+    let entry = SessionCustomEntry {
         entry_id: eid.clone()
         session_id: sid
         custom_type: ctype
         data_json: move data_raw
-    })
+    }
+    rt.session_entries.push(entry.clone())
+    rt.dirty_entries.push(move entry)
     .Ok("{\"entryId\":\"$eid\"}")
 }
 
@@ -457,24 +555,28 @@ priv fn HostRuntime.handle_session_set_label(mut rt: HostRuntime, doc: std.json.
     if eid.is_empty() { return .Err((ERR_INVALID_PARAMS, "missing entryId")) }
     let lkey = HostRuntime.label_key(sid, eid)
     let label_opt = doc.get_field("label") catch { std.json.Bad { .. } => .None }
+    let saved_label = ""
     if label_opt is .Some(lv) {
         let k = lv.kind() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad label")) }
         if k is .Null {
             let _ = rt.session_labels.remove(lkey)
         } else {
             let txt = lv.as_str() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "label must be str")) }
+            saved_label = txt.clone()
             rt.session_labels.insert(lkey, move txt)
         }
     } else {
         let _ = rt.session_labels.remove(lkey)
     }
+    rt.dirty_labels.push(SessionLabelMutation { session_id: sid, entry_id: eid, label: move saved_label })
     .Ok("{\"ok\":true}")
 }
 
 priv fn HostRuntime.handle_session_set_name(mut rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
     let sid = doc.str_or("sessionId", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad sessionId")) }
     let name = doc.str_or("name", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad name")) }
-    rt.session_names.insert(sid, move name)
+    rt.session_names.insert(sid.clone(), name.clone())
+    rt.dirty_names.push(SessionNameMutation { session_id: sid, name })
     .Ok("{\"ok\":true}")
 }
 
@@ -579,6 +681,7 @@ priv fn HostRuntime.handle_provider_unregister(mut rt: HostRuntime, doc: std.jso
     let id = doc.str_or("id", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad id")) }
     if id.is_empty() { return .Err((ERR_INVALID_PARAMS, "missing provider id")) }
     let _ = rt.dynamic_providers.remove(id)
+    if !rt.unregistered_providers.contains(id) { rt.unregistered_providers.push(id) }
     .Ok("{\"ok\":true}")
 }
 
@@ -1343,4 +1446,288 @@ pub fn PluginSupervisor.check_health(mut rt: PluginSupervisor) -> Vec<str> needs
         rt.isolate_crash(key, "child exited unexpectedly")
     }
     move crashed_keys
+}
+
+// ============================================================================
+// Non-Blocking Async RPC Primitives (for Streaming, OAuth, & Interactive Dialogs)
+// ============================================================================
+
+pub fn PluginSupervisor.is_running(rt: PluginSupervisor, key: str) -> bool {
+    rt.find_process_index(key).is_some()
+}
+
+pub fn PluginSupervisor.list_running_keys(rt: PluginSupervisor) -> Vec<str> {
+    let out = Vec.new<str>()
+    let view = rt.processes.view_linear()
+    for i in 0..view.len {
+        out.push(view[i].key.clone())
+    }
+    move out
+}
+
+pub fn PluginSupervisor.get_granted_capabilities(rt: PluginSupervisor, key: str) -> Vec<str> {
+    if rt.find_process_index(key) is .Some(idx) {
+        return rt.processes.view_linear()[idx].granted_capabilities.clone()
+    }
+    []
+}
+
+pub fn PluginSupervisor.set_session_snapshot_json(mut rt: PluginSupervisor, session_id: str, snapshot_json: str) {
+    rt.host.session_snapshots.insert(session_id.clone(), snapshot_json.clone())
+}
+
+@derive(Eq)
+pub struct StorageEntryInput {
+    pub data_owner: str = ""
+    pub ns: str = "kv"
+    pub key: str = ""
+    pub value_json: str = "null"
+}
+
+priv struct DialogMeta {
+    dialog_id: str = ""
+    plugin_id: str = ""
+    session_id: str = ""
+    process_key: str = ""
+    cb_id_raw: str = ""
+    created_ms: u64 = 0
+}
+
+pub fn PluginSupervisor.hydrate_storage_entry(mut rt: PluginSupervisor, entry: StorageEntryInput) {
+    rt.host.storage.insert(HostRuntime.storage_key(entry.data_owner, entry.ns, entry.key), entry.value_json.clone())
+}
+
+pub fn PluginSupervisor.send_notification(mut rt: PluginSupervisor, key: str, method: str, params_json: str) -> bool
+    needs { std.sys.Clock }
+{
+    let .Some(idx) = rt.find_process_index(key) else { return false }
+    let frame_opt: Option<str> = try encode_notification(method, params_json)
+    let .Some(frame) = frame_opt else { return false }
+    (try write_frame_to_child(mut rt.processes[idx].child, frame, 2_000_000_000)).is_ok()
+}
+
+priv fn parse_pending_dialog(meta: DialogMeta, params_json: str) -> Option<PendingUiDialog> {
+    let doc = std.json.Cursor.new(params_json)
+    let .Ok(.Object) = try doc.kind() else { return .None }
+    let .Ok(kind) = try doc.str_or("kind", "") else { return .None }
+    if kind != "select" && kind != "confirm" && kind != "input" && kind != "editor" { return .None }
+    let title = (try doc.str_or("title", "")).ok() ?? ""
+    let message = (try doc.str_or("message", "")).ok() ?? ""
+    let placeholder = (try doc.str_or("placeholder", "")).ok() ?? ""
+    let prefill = (try doc.str_or("prefill", "")).ok() ?? ""
+    let timeout_ms = if (try doc.get_field("timeoutMs")) is .Ok(.Some(t)) {
+        (try t.as_u64()).ok() ?? 0u64
+    } else { 0u64 }
+    let options = Vec.new<str>()
+    if (try doc.get_field("options")) is .Ok(.Some(arr)) {
+        let iter = arr
+        while (try iter.next_elem()) is .Ok(.Some(v)) {
+            if (try v.as_str()) is .Ok(s) { options.push(move s) }
+        }
+    }
+    .Some(PendingUiDialog {
+        dialog_id: meta.dialog_id.clone(), plugin_id: meta.plugin_id.clone(), session_id: meta.session_id.clone()
+        process_key: meta.process_key.clone(), cb_id_raw: meta.cb_id_raw.clone()
+        kind, title, message, options, placeholder, prefill, timeout_ms, created_ms: meta.created_ms
+    })
+}
+
+/// Starts an asynchronous JSON-RPC call without blocking the caller's event loop.
+pub fn PluginSupervisor.begin_call(
+    mut rt: PluginSupervisor,
+    key: str,
+    method: str,
+    params_json: str,
+    timeout_ns: u64,
+) -> PendingRpcCall needs { std.sys.Process, std.sys.Clock } fails { TransportError } {
+    let .Some(idx) = rt.find_process_index(key) else { fail .PluginNotRunning }
+    let facet = rt.processes.view_linear()[idx].facet.clone()
+    if !method_allowed_on_facet(facet, method) { fail .FacetMismatch }
+    let req_id = rt.processes.view_linear()[idx].next_req_id
+    rt.processes[idx].next_req_id = req_id + 1
+    let req_id_str = "$req_id"
+    let frame_opt: Option<str> = try encode_request(req_id, method, params_json)
+    let .Some(frame) = frame_opt else { fail .Protocol }
+    write_frame_to_child(mut rt.processes[idx].child, frame, std.num.min(timeout_ns, 5_000_000_000)) catch {
+        e => {
+            rt.isolate_crash(key, "async write failed")
+            fail e
+        }
+    }
+    PendingRpcCall {
+        key: key.clone(), req_id_str: move req_id_str, method: method.clone()
+        started_ns: std.sys.Clock.now(), timeout_ns
+    }
+}
+
+/// Advances an in-flight async JSON-RPC call non-blockingly.
+/// Parks `ui.dialog` requests into `call.pending_dialog` instead of blocking or cancelling.
+pub fn PluginSupervisor.step_call(
+    mut rt: PluginSupervisor,
+    mut call: PendingRpcCall,
+    now_ms: u64,
+) -> RpcPollStatus needs { std.sys.Process, std.sys.Clock } {
+    if call.pending_dialog is .Some(dlg) {
+        if std.sys.Clock.now().saturating_sub(call.started_ns) >= call.timeout_ns {
+            let _ = rt.answer_dialog(mut call, UiDialogResult { cancelled: true })
+            return .Failed { err: .Timeout }
+        }
+        return .WaitingDialog { dialog: dlg.clone() }
+    }
+    if std.sys.Clock.now().saturating_sub(call.started_ns) >= call.timeout_ns {
+        return .Failed { err: .Timeout }
+    }
+    let .Some(cur_idx) = rt.find_process_index(call.key) else {
+        return .Failed { err: .Crashed }
+    }
+    // Non-blocking read of any immediately available bytes from child stdout.
+    let n = rt.processes[cur_idx].child.read_stdout_within(mut rt.processes[cur_idx].input, 0) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => 1u64 // no bytes ready yet, still alive
+        std.sys.IoError { .. } => {
+            rt.isolate_crash(call.key, "async stdout read failed during ${call.method}")
+            return .Failed { err: .Crashed }
+        }
+    }
+    if n == 0 && rt.processes.view_linear()[cur_idx].input.len() == 0 {
+        rt.isolate_crash(call.key, "async process closed stdout during ${call.method}")
+        return .Failed { err: .Crashed }
+    }
+    loop {
+        let .Some(idx) = rt.find_process_index(call.key) else { return .Failed { err: .Crashed } }
+        if rt.processes.view_linear()[idx].input.len() > MAX_FRAME_BYTES {
+            rt.isolate_crash(call.key, "frame too large")
+            return .Failed { err: .Protocol }
+        }
+        let .Some(end) = std.bytes.find_byte_opt(rt.processes.view_linear()[idx].input.view_of(), 10) else {
+            return .Pending
+        }
+        let line = rt.processes[idx].input.to_str_range(0, end) catch {
+            std.Malformed { .. } => {
+                rt.isolate_crash(call.key, "invalid utf8 frame")
+                return .Failed { err: .Protocol }
+            }
+        }
+        rt.processes[idx].input.consume(end + 1)
+        call.frames_seen += 1
+        if call.frames_seen > MAX_FRAMES_PER_CALL {
+            rt.isolate_crash(call.key, "frame flood limit exceeded")
+            return .Failed { err: .Protocol }
+        }
+        let parsed_opt: Option<RpcFrame> = try parse_frame(line)
+        let .Some(parsed) = parsed_opt else {
+            rt.isolate_crash(call.key, "malformed JSON-RPC frame")
+            return .Failed { err: .Protocol }
+        }
+        match parsed.kind {
+            .Notification => {
+                if parsed.method == "provider.stream_chunk" {
+                    call.stream_events.push(parsed.params_json.clone())
+                } else if parsed.method == "oauth.auth_url" {
+                    call.oauth_auth_urls.push(parsed.params_json.clone())
+                } else if parsed.method == "tool.update" {
+                    call.tool_updates.push(parsed.params_json.clone())
+                }
+                rt.host.notifications.push(move parsed)
+            }
+            .Request => {
+                let plugin_id = rt.processes.view_linear()[idx].plugin_id.clone()
+                let session_id = rt.processes.view_linear()[idx].session_id.clone()
+                let data_owner = rt.processes.view_linear()[idx].data_owner.clone()
+                let granted = rt.processes.view_linear()[idx].granted_capabilities.clone()
+
+                if parsed.method == "ui.dialog" {
+                    if !has_capability(granted, "ui:dialogs") {
+                        rt.host.denied_callbacks.push("$plugin_id:ui.dialog:ui:dialogs")
+                        let err_opt: Option<str> = try encode_error_raw(parsed.id_raw, ERR_CAPABILITY_DENIED, "capability denied: ui:dialogs", "")
+                        if err_opt is .Some(frame) {
+                            let _sent = (try write_frame_to_child(mut rt.processes[idx].child, frame, 2_000_000_000)).is_ok()
+                        }
+                        continue
+                    }
+                    let did = "dlg-${rt.host.next_dialog_seq}"
+                    rt.host.next_dialog_seq += 1
+                    let meta = DialogMeta {
+                        dialog_id: did, plugin_id, session_id
+                        process_key: call.key.clone(), cb_id_raw: parsed.id_raw.clone(), created_ms: now_ms
+                    }
+                    let .Some(dlg) = parse_pending_dialog(meta, parsed.params_json) else {
+                        let err_opt: Option<str> = try encode_error_raw(parsed.id_raw, ERR_INVALID_PARAMS, "invalid ui.dialog params", "")
+                        if err_opt is .Some(frame) {
+                            let _sent = (try write_frame_to_child(mut rt.processes[idx].child, frame, 2_000_000_000)).is_ok()
+                        }
+                        continue
+                    }
+                    // If a pre-populated response exists (test harness), reply immediately.
+                    if rt.host.dialog_responses.lookup(dlg.title) is .Some(preset) {
+                        let ok_opt: Option<str> = try encode_result_raw(parsed.id_raw, std.json.encode(preset))
+                        if ok_opt is .Some(frame) {
+                            let _sent = (try write_frame_to_child(mut rt.processes[idx].child, frame, 2_000_000_000)).is_ok()
+                        }
+                        continue
+                    }
+                    call.pending_dialog = .Some(dlg.clone())
+                    rt.host.ui_dirty = true
+                    return .WaitingDialog { dialog: move dlg }
+                }
+
+                let reply_opt: Option<str> = if parsed.method == "contract.invoke" {
+                    rt.handle_cross_plugin_contract_invoke(plugin_id, granted, parsed.id_raw, parsed.params_json, 5_000_000_000)
+                } else {
+                    match rt.host.dispatch_callback(plugin_id, data_owner, call.key, granted, parsed.method, parsed.params_json) {
+                        .Ok(ok_json) => try encode_result_raw(parsed.id_raw, ok_json)
+                        .Err((code, msg)) => try encode_error_raw(parsed.id_raw, code, msg, "")
+                    }
+                }
+                if reply_opt is .Some(reply_frame) {
+                    if rt.find_process_index(call.key) is .Some(ridx) {
+                        write_frame_to_child(mut rt.processes[ridx].child, reply_frame, 5_000_000_000) catch {
+                            e => {
+                                rt.isolate_crash(call.key, "async callback reply write failed")
+                                return .Failed { err: e }
+                            }
+                        }
+                    }
+                }
+            }
+            .ResponseOk => {
+                if parsed.id_raw != call.req_id_str {
+                    rt.isolate_crash(call.key, "mismatched async response id ${parsed.id_raw}")
+                    return .Failed { err: .Protocol }
+                }
+                let now = std.sys.Clock.now()
+                rt.processes[idx].last_active_ns = now
+                rt.touch_status_active(call.key, now)
+                return .Done { result_json: move parsed.result_json }
+            }
+            .ResponseErr => {
+                if parsed.id_raw != call.req_id_str {
+                    rt.isolate_crash(call.key, "mismatched async error id ${parsed.id_raw}")
+                    return .Failed { err: .Protocol }
+                }
+                let now = std.sys.Clock.now()
+                rt.processes[idx].last_active_ns = now
+                rt.touch_status_active(call.key, now)
+                return .RpcErr { code: parsed.error_code, message: move parsed.error_message }
+            }
+        }
+    }
+}
+
+/// Delivers the user's answer to a parked `ui.dialog` callback and resumes the plugin RPC.
+pub fn PluginSupervisor.answer_dialog(
+    mut rt: PluginSupervisor,
+    mut call: PendingRpcCall,
+    result: UiDialogResult,
+) -> bool needs { std.sys.Process, std.sys.Clock } {
+    let .Some(dlg) = call.pending_dialog.clone() else { return false }
+    call.pending_dialog = .None
+    let .Some(idx) = rt.find_process_index(dlg.process_key) else { return false }
+    let frame_opt: Option<str> = try encode_result_raw(dlg.cb_id_raw, std.json.encode(result))
+    let .Some(frame) = frame_opt else { return false }
+    if !(try write_frame_to_child(mut rt.processes[idx].child, frame, 5_000_000_000)).is_ok() {
+        rt.isolate_crash(dlg.process_key, "failed sending dialog reply")
+        return false
+    }
+    rt.host.ui_dirty = true
+    true
 }

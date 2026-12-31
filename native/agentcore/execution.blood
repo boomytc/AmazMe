@@ -95,9 +95,10 @@ pub fn claim(mut s: State, move messages: Vec<agent.Message>, now: u64, mut out:
             w.isolation = c.name.clone()
             "write"
         } else if (c.name == "undo" && s.undo != 0) || (c.name == "revise" && s.revision) { "write" }
-        else { access(c.name) }
+        else { access_for(s, c.name) }
         let allowed = match scope {
             "read" => s.next == "tool"
+            "plugin" => !s.view.readonly && s.next == "tool"
             "write" => !s.view.readonly && (s.next == "prepare" || (s.next == "tool" && !c.seal.is_empty() &&
                 s.view.pending == .Some(c.clone())))
             _ => false
@@ -392,6 +393,20 @@ pub fn deny_pending_by_policy(mut s: State, reason: str, mut out: Vec<agent.Mess
     } else {
         report_tool(mut s, mut out, "Policy denied this request: $reason")
         advance(mut s, mut out, false)
+    }
+    checkpoint(mut s)
+    true
+}
+
+/// Rewrites the active tool call's arguments (used when a trusted plugin with `approve:tools`
+/// rewrites `event.input` in a `tool_call` hook).
+pub fn rewrite_active_call_arguments(mut s: State, call_id: str, new_args: str) -> bool {
+    if s.cursor >= s.calls.len() || s.calls[s.cursor].id != call_id { return false }
+    s.calls[s.cursor].arguments = new_args.clone()
+    if s.view.pending is .Some(p) && p.id == call_id {
+        let updated = p.clone()
+        updated.arguments = new_args.clone()
+        s.view.pending = .Some(move updated)
     }
     checkpoint(mut s)
     true

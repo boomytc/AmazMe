@@ -33,58 +33,56 @@ priv fn inspection_error(description: str) -> agent.Reply {
 }
 
 priv fn begin_probe(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>) -> agent.Reply
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
 {
     let params = if q.text.trim().is_empty() { TestProviderParams {} } else {
         std.json.decode<TestProviderParams>(q.text) catch { std.json.Bad { .. } => TestProviderParams {} }
     }
-    let prov = if !q.model.is_empty() { q.model.clone() }
+    let raw_prov = if !q.model.is_empty() { q.model.clone() }
         else if !params.provider.is_empty() { params.provider.clone() }
-        else { "deepseek" }
+        else { "" }
+    let prefs = load_model_prefs(mut a)?
+    let fallback_prov = default_provider_from_prefs(prefs)
+    let prov = providers.canonical_provider_id(if raw_prov.is_empty() { fallback_prov } else { raw_prov })
     if !vault.valid_provider(prov) {
         return agent.Reply {
             status: "ok"
             content: std.json.encode(TestProviderResult { provider: prov, ok: false, error: "无效的供应商标识。" })
         }
     }
-    let raw_prefs = agentdb.load_prefs_json(mut a.db)?
-    let prefs = std.json.decode<providers.ModelPrefs>(raw_prefs) catch { std.json.Bad { .. } => providers.ModelPrefs {} }
-    let proto = default_protocol_for(prov)
-    let base_url = ""
-    let cfg_zdr = false
-    for cfg in prefs.providers {
-        if cfg.id == prov {
-            if !cfg.protocol.is_empty() { proto = cfg.protocol.clone() }
-            if !cfg.base_url.is_empty() { base_url = cfg.base_url.clone() }
-            if cfg.zdr_required { cfg_zdr = true }
-            break
-        }
+    let (reg, _) = build_provider_registry(mut a)?
+    let contract = providers.lookup_provider_contract(reg, prov) ?? providers.ProviderContract {
+        info: providers.ProviderInfo { id: prov.clone(), name: prov.clone(), api: "openai-completions", protocol: "openai_compat" }
     }
-    if !params.protocol.is_empty() { proto = params.protocol.clone() }
-    if !params.base_url.is_empty() { base_url = params.base_url.clone() }
-    let probe_url = providers.provider_probe_endpoint(prov, proto, base_url)
+    let api = if !params.protocol.is_empty() { providers.canonical_api(params.protocol) } else { contract.info.api.clone() }
+    let proto = if !params.protocol.is_empty() { params.protocol.clone() } else { contract.info.protocol.clone() }
+    let base_url = if !params.base_url.is_empty() { params.base_url.clone() } else { contract.info.default_base_url.clone() }
+    let probe_url = providers.provider_probe_endpoint_for(api, base_url)
     if probe_url.is_empty() {
         return agent.Reply {
             status: "ok"
             content: std.json.encode(TestProviderResult { provider: prov, ok: false, error: "请先配置有效的 Base URL。" })
         }
     }
-    let key = if providers.is_local_provider(prov) { "" } else {
-        let .Some(k) = vault.read_provider(prov) else {
-            return agent.Reply {
-                status: "ok"
-                content: std.json.encode(TestProviderResult { provider: prov, ok: false, error: "未配置该供应商的 API 密钥。" })
-            }
+    let auth = resolve_provider_auth(contract.clone(), base_url)
+    let is_local = contract.info.auth_kind == "none_local" || providers.is_local_provider(prov)
+    if !auth.ok && !is_local {
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(TestProviderResult { provider: prov, ok: false, error: "未配置该供应商的 API 密钥。" })
         }
-        move k
     }
-    let allow_custom_https = !base_url.is_empty() || prov.starts_with("custom") || proto == "custom"
+    let allow_custom_https = !params.base_url.is_empty() || contract.info.source == "models_json" ||
+        contract.info.source == "settings" || contract.info.source.starts_with("extension:") ||
+        prov.starts_with("custom") || proto == "custom"
     let packet = std.bytes.Bytes.new()
     packet.push_str(std.json.encode(Inference {
-        protocol: proto.clone(), mode: "probe", url: probe_url, zdr: cfg_zdr, allow_custom_https, key: move key
+        api: api.clone(), protocol: proto.clone(), mode: "probe", url: probe_url
+        zdr: contract.request_params.zdr_required, allow_custom_https, local: is_local
+        auth_header: auth.auth_header, headers: auth.headers, key: auth.api_key
     }))
     packet.push_byte(10)
-    let w = agent.Work { kind: "probe", provider: prov.clone(), model: proto }
+    let w = agent.Work { kind: "probe", provider: prov.clone(), model: api }
     let job = spawn_step(a.bin, a.home, w, move packet) catch {
         std.sys.IoError { .. } => return agent.Reply {
             status: "ok"
@@ -95,12 +93,50 @@ priv fn begin_probe(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>
     agent.Reply { status: "pending" }
 }
 
-priv fn begin_balance(a: Assistant, q: agent.Request, mut reader: Vec<Attempt>) -> agent.Reply
-    needs { std.sys.Process, std.sys.Clock }
+priv fn begin_balance(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>) -> agent.Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
 {
-    let prov = if q.model.is_empty() { "deepseek" } else { q.model.clone() }
+    let prefs = load_model_prefs(mut a)?
+    let fallback_prov = default_provider_from_prefs(prefs)
+    let prov = providers.canonical_provider_id(if q.model.is_empty() { fallback_prov } else { q.model.clone() })
     let now_ms = wall()
-    let .Some(bal_url) = providers.balance_endpoint(prov) else {
+    let (reg, _) = build_provider_registry(mut a)?
+    let contract_opt = providers.lookup_provider_contract(reg, prov)
+
+    // Check if owned by a service plugin with provider.usage support first
+    if a.plugins.provider_owners.lookup(prov) is .Some(owner) {
+        let auth = if contract_opt is .Some(c) { resolve_provider_auth(c) } else { providers.AuthorizedRequest { ok: true } }
+        let uw = std.json.Writer.new()
+        uw.begin_object()
+        uw.field_str("provider", prov)
+        uw.field_object("auth") { mut f => if !auth.api_key.is_empty() { f.field_str("apiKey", auth.api_key) } }
+        uw.end_object()
+        if (try a.plugins.sup.call_service(owner, "provider.usage", std.json.Writer.finish(move uw), 10_000_000_000)) is .Ok(raw_u) {
+            flush_plugin_host_mutations(mut a)?
+            let doc = std.json.Cursor.new(raw_u)
+            if ((try doc.bool_or("available", false)).ok() ?? false) {
+                let avail_micros = if (try doc.get_field("balance")) is .Ok(.Some(bv)) {
+                    let f = (try bv.as_f64()).ok() ?? 0.0
+                    if f > 0.0 { (f * 1_000_000.0 + 0.5).to_u64() } else { 0u64 }
+                } else { 0u64 }
+                let cur = (try doc.str_or("currency", "USD")).ok() ?? "USD"
+                return agent.Reply {
+                    status: "ok"
+                    content: std.json.encode(providers.BalanceSnapshot {
+                        provider: prov, ok: true, currency: cur, available_micros: avail_micros
+                        fetched_at: now_ms, source_quality: "extension"
+                    })
+                    seq: 200
+                }
+            }
+        }
+    }
+
+    let bal_url = if contract_opt is .Some(c) && c.usage.supported && !c.usage.endpoint.is_empty() {
+        c.usage.endpoint.clone()
+    } else if providers.balance_endpoint(prov) is .Some(u) {
+        u
+    } else {
         return agent.Reply {
             status: "ok"
             content: std.json.encode(providers.BalanceSnapshot {
@@ -108,7 +144,9 @@ priv fn begin_balance(a: Assistant, q: agent.Request, mut reader: Vec<Attempt>) 
             })
         }
     }
-    let .Some(key) = vault.read_provider(prov) else {
+    let contract = contract_opt ?? providers.ProviderContract { info: providers.ProviderInfo { id: prov.clone(), api: "openai-completions", protocol: "openai_compat" } }
+    let auth = resolve_provider_auth(contract.clone())
+    if !auth.ok {
         return agent.Reply {
             status: "ok"
             content: std.json.encode(providers.BalanceSnapshot {
@@ -116,13 +154,13 @@ priv fn begin_balance(a: Assistant, q: agent.Request, mut reader: Vec<Attempt>) 
             })
         }
     }
-    let proto = default_protocol_for(prov)
     let packet = std.bytes.Bytes.new()
     packet.push_str(std.json.encode(Inference {
-        protocol: proto.clone(), mode: "balance", url: bal_url, key: move key
+        api: contract.info.api.clone(), protocol: contract.info.protocol.clone(), mode: "balance"
+        url: bal_url, auth_header: auth.auth_header, headers: auth.headers, key: auth.api_key
     }))
     packet.push_byte(10)
-    let w = agent.Work { kind: "balance", provider: prov.clone(), model: proto }
+    let w = agent.Work { kind: "balance", provider: prov.clone(), model: contract.info.api }
     let job = spawn_step(a.bin, a.home, w, move packet) catch {
         std.sys.IoError { .. } => return agent.Reply {
             status: "ok"
@@ -136,10 +174,10 @@ priv fn begin_balance(a: Assistant, q: agent.Request, mut reader: Vec<Attempt>) 
 }
 
 priv fn begin_read(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>) -> agent.Reply
-    needs { std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
     if !reader.is_empty() { return inspection_error("请等待当前读取结束。") }
     if q.op == "test_provider" { return begin_probe(mut a, q, mut reader)? }
-    if q.op == "fetch_balance" { return begin_balance(a, q, mut reader) }
+    if q.op == "fetch_balance" { return begin_balance(mut a, q, mut reader)? }
     if q.op == "inspect" && q.session.is_empty() {
         let .Some(w) = mention_work(q) else { return inspection_error("请先打开有效的项目会话。") }
         if project.authorize(w.folder, a.home) != w.root { return inspection_error("请重新选择项目目录。") }
@@ -200,7 +238,7 @@ priv fn start_reader(a: Assistant, q: agent.Request, w: agent.Work, mut reader: 
 }
 
 priv fn end_read(mut a: Assistant, mut reader: Vec<Attempt>) -> Option<agent.Reply>
-    needs { std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
     let state = transfer(mut reader[0])
     let is_net = reader[0].work.kind == "probe" || reader[0].work.kind == "balance"
     let limit_ns = if is_net { 16_000_000_000u64 } else { 4_000_000_000u64 }

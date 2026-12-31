@@ -1,0 +1,786 @@
+namespace service
+
+// Live 4-layer provider registry, <instance>/models.json loader, AuthorizeSpec
+// resolver (literal / $ENV / !command / vault API key / vault OAuth), Node >= 22.19
+// detection for amazme.pi-compat, and provider RPC handlers.
+
+@derive(std.Json, Eq)
+priv struct PicompatConfigRecord {
+    node_path: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct PicompatConfigReq {
+    action: str = "get"
+    node_path: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct PicompatConfigResp {
+    node_path: str = ""
+    detected_node_path: str = ""
+    node_version: str = ""
+    node_ok: bool = false
+    min_version: str = "22.19.0"
+    picompat_enabled: bool = true
+    service_running: bool = false
+    error: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct ModelsJsonReq {
+    action: str = "get"
+    raw: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct ModelsJsonGetResp {
+    path: str = ""
+    exists: bool = false
+    raw: str = ""
+    ok: bool = true
+    errors: Vec<str> = []
+    providers_count: u64 = 0
+}
+
+@derive(std.Json, Eq)
+priv struct ModelsJsonSetResp {
+    path: str = ""
+    ok: bool = true
+    saved: bool = false
+    errors: Vec<str> = []
+    providers_count: u64 = 0
+}
+
+@derive(std.Json, Eq)
+priv struct ProviderCatalogResp {
+    contracts: Vec<providers.ProviderContract> = []
+    models_json_path: str = ""
+    models_json_errors: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+priv struct RefreshModelsReq {
+    provider: str = ""
+    base_url: str = ""
+    api: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct RefreshModelsResp {
+    provider: str = ""
+    ok: bool = false
+    models: Vec<providers.ModelSpec> = []
+    default_model_id: str = ""
+    error: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct OAuthLoginReq {
+    provider: str = ""
+    action: str = "start"
+}
+
+@derive(std.Json, Eq)
+priv struct OAuthLoginResp {
+    provider: str = ""
+    ok: bool = false
+    status: str = "error"
+    auth_url: str = ""
+    instructions: str = ""
+    stored_in_keychain: bool = false
+    error: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct OAuthRefreshReq {
+    provider: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct OAuthRefreshResp {
+    provider: str = ""
+    ok: bool = false
+    expires: u64 = 0
+    stored_in_keychain: bool = false
+    error: str = ""
+}
+
+priv fn models_json_path(home: str) -> str {
+    "$home/models.json"
+}
+
+priv fn load_models_json_file(home: str) -> (providers.ModelsJsonConfig, str, bool, Vec<str>)
+    needs { std.sys.Fs }
+{
+    let path = models_json_path(home)
+    let exists = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return (providers.ModelsJsonConfig {}, "", false, [])
+    }
+    let raw = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
+            return (providers.ModelsJsonConfig {}, "", true, ["无法读取 models.json 文件。"])
+        }
+    }
+    if raw.trim().is_empty() {
+        return (providers.ModelsJsonConfig {}, move raw, true, [])
+    }
+    let parsed = providers.parse_models_json(raw)
+    (move parsed.config, move raw, true, move parsed.errors)
+}
+
+priv fn parse_headers_json_pairs(raw: str) -> Vec<providers.KeyPair> {
+    let out = Vec.new<providers.KeyPair>()
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "{}" { return move out }
+    let doc = std.json.Cursor.new(trimmed)
+    let is_obj = match doc.kind() catch { std.json.Bad { .. } => return move out } {
+        .Object => true
+        _ => false
+    }
+    if !is_obj { return move out }
+    let iter = doc
+    while (iter.next_field() catch { std.json.Bad { .. } => return move out }) is .Some(f) {
+        let k = f.key_str() catch { std.json.Bad { .. } => continue }
+        let v = f.value.as_str() catch { std.json.Bad { .. } => continue }
+        out.push(providers.KeyPair { key: move k, value: move v })
+    }
+    move out
+}
+
+priv fn descriptor_to_extension_provider(plugin_id: str, desc: plugins.ProviderDescriptor) -> providers.ExtensionProviderEntry {
+    let headers = parse_headers_json_pairs(desc.headers_json)
+    let models = Vec.new<providers.ModelSpec>()
+    let eff_api = if desc.api.is_empty() { "openai-completions" } else { providers.canonical_api(desc.api) }
+    for m in desc.models {
+        if m.id.is_empty() { continue }
+        let m_api = if m.api.is_empty() { eff_api.clone() } else { providers.canonical_api(m.api) }
+        let vision = for inp in m.input {
+            if inp == "image" { break true }
+        } else { false }
+        let in_micros = if m.cost.input > 0.0 { (m.cost.input * 1_000_000.0 + 0.5).to_u64() } else { 0u64 }
+        let out_micros = if m.cost.output > 0.0 { (m.cost.output * 1_000_000.0 + 0.5).to_u64() } else { 0u64 }
+        let cr_micros = if m.cost.cacheRead > 0.0 { (m.cost.cacheRead * 1_000_000.0 + 0.5).to_u64() } else { 0u64 }
+        let cw_micros = if m.cost.cacheWrite > 0.0 { (m.cost.cacheWrite * 1_000_000.0 + 0.5).to_u64() } else { 0u64 }
+        let cw = if m.contextWindow > 0 { m.contextWindow } else { 128_000u64 }
+        let mt = if m.maxTokens > 0 { m.maxTokens } else { 8_192u64 }
+        let levels: Vec<str> = if m.reasoning { ["off", "low", "medium", "high"] } else { ["off"] }
+        models.push(providers.ModelSpec {
+            id: m.id.clone()
+            name: if m.name.is_empty() { m.id.clone() } else { m.name.clone() }
+            provider: providers.canonical_provider_id(desc.id)
+            protocol: providers.legacy_protocol_for_api(desc.id, m_api)
+            api: move m_api
+            base_url: if m.baseUrl.is_empty() { desc.baseUrl.clone() } else { m.baseUrl.clone() }
+            context_window: cw
+            max_output: mt
+            supports_vision: vision
+            supports_reasoning: m.reasoning
+            thinking_levels: move levels
+            input_price_micros: in_micros
+            output_price_micros: out_micros
+            cache_read_micros: cr_micros
+            cache_write_micros: cw_micros
+            is_default: !desc.defaultModelId.is_empty() && m.id == desc.defaultModelId
+            source_quality: "extension"
+            source: "extension:$plugin_id"
+        })
+    }
+    let oauth_flow: Option<providers.CredentialFlow> = if desc.hasOAuth {
+        Option.Some(providers.CredentialFlow {
+            id: "oauth:${desc.id}"
+            kind: "oauth_pkce"
+            label: if desc.oauthName.is_empty() { "OAuth 登录" } else { desc.oauthName.clone() }
+            oauth_provider: desc.id.clone()
+        })
+    } else { Option.None }
+    providers.ExtensionProviderEntry {
+        plugin_id: plugin_id.clone()
+        id: desc.id.clone()
+        name: if desc.name.is_empty() { desc.id.clone() } else { desc.name.clone() }
+        group: "extension"
+        api: move eff_api
+        base_url: desc.baseUrl.clone()
+        api_key: desc.apiKeySpec.clone()
+        auth_kind: if desc.hasOAuth { "oauth" } else { "keychain" }
+        headers: move headers
+        has_auth_header: true
+        auth_header: desc.authHeader
+        oauth_flow: move oauth_flow
+        models: move models
+        enabled: true
+    }
+}
+
+priv fn load_model_prefs(mut a: Assistant) -> providers.ModelPrefs
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let raw = agentdb.load_prefs_json(mut a.db)?
+    std.json.decode<providers.ModelPrefs>(raw) catch { std.json.Bad { .. } => providers.ModelPrefs {} }
+}
+
+priv fn build_provider_registry(mut a: Assistant) -> (providers.ProviderRegistry, Vec<str>)
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let (mj_cfg, _, _, mj_errs) = load_models_json_file(a.home)
+    let prefs = load_model_prefs(mut a)?
+    let ext_entries = a.plugins.service_providers.clone()
+    let reg = providers.ProviderRegistry {
+        extension_providers: move ext_entries
+        models_json: move mj_cfg
+        prefs: move prefs
+    }
+    (move reg, move mj_errs)
+}
+
+/// Resolves an AuthorizeSpec (literal / $ENV / !command / vault Keychain API key / vault OAuth).
+priv fn resolve_provider_auth(contract: providers.ProviderContract, override_base_url: str = "") -> providers.AuthorizedRequest
+    needs { std.sys.Env, std.sys.Process }
+{
+    let pid = providers.canonical_provider_id(contract.info.id)
+    let resolved_ext: Option<str> = match contract.authorize.kind {
+        "env" => {
+            if contract.authorize.value.is_empty() { .None }
+            else { std.sys.Env.var_non_empty(contract.authorize.value) }
+        }
+        "command" => {
+            let cmd_line = contract.authorize.value.trim()
+            if cmd_line.is_empty() { .None } else {
+                let cmd = std.sys.command("/bin/sh")
+                cmd.args = ["-c", cmd_line]
+                cmd.timeout_ns = 5_000_000_000
+                let res = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return providers.AuthorizedRequest {
+                    ok: false, error: "凭据命令执行失败。"
+                } }
+                if !res.timed_out && (res.status is .Code { code: 0 }) {
+                    let val = res.stdout.trim()
+                    if val.is_empty() { .None } else { .Some(move val) }
+                } else { .None }
+            }
+        }
+        _ => .None
+    }
+    let keychain_key: Option<str> = if contract.info.auth_kind == "none_local" || contract.authorize.kind == "none" {
+        .None
+    } else {
+        match vault.read_provider(pid) {
+            .Some(k) => .Some(move k)
+            .None => {
+                if vault.read_oauth(pid) is .Some(oc) && !oc.access_token.is_empty() {
+                    .Some(oc.access_token.clone())
+                } else { .None }
+            }
+        }
+    }
+    providers.resolve_authorize(contract, keychain_key, resolved_ext, override_base_url)
+}
+
+priv fn parse_semver_triplet(raw: str) -> Option<(u64, u64, u64)> {
+    let s = raw.trim()
+    if s.starts_with("v") || s.starts_with("V") { s = s[1..s.len()].clone() }
+    let dash = s.find("-") catch { std.NotFound {} => s.len() }
+    s = s[0..dash].clone()
+    let parts = Vec.new<u64>()
+    for seg in s.split(".") {
+        let n = std.num.parse_u64(seg.trim()) catch { std.Malformed { .. } | std.Overflow {} => return .None }
+        parts.push(n)
+    }
+    if parts.len() < 2 { return .None }
+    let patch = if parts.len() >= 3 { parts[2] } else { 0u64 }
+    .Some((parts[0], parts[1], patch))
+}
+
+priv fn node_version_meets_min(ver_str: str) -> bool {
+    let .Some((maj, min, _)) = parse_semver_triplet(ver_str) else { return false }
+    maj > 22 || (maj == 22 && min >= 19)
+}
+
+priv fn probe_node_binary(path: str) -> Option<str> needs { std.sys.Process } {
+    if path.trim().is_empty() { return .None }
+    let cmd = std.sys.command(path.trim())
+    cmd.args = ["--version"]
+    cmd.timeout_ns = 3_000_000_000
+    let r = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .None }
+    if r.timed_out || !(r.status is .Code { code: 0 }) { return .None }
+    let out = r.stdout.trim()
+    if out.is_empty() { .None } else { .Some(move out) }
+}
+
+priv fn load_picompat_node_path(mut a: Assistant) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let raw = agentdb.load_prefs_json(mut a.db, "picompat_config")?
+    let cfg = std.json.decode<PicompatConfigRecord>(raw) catch { std.json.Bad { .. } => PicompatConfigRecord {} }
+    cfg.node_path.trim()
+}
+
+priv fn resolve_node_binary(configured: str) -> (str, str, bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+{
+    let candidates = Vec.new<str>()
+    if !configured.trim().is_empty() { candidates.push(configured.trim()) }
+    if std.sys.Env.var_non_empty("AMAZME_NODE_PATH") is .Some(env_node) {
+        if !candidates.contains(env_node) { candidates.push(move env_node) }
+    }
+    if std.sys.Env.var_non_empty("PATH") is .Some(path_env) {
+        for dir in path_env.split(":") {
+            if dir.trim().is_empty() { continue }
+            let cand = std.path.join(dir.trim(), "node")
+            if std.sys.Fs.exists(cand) catch { std.sys.IoError { .. } => false } {
+                if !candidates.contains(cand) { candidates.push(move cand) }
+            }
+        }
+    }
+    for fallback in [
+        "/opt/homebrew/opt/node@22/bin/node",
+        "/opt/homebrew/bin/node",
+        "/usr/local/opt/node@22/bin/node",
+        "/usr/local/bin/node",
+        "/usr/bin/node",
+    ] {
+        if std.sys.Fs.exists(fallback) catch { std.sys.IoError { .. } => false } {
+            if !candidates.contains(fallback) { candidates.push(fallback.clone()) }
+        }
+    }
+    let first_found = ""
+    let first_ver = ""
+    for cand in candidates {
+        if probe_node_binary(cand) is .Some(ver) {
+            if first_found.is_empty() {
+                first_found = cand.clone()
+                first_ver = ver.clone()
+            }
+            if node_version_meets_min(ver) {
+                return (cand.clone(), ver, true)
+            }
+        }
+    }
+    (first_found, first_ver, false)
+}
+
+priv fn resolve_picompat_dir(bin: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("AMAZME_PICOMPAT_DIR") is .Some(env_dir) {
+        let cli = std.path.join(env_dir, "src/cli.mjs")
+        if std.sys.Fs.exists(cli) catch { std.sys.IoError { .. } => false } {
+            return .Some(move env_dir)
+        }
+    }
+    let parent = (try std.path.parent(bin)).ok() ?? ""
+    let candidates = Vec.new<str>()
+    if !parent.is_empty() {
+        candidates.push(std.path.join(parent, "Resources/picompat"))
+        candidates.push(std.path.join(parent, "picompat"))
+        if (try std.path.parent(parent)) is .Ok(gp) {
+            candidates.push(std.path.join(gp, "native/picompat"))
+            candidates.push(std.path.join(gp, "picompat"))
+        }
+    }
+    candidates.push(std.path.join(bin, "picompat"))
+    for c in candidates {
+        let cli = std.path.join(c, "src/cli.mjs")
+        if std.sys.Fs.exists(cli) catch { std.sys.IoError { .. } => false } {
+            return .Some(c.clone())
+        }
+    }
+    .None
+}
+
+priv fn handle_picompat_config(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let p = if req.text.trim().is_empty() { PicompatConfigReq {} } else {
+        std.json.decode<PicompatConfigReq>(req.text) catch {
+            std.json.Bad { .. } => return agent.Reply { status: "invalid", message: "无效的 picompat_config 参数。" }
+        }
+    }
+    let configured = load_picompat_node_path(mut a)?
+    if p.action == "set" {
+        let next_path = p.node_path.trim()
+        if !next_path.is_empty() && (!next_path.starts_with("/") || next_path.contains("\0") || next_path.len() > 1024) {
+            return agent.Reply { status: "invalid", message: "Node 路径必须为有效的绝对路径。" }
+        }
+        let rec = PicompatConfigRecord { node_path: next_path.clone() }
+        let _ = agentdb.save_prefs_json(mut a.db, "picompat_config", std.json.encode(rec), wall())?
+        configured = move next_path
+        // Restart pi-compat service facet on next lazy demand if Node path changed.
+        if a.plugins.sup.is_running(plugins.service_key("amazme.pi-compat")) {
+            let _ = a.plugins.sup.stop_plugin(plugins.service_key("amazme.pi-compat"), "reload")
+        }
+        a.notices.push(wire.Notice { kind: "agent", list: true })
+    }
+    let (detected, ver, ok) = resolve_node_binary(configured)
+    let raw_ext = agentdb.load_prefs_json(mut a.db, "extensions")?
+    let ext_prefs = std.json.decode<providers.ExtensionPrefs>(raw_ext) catch { std.json.Bad { .. } => providers.ExtensionPrefs {} }
+    let enabled = providers.is_extension_enabled(ext_prefs, "amazme.pi-compat")
+    let running = a.plugins.sup.is_running(plugins.service_key("amazme.pi-compat"))
+    let err_msg = if ok { "" } else if detected.is_empty() {
+        "未检测到 Node.js，请安装 Node >= 22.19 并在设置中配置路径。"
+    } else {
+        "当前 Node 版本 ($ver) 低于要求 (>= 22.19.0)。"
+    }
+    agent.Reply {
+        status: "ok"
+        content: std.json.encode(PicompatConfigResp {
+            node_path: configured, detected_node_path: detected, node_version: ver
+            node_ok: ok, min_version: "22.19.0", picompat_enabled: enabled
+            service_running: running, error: err_msg
+        })
+    }
+}
+
+priv fn handle_provider_models_json(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let p = if req.text.trim().is_empty() { ModelsJsonReq {} } else {
+        std.json.decode<ModelsJsonReq>(req.text) catch {
+            std.json.Bad { .. } => return agent.Reply { status: "invalid", message: "无效的 provider_models_json 参数。" }
+        }
+    }
+    let path = models_json_path(a.home)
+    match p.action {
+        "catalog" => {
+            ensure_enabled_service_plugins(mut a)?
+            let (reg, errs) = build_provider_registry(mut a)?
+            let contracts = providers.resolve_provider_contracts(reg)
+            agent.Reply {
+                status: "ok"
+                content: std.json.encode(ProviderCatalogResp {
+                    contracts: move contracts, models_json_path: move path, models_json_errors: move errs
+                })
+            }
+        }
+        "validate" => {
+            let parsed = providers.parse_models_json(p.raw)
+            agent.Reply {
+                status: "ok"
+                content: std.json.encode(ModelsJsonSetResp {
+                    path, ok: parsed.ok, saved: false, errors: parsed.errors
+                    providers_count: parsed.config.providers.len()
+                })
+            }
+        }
+        "set" => {
+            if p.raw.len() > 262_144 {
+                return agent.Reply { status: "invalid", message: "models.json 内容超过 256 KiB 上限。" }
+            }
+            if p.raw.trim().is_empty() {
+                let _removed = (try std.sys.Fs.remove(path)).is_ok()
+                a.notices.push(wire.Notice { kind: "agent", list: true })
+                return agent.Reply {
+                    status: "ok"
+                    content: std.json.encode(ModelsJsonSetResp { path, ok: true, saved: true, errors: [], providers_count: 0 })
+                }
+            }
+            let parsed = providers.parse_models_json(p.raw)
+            if !parsed.ok {
+                return agent.Reply {
+                    status: "invalid"
+                    message: if parsed.errors.is_empty() { "models.json 校验失败。" } else { parsed.errors[0].clone() }
+                    content: std.json.encode(ModelsJsonSetResp {
+                        path, ok: false, saved: false, errors: parsed.errors, providers_count: 0
+                    })
+                }
+            }
+            let staged = std.sys.AtomicFile.create(path, 0o600) catch {
+                std.sys.IoError { .. } => return agent.Reply { status: "error", message: "无法写入 models.json。" }
+            }
+            let bytes = std.bytes.of_str(p.raw)
+            staged.write_all(bytes.view_of()) catch {
+                std.sys.IoError { .. } => {
+                    staged.abort()
+                    return agent.Reply { status: "error", message: "写入 models.json 失败。" }
+                }
+            }
+            staged.commit() catch {
+                std.sys.IoError { .. } => return agent.Reply { status: "error", message: "提交 models.json 失败。" }
+            }
+            a.notices.push(wire.Notice { kind: "agent", list: true })
+            agent.Reply {
+                status: "ok"
+                content: std.json.encode(ModelsJsonSetResp {
+                    path, ok: true, saved: true, errors: [], providers_count: parsed.config.providers.len()
+                })
+            }
+        }
+        _ => {
+            let (cfg, raw, exists, errs) = load_models_json_file(a.home)
+            agent.Reply {
+                status: "ok"
+                content: std.json.encode(ModelsJsonGetResp {
+                    path, exists, raw, ok: errs.is_empty(), errors: errs, providers_count: cfg.providers.len()
+                })
+            }
+        }
+    }
+}
+
+priv fn parse_refreshed_models_result(provider_id: str, raw: str) -> (Vec<providers.ModelSpec>, str) {
+    let models = Vec.new<providers.ModelSpec>()
+    let def_id = ""
+    let doc = std.json.Cursor.new(raw)
+    if (try doc.kind()) is .Ok(.Object) {
+        def_id = (try doc.str_or("defaultModelId", "")).ok() ?? ""
+        if (try doc.get_field("models")) is .Ok(.Some(arr)) {
+            let iter = arr
+            while (try iter.next_elem()) is .Ok(.Some(item)) {
+                let id = (try item.str_or("id", "")).ok() ?? ""
+                if id.is_empty() { continue }
+                let name = (try item.str_or("name", id)).ok() ?? id.clone()
+                let api = (try item.str_or("api", "openai-completions")).ok() ?? "openai-completions"
+                let base_url = (try item.str_or("baseUrl", "")).ok() ?? ""
+                let reasoning = (try item.bool_or("reasoning", false)).ok() ?? false
+                let cw = (try item.opt_u64("contextWindow")).ok() ?? .None
+                let mt = (try item.opt_u64("maxTokens")).ok() ?? .None
+                models.push(providers.ModelSpec {
+                    id: id.clone(), name: move name, provider: provider_id.clone()
+                    protocol: providers.legacy_protocol_for_api(provider_id, api), api: move api
+                    base_url: move base_url, context_window: cw ?? 128_000, max_output: mt ?? 8_192
+                    supports_reasoning: reasoning, is_default: !def_id.is_empty() && id == def_id
+                    source: "refresh"
+                })
+            }
+        }
+    }
+    (move models, move def_id)
+}
+
+priv fn handle_provider_refresh_models(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let p = if req.text.trim().is_empty() { RefreshModelsReq {} } else {
+        std.json.decode<RefreshModelsReq>(req.text) catch { std.json.Bad { .. } => RefreshModelsReq {} }
+    }
+    let raw_prov = if !req.model.is_empty() { req.model.clone() }
+        else if !p.provider.is_empty() { p.provider.clone() }
+        else { "" }
+    if raw_prov.is_empty() {
+        return agent.Reply { status: "invalid", message: "缺少供应商标识。" }
+    }
+    let prov = providers.canonical_provider_id(raw_prov)
+    ensure_enabled_service_plugins(mut a)?
+    let (reg, _) = build_provider_registry(mut a)?
+    let contract_opt = providers.lookup_provider_contract(reg, prov)
+
+    // 1. If owned by a service plugin (e.g. reference_plugin or pi-compat extension), invoke provider.refresh_models RPC!
+    if a.plugins.provider_owners.lookup(prov) is .Some(owner_plugin) {
+        let auth = if contract_opt is .Some(c) {
+            resolve_provider_auth(c, p.base_url)
+        } else { providers.AuthorizedRequest { ok: true } }
+        let w = std.json.Writer.new()
+        w.begin_object()
+        w.field_str("provider", prov)
+        w.field_object("auth") { mut f =>
+            if !auth.api_key.is_empty() { f.field_str("apiKey", auth.api_key) }
+            if !auth.headers.is_empty() {
+                f.key("headers")
+                f.begin_object()
+                for h in auth.headers { f.field_str(h.key, h.value) }
+                f.end_object()
+            }
+        }
+        w.end_object()
+        let .Ok(raw_res) = try a.plugins.sup.call_service(owner_plugin, "provider.refresh_models", std.json.Writer.finish(move w), 20_000_000_000) else {
+            return agent.Reply {
+                status: "ok"
+                content: std.json.encode(RefreshModelsResp { provider: prov, ok: false, error: "插件刷新模型目录失败。" })
+            }
+        }
+        flush_plugin_host_mutations(mut a)?
+        let (models, def_id) = parse_refreshed_models_result(prov, raw_res)
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(RefreshModelsResp {
+                provider: prov, ok: true, models: move models, default_model_id: move def_id
+            })
+        }
+    }
+
+    // 2. Otherwise return models from the live 4-layer contract (or HTTP probe if supported via test_provider).
+    if contract_opt is .Some(c) {
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(RefreshModelsResp {
+                provider: prov, ok: true, models: c.models, default_model_id: c.default_model
+            })
+        }
+    }
+    agent.Reply {
+        status: "ok"
+        content: std.json.encode(RefreshModelsResp { provider: prov, ok: false, error: "未找到供应商 $prov。" })
+    }
+}
+
+priv fn save_oauth_result_to_keychain(prov: str, result_json: str) -> (bool, u64, str)
+    needs { std.sys.Process }
+{
+    let doc = std.json.Cursor.new(result_json)
+    if !((try doc.kind()) is .Ok(.Object)) { return (false, 0, "无效的 OAuth 返回载荷。") }
+    if ((try doc.bool_or("cancelled", false)).ok() ?? false) {
+        return (false, 0, "用户已取消 OAuth 登录。")
+    }
+    let .Ok(.Some(creds)) = try doc.get_field("credentials") else {
+        return (false, 0, "OAuth 流程未返回凭据。")
+    }
+    let access = (try creds.str_or("access", "")).ok() ?? ""
+    let refresh = (try creds.str_or("refresh", "")).ok() ?? ""
+    let expires = ((try creds.opt_u64("expires")).ok() ?? .None) ?? 0u64
+    let scope = ""
+    if (try creds.get_field("extra")) is .Ok(.Some(ex)) {
+        scope = (try ex.str_or("scope", "")).ok() ?? ""
+    }
+    if access.is_empty() { return (false, 0, "OAuth 凭据缺少 access token。") }
+    let cred = vault.OAuthCredential {
+        access_token: move access, refresh_token: move refresh, expires_at_ms: expires
+        token_type: "Bearer", scope: move scope
+    }
+    if !vault.save_oauth(prov, cred) {
+        return (false, expires, "无法将 OAuth 凭据写入系统钥匙串。")
+    }
+    (true, expires, "")
+}
+
+priv fn handle_provider_oauth_login(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let p = if req.text.trim().is_empty() { OAuthLoginReq {} } else {
+        std.json.decode<OAuthLoginReq>(req.text) catch { std.json.Bad { .. } => OAuthLoginReq {} }
+    }
+    let raw_prov = if !req.model.is_empty() { req.model.clone() } else { p.provider.clone() }
+    let prov = if raw_prov.is_empty() { "" } else { providers.canonical_provider_id(raw_prov) }
+
+    if p.action == "status" {
+        if a.plugins.active_oauth is .Some(flow) {
+            return agent.Reply {
+                status: "ok"
+                content: std.json.encode(OAuthLoginResp {
+                    provider: flow.provider.clone(), ok: flow.status != "error"
+                    status: flow.status.clone(), auth_url: flow.auth_url.clone()
+                    instructions: flow.instructions.clone(), stored_in_keychain: flow.stored_in_keychain
+                    error: flow.error.clone()
+                })
+            }
+        }
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(OAuthLoginResp { provider: prov, ok: true, status: "idle" })
+        }
+    }
+    if p.action == "cancel" {
+        if a.plugins.active_oauth.take() is .Some(f) {
+            if f.rpc.take() is .Some(r) {
+                let _ = a.plugins.sup.answer_dialog(mut r, plugins.UiDialogResult { cancelled: true })
+            }
+        }
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(OAuthLoginResp { provider: prov, ok: true, status: "cancelled" })
+        }
+    }
+    if prov.is_empty() || !vault.valid_provider(prov) {
+        return agent.Reply { status: "invalid", message: "无效的 OAuth 供应商标识。" }
+    }
+
+    ensure_enabled_service_plugins(mut a)?
+    let owner = a.plugins.provider_owners.lookup(prov) ?? ""
+    if owner.is_empty() {
+        // Lazily spin up amazme.pi-compat service facet for built-in Pi OAuth providers.
+        if ensure_picompat_service(mut a)? {
+            owner = "amazme.pi-compat"
+        }
+    }
+    if owner.is_empty() {
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(OAuthLoginResp {
+                provider: prov, ok: false, status: "error", error: "没有可用的 OAuth 供应商插件或 Pi 兼容宿主。"
+            })
+        }
+    }
+
+    let params = "{\"provider\":${std.json.encode(prov)}}"
+    let .Ok(rpc) = try a.plugins.sup.begin_call(plugins.service_key(owner), "provider.oauth_login", params, 180_000_000_000) else {
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(OAuthLoginResp {
+                provider: prov, ok: false, status: "error", error: "启动 OAuth 登录进程失败。"
+            })
+        }
+    }
+
+    // Pump briefly (up to 300ms) so fast auth_url notifications & immediate ui.dialog requests are captured right away!
+    let flow = ActiveOAuthFlow {
+        provider: prov.clone(), plugin_id: owner, status: "started", rpc: .Some(move rpc)
+    }
+    let deadline = std.sys.Clock.now() + 300_000_000
+    while std.sys.Clock.now() < deadline {
+        step_active_oauth(mut a, mut flow)?
+        if flow.status == "completed" || flow.status == "error" || flow.status == "pending_auth" { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    let resp = OAuthLoginResp {
+        provider: flow.provider.clone(), ok: flow.status != "error"
+        status: flow.status.clone(), auth_url: flow.auth_url.clone()
+        instructions: flow.instructions.clone(), stored_in_keychain: flow.stored_in_keychain
+        error: flow.error.clone()
+    }
+    if flow.status == "completed" || flow.status == "error" {
+        a.plugins.active_oauth = .None
+    } else {
+        a.plugins.active_oauth = .Some(move flow)
+    }
+    agent.Reply { status: "ok", content: std.json.encode(resp) }
+}
+
+priv fn handle_provider_oauth_refresh(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let p = if req.text.trim().is_empty() { OAuthRefreshReq {} } else {
+        std.json.decode<OAuthRefreshReq>(req.text) catch { std.json.Bad { .. } => OAuthRefreshReq {} }
+    }
+    let raw_prov = if !req.model.is_empty() { req.model.clone() } else { p.provider.clone() }
+    let prov = if raw_prov.is_empty() { "" } else { providers.canonical_provider_id(raw_prov) }
+    if prov.is_empty() || !vault.valid_provider(prov) {
+        return agent.Reply { status: "invalid", message: "无效的 OAuth 供应商标识。" }
+    }
+    let .Some(existing) = vault.read_oauth(prov) else {
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(OAuthRefreshResp {
+                provider: prov, ok: false, error: "钥匙串中未找到该供应商的 OAuth 凭据。"
+            })
+        }
+    }
+    ensure_enabled_service_plugins(mut a)?
+    let owner = a.plugins.provider_owners.lookup(prov) ?? ""
+    if owner.is_empty() && ensure_picompat_service(mut a)? {
+        owner = "amazme.pi-compat"
+    }
+    if owner.is_empty() {
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(OAuthRefreshResp { provider: prov, ok: false, error: "没有可用的 OAuth 刷新宿主。" })
+        }
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("provider", prov)
+    w.field_object("credentials") { mut f =>
+        f.field_str("access", existing.access_token)
+        f.field_str("refresh", existing.refresh_token)
+        f.field_u64("expires", existing.expires_at_ms)
+    }
+    w.end_object()
+    let .Ok(raw_res) = try a.plugins.sup.call_service(owner, "provider.oauth_refresh", std.json.Writer.finish(move w), 30_000_000_000) else {
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(OAuthRefreshResp { provider: prov, ok: false, error: "刷新 OAuth 凭据失败。" })
+        }
+    }
+    flush_plugin_host_mutations(mut a)?
+    let (saved, expires, err) = save_oauth_result_to_keychain(prov, raw_res)
+    agent.Reply {
+        status: "ok"
+        content: std.json.encode(OAuthRefreshResp {
+            provider: prov, ok: saved, expires, stored_in_keychain: saved, error: err
+        })
+    }
+}

@@ -45,6 +45,7 @@ pub struct State {
     pub compact_keep_seq: u64 = 0
     pub compact_files: str = ""
     pub compact_guidance: str = ""
+    pub plugin_tools: Vec<str> = []
 }
 
 pub fn identifier(id: str) -> bool {
@@ -68,9 +69,16 @@ pub fn access(name: str) -> str {
     }
 }
 
+pub fn access_for(s: State, name: str) -> str {
+    let base = access(name)
+    if base != "unsupported" { return base }
+    if s.plugin_tools.contains(name) { return "plugin" }
+    "unsupported"
+}
+
 pub fn writing(s: State) -> bool {
     s.next == "tool" && s.cursor < s.calls.len() &&
-        (manual(s) || access(s.calls[s.cursor].name) == "write")
+        (manual(s) || access_for(s, s.calls[s.cursor].name) == "write")
 }
 
 pub fn in_flight(s: State) -> bool {
@@ -190,13 +198,13 @@ priv fn advance(mut s: State, mut out: Vec<agent.Message>, final: bool) {
         }
     }
     while s.cursor < s.calls.len() {
-        let kind = access(s.calls[s.cursor].name)
+        let kind = access_for(s, s.calls[s.cursor].name)
         if s.view.readonly && kind != "read" {
             report_tool(mut s, mut out, "Refused: this helper can only inspect the workspace.")
             continue
         }
         match kind {
-            "read" => { queue(mut s, "tool"); return }
+            "read" | "plugin" => { queue(mut s, "tool"); return }
             "write" => { queue(mut s, "prepare"); return }
             "delegate" | "review" => { queue(mut s, kind); return }
             "steps" => {

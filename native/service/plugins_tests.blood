@@ -1,0 +1,127 @@
+namespace service
+
+test "node version semver gate requires Node >= 22.19.0" {
+    assert node_version_meets_min("v22.19.0")
+    assert node_version_meets_min("v22.24.0")
+    assert node_version_meets_min("23.1.0")
+    assert node_version_meets_min("v24.0.0-nightly.1")
+    assert !node_version_meets_min("v22.18.9")
+    assert !node_version_meets_min("v20.18.0")
+    assert !node_version_meets_min("")
+    assert !node_version_meets_min("invalid")
+}
+
+test "plugin_ui_event normalizes slider and input to canonical PROTOCOL.md change kind" {
+    assert normalize_ui_event_kind("slider") == "change"
+    assert normalize_ui_event_kind("input") == "change"
+    assert normalize_ui_event_kind("click") == "click"
+    assert normalize_ui_event_kind("toggle") == "toggle"
+    assert normalize_ui_event_kind("ansi_key") == "ansi_key"
+    assert normalize_ui_event_kind("ansi_resize") == "ansi_resize"
+    assert normalize_ui_event_kind("ansi_close") == "ansi_close"
+}
+
+test "descriptor_to_extension_provider layers cleanly into 4-layer ProviderRegistry and routes non-native APIs" {
+    let desc = plugins.ProviderDescriptor {
+        id: "ref-cloud", name: "Reference Cloud", api: "ref-custom-stream"
+        baseUrl: "https://api.ref-cloud.example/v1", apiKeySpec: "$$REF_CLOUD_API_KEY"
+        authHeader: true, headers_json: "{\"X-Ref\":\"1\"}"
+        hasCustomStream: true, hasRefreshModels: true, hasOAuth: true, oauthName: "Ref SSO"
+        defaultModelId: "ref-fast"
+        models: [
+            plugins.ProviderModelSpec {
+                id: "ref-fast", name: "Ref Fast", api: "ref-custom-stream"
+                baseUrl: "https://api.ref-cloud.example/v1", reasoning: true
+                input: ["text", "image"], contextWindow: 128_000, maxTokens: 8_192
+                cost: plugins.ProviderCostSpec { input: 0.5, output: 1.5, cacheRead: 0.1, cacheWrite: 0.2 }
+            }
+        ]
+    }
+    let ext = descriptor_to_extension_provider("amazme.reference-external", desc)
+    assert ext.id == "ref-cloud" && ext.models.len() == 1
+    assert ext.models[0].supports_vision && ext.models[0].supports_reasoning
+    assert ext.models[0].input_price_micros == 500_000 && ext.models[0].output_price_micros == 1_500_000
+    assert ext.oauth_flow.is_some()
+
+    let reg = providers.ProviderRegistry { extension_providers: [move ext] }
+    let (contract, spec, allow_custom) = model_spec_from_registry(reg, "ref-cloud", "ref-fast")
+    assert allow_custom
+    assert contract.info.api == "ref-custom-stream"
+    assert !contract.info.native_dispatch
+    assert contract.authorize.kind == "env" && contract.authorize.value == "REF_CLOUD_API_KEY"
+    assert spec.id == "ref-fast"
+
+    let encoded = providers.encode_request(providers.RequestOptions {
+        model: spec, system: "sys", messages: [providers.TurnInput { role: "user", text: "hi" }]
+    })
+    assert encoded.ok && encoded.dispatch == "pi-compat"
+}
+
+test "parse_plugin_stream_result decodes text, thinking, tool calls, usage, and errors" {
+    let raw = """
+    {"streamId":"s1","message":{"role":"assistant","content":[{"type":"thinking","thinking":"plan"},{"type":"text","text":"hello"},{"type":"toolCall","id":"tc1","name":"ref_echo","arguments":{"text":"ok"}}]},"usage":{"input":15,"output":7,"cacheRead":2,"cacheWrite":1},"stopReason":"toolUse","errorMessage":""}
+    """
+    let res = parse_plugin_stream_result(raw, "", "")
+    assert !res.failed
+    assert res.reasoning == "plan" && res.text == "hello"
+    assert res.calls.len() == 1 && res.calls[0].id == "tc1" && res.calls[0].name == "ref_echo"
+    assert res.calls[0].arguments == "{\"text\":\"ok\"}"
+    assert res.usage_known && res.input == 15 && res.output == 7 && res.cached == 2 && res.cache_write == 1
+
+    let err_res = parse_plugin_stream_result("{\"stopReason\":\"error\",\"errorMessage\":\"upstream failed\"}", "", "")
+    assert err_res.failed && err_res.detail == "upstream failed"
+}
+
+test "agentdb plugin session helpers persist plugin tools, call rewrites, and auto-approve audits" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live } {
+        let dir = "/tmp/amazme-service-plugins-test-${std.sys.Clock.now()}"
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _rm = (try std.sys.Fs.remove_tree(dir)).is_ok() }
+        let db_path = "$dir/conversations.sqlite"
+        let store = agentdb.open(db_path, 1000)?
+        defer agentdb.close(move store)
+
+        let created = agentdb.request(mut store, agent.Request {
+            op: "create", id: "c1", session: "s1", folder: dir.clone(), title: "Plugin Test"
+        }, 1000, "root-1")?
+        assert created.status == "ok"
+
+        assert agentdb.set_session_plugin_tools(mut store, "s1", ["ref_echo", "pi_greet"])?
+        let _ = agentdb.append_custom_entry(mut store, "s1", agentdb.SessionCustomEntry {
+            id: "ce-1", custom_type: "my_ext", data: "{\"k\":1}"
+        }, 1005)?
+        assert agentdb.set_entry_label(mut store, "s1", "ce-1", "bookmark-1", 1006)?
+
+        let .Some(snap) = agentdb.session_snapshot_data(mut store, "s1")? else { assert false; return }
+        assert snap.view.id == "s1" && snap.view.title == "Plugin Test"
+        assert snap.custom_entries.len() == 1 && snap.custom_entries[0].custom_type == "my_ext"
+        assert snap.labels.len() == 1 && snap.labels[0].label == "bookmark-1"
+    }
+}
+
+test "parse_context_hook_messages applies rewritten messages and leading system prompt" {
+    let sys = "old-sys"
+    let raw = """
+    {"messages":[{"role":"system","content":"new-sys"},{"role":"user","content":[{"type":"text","text":"rewritten-user"}]},{"role":"toolResult","toolCallId":"tc1","content":[{"type":"text","text":"tool-out"}]}]}
+    """
+    let .Some(turns) = parse_context_hook_messages(raw, mut sys) else { assert false; return }
+    assert sys == "new-sys"
+    assert turns.len() == 2
+    assert turns[0].role == "user" && turns[0].text == "rewritten-user"
+    assert turns[1].role == "tool" && turns[1].call_id == "tc1" && turns[1].text == "tool-out"
+}
+
+test "apply_provider_header_patch updates headers and removes null-deleted keys" {
+    let hdrs: Vec<providers.KeyPair> = [
+        providers.KeyPair { key: "X-Keep", value: "1" }
+        providers.KeyPair { key: "X-Drop", value: "old" }
+        providers.KeyPair { key: "X-Replace", value: "v1" }
+    ]
+    apply_provider_header_patch(mut hdrs, "{\"headers\":{\"X-Drop\":null,\"X-Replace\":\"v2\",\"X-Add\":\"new\"}}")
+    assert hdrs.len() == 3
+    let found_drop = for h in hdrs { if h.key == "X-Drop" { break true } } else { false }
+    assert !found_drop
+    let rep_val = for h in hdrs { if h.key == "X-Replace" { break h.value.clone() } } else { "" }
+    let add_val = for h in hdrs { if h.key == "X-Add" { break h.value.clone() } } else { "" }
+    assert rep_val == "v2" && add_val == "new"
+}

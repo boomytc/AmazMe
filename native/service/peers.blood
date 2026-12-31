@@ -126,7 +126,7 @@ priv fn remote_op_allowed(scope: str, op: str) -> bool {
 }
 
 priv fn execute(body: str, endpoint: wire.Endpoint, mut control: Control, mut db: journal.Store, mut jobs: Vec<Job>, mut a: Assistant, mut p: Peer, watchers: u64, mut notices: Vec<wire.Notice>) -> am.Reply
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
     let e = std.json.decode<wire.Envelope>(body) catch { std.json.Bad { .. } => return am.Reply { status: "invalid" } }
     if e.token != endpoint.token { return am.Reply { status: "denied" } }
     if e.v != am.PROTOCOL { return am.Reply { status: "version", message: "协议版本不一致，请重启原生工作台与服务。" } }
@@ -287,7 +287,7 @@ priv fn flush(mut p: Peer) -> bool needs { std.sys.Net, std.sys.Clock } {
 }
 
 priv fn serve_one(mut p: Peer, ep: wire.Endpoint, mut control: Control, mut db: journal.Store, mut jobs: Vec<Job>, mut a: Assistant, watchers: u64, mut notices: Vec<wire.Notice>) -> bool
-    needs { std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
+    needs { std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
     if p.watching {
         if p.tx.len() != 0 {
             let peer_timeout = if !p.reader.is_empty() && (p.reader[0].work.kind == "probe" || p.reader[0].work.kind == "balance") {
@@ -350,7 +350,7 @@ priv fn serve_one(mut p: Peer, ep: wire.Endpoint, mut control: Control, mut db: 
 }
 
 priv fn pump(mut peers: Vec<Peer>, ep: wire.Endpoint, mut control: Control, mut db: journal.Store, mut jobs: Vec<Job>, mut a: Assistant, mut notices: Vec<wire.Notice>)
-    needs { std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
+    needs { std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
     let i = 0u64
     while i < peers.len() && !control.shutdown {
         let watchers = watcher_count(peers.view_of())

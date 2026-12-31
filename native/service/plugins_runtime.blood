@@ -1,0 +1,1641 @@
+namespace service
+
+// Live PluginSupervisor wiring in service:
+// - Lazy instance-level service facets (zero Node startup when no Pi extensions / non-native providers active)
+// - On-demand per-session facets with SQLite -> Pi SessionSnapshot projection, idle reap, crash isolation
+// - Async non-blocking streaming (provider.stream_request), OAuth flows, and ui.dialog round-trips
+// - Full Pi/native hook pipeline (input, context, before_provider_*, tool_call w/ approve:tools, tool_result, lifecycle)
+// - Custom tools & built-in tool override/restore
+
+priv const IDLE_REAP_INTERVAL_NS: u64 = 10_000_000_000
+
+@derive(Eq)
+priv struct PluginToolBinding {
+    plugin_id: str = ""
+    spec: plugins.ToolSpec = plugins.ToolSpec {}
+}
+
+@derive(Eq)
+priv struct PluginCommandBinding {
+    plugin_id: str = ""
+    spec: plugins.CommandSpec = plugins.CommandSpec {}
+}
+
+@derive(Eq)
+priv struct PluginShortcutBinding {
+    plugin_id: str = ""
+    spec: plugins.ShortcutSpec = plugins.ShortcutSpec {}
+}
+
+@derive(Eq)
+priv struct PluginHookBinding {
+    plugin_id: str = ""
+    hooks: Vec<str> = []
+    granted_capabilities: Vec<str> = []
+}
+
+@derive(Eq)
+priv struct PluginRendererBinding {
+    plugin_id: str = ""
+    custom_type: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct PluginNotifyItem {
+    id: u64 = 0
+    plugin_id: str = ""
+    message: str = ""
+    level: str = "info"
+    at_ms: u64 = 0
+}
+
+@derive(std.Json, Eq)
+priv struct PluginEditorAction {
+    id: u64 = 0
+    action: str = "set"
+    text: str = ""
+}
+
+priv struct ActiveOAuthFlow {
+    provider: str = ""
+    plugin_id: str = ""
+    status: str = "started"
+    auth_url: str = ""
+    instructions: str = ""
+    stored_in_keychain: bool = false
+    error: str = ""
+    rpc: Option<plugins.PendingRpcCall> = .None
+}
+
+priv struct PluginStreamAttempt {
+    work: agent.Work
+    plugin_id: str = ""
+    stream_id: str = ""
+    rpc: plugins.PendingRpcCall
+    preview: str = ""
+    reasoning_preview: str = ""
+    published: u64 = 0
+    published_reasoning: u64 = 0
+    last_partial_ns: u64 = 0
+}
+
+priv struct PendingAsyncPluginRpc {
+    session_id: str = ""
+    plugin_id: str = ""
+    kind: str = ""
+    rpc: plugins.PendingRpcCall
+}
+
+priv struct PluginManager {
+    sup: plugins.PluginSupervisor
+    service_providers: Vec<providers.ExtensionProviderEntry> = []
+    provider_owners: Map<str, str> = Map.new<str, str>()
+    provider_custom_stream: Map<str, str> = Map.new<str, str>()
+    session_plugins: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
+    session_tools: Map<str, Vec<PluginToolBinding>> = Map.new<str, Vec<PluginToolBinding>>()
+    session_commands: Map<str, Vec<PluginCommandBinding>> = Map.new<str, Vec<PluginCommandBinding>>()
+    session_shortcuts: Map<str, Vec<PluginShortcutBinding>> = Map.new<str, Vec<PluginShortcutBinding>>()
+    session_hooks: Map<str, Vec<PluginHookBinding>> = Map.new<str, Vec<PluginHookBinding>>()
+    session_renderers: Map<str, Vec<PluginRendererBinding>> = Map.new<str, Vec<PluginRendererBinding>>()
+    active_streams: Vec<PluginStreamAttempt> = []
+    active_oauth: Option<ActiveOAuthFlow> = .None
+    active_rpcs: Vec<PendingAsyncPluginRpc> = []
+    notifications: Vec<PluginNotifyItem> = []
+    editor_actions: Vec<PluginEditorAction> = []
+    next_notify_id: u64 = 1
+    next_editor_action_id: u64 = 1
+    next_stream_seq: u64 = 1
+    ui_revision: u64 = 1
+    last_reap_ns: u64 = 0
+    evaluated_tool_calls: Set<str> = Set.new<str>()
+}
+
+priv fn new_plugin_manager(home: str) -> PluginManager {
+    PluginManager {
+        sup: plugins.PluginSupervisor.new(home, plugins.DEFAULT_SESSION_IDLE_NS)
+    }
+}
+
+priv fn shutdown_plugin_manager(move pm: PluginManager) needs { std.sys.Process, std.sys.Clock } {
+    let PluginManager { sup, .. } = move pm
+    sup.shutdown_all("quit")
+}
+
+priv fn plugins_busy(pm: PluginManager) -> bool {
+    !pm.active_streams.is_empty() || pm.active_oauth.is_some() || !pm.active_rpcs.is_empty()
+}
+
+// ============================================================================
+// Storage & Session Hydration + Persistence (agentdb v14 <-> HostRuntime)
+// ============================================================================
+
+priv fn hydrate_owner_storage(mut a: Assistant, data_owner: str)
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if data_owner.trim().is_empty() { return }
+    let kvs = agentdb.plugin_kv_list(mut a.db, data_owner, "")?
+    for item in kvs {
+        a.plugins.sup.hydrate_storage_entry(plugins.StorageEntryInput {
+            data_owner: data_owner.clone(), ns: "kv", key: item.key.clone(), value_json: item.value.clone()
+        })
+    }
+    let rows = agentdb.plugin_table_list_owner(mut a.db, data_owner)?
+    for row in rows {
+        a.plugins.sup.hydrate_storage_entry(plugins.StorageEntryInput {
+            data_owner: data_owner.clone(), ns: row.table_name.clone(), key: row.row_key.clone(), value_json: row.value.clone()
+        })
+    }
+}
+
+priv fn flush_plugin_host_mutations(mut a: Assistant)
+    needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error }
+{
+    let now = wall()
+    let dirty_storage = std.mem.take(mut a.plugins.sup.host.dirty_storage)
+    for m in dirty_storage {
+        let is_kv = m.ns.is_empty() || m.ns == "kv"
+        if m.deleted {
+            if is_kv {
+                let _ = agentdb.plugin_kv_delete(mut a.db, m.data_owner, m.key)?
+            } else {
+                let _ = agentdb.plugin_table_delete(mut a.db, m.data_owner, m.ns, m.key)?
+            }
+        } else {
+            if is_kv {
+                let _ = agentdb.plugin_kv_set(mut a.db, m.data_owner, m.key, m.value_json, now)?
+            } else {
+                let _ = agentdb.plugin_table_put(mut a.db, agentdb.PluginTableRow {
+                    data_owner: m.data_owner.clone(), table_name: m.ns.clone(), row_key: m.key.clone(), value: m.value_json.clone(), updated: now
+                }, now)?
+            }
+        }
+    }
+
+    let dirty_entries = std.mem.take(mut a.plugins.sup.host.dirty_entries)
+    for e in dirty_entries {
+        if !e.session_id.is_empty() {
+            let _ = agentdb.append_custom_entry(mut a.db, e.session_id, agentdb.SessionCustomEntry {
+                id: e.entry_id.clone(), sid: e.session_id.clone(), custom_type: e.custom_type.clone(), data: e.data_json.clone(), created: now
+            }, now)?
+        }
+    }
+
+    let dirty_labels = std.mem.take(mut a.plugins.sup.host.dirty_labels)
+    for l in dirty_labels {
+        if !l.session_id.is_empty() && !l.entry_id.is_empty() {
+            let _ = agentdb.set_entry_label(mut a.db, l.session_id, l.entry_id, l.label, now)?
+        }
+    }
+
+    let dirty_names = std.mem.take(mut a.plugins.sup.host.dirty_names)
+    for n in dirty_names {
+        if !n.session_id.is_empty() && !n.name.trim().is_empty() {
+            let _ = agentdb.request(mut a.db, agent.Request {
+                op: "rename", id: "plugin-name-${now}", session: n.session_id.clone(), title: n.name.clone()
+            }, now)?
+        }
+    }
+
+    let dirty_ed = std.mem.take(mut a.plugins.sup.host.dirty_editor_actions)
+    for ed in dirty_ed {
+        let id = a.plugins.next_editor_action_id
+        a.plugins.next_editor_action_id += 1
+        a.plugins.editor_actions.push(PluginEditorAction { id, action: ed.action.clone(), text: ed.text.clone() })
+        if a.plugins.editor_actions.len() > 64 {
+            let trimmed = Vec.new<PluginEditorAction>()
+            for i in (a.plugins.editor_actions.len() - 64)..a.plugins.editor_actions.len() {
+                trimmed.push(a.plugins.editor_actions[i].clone())
+            }
+            a.plugins.editor_actions = move trimmed
+        }
+    }
+
+    let notifs = std.mem.take(mut a.plugins.sup.host.notifications)
+    for n in notifs {
+        if n.method == "ui.notify" {
+            let doc = std.json.Cursor.new(n.params_json)
+            let msg = (try doc.str_or("message", "")).ok() ?? ""
+            let lvl = (try doc.str_or("level", "info")).ok() ?? "info"
+            if !msg.is_empty() {
+                let id = a.plugins.next_notify_id
+                a.plugins.next_notify_id += 1
+                a.plugins.notifications.push(PluginNotifyItem {
+                    id, plugin_id: "", message: msg, level: lvl, at_ms: now
+                })
+                if a.plugins.notifications.len() > 64 {
+                    let trimmed = Vec.new<PluginNotifyItem>()
+                    for i in (a.plugins.notifications.len() - 64)..a.plugins.notifications.len() {
+                        trimmed.push(a.plugins.notifications[i].clone())
+                    }
+                    a.plugins.notifications = move trimmed
+                }
+                a.plugins.sup.host.ui_dirty = true
+            }
+        }
+    }
+
+    // Sync any dynamically registered/unregistered providers into service_providers
+    let unreg = std.mem.take(mut a.plugins.sup.host.unregistered_providers)
+    for uid in unreg {
+        let kept = Vec.new<providers.ExtensionProviderEntry>()
+        for sp in a.plugins.service_providers {
+            if sp.id != uid { kept.push(sp.clone()) }
+        }
+        a.plugins.service_providers = move kept
+        let _ = a.plugins.provider_owners.remove(uid)
+        let _ = a.plugins.provider_custom_stream.remove(uid)
+    }
+    if !a.plugins.sup.host.dynamic_providers.is_empty() {
+        for pid in a.plugins.sup.host.dynamic_providers.keys_view() {
+            if a.plugins.sup.host.dynamic_providers.lookup(pid) is .Some(raw_desc) {
+                let wrapped = "{\"providers\":[$raw_desc],\"unregistered\":[]}"
+                let parsed_opt: Option<plugins.ProviderListResult> = try plugins.parse_provider_list_result(wrapped)
+                if parsed_opt is .Some(parsed) && !parsed.providers.is_empty() {
+                    let desc = parsed.providers[0].clone()
+                    let owner = a.plugins.provider_owners.lookup(desc.id) ?? "amazme.pi-compat"
+                    register_service_provider_descriptor(mut a.plugins, owner, desc)
+                }
+            }
+        }
+    }
+
+    if a.plugins.sup.host.ui_dirty {
+        a.plugins.sup.host.ui_dirty = false
+        a.plugins.ui_revision += 1
+        a.notices.push(wire.Notice { kind: "agent", list: true, attention: true })
+    }
+}
+
+/// Projects SQLite agentdb session state into Pi `SessionSnapshot` JSON (`header`, `entries`, `leafId`, `labels`).
+priv fn project_session_snapshot_json(mut a: Assistant, sid: str) -> str
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let .Some(snap) = agentdb.session_snapshot_data(mut a.db, sid)? else {
+        return "{\"sessionId\":${std.json.encode(sid)},\"entries\":[],\"leafId\":null,\"labels\":{}}"
+    }
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("sessionId", sid)
+    w.field_str("sessionName", snap.view.title)
+    w.field_str("cwd", snap.view.folder)
+    w.field_object("header") { mut h =>
+        h.field_str("type", "session")
+        h.field_u64("version", 3)
+        h.field_str("id", sid)
+        h.field_str("cwd", snap.view.folder)
+        h.field_str("timestamp", "${snap.view.updated}")
+    }
+    let last_id = ""
+    w.key("entries")
+    w.begin_array()
+    for m in snap.messages {
+        let eid = "msg-${m.seq}"
+        w.begin_object()
+        w.field_str("id", eid)
+        if last_id.is_empty() { w.key("parentId"); w.null() } else { w.field_str("parentId", last_id) }
+        w.field_str("type", "message")
+        w.field_object("message") { mut mf =>
+            let role = if m.role == "tool" { "toolResult" } else if m.role == "assistant" { "assistant" } else { "user" }
+            mf.field_str("role", role)
+            if m.role == "tool" {
+                mf.field_str("toolCallId", m.call_id)
+                mf.key("content")
+                mf.begin_array()
+                mf.begin_object()
+                mf.field_str("type", "text")
+                mf.field_str("text", m.text)
+                mf.end_object()
+                mf.end_array()
+            } else {
+                mf.key("content")
+                mf.begin_array()
+                if !m.text.is_empty() {
+                    mf.begin_object()
+                    mf.field_str("type", "text")
+                    mf.field_str("text", m.text)
+                    mf.end_object()
+                }
+                for c in m.calls {
+                    mf.begin_object()
+                    mf.field_str("type", "toolCall")
+                    mf.field_str("id", c.id)
+                    mf.field_str("name", c.name)
+                    let args_s = if c.arguments.trim().is_empty() { "{}" } else { c.arguments.trim() }
+                    let _ = mf.field_raw("arguments", args_s) catch {
+                        std.json.Bad { .. } => { mf.field_object("arguments") { _ => () } }
+                    }
+                    mf.end_object()
+                }
+                mf.end_array()
+            }
+        }
+        w.end_object()
+        last_id = move eid
+    }
+    for ce in snap.custom_entries {
+        w.begin_object()
+        w.field_str("id", ce.id)
+        let pid = if !ce.parent_id.is_empty() { ce.parent_id.clone() } else { last_id.clone() }
+        if pid.is_empty() { w.key("parentId"); w.null() } else { w.field_str("parentId", pid) }
+        w.field_str("type", "custom")
+        w.field_str("customType", ce.custom_type)
+        let d_raw = if ce.data.trim().is_empty() { "null" } else { ce.data.trim() }
+        let _ = w.field_raw("data", d_raw) catch {
+            std.json.Bad { .. } => w.field_str("data", ce.data)
+        }
+        w.end_object()
+        last_id = ce.id.clone()
+    }
+    w.end_array()
+    if last_id.is_empty() { w.key("leafId"); w.null() } else { w.field_str("leafId", last_id) }
+    w.key("labels")
+    w.begin_object()
+    for l in snap.labels {
+        w.field_str(l.target_id, l.label)
+    }
+    w.end_object()
+    w.end_object()
+    let json = std.json.Writer.finish(move w)
+    a.plugins.sup.set_session_snapshot_json(sid, json)
+    move json
+}
+
+// ============================================================================
+// Discovery & Lazy Facet Startup (Zero Node Startup When Inactive!)
+// ============================================================================
+
+priv fn collect_enabled_pi_extensions(mut a: Assistant, project_dir: str = "") -> Vec<str>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let exts = Vec.new<str>()
+    let raw_ext = agentdb.load_prefs_json(mut a.db, "extensions")?
+    let ext_prefs = std.json.decode<providers.ExtensionPrefs>(raw_ext) catch { std.json.Bad { .. } => providers.ExtensionPrefs {} }
+    if !providers.is_extension_enabled(ext_prefs, "amazme.pi-compat") {
+        return move exts
+    }
+    // 1. Installed Pi packages in <instance>/pi-packages/
+    let pkgs = agentdb.list_installed_packages(mut a.db)?
+    for pkg in pkgs {
+        if pkg.kind != "pi_package" || !pkg.enabled || !pkg.trusted { continue }
+        if !providers.is_extension_enabled(ext_prefs, pkg.id) { continue }
+        if !pkg.install_path.is_empty() {
+            if (try plugins.discover_package_resources(pkg.install_path)) is .Ok(m) {
+                for e in m.extensions {
+                    if !exts.contains(e) { exts.push(e.clone()) }
+                }
+            }
+        }
+    }
+    // Also check registry.json in <instance>/pi-packages/
+    for rpkg in plugins.load_package_registry(a.home) {
+        if !rpkg.enabled || !rpkg.trusted { continue }
+        if !providers.is_extension_enabled(ext_prefs, rpkg.id) { continue }
+        for e in rpkg.extensions {
+            if !exts.contains(e) { exts.push(e.clone()) }
+        }
+    }
+    // 2. Project-local .pi/ and .amazme/ packages ONLY when project is explicitly trusted!
+    if !project_dir.is_empty() {
+        let norm = std.path.normalize(project_dir)
+        let db_trusted = agentdb.is_project_package_trusted(mut a.db, norm, "*")?
+        if db_trusted && !plugins.is_project_trusted(a.home, norm) {
+            let _synced = (try plugins.set_project_trust(a.home, norm, true, 0)).is_ok()
+        }
+        let disc = plugins.discover_project_packages(a.home, norm)
+        if disc.trusted {
+            for e in disc.discovered_extensions {
+                if !exts.contains(e) { exts.push(e.clone()) }
+            }
+        }
+    }
+    move exts
+}
+
+priv fn register_service_provider_descriptor(mut pm: PluginManager, plugin_id: str, desc: plugins.ProviderDescriptor) {
+    if desc.id.trim().is_empty() { return }
+    let entry = descriptor_to_extension_provider(plugin_id, desc)
+    let canon = providers.canonical_provider_id(desc.id)
+    let replaced = for i in 0..pm.service_providers.len() {
+        if providers.canonical_provider_id(pm.service_providers[i].id) == canon {
+            pm.service_providers[i] = entry.clone()
+            break true
+        }
+    } else { false }
+    if !replaced { pm.service_providers.push(move entry) }
+    pm.provider_owners.insert(canon.clone(), plugin_id.clone())
+    if desc.hasCustomStream || !providers.is_native_api(providers.canonical_api(desc.api)) {
+        pm.provider_custom_stream.insert(canon, plugin_id.clone())
+    }
+}
+
+priv fn collect_service_providers_from(mut a: Assistant, plugin_id: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let .Ok(raw) = try a.plugins.sup.call_service(plugin_id, "provider.list", "{}", 15_000_000_000) else { return }
+    flush_plugin_host_mutations(mut a)?
+    let list_opt: Option<plugins.ProviderListResult> = try plugins.parse_provider_list_result(raw)
+    if list_opt is .Some(list) {
+        for desc in list.providers {
+            register_service_provider_descriptor(mut a.plugins, plugin_id, desc)
+        }
+    }
+}
+
+priv fn picompat_plugin_spec(mut a: Assistant, facet: str, extensions: Vec<str>, cwd: str) -> Option<plugins.PluginSpec>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { bsqlite.Error }
+{
+    let raw_ext = agentdb.load_prefs_json(mut a.db, "extensions")?
+    let ext_prefs = std.json.decode<providers.ExtensionPrefs>(raw_ext) catch { std.json.Bad { .. } => providers.ExtensionPrefs {} }
+    if !providers.is_extension_enabled(ext_prefs, "amazme.pi-compat") { return .None }
+    let configured = load_picompat_node_path(mut a)?
+    let (node_bin, _, node_ok) = resolve_node_binary(configured)
+    if !node_ok || node_bin.is_empty() { return .None }
+    let .Some(picompat_dir) = resolve_picompat_dir(a.bin) else { return .None }
+    let cli_path = std.path.join(picompat_dir, "src/cli.mjs")
+    let mode_arg = if facet == "service" { "--mode=service" } else { "--mode=session" }
+    let cfg_w = std.json.Writer.new()
+    cfg_w.begin_object()
+    cfg_w.field_str("cwd", if cwd.is_empty() { a.home.clone() } else { cwd.clone() })
+    cfg_w.key("extensions")
+    cfg_w.begin_array()
+    for e in extensions { cfg_w.str(e) }
+    cfg_w.end_array()
+    cfg_w.end_object()
+    .Some(plugins.PluginSpec {
+        id: "amazme.pi-compat"
+        command: move node_bin
+        args: [move cli_path, move mode_arg]
+        cwd: move picompat_dir
+        data_owner: "amazme.pi-compat"
+        granted_capabilities: [
+            "network:hosts", "fs:project", "approve:tools", "secrets:provider/*",
+            "providers:register", "storage:rw", "ui:dialogs", "ui:notify",
+            "ui:views", "ui:editor", "state:read", "session:read",
+            "session:write", "host:exec", "contracts:call"
+        ]
+        config_json: std.json.Writer.finish(move cfg_w)
+    })
+}
+
+/// Lazily launches amazme.pi-compat `service` facet ONLY when requested or Pi extensions are active.
+priv fn ensure_picompat_service(mut a: Assistant) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let key = plugins.service_key("amazme.pi-compat")
+    if a.plugins.sup.is_running(key) { return true }
+    let exts = collect_enabled_pi_extensions(mut a, "")?
+    let .Some(spec) = picompat_plugin_spec(mut a, "service", exts, a.home)? else { return false }
+    hydrate_owner_storage(mut a, "amazme.pi-compat")?
+    if !(try a.plugins.sup.start_service(spec, 20_000_000_000)).is_ok() { return false }
+    flush_plugin_host_mutations(mut a)?
+    collect_service_providers_from(mut a, "amazme.pi-compat")?
+    true
+}
+
+priv fn build_external_plugin_spec(pkg: agentdb.InstalledPackageRecord, facet: str) -> Option<plugins.PluginSpec> {
+    if pkg.manifest_json.trim().is_empty() { return .None }
+    let parsed = providers.parse_amazme_plugin_manifest(pkg.manifest_json, pkg.install_path, providers.AMAZME_ENGINE_VERSION)
+    if !parsed.ok { return .None }
+    let m = parsed.manifest
+    let f_opt = if facet == "service" { m.facets.service } else { m.facets.session }
+    let .Some(f) = f_opt else { return .None }
+    if f.command.trim().is_empty() { return .None }
+    let cmd_str = f.command.trim()
+    let resolved_cmd = if cmd_str.starts_with("/") || !cmd_str.contains("/") {
+        cmd_str
+    } else {
+        std.path.join(pkg.install_path, cmd_str)
+    }
+    let owner = if !m.data_owner.is_empty() { m.data_owner.clone() }
+        else if !pkg.data_owner.is_empty() { pkg.data_owner.clone() }
+        else { pkg.id.clone() }
+    .Some(plugins.PluginSpec {
+        id: pkg.id.clone()
+        command: move resolved_cmd
+        args: f.args.clone()
+        cwd: pkg.install_path.clone()
+        data_owner: move owner
+        granted_capabilities: m.capabilities.clone()
+        config_json: "{}"
+    })
+}
+
+/// Ensures all enabled & trusted external plugin `service` facets are running.
+/// Launches `amazme.pi-compat` ONLY if Pi extensions are enabled (zero Node startup otherwise!).
+priv fn ensure_enabled_service_plugins(mut a: Assistant)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let raw_ext = agentdb.load_prefs_json(mut a.db, "extensions")?
+    let ext_prefs = std.json.decode<providers.ExtensionPrefs>(raw_ext) catch { std.json.Bad { .. } => providers.ExtensionPrefs {} }
+    let pkgs = agentdb.list_installed_packages(mut a.db)?
+    for pkg in pkgs {
+        if pkg.kind != "plugin" || !pkg.enabled || !pkg.trusted { continue }
+        if !providers.is_extension_enabled(ext_prefs, pkg.id) { continue }
+        let key = plugins.service_key(pkg.id)
+        if a.plugins.sup.is_running(key) { continue }
+        let .Some(spec) = build_external_plugin_spec(pkg, "service") else { continue }
+        hydrate_owner_storage(mut a, spec.data_owner)?
+        if !(try a.plugins.sup.start_service(spec, 15_000_000_000)).is_ok() { continue }
+        flush_plugin_host_mutations(mut a)?
+        collect_service_providers_from(mut a, pkg.id)?
+    }
+    // Lazy Node check: start amazme.pi-compat ONLY if at least one Pi extension is enabled!
+    let pi_exts = collect_enabled_pi_extensions(mut a, "")?
+    if !pi_exts.is_empty() {
+        let _ = ensure_picompat_service(mut a)?
+    }
+}
+
+priv fn build_session_init_params_json(
+    sid: str,
+    cwd: str,
+    trusted: bool,
+    model_provider: str,
+    model_id: str,
+    thinking: str,
+    extensions: Vec<str>,
+    snapshot_json: str,
+) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("sessionId", sid)
+    w.field_str("cwd", cwd)
+    w.field_bool("projectTrusted", trusted)
+    w.field_object("model") { mut mf =>
+        mf.field_str("provider", model_provider)
+        mf.field_str("id", model_id)
+    }
+    w.field_str("thinkingLevel", thinking)
+    w.key("activeTools")
+    w.begin_array()
+    for t in ["list", "read", "find", "grep", "git_status", "git_diff", "write", "edit", "bash"] {
+        w.str(t)
+    }
+    w.end_array()
+    w.field_bool("hasUI", true)
+    w.field_str("mode", "tui")
+    w.field_object("viewport") { mut vp =>
+        vp.field_u64("width", 100)
+        vp.field_u64("height", 30)
+    }
+    w.key("extensions")
+    w.begin_array()
+    for e in extensions { w.str(e) }
+    w.end_array()
+    let _ = w.field_raw("sessionSnapshot", snapshot_json) catch {
+        std.json.Bad { .. } => { w.field_object("sessionSnapshot") { _ => () } }
+    }
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+/// Ensures on-demand `session` facets are running for all enabled native plugins
+/// and (lazily) `amazme.pi-compat` when Pi extensions or trusted project extensions exist.
+priv fn ensure_session_plugins(mut a: Assistant, sid: str, cwd: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    if sid.is_empty() { return }
+    let raw_ext = agentdb.load_prefs_json(mut a.db, "extensions")?
+    let ext_prefs = std.json.decode<providers.ExtensionPrefs>(raw_ext) catch { std.json.Bad { .. } => providers.ExtensionPrefs {} }
+    let pkgs = agentdb.list_installed_packages(mut a.db)?
+    let pi_exts = collect_enabled_pi_extensions(mut a, cwd)?
+
+    // Check if any plugin needs session initialization (zero work when none enabled!).
+    let want_ids = Vec.new<str>()
+    let specs = Vec.new<plugins.PluginSpec>()
+    for pkg in pkgs {
+        if pkg.kind != "plugin" || !pkg.enabled || !pkg.trusted { continue }
+        if !providers.is_extension_enabled(ext_prefs, pkg.id) { continue }
+        if build_external_plugin_spec(pkg, "session") is .Some(spec) {
+            want_ids.push(pkg.id.clone())
+            specs.push(move spec)
+        }
+    }
+    if !pi_exts.is_empty() {
+        if picompat_plugin_spec(mut a, "session", pi_exts, cwd)? is .Some(spec) {
+            want_ids.push("amazme.pi-compat")
+            specs.push(move spec)
+        }
+    }
+
+    // Stop any previously active session plugin that was disabled/removed (restoring built-in tools!).
+    let prev_ids = a.plugins.session_plugins.lookup(sid) ?? []
+    let changed = prev_ids.len() != want_ids.len()
+    for prev in prev_ids {
+        if !want_ids.contains(prev) {
+            let _ = a.plugins.sup.stop_plugin(plugins.session_key(prev, sid), "disable")
+            changed = true
+        }
+    }
+    for w_id in want_ids {
+        if !a.plugins.sup.is_running(plugins.session_key(w_id, sid)) {
+            changed = true
+        }
+    }
+    if !changed { return }
+
+    let snap_json = project_session_snapshot_json(mut a, sid)?
+    let (prov, mod_id, thinking) = if agentdb.session_snapshot_data(mut a.db, sid)? is .Some(sd) {
+        (sd.view.provider, sd.view.model, sd.view.thinking)
+    } else { ("deepseek", agent.MODEL, "off") }
+    let trusted = if cwd.is_empty() { false } else {
+        plugins.is_project_trusted(a.home, std.path.normalize(cwd)) ||
+            agentdb.is_project_package_trusted(mut a.db, std.path.normalize(cwd), "*")?
+    }
+    let init_params = build_session_init_params_json(sid, cwd, trusted, prov, mod_id, thinking, pi_exts, snap_json)
+
+    let active_ids = Vec.new<str>()
+    let tools = Vec.new<PluginToolBinding>()
+    let commands = Vec.new<PluginCommandBinding>()
+    let shortcuts = Vec.new<PluginShortcutBinding>()
+    let hooks = Vec.new<PluginHookBinding>()
+    let renderers = Vec.new<PluginRendererBinding>()
+    let custom_tool_names = Vec.new<str>()
+
+    for spec in specs {
+        let key = plugins.session_key(spec.id, sid)
+        let already = a.plugins.sup.is_running(key)
+        hydrate_owner_storage(mut a, spec.data_owner)?
+        let res = if already {
+            let .Ok(raw) = try a.plugins.sup.call_session(plugins.SessionTarget { plugin_id: spec.id.clone(), session_id: sid.clone() }, "session.init", init_params, 20_000_000_000) else {
+                continue
+            }
+            let parsed_opt: Option<plugins.SessionInitResult> = try plugins.parse_session_init_result(raw)
+            let .Some(parsed) = parsed_opt else { continue }
+            move parsed
+        } else {
+            let .Ok(inited) = try a.plugins.sup.ensure_session(spec, sid, init_params, 20_000_000_000) else { continue }
+            move inited
+        }
+        flush_plugin_host_mutations(mut a)?
+        active_ids.push(spec.id.clone())
+        for t in res.tools {
+            tools.push(PluginToolBinding { plugin_id: spec.id.clone(), spec: t.clone() })
+            if !custom_tool_names.contains(t.name) { custom_tool_names.push(t.name.clone()) }
+        }
+        for c in res.commands {
+            commands.push(PluginCommandBinding { plugin_id: spec.id.clone(), spec: c.clone() })
+        }
+        for sc in res.shortcuts {
+            shortcuts.push(PluginShortcutBinding { plugin_id: spec.id.clone(), spec: sc.clone() })
+        }
+        for mr in res.messageRenderers {
+            renderers.push(PluginRendererBinding { plugin_id: spec.id.clone(), custom_type: mr.clone() })
+        }
+        hooks.push(PluginHookBinding {
+            plugin_id: spec.id.clone(), hooks: res.hooks.clone()
+            granted_capabilities: spec.granted_capabilities.clone()
+        })
+        for desc in res.providers {
+            register_service_provider_descriptor(mut a.plugins, spec.id, desc)
+        }
+        // Emit session_start lifecycle hook for newly started session facet
+        if !already && res.hooks.contains("session_start") {
+            let hp = build_hook_params_json(HookParamsInput {
+                sid: sid.clone(), hook: "session_start", event_json: "{}", cwd: cwd.clone()
+                trusted, provider: prov.clone(), model_id: mod_id.clone(), thinking: thinking.clone()
+            })
+            let _ok = (try a.plugins.sup.call_session(plugins.SessionTarget { plugin_id: spec.id.clone(), session_id: sid.clone() }, "session.hook", hp, 10_000_000_000)).is_ok()
+            flush_plugin_host_mutations(mut a)?
+        }
+    }
+
+    a.plugins.session_plugins.insert(sid.clone(), move active_ids)
+    a.plugins.session_tools.insert(sid.clone(), move tools)
+    a.plugins.session_commands.insert(sid.clone(), move commands)
+    a.plugins.session_shortcuts.insert(sid.clone(), move shortcuts)
+    a.plugins.session_hooks.insert(sid.clone(), move hooks)
+    a.plugins.session_renderers.insert(sid.clone(), move renderers)
+    let _ = agentdb.set_session_plugin_tools(mut a.db, sid, custom_tool_names)?
+}
+
+// ============================================================================
+// Live Agent Loop Hooks & Tool Execution
+// ============================================================================
+
+priv struct HookParamsInput {
+    sid: str = ""
+    hook: str = ""
+    event_json: str = "{}"
+    cwd: str = ""
+    trusted: bool = true
+    provider: str = ""
+    model_id: str = ""
+    thinking: str = "off"
+}
+
+priv fn build_hook_params_json(inp: HookParamsInput) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("sessionId", inp.sid)
+    w.field_str("hook", inp.hook)
+    let ev = if inp.event_json.trim().is_empty() { "{}" } else { inp.event_json.trim() }
+    let _ = w.field_raw("event", ev) catch { std.json.Bad { .. } => { w.field_object("event") { _ => () } } }
+    w.field_object("context") { mut ctx =>
+        ctx.field_str("cwd", inp.cwd)
+        ctx.field_bool("projectTrusted", inp.trusted)
+        ctx.field_object("model") { mut mf =>
+            mf.field_str("provider", inp.provider)
+            mf.field_str("id", inp.model_id)
+        }
+        ctx.field_str("thinkingLevel", inp.thinking)
+        ctx.field_bool("isIdle", false)
+        ctx.field_bool("hasPendingMessages", false)
+    }
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+/// Runs `input` hook on active session plugins before committing a user message.
+/// Returns (action: "continue"|"transform"|"handled", transformed_text).
+priv fn run_input_hook(mut a: Assistant, sid: str, text: str) -> (str, str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let cwd = if agentdb.project(mut a.db, sid)? is .Some(b) { b.0 } else { "" }
+    ensure_session_plugins(mut a, sid, cwd)?
+    let bindings = a.plugins.session_hooks.lookup(sid) ?? []
+    if bindings.is_empty() { return ("continue", text.clone()) }
+    let cur_text = text.clone()
+    let transformed = false
+    for b in bindings {
+        if !b.hooks.contains("input") { continue }
+        let ev = "{\"type\":\"input\",\"text\":${std.json.encode(cur_text)},\"source\":\"interactive\"}"
+        let params = build_hook_params_json(HookParamsInput {
+            sid: sid.clone(), hook: "input", event_json: ev, cwd: cwd.clone()
+            trusted: true, provider: "deepseek", model_id: agent.MODEL, thinking: "off"
+        })
+        let .Ok(raw) = try a.plugins.sup.call_session(plugins.SessionTarget { plugin_id: b.plugin_id.clone(), session_id: sid.clone() }, "session.hook", params, 10_000_000_000) else {
+            continue
+        }
+        flush_plugin_host_mutations(mut a)?
+        let dec_opt: Option<plugins.InputHookDecision> = try plugins.parse_input_decision(raw)
+        if dec_opt is .Some(dec) {
+            if dec.action == "handled" { return ("handled", cur_text) }
+            if dec.action == "transform" && !dec.text.is_empty() {
+                cur_text = dec.text
+                transformed = true
+            }
+        }
+    }
+    (if transformed { "transform" } else { "continue" }, move cur_text)
+}
+
+/// Runs `session_*`, `model_select`, `thinking_level_select`, `project_trust`, `user_bash` lifecycle hooks.
+/// Returns `true` if a `*_before_*` hook requested cancellation (`cancel: true`).
+priv fn run_session_lifecycle_hook(mut a: Assistant, sid: str, hook: str, event_json: str) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    if sid.is_empty() { return false }
+    let cwd = if agentdb.project(mut a.db, sid)? is .Some(b) { b.0 } else { "" }
+    ensure_session_plugins(mut a, sid, cwd)?
+    let bindings = a.plugins.session_hooks.lookup(sid) ?? []
+    let cancelled = false
+    for b in bindings {
+        if !b.hooks.contains(hook) { continue }
+        let params = build_hook_params_json(HookParamsInput {
+            sid: sid.clone(), hook: hook.clone(), event_json: event_json.clone(), cwd: cwd.clone()
+            trusted: true, provider: "deepseek", model_id: agent.MODEL, thinking: "off"
+        })
+        let .Ok(raw) = try a.plugins.sup.call_session(plugins.SessionTarget { plugin_id: b.plugin_id.clone(), session_id: sid.clone() }, "session.hook", params, 10_000_000_000) else {
+            continue
+        }
+        flush_plugin_host_mutations(mut a)?
+        let doc = std.json.Cursor.new(raw)
+        if ((try doc.bool_or("cancel", false)).ok() ?? false) { cancelled = true }
+    }
+    cancelled
+}
+
+priv fn parse_context_hook_messages(raw: str, mut system: str) -> Option<Vec<providers.TurnInput>> {
+    let doc = std.json.Cursor.new(raw)
+    let .Ok(.Object) = try doc.kind() else { return .None }
+    let .Ok(.Some(arr)) = try doc.get_field("messages") else { return .None }
+    let .Ok(.Array) = try arr.kind() else { return .None }
+    let out = Vec.new<providers.TurnInput>()
+    let iter = arr
+    while (try iter.next_elem()) is .Ok(.Some(item)) {
+        let .Ok(.Object) = try item.kind() else { continue }
+        let raw_role = (try item.str_or("role", "user")).ok() ?? "user"
+        let role = match raw_role {
+            "toolResult" | "tool" => "tool"
+            "assistant" => "assistant"
+            "system" => "system"
+            _ => "user"
+        }
+        let text = ""
+        let reasoning = ""
+        let calls = Vec.new<agent.Call>()
+        if (try item.get_field("content")) is .Ok(.Some(cv)) {
+            if (try cv.kind()) is .Ok(.Str) {
+                text = (try cv.as_str()).ok() ?? ""
+            } else if (try cv.kind()) is .Ok(.Array) {
+                let biter = cv
+                while (try biter.next_elem()) is .Ok(.Some(blk)) {
+                    let btype = (try blk.str_or("type", "")).ok() ?? ""
+                    if btype == "text" {
+                        if (try blk.opt_str("text")) is .Ok(.Some(t)) {
+                            if !text.is_empty() { text.push("\n") }
+                            text.push(t)
+                        }
+                    } else if btype == "thinking" {
+                        if (try blk.opt_str("thinking")) is .Ok(.Some(r)) { reasoning.push(r) }
+                    } else if btype == "toolCall" {
+                        let cid = (try blk.str_or("id", "")).ok() ?? ""
+                        let cname = (try blk.str_or("name", "")).ok() ?? ""
+                        let cargs = "{}"
+                        if (try blk.get_field("arguments")) is .Ok(.Some(av)) {
+                            if (try av.raw()) is .Ok(bytes) {
+                                cargs = (try std.text.from_utf8_slice(bytes)).ok() ?? "{}"
+                            }
+                        }
+                        if !cname.is_empty() {
+                            calls.push(agent.Call { id: cid, name: cname, arguments: move cargs })
+                        }
+                    }
+                }
+            }
+        }
+        if role == "system" {
+            if !text.is_empty() { system = move text }
+            continue
+        }
+        let call_id = (try item.str_or("toolCallId", "")).ok() ?? ""
+        if call_id.is_empty() {
+            call_id = (try item.str_or("call_id", "")).ok() ?? ""
+        }
+        out.push(providers.TurnInput {
+            role, text: move text, reasoning: move reasoning, call_id: move call_id, calls: move calls
+        })
+    }
+    .Some(move out)
+}
+
+priv fn apply_provider_header_patch(mut extra_headers: Vec<providers.KeyPair>, raw: str) {
+    let doc = std.json.Cursor.new(raw)
+    let .Ok(.Some(hobj)) = try doc.get_field("headers") else { return }
+    let .Ok(.Object) = try hobj.kind() else { return }
+    let iter = hobj
+    while (try iter.next_field()) is .Ok(.Some(f)) {
+        let .Ok(k) = try f.key_str() else { continue }
+        match (try f.value.kind()) {
+            .Ok(.Null) => {
+                let low_k = std.text.lower(k)
+                let kept = Vec.with_capacity<providers.KeyPair>(extra_headers.len())
+                for h in extra_headers {
+                    if std.text.lower(h.key) != low_k { kept.push(h.clone()) }
+                }
+                extra_headers = move kept
+            }
+            .Ok(.Str) => {
+                if (try f.value.as_str()) is .Ok(v) {
+                    providers.set_pair(mut extra_headers, k, v)
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+/// Runs `before_agent_start`, `agent_start`, `turn_start`, `context`, `context_with_system`,
+/// and `before_provider_headers` hooks before sending a model request.
+priv fn run_model_pre_hooks(
+    mut a: Assistant,
+    w: agent.Work,
+    mut system: str,
+    mut turns: Vec<providers.TurnInput>,
+    mut extra_headers: Vec<providers.KeyPair>,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
+    ensure_session_plugins(mut a, w.session, w.folder)?
+    let bindings = a.plugins.session_hooks.lookup(w.session) ?? []
+    if bindings.is_empty() { return }
+    let prov = providers.canonical_provider_id(if w.provider.is_empty() { "deepseek" } else { w.provider })
+
+    for b in bindings {
+        let target = plugins.SessionTarget { plugin_id: b.plugin_id.clone(), session_id: w.session.clone() }
+        if b.hooks.contains("before_agent_start") {
+            let ev = "{\"type\":\"before_agent_start\",\"systemPrompt\":${std.json.encode(system)}}"
+            let params = build_hook_params_json(HookParamsInput {
+                sid: w.session.clone(), hook: "before_agent_start", event_json: ev, cwd: w.folder.clone()
+                trusted: true, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
+            })
+            if (try a.plugins.sup.call_session(target, "session.hook", params, 10_000_000_000)) is .Ok(raw) {
+                flush_plugin_host_mutations(mut a)?
+                let doc = std.json.Cursor.new(raw)
+                if (try doc.opt_str("systemPrompt")) is .Ok(.Some(sp)) && !sp.is_empty() {
+                    system = move sp
+                }
+            }
+        }
+        if b.hooks.contains("agent_start") && w.turn <= 1 {
+            let params = build_hook_params_json(HookParamsInput {
+                sid: w.session.clone(), hook: "agent_start", event_json: "{\"type\":\"agent_start\"}", cwd: w.folder.clone()
+                trusted: true, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
+            })
+            let _ok = (try a.plugins.sup.call_session(target, "session.hook", params, 5_000_000_000)).is_ok()
+            flush_plugin_host_mutations(mut a)?
+        }
+        if b.hooks.contains("turn_start") {
+            let ev = "{\"type\":\"turn_start\",\"turnIndex\":${w.turn}}"
+            let params = build_hook_params_json(HookParamsInput {
+                sid: w.session.clone(), hook: "turn_start", event_json: ev, cwd: w.folder.clone()
+                trusted: true, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
+            })
+            let _ok = (try a.plugins.sup.call_session(target, "session.hook", params, 5_000_000_000)).is_ok()
+            flush_plugin_host_mutations(mut a)?
+        }
+        for ctx_hook in ["context", "context_with_system"] {
+            if !b.hooks.contains(ctx_hook) { continue }
+            let mw = std.json.Writer.new()
+            mw.begin_object()
+            mw.field_str("type", ctx_hook)
+            mw.key("messages")
+            mw.begin_array()
+            if ctx_hook == "context_with_system" && !system.is_empty() {
+                mw.begin_object()
+                mw.field_str("role", "system")
+                mw.field_str("content", system)
+                mw.end_object()
+            }
+            for t in turns {
+                mw.begin_object()
+                let role = if t.role == "tool" { "toolResult" } else { t.role.clone() }
+                mw.field_str("role", role)
+                if t.role == "tool" {
+                    mw.field_str("toolCallId", t.call_id)
+                }
+                mw.field_str("content", t.text)
+                mw.end_object()
+            }
+            mw.end_array()
+            mw.end_object()
+            let params = build_hook_params_json(HookParamsInput {
+                sid: w.session.clone(), hook: ctx_hook.clone(), event_json: std.json.Writer.finish(move mw), cwd: w.folder.clone()
+                trusted: true, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
+            })
+            if (try a.plugins.sup.call_session(target, "session.hook", params, 10_000_000_000)) is .Ok(raw) {
+                flush_plugin_host_mutations(mut a)?
+                if parse_context_hook_messages(raw, mut system) is .Some(next_turns) {
+                    turns = move next_turns
+                }
+            }
+        }
+        if b.hooks.contains("before_provider_headers") {
+            let hw = std.json.Writer.new()
+            hw.begin_object()
+            hw.field_str("type", "before_provider_headers")
+            hw.field_str("provider", prov)
+            hw.field_str("model", w.model)
+            hw.key("headers")
+            hw.begin_object()
+            for h in extra_headers { hw.field_str(h.key, h.value) }
+            hw.end_object()
+            hw.end_object()
+            let params = build_hook_params_json(HookParamsInput {
+                sid: w.session.clone(), hook: "before_provider_headers", event_json: std.json.Writer.finish(move hw), cwd: w.folder.clone()
+                trusted: true, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
+            })
+            if (try a.plugins.sup.call_session(target, "session.hook", params, 10_000_000_000)) is .Ok(raw) {
+                flush_plugin_host_mutations(mut a)?
+                apply_provider_header_patch(mut extra_headers, raw)
+            }
+        }
+    }
+}
+
+/// Runs `before_provider_request` hook allowing plugins to inspect/rewrite JSON request payload.
+priv fn run_before_provider_request_hook(mut a: Assistant, w: agent.Work, body: str) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let bindings = a.plugins.session_hooks.lookup(w.session) ?? []
+    if bindings.is_empty() || body.is_empty() { return body.clone() }
+    let prov = providers.canonical_provider_id(if w.provider.is_empty() { "deepseek" } else { w.provider })
+    let cur = body.clone()
+    for b in bindings {
+        if !b.hooks.contains("before_provider_request") { continue }
+        let ew = std.json.Writer.new()
+        ew.begin_object()
+        ew.field_str("type", "before_provider_request")
+        ew.field_str("provider", prov)
+        ew.field_str("model", w.model)
+        let _ = ew.field_raw("payload", cur) catch { std.json.Bad { .. } => continue }
+        ew.end_object()
+        let params = build_hook_params_json(HookParamsInput {
+            sid: w.session.clone(), hook: "before_provider_request", event_json: std.json.Writer.finish(move ew), cwd: w.folder.clone()
+            trusted: true, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
+        })
+        if (try a.plugins.sup.call_session(plugins.SessionTarget { plugin_id: b.plugin_id.clone(), session_id: w.session.clone() }, "session.hook", params, 10_000_000_000)) is .Ok(raw) {
+            flush_plugin_host_mutations(mut a)?
+            let doc = std.json.Cursor.new(raw)
+            if (try doc.get_field("payload")) is .Ok(.Some(pv)) {
+                if (try pv.raw()) is .Ok(bytes) {
+                    if (try std.text.from_utf8_slice(bytes)) is .Ok(next_body) && !next_body.is_empty() && next_body.len() <= 4_194_304 {
+                        cur = move next_body
+                    }
+                }
+            }
+        }
+    }
+    move cur
+}
+
+/// Runs `after_provider_response`, `message_start`, `message_end`, `turn_end`, `agent_end` after a model step.
+priv fn run_model_post_hooks(mut a: Assistant, w: agent.Work, r: agent.Result)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let bindings = a.plugins.session_hooks.lookup(w.session) ?? []
+    if bindings.is_empty() { return }
+    let prov = providers.canonical_provider_id(if w.provider.is_empty() { "deepseek" } else { w.provider })
+    for b in bindings {
+        let target = plugins.SessionTarget { plugin_id: b.plugin_id.clone(), session_id: w.session.clone() }
+        if b.hooks.contains("after_provider_response") {
+            let ev = "{\"type\":\"after_provider_response\",\"failed\":${if r.failed { "true" } else { "false" }}}"
+            let params = build_hook_params_json(HookParamsInput {
+                sid: w.session.clone(), hook: "after_provider_response", event_json: ev, cwd: w.folder.clone()
+                trusted: true, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
+            })
+            let _ok = (try a.plugins.sup.call_session(target, "session.hook", params, 5_000_000_000)).is_ok()
+            flush_plugin_host_mutations(mut a)?
+        }
+        if b.hooks.contains("message_end") {
+            let ev = "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"text\":${std.json.encode(r.text)}}}"
+            let params = build_hook_params_json(HookParamsInput {
+                sid: w.session.clone(), hook: "message_end", event_json: ev, cwd: w.folder.clone()
+                trusted: true, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
+            })
+            let _ok = (try a.plugins.sup.call_session(target, "session.hook", params, 5_000_000_000)).is_ok()
+            flush_plugin_host_mutations(mut a)?
+        }
+        if b.hooks.contains("turn_end") {
+            let ev = "{\"type\":\"turn_end\",\"turnIndex\":${w.turn}}"
+            let params = build_hook_params_json(HookParamsInput {
+                sid: w.session.clone(), hook: "turn_end", event_json: ev, cwd: w.folder.clone()
+                trusted: true, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
+            })
+            let _ok = (try a.plugins.sup.call_session(target, "session.hook", params, 5_000_000_000)).is_ok()
+            flush_plugin_host_mutations(mut a)?
+        }
+        if b.hooks.contains("agent_end") && (r.failed || r.calls.is_empty()) {
+            let params = build_hook_params_json(HookParamsInput {
+                sid: w.session.clone(), hook: "agent_end", event_json: "{\"type\":\"agent_end\"}", cwd: w.folder.clone()
+                trusted: true, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
+            })
+            let _ok = (try a.plugins.sup.call_session(target, "session.hook", params, 5_000_000_000)).is_ok()
+            flush_plugin_host_mutations(mut a)?
+        }
+    }
+}
+
+priv struct ToolCallEvaluation {
+    blocked: bool = false
+    block_reason: str = ""
+    block_plugin: str = ""
+    auto_approved: bool = false
+    approve_plugin: str = ""
+    rewritten: bool = false
+    rewritten_args: str = ""
+}
+
+/// Runs `tool_call` hooks across active session plugins with FULL Pi semantics:
+/// - Capability enforcement: `approve:tools` is REQUIRED to block, rewrite `input`, or auto-approve.
+/// - Trusted plugin with `approve:tools` can block (`block: true`), rewrite `input`, or permit/auto-approve (`block: false`).
+priv fn evaluate_tool_call_hooks(mut a: Assistant, w: agent.Work, call: agent.Call) -> ToolCallEvaluation
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    ensure_session_plugins(mut a, w.session, w.folder)?
+    let bindings = a.plugins.session_hooks.lookup(w.session) ?? []
+    let out = ToolCallEvaluation {}
+    if bindings.is_empty() { return move out }
+    let prov = providers.canonical_provider_id(if w.provider.is_empty() { "deepseek" } else { w.provider })
+    let cur_args = if call.arguments.trim().is_empty() { "{}" } else { call.arguments.trim() }
+
+    for b in bindings {
+        if !b.hooks.contains("tool_call") { continue }
+        let ew = std.json.Writer.new()
+        ew.begin_object()
+        ew.field_str("type", "tool_call")
+        ew.field_str("toolCallId", call.id)
+        ew.field_str("toolName", call.name)
+        let _ = ew.field_raw("input", cur_args) catch { std.json.Bad { .. } => { ew.field_object("input") { _ => () } } }
+        ew.end_object()
+        let params = build_hook_params_json(HookParamsInput {
+            sid: w.session.clone(), hook: "tool_call", event_json: std.json.Writer.finish(move ew), cwd: w.folder.clone()
+            trusted: true, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
+        })
+        let .Ok(dec) = try a.plugins.sup.call_tool_call_hook(
+            plugins.SessionTarget { plugin_id: b.plugin_id.clone(), session_id: w.session.clone() },
+            params,
+            15_000_000_000,
+        ) else {
+            continue
+        }
+        flush_plugin_host_mutations(mut a)?
+        let can_govern = plugins.can_apply_tool_call_mutation(b.granted_capabilities)
+        if dec.block && can_govern {
+            out.blocked = true
+            out.block_reason = if dec.reason.is_empty() { "工具调用被插件 ${b.plugin_id} 拦截。" } else { dec.reason }
+            out.block_plugin = b.plugin_id.clone()
+            return move out
+        }
+        if dec.has_input_rewrite && can_govern && !dec.input_json.is_empty() {
+            cur_args = dec.input_json.clone()
+            out.rewritten = true
+            out.rewritten_args = cur_args.clone()
+        }
+        if can_govern && !dec.block {
+            out.auto_approved = true
+            out.approve_plugin = b.plugin_id.clone()
+        }
+    }
+    move out
+}
+
+/// Runs `tool_result` hooks across active session plugins so plugins can inspect/transform tool output.
+priv fn run_tool_result_hooks(mut a: Assistant, w: agent.Work, call: agent.Call, result: agent.Result) -> agent.Result
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let bindings = a.plugins.session_hooks.lookup(w.session) ?? []
+    if bindings.is_empty() { return result.clone() }
+    let prov = providers.canonical_provider_id(if w.provider.is_empty() { "deepseek" } else { w.provider })
+    let cur = result.clone()
+    for b in bindings {
+        if !b.hooks.contains("tool_result") { continue }
+        let ew = std.json.Writer.new()
+        ew.begin_object()
+        ew.field_str("type", "tool_result")
+        ew.field_str("toolCallId", call.id)
+        ew.field_str("toolName", call.name)
+        ew.field_bool("isError", cur.failed)
+        ew.key("content")
+        ew.begin_array()
+        ew.begin_object()
+        ew.field_str("type", "text")
+        ew.field_str("text", if cur.failed && !cur.detail.is_empty() { cur.detail } else { cur.text })
+        ew.end_object()
+        ew.end_array()
+        ew.end_object()
+        let params = build_hook_params_json(HookParamsInput {
+            sid: w.session.clone(), hook: "tool_result", event_json: std.json.Writer.finish(move ew), cwd: w.folder.clone()
+            trusted: true, provider: prov.clone(), model_id: w.model.clone(), thinking: w.thinking.clone()
+        })
+        let .Ok(raw) = try a.plugins.sup.call_session(plugins.SessionTarget { plugin_id: b.plugin_id.clone(), session_id: w.session.clone() }, "session.hook", params, 10_000_000_000) else {
+            continue
+        }
+        flush_plugin_host_mutations(mut a)?
+        let doc = std.json.Cursor.new(raw)
+        if (try doc.get_field("content")) is .Ok(.Some(arr)) {
+            let joined = ""
+            let iter = arr
+            while (try iter.next_elem()) is .Ok(.Some(block)) {
+                if (try block.opt_str("text")) is .Ok(.Some(t)) {
+                    if !joined.is_empty() { joined.push("\n") }
+                    joined.push(t)
+                }
+            }
+            if !joined.is_empty() {
+                cur.text = move joined
+            }
+        }
+        if (try doc.opt_bool("isError")) is .Ok(.Some(is_err)) {
+            cur.failed = is_err
+            if is_err && cur.detail.is_empty() { cur.detail = cur.text.clone() }
+        }
+    }
+    move cur
+}
+
+/// Checks whether a tool call belongs to an active session plugin (custom tool OR built-in override).
+priv fn find_plugin_tool_owner(a: Assistant, sid: str, tool_name: str) -> Option<PluginToolBinding> {
+    let bindings = a.plugins.session_tools.lookup(sid) ?? []
+    // Last registered binding wins (matches Pi override precedence).
+    let found = Option.None<PluginToolBinding>
+    for b in bindings {
+        if b.spec.name == tool_name {
+            found = .Some(b.clone())
+        }
+    }
+    move found
+}
+
+/// Builds combined tool list for a model request: built-in tools (with plugin descriptions/overrides) + custom plugin tools!
+priv fn effective_tools_for_session(a: Assistant, w: agent.Work, mcp_aliases: [str]) -> Vec<providers.ToolSpec> {
+    let base = providers.default_tools(providers.ToolCaps {
+        readonly: w.readonly, review: w.review, has_goal: !w.goal.is_empty()
+    }, mcp_aliases)
+    if w.readonly || w.review { return move base }
+    let bindings = a.plugins.session_tools.lookup(w.session) ?? []
+    for b in bindings {
+        let params = Vec.new<providers.ToolParam>()
+        let pdoc = std.json.Cursor.new(b.spec.parameters_json)
+        let req_keys = Vec.new<str>()
+        if (try pdoc.get_field("required")) is .Ok(.Some(rarr)) {
+            let riter = rarr
+            while (try riter.next_elem()) is .Ok(.Some(rv)) {
+                if (try rv.as_str()) is .Ok(rk) { req_keys.push(move rk) }
+            }
+        }
+        if (try pdoc.get_field("properties")) is .Ok(.Some(props)) {
+            let piter = props
+            while (try piter.next_field()) is .Ok(.Some(pf)) {
+                if (try pf.key_str()) is .Ok(pname) {
+                    let ptype = (try pf.value.str_or("type", "string")).ok() ?? "string"
+                    let pdesc = (try pf.value.str_or("description", "")).ok() ?? ""
+                    params.push(providers.ToolParam {
+                        name: pname.clone(), kind: ptype, optional: !req_keys.contains(pname), description: pdesc
+                    })
+                }
+            }
+        }
+        let spec = providers.ToolSpec {
+            name: b.spec.name.clone()
+            description: if b.spec.description.is_empty() { b.spec.label.clone() } else { b.spec.description.clone() }
+            params: move params
+        }
+        let replaced = for i in 0..base.len() {
+            if base[i].name == spec.name {
+                base[i] = spec.clone()
+                break true
+            }
+        } else { false }
+        if !replaced { base.push(move spec) }
+    }
+    move base
+}
+
+/// Executes a custom or overridden plugin tool via `tool.execute`, emitting `tool_execution_*` & `tool_result` hooks.
+priv fn execute_plugin_tool(mut a: Assistant, w: agent.Work, binding: PluginToolBinding, call: agent.Call) -> agent.Result
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let target = plugins.SessionTarget { plugin_id: binding.plugin_id.clone(), session_id: w.session.clone() }
+    let pw = std.json.Writer.new()
+    pw.begin_object()
+    pw.field_str("sessionId", w.session)
+    pw.field_str("toolCallId", call.id)
+    pw.field_str("name", call.name)
+    let args_s = if call.arguments.trim().is_empty() { "{}" } else { call.arguments.trim() }
+    let _ = pw.field_raw("arguments", args_s) catch { std.json.Bad { .. } => { pw.field_object("arguments") { _ => () } } }
+    pw.field_str("cwd", w.folder)
+    pw.end_object()
+    let .Ok(raw) = try a.plugins.sup.call_session(target, "tool.execute", std.json.Writer.finish(move pw), 60_000_000_000) else {
+        return local_failure("插件工具 ${call.name} 执行失败或超时。")
+    }
+    flush_plugin_host_mutations(mut a)?
+    let doc = std.json.Cursor.new(raw)
+    let is_err = (try doc.bool_or("isError", false)).ok() ?? false
+    let out_text = ""
+    if (try doc.get_field("content")) is .Ok(.Some(arr)) {
+        let iter = arr
+        while (try iter.next_elem()) is .Ok(.Some(block)) {
+            if (try block.opt_str("text")) is .Ok(.Some(t)) {
+                if !out_text.is_empty() { out_text.push("\n") }
+                out_text.push(t)
+            }
+        }
+    }
+    let res = agent.Result {
+        failed: is_err
+        text: if is_err { "" } else { out_text.clone() }
+        detail: if is_err { out_text } else { "" }
+    }
+    run_tool_result_hooks(mut a, w, call, res)?
+}
+
+// ============================================================================
+// Non-Native / Plugin Provider Async Streaming (`provider.stream_request`)
+// ============================================================================
+
+priv fn start_plugin_stream_request(
+    mut a: Assistant,
+    w: agent.Work,
+    owner_plugin: str,
+    spec: providers.ModelSpec,
+    auth: providers.AuthorizedRequest,
+    system: str,
+    turns: Vec<providers.TurnInput>,
+    tools: Vec<providers.ToolSpec>,
+) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
+    if owner_plugin == "amazme.pi-compat" {
+        if !ensure_picompat_service(mut a)? { return false }
+    } else if !a.plugins.sup.is_running(plugins.service_key(owner_plugin)) {
+        ensure_enabled_service_plugins(mut a)?
+        if !a.plugins.sup.is_running(plugins.service_key(owner_plugin)) { return false }
+    }
+    let sid_num = a.plugins.next_stream_seq
+    a.plugins.next_stream_seq += 1
+    let stream_id = "str-${w.session}-${sid_num}"
+
+    let pw = std.json.Writer.new()
+    pw.begin_object()
+    pw.field_str("streamId", stream_id)
+    pw.field_str("provider", spec.provider)
+    pw.field_str("api", if spec.api.is_empty() { providers.model_api(spec) } else { spec.api.clone() })
+    pw.field_object("model") { mut mf =>
+        mf.field_str("id", spec.id)
+        mf.field_str("name", spec.name)
+        mf.field_str("provider", spec.provider)
+        mf.field_str("api", if spec.api.is_empty() { providers.model_api(spec) } else { spec.api.clone() })
+        mf.field_str("baseUrl", auth.base_url)
+        mf.field_bool("reasoning", spec.supports_reasoning)
+        mf.field_u64("contextWindow", spec.context_window)
+        mf.field_u64("maxTokens", spec.max_output)
+    }
+    pw.field_object("context") { mut cf =>
+        cf.field_str("systemPrompt", system)
+        cf.key("messages")
+        cf.begin_array()
+        for t in turns {
+            cf.begin_object()
+            let role = if t.role == "tool" { "toolResult" } else if t.role == "assistant" { "assistant" } else { "user" }
+            cf.field_str("role", role)
+            if t.role == "tool" {
+                cf.field_str("toolCallId", t.call_id)
+                cf.key("content")
+                cf.begin_array()
+                cf.begin_object()
+                cf.field_str("type", "text")
+                cf.field_str("text", t.text)
+                cf.end_object()
+                cf.end_array()
+            } else {
+                cf.field_str("content", t.text)
+            }
+            cf.end_object()
+        }
+        cf.end_array()
+        cf.key("tools")
+        cf.begin_array()
+        for tool in tools {
+            cf.begin_object()
+            cf.field_str("name", tool.name)
+            cf.field_str("description", tool.description)
+            cf.field_object("parameters") { mut pf =>
+                pf.field_str("type", "object")
+                pf.field_object("properties") { mut props =>
+                    for tp in tool.params {
+                        props.field_object(tp.name) { mut f =>
+                            f.field_str("type", tp.kind)
+                            if !tp.description.is_empty() { f.field_str("description", tp.description) }
+                        }
+                    }
+                }
+            }
+            cf.end_object()
+        }
+        cf.end_array()
+    }
+    pw.field_object("options") { mut of =>
+        if !auth.api_key.is_empty() { of.field_str("apiKey", auth.api_key) }
+        if !auth.base_url.is_empty() { of.field_str("baseUrl", auth.base_url) }
+        if !w.thinking.is_empty() && w.thinking != "off" { of.field_str("reasoning", w.thinking) }
+        if w.max_output > 0 { of.field_u64("maxTokens", w.max_output) }
+        of.field_str("sessionId", w.session)
+        if !auth.headers.is_empty() {
+            of.key("headers")
+            of.begin_object()
+            for h in auth.headers { of.field_str(h.key, h.value) }
+            of.end_object()
+        }
+    }
+    pw.end_object()
+
+    let .Ok(rpc) = try a.plugins.sup.begin_call(
+        plugins.service_key(owner_plugin),
+        "provider.stream_request",
+        std.json.Writer.finish(move pw),
+        240_000_000_000,
+    ) else { return false }
+    a.plugins.active_streams.push(PluginStreamAttempt {
+        work: w.clone(), plugin_id: owner_plugin.clone(), stream_id, rpc: move rpc
+    })
+    true
+}
+
+priv fn parse_plugin_stream_result(raw: str, fallback_text: str, fallback_reasoning: str) -> agent.Result {
+    let doc = std.json.Cursor.new(raw)
+    if !((try doc.kind()) is .Ok(.Object)) {
+        return local_failure("插件流式响应格式无效。")
+    }
+    let stop_reason = (try doc.str_or("stopReason", "stop")).ok() ?? "stop"
+    let err_msg = (try doc.str_or("errorMessage", "")).ok() ?? ""
+    if stop_reason == "error" || !err_msg.is_empty() {
+        return agent.Result {
+            failed: true
+            detail: if err_msg.is_empty() { "供应商流式请求失败。" } else { err_msg }
+            error_code: "provider"
+        }
+    }
+    let text = ""
+    let reasoning = ""
+    let calls = Vec.new<agent.Call>()
+    if (try doc.get_field("message")) is .Ok(.Some(msg)) {
+        if (try msg.get_field("content")) is .Ok(.Some(arr)) {
+            let iter = arr
+            while (try iter.next_elem()) is .Ok(.Some(blk)) {
+                let btype = (try blk.str_or("type", "")).ok() ?? ""
+                if btype == "text" {
+                    if (try blk.opt_str("text")) is .Ok(.Some(t)) { text.push(t) }
+                } else if btype == "thinking" {
+                    if (try blk.opt_str("thinking")) is .Ok(.Some(t)) { reasoning.push(t) }
+                } else if btype == "toolCall" {
+                    let cid = (try blk.str_or("id", "")).ok() ?? ""
+                    let cname = (try blk.str_or("name", "")).ok() ?? ""
+                    let cargs = "{}"
+                    if (try blk.get_field("arguments")) is .Ok(.Some(av)) {
+                        if (try av.raw()) is .Ok(bytes) {
+                            cargs = (try std.text.from_utf8_slice(bytes)).ok() ?? "{}"
+                        }
+                    }
+                    if !cname.is_empty() {
+                        calls.push(agent.Call {
+                            id: if cid.is_empty() { "pc-${calls.len() + 1}" } else { cid }
+                            name: cname, arguments: move cargs
+                        })
+                    }
+                }
+            }
+        }
+    }
+    if text.is_empty() && !fallback_text.is_empty() { text = fallback_text.clone() }
+    if reasoning.is_empty() && !fallback_reasoning.is_empty() { reasoning = fallback_reasoning.clone() }
+    let in_tok = 0u64
+    let out_tok = 0u64
+    let cache_r = 0u64
+    let cache_w = 0u64
+    let has_usage = false
+    if (try doc.get_field("usage")) is .Ok(.Some(u)) {
+        if (try u.opt_u64("input")) is .Ok(.Some(v)) { in_tok = v; has_usage = true }
+        if (try u.opt_u64("output")) is .Ok(.Some(v)) { out_tok = v; has_usage = true }
+        if (try u.opt_u64("cacheRead")) is .Ok(.Some(v)) { cache_r = v }
+        if (try u.opt_u64("cacheWrite")) is .Ok(.Some(v)) { cache_w = v }
+    }
+    agent.Result {
+        failed: false, text: move text, reasoning: move reasoning, calls: move calls
+        input: in_tok, output: out_tok, cached: cache_r, cache_write: cache_w, usage_known: has_usage
+    }
+}
+
+priv fn step_active_oauth(mut a: Assistant, mut flow: ActiveOAuthFlow)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let .Some(rpc) = flow.rpc.take() else { return }
+    let status = a.plugins.sup.step_call(mut rpc, wall())
+    // Harvest any oauth.auth_url notifications
+    let urls = std.mem.take(mut rpc.oauth_auth_urls)
+    for raw_u in urls {
+        let doc = std.json.Cursor.new(raw_u)
+        if (try doc.opt_str("url")) is .Ok(.Some(u)) && !u.is_empty() {
+            flow.auth_url = move u
+            flow.status = "pending_auth"
+        }
+        if (try doc.opt_str("instructions")) is .Ok(.Some(ins)) && !ins.is_empty() {
+            flow.instructions = move ins
+        }
+    }
+    flush_plugin_host_mutations(mut a)?
+    match status {
+        .Pending => { flow.rpc = .Some(move rpc) }
+        .WaitingDialog { .. } => {
+            flow.status = "pending_auth"
+            flow.rpc = .Some(move rpc)
+            a.notices.push(wire.Notice { kind: "agent", list: true, attention: true })
+        }
+        .Done { result_json } => {
+            let (saved, _, err) = save_oauth_result_to_keychain(flow.provider, result_json)
+            flow.stored_in_keychain = saved
+            if saved {
+                flow.status = "completed"
+                flow.error = ""
+            } else {
+                flow.status = "error"
+                flow.error = move err
+            }
+            a.notices.push(wire.Notice { kind: "agent", list: true, attention: true })
+        }
+        .RpcErr { message, .. } => {
+            flow.status = "error"
+            flow.error = if message.is_empty() { "OAuth 登录失败。" } else { message }
+            a.notices.push(wire.Notice { kind: "agent", list: true, attention: true })
+        }
+        .Failed { .. } => {
+            flow.status = "error"
+            flow.error = "OAuth 插件进程已中断或超时。"
+            a.notices.push(wire.Notice { kind: "agent", list: true, attention: true })
+        }
+    }
+}
+
+/// Polls all in-flight async plugin streams, OAuth flows, interactive UI RPCs,
+/// idle session reaping, and crash isolation without blocking the service loop.
+priv fn poll_plugins(mut a: Assistant)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let now_ms = wall()
+    let now_ns = std.sys.Clock.now()
+
+    // 1. Poll active plugin streams (`provider.stream_request`)
+    let i = 0u64
+    while i < a.plugins.active_streams.len() {
+        let active_ok = agentdb.active(mut a.db, a.plugins.active_streams[i].work)?
+        if !active_ok {
+            let cancelled = a.plugins.active_streams.swap_remove(i) catch { std.NotFound {} => fail .Usage }
+            let _ = a.plugins.sup.send_notification(
+                plugins.service_key(cancelled.plugin_id),
+                "provider.stream_cancel",
+                "{\"streamId\":${std.json.encode(cancelled.stream_id)}}",
+            )
+            continue
+        }
+        let st = a.plugins.sup.step_call(mut a.plugins.active_streams[i].rpc, now_ms)
+        let evs = std.mem.take(mut a.plugins.active_streams[i].rpc.stream_events)
+        for raw_ev in evs {
+            let doc = std.json.Cursor.new(raw_ev)
+            if (try doc.get_field("event")) is .Ok(.Some(ev)) {
+                let etype = (try ev.str_or("type", "")).ok() ?? ""
+                if etype == "text_delta" {
+                    if (try ev.opt_str("delta")) is .Ok(.Some(d)) {
+                        if a.plugins.active_streams[i].preview.len() + d.len() <= PREVIEW {
+                            a.plugins.active_streams[i].preview.push(d)
+                        }
+                    }
+                } else if etype == "thinking_delta" {
+                    if (try ev.opt_str("delta")) is .Ok(.Some(d)) {
+                        if a.plugins.active_streams[i].reasoning_preview.len() + d.len() <= PREVIEW {
+                            a.plugins.active_streams[i].reasoning_preview.push(d)
+                        }
+                    }
+                }
+            }
+        }
+        if (a.plugins.active_streams[i].preview.len() > a.plugins.active_streams[i].published ||
+            a.plugins.active_streams[i].reasoning_preview.len() > a.plugins.active_streams[i].published_reasoning) &&
+            now_ns.saturating_sub(a.plugins.active_streams[i].last_partial_ns) >= 70_000_000
+        {
+            if agentdb.partial(mut a.db, a.plugins.active_streams[i].work, a.plugins.active_streams[i].preview, now_ms, a.plugins.active_streams[i].reasoning_preview)? {
+                a.notices.push(wire.Notice { kind: "agent", session: a.plugins.active_streams[i].work.session.clone() })
+            }
+            a.plugins.active_streams[i].published = a.plugins.active_streams[i].preview.len()
+            a.plugins.active_streams[i].published_reasoning = a.plugins.active_streams[i].reasoning_preview.len()
+            a.plugins.active_streams[i].last_partial_ns = now_ns
+        }
+        match st {
+            .Pending | .WaitingDialog { .. } => { i += 1 }
+            .Done { result_json } => {
+                let item = a.plugins.active_streams.swap_remove(i) catch { std.NotFound {} => fail .Usage }
+                flush_plugin_host_mutations(mut a)?
+                let res = parse_plugin_stream_result(result_json, item.preview, item.reasoning_preview)
+                run_model_post_hooks(mut a, item.work, res)?
+                let _ = agentdb.complete(mut a.db, item.work, res, now_ms)?
+                a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: item.work.session })
+                a.wake = true
+                a.check = true
+            }
+            .RpcErr { message, .. } => {
+                let item = a.plugins.active_streams.swap_remove(i) catch { std.NotFound {} => fail .Usage }
+                flush_plugin_host_mutations(mut a)?
+                let res = local_failure(if message.is_empty() { "插件供应商流式请求失败。" } else { message })
+                let _ = agentdb.complete(mut a.db, item.work, res, now_ms)?
+                a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: item.work.session })
+                a.wake = true
+                a.check = true
+            }
+            .Failed { .. } => {
+                let item = a.plugins.active_streams.swap_remove(i) catch { std.NotFound {} => fail .Usage }
+                flush_plugin_host_mutations(mut a)?
+                let _ = agentdb.interrupt(mut a.db, item.work, now_ms)?
+                a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: item.work.session })
+                a.wake = true
+                a.check = true
+            }
+        }
+    }
+
+    // 2. Poll active OAuth flow (non-blocking ui.dialog round-trip!)
+    if a.plugins.active_oauth.take() is .Some(f) {
+        step_active_oauth(mut a, mut f)?
+        if f.status != "completed" && f.status != "error" {
+            a.plugins.active_oauth = .Some(move f)
+        }
+    }
+
+    // 3. Poll active async UI/command RPCs (e.g. commands that pop ui.dialog)
+    let ri = 0u64
+    while ri < a.plugins.active_rpcs.len() {
+        let st = a.plugins.sup.step_call(mut a.plugins.active_rpcs[ri].rpc, now_ms)
+        flush_plugin_host_mutations(mut a)?
+        match st {
+            .Pending | .WaitingDialog { .. } => { ri += 1 }
+            .Done { .. } | .RpcErr { .. } | .Failed { .. } => {
+                let _ = a.plugins.active_rpcs.swap_remove(ri) catch { std.NotFound {} => fail .Usage }
+            }
+        }
+    }
+
+    // 4. Periodic idle session reap & crash health check (only when processes exist)
+    if a.plugins.sup.active_process_count() > 0 && now_ns.saturating_sub(a.plugins.last_reap_ns) >= IDLE_REAP_INTERVAL_NS {
+        a.plugins.last_reap_ns = now_ns
+        let _ = a.plugins.sup.reap_idle_sessions(now_ns)
+        let crashed = a.plugins.sup.check_health()
+        if !crashed.is_empty() {
+            a.notices.push(wire.Notice { kind: "agent", list: true })
+        }
+    }
+}

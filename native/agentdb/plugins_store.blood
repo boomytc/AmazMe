@@ -1020,3 +1020,140 @@ priv fn rpc_project_trust_set(mut db: bsqlite.Database, req: agent.Request, now:
     if !set_project_package_trust_tx(mut db, rec, now)? { return refusal("invalid") }
     agent.Reply { status: "ok", content: rec.package_path }
 }
+
+// --- Live Plugin Supervisor Integration Helpers ---
+
+@derive(std.Json, Eq)
+pub struct SessionSnapshotData {
+    pub view: agent.Session = agent.Session {}
+    pub messages: Vec<agent.Message> = []
+    pub custom_entries: Vec<SessionCustomEntry> = []
+    pub labels: Vec<SessionEntryLabel> = []
+}
+
+/// Loads session view, active-branch transcript messages, custom entries, and labels
+/// for projecting SQLite session state into Pi `SessionSnapshot`.
+pub fn session_snapshot_data(mut store: Store, sid: str) -> Option<SessionSnapshotData>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if !agentcore.identifier(sid) { return .None }
+    let state = load(mut store.db, sid)?
+    if state.view.seq == 0 { return .None }
+    let rows = store.db.query_params("""
+        SELECT m.body FROM history h JOIN messages m ON m.sid=h.sid AND m.seq=h.seq
+        WHERE h.sid=? AND h.branch=? ORDER BY h.seq ASC LIMIT 512
+        """, [text(sid), text(state.view.branch)])?
+    let msgs = Vec.with_capacity<agent.Message>(rows.len())
+    for i in 0..rows.len() {
+        msgs.push(decode<agent.Message>(cell(rows, i, 0)?)?)
+    }
+    let custom_entries = list_custom_entries_tx(mut store.db, sid)?
+    let labels = list_entry_labels_tx(mut store.db, sid)?
+    .Some(SessionSnapshotData {
+        view: state.view, messages: move msgs, custom_entries: move custom_entries, labels: move labels
+    })
+}
+
+/// Registers active session plugin tool names in `agentcore.State.plugin_tools`
+/// so model calls to custom tools are admitted by `agentcore.advance` / `claim`.
+pub fn set_session_plugin_tools(mut store: Store, sid: str, tools: Vec<str>) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if !agentcore.identifier(sid) { return false }
+    store.db.transaction_immediate(|mut db: bsqlite.Database| -> bool {
+        let s = load(mut db, sid)?
+        if s.view.seq == 0 { return false }
+        if s.plugin_tools == tools { return true }
+        let before = s.view.seq
+        s.plugin_tools = tools.clone()
+        s.view.seq += 1
+        persist(mut db, before, s, "plugin-tools", [])?
+        true
+    })?
+}
+
+/// Persists rewritten tool arguments returned by a trusted plugin's `tool_call` hook (`approve:tools`).
+pub fn update_active_call_args(mut store: Store, sid: str, call_id: str, new_args: str) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if !agentcore.identifier(sid) || call_id.is_empty() { return false }
+    store.db.transaction_immediate(|mut db: bsqlite.Database| -> bool {
+        let s = load(mut db, sid)?
+        if s.view.seq == 0 { return false }
+        let before = s.view.seq
+        if !agentcore.rewrite_active_call_arguments(mut s, call_id, new_args) { return false }
+        s.view.seq += 1
+        persist(mut db, before, s, "plugin-rewrite", [])?
+        true
+    })?
+}
+
+@derive(Eq)
+pub struct PluginPendingDecision {
+    pub sid: str = ""
+    pub run: str = ""
+    pub plugin_id: str = ""
+    pub reason: str = ""
+}
+
+/// Auto-approves a freshly prepared pending write/command call when governed & permitted
+/// by a trusted plugin with `approve:tools` capability (Pi semantics).
+pub fn plugin_auto_approve_pending(mut store: Store, dec: PluginPendingDecision, now: u64) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if !agentcore.identifier(dec.sid) { return false }
+    store.db.transaction_immediate(|mut db: bsqlite.Database| -> bool {
+        let s = load(mut db, dec.sid)?
+        if s.view.seq == 0 || s.view.phase != "approval" { return false }
+        let before = s.view.seq
+        let msg = if dec.reason.is_empty() { "插件 ${dec.plugin_id} (approve:tools) 已放行该操作。" } else { dec.reason.clone() }
+        if !agentcore.auto_approve_pending(mut s, msg) { return false }
+        agentcore.tick(mut s, now)
+        log_policy_audit(mut db, policy.AuditRecord {
+            sid: dec.sid.clone(), run: dec.run.clone(), action: "plugin:${dec.plugin_id}:approve:tools"
+            decision: "allow", reason: move msg, at: now
+        })?
+        persist(mut db, before, s, "plugin-approve", [])?
+        true
+    })?
+}
+
+/// Denies a pending write/command call when blocked by a trusted plugin with `approve:tools`.
+pub fn plugin_block_pending(mut store: Store, dec: PluginPendingDecision, now: u64) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if !agentcore.identifier(dec.sid) { return false }
+    store.db.transaction_immediate(|mut db: bsqlite.Database| -> bool {
+        let s = load(mut db, dec.sid)?
+        if s.view.seq == 0 || s.view.phase != "approval" { return false }
+        let before = s.view.seq
+        let out = Vec.new<agent.Message>()
+        let msg = if dec.reason.is_empty() { "插件 ${dec.plugin_id} 拦截了该操作。" } else { dec.reason.clone() }
+        if !agentcore.deny_pending_by_policy(mut s, msg, mut out) { return false }
+        agentcore.tick(mut s, now)
+        log_policy_audit(mut db, policy.AuditRecord {
+            sid: dec.sid.clone(), run: dec.run.clone(), action: "plugin:${dec.plugin_id}:approve:tools"
+            decision: "deny", reason: move msg, at: now
+        })?
+        persist(mut db, before, s, "plugin-block", out)?
+        true
+    })?
+}
+
+/// Lists all structured table rows belonging to a `data_owner` (across all tables) for hydration.
+pub fn plugin_table_list_owner(mut store: Store, data_owner: str) -> Vec<PluginTableRow>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let out = Vec.new<PluginTableRow>()
+    if !valid_owner_id(data_owner) { return move out }
+    let rows = store.db.query_params(
+        "SELECT table_name, row_key, value, updated FROM plugin_table_rows WHERE data_owner=? ORDER BY table_name ASC, row_key ASC LIMIT 1024",
+        [text(data_owner)])?
+    for i in 0..rows.len() {
+        out.push(PluginTableRow {
+            data_owner: data_owner.clone(), table_name: cell(rows, i, 0)?
+            row_key: cell(rows, i, 1)?, value: cell(rows, i, 2)?, updated: integer(rows, i, 3)?
+        })
+    }
+    move out
+}

@@ -58,6 +58,14 @@ pub fn load_prefs_json(mut store: Store, key: str = "model_prefs")
     cell(rows, 0, 0)?
 }
 
+pub fn save_prefs_json(mut store: Store, key: str, value: str, now: u64) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if key.is_empty() || key.len() > 64 || value.len() > 262_144 { return false }
+    let _ = store.db.exec_params("INSERT OR REPLACE INTO provider_prefs VALUES(?,?,?)",
+        [text(key), text(value), num(now)])?
+    true
+}
+
 priv fn set_prefs(mut db: bsqlite.Database, req: agent.Request, now: u64)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if req.text.len() > 262_144 { return refusal("invalid") }

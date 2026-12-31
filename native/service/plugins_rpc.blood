@@ -1,0 +1,959 @@
+namespace service
+
+// Service RPC handlers for Wave 2 Plugin Platform, Package Management, Project Trust,
+// Declarative UI Views, Pending Dialogs, State Subscriptions, Commands, Shortcuts,
+// Message Renderers, and Cross-Plugin Contracts (wire format per board #40 & #42).
+
+@derive(std.Json, Eq)
+priv struct PackageInstallReq {
+    source: str = ""
+    confirm: bool = false
+    kind: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct PackageInstallResp {
+    preview: bool = true
+    source: str = ""
+    kind: str = ""
+    resolved_name: str = ""
+    version_or_ref: str = ""
+    target_dir: str = ""
+    requires_trust_confirmation: bool = true
+    package: Option<agentdb.InstalledPackageRecord> = .None
+    extensions: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+priv struct PackageRemoveReq {
+    id: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct PackageRemoveResp {
+    id: str = ""
+    removed: bool = false
+}
+
+@derive(std.Json, Eq)
+priv struct PackageUpdateReq {
+    id: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct PackageUpdateResp {
+    updated: Vec<agentdb.InstalledPackageRecord> = []
+    errors: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+priv struct ImportPiPreviewReq {
+    settings_path: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct ImportPiCandidateWire {
+    source: str = ""
+    kind: str = ""
+    resolved_name: str = ""
+    version_or_ref: str = ""
+    already_installed: bool = false
+}
+
+@derive(std.Json, Eq)
+priv struct ImportPiPreviewResp {
+    settings_path: str = ""
+    settings_exists: bool = false
+    credentials_excluded: bool = true
+    candidates: Vec<ImportPiCandidateWire> = []
+}
+
+@derive(std.Json, Eq)
+priv struct ImportPiApplyReq {
+    confirmed: bool = false
+    sources: Vec<str> = []
+    settings_path: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct ImportPiApplyResp {
+    imported: Vec<agentdb.InstalledPackageRecord> = []
+    skipped: Vec<str> = []
+    errors: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+priv struct ProjectTrustDiscoverResp {
+    trusted: bool = false
+    project_dir: str = ""
+    candidate_dirs: Vec<str> = []
+    discovered_extensions: Vec<str> = []
+    blocked_reason: str = ""
+    records: Vec<agentdb.TrustedProjectPackage> = []
+}
+
+@derive(std.Json, Eq)
+priv struct ProjectTrustSetReq {
+    project_root: str = ""
+    package_path: str = "*"
+    fingerprint: str = ""
+    trusted: bool = false
+}
+
+@derive(std.Json, Eq)
+priv struct ProjectTrustSetResp {
+    project_root: str = ""
+    package_path: str = "*"
+    trusted: bool = false
+}
+
+@derive(std.Json, Eq)
+priv struct SlotViewWire {
+    plugin_id: str = ""
+    session_id: str = ""
+    slot: str = ""
+    view_id: str = ""
+    placement: str = "inline"
+    title: str = ""
+    revision: u64 = 0
+    node: plugins.ViewNode = plugins.ViewNode {}
+}
+
+@derive(std.Json, Eq)
+priv struct PluginStatusWire {
+    key: str = ""
+    text: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct PluginViewsListResp {
+    revision: u64 = 0
+    views: Vec<SlotViewWire> = []
+    statuses: Vec<PluginStatusWire> = []
+    notifications: Vec<PluginNotifyItem> = []
+    window_title: str = ""
+    editor_actions: Vec<PluginEditorAction> = []
+}
+
+@derive(std.Json, Copy, Eq)
+priv struct PluginUiEventResp {
+    handled: bool = false
+    revision: u64 = 0
+}
+
+@derive(std.Json, Eq)
+priv struct PluginDialogPendingResp {
+    dialogs: Vec<plugins.PendingUiDialog> = []
+}
+
+@derive(std.Json, Eq)
+priv struct PluginDialogReplyReq {
+    dialog_id: str = ""
+    cancelled: bool = false
+    confirmed: bool = false
+    value: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct PluginDialogReplyResp {
+    dialog_id: str = ""
+    accepted: bool = false
+}
+
+@derive(std.Json, Eq)
+priv struct PluginStatePushResp {
+    topic: str = ""
+    revision: u64 = 0
+    notified_plugins: u64 = 0
+}
+
+@derive(std.Json, Eq)
+priv struct PluginCommandRunReq {
+    name: str = ""
+    args: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct PluginShortcutReq {
+    key: str = ""
+}
+
+priv fn default_pi_settings_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    if home.is_empty() { return "" }
+    std.path.join(home, ".pi/agent/settings.json")
+}
+
+priv fn installed_pkg_to_db_record(
+    pkg: plugins.InstalledPackage,
+    explicit_kind: str,
+    now_ms: u64,
+) -> agentdb.InstalledPackageRecord needs { std.sys.Fs } {
+    let manifest_json = ""
+    let kind = if !explicit_kind.is_empty() { explicit_kind.clone() } else { "pi_package" }
+    let id = pkg.id.clone()
+    let title = pkg.id.clone()
+    let version = if pkg.version.is_empty() { "0.1.0" } else { pkg.version.clone() }
+    let data_owner = pkg.id.clone()
+
+    let amazme_path = std.path.join(pkg.install_dir, "amazme-plugin.json")
+    if std.sys.Fs.exists(amazme_path) catch { std.sys.IoError { .. } => false } {
+        let raw_opt: Option<str> = try std.sys.Fs.read_text(amazme_path)
+        if raw_opt is .Some(raw) {
+            manifest_json = raw.clone()
+            let parsed = providers.parse_amazme_plugin_manifest(raw, pkg.install_dir, providers.AMAZME_ENGINE_VERSION)
+            if parsed.ok {
+                if explicit_kind.is_empty() { kind = "plugin" }
+                if !parsed.manifest.id.is_empty() { id = parsed.manifest.id.clone() }
+                if !parsed.manifest.title.is_empty() { title = parsed.manifest.title.clone() }
+                if !parsed.manifest.version.is_empty() { version = parsed.manifest.version.clone() }
+                if !parsed.manifest.data_owner.is_empty() { data_owner = parsed.manifest.data_owner.clone() }
+            }
+        }
+    }
+    agentdb.InstalledPackageRecord {
+        id, kind, title, version, source_spec: pkg.source.clone(), install_path: pkg.install_dir.clone()
+        data_owner, manifest_json, enabled: pkg.enabled, trusted: pkg.trusted
+        installed_at: now_ms, updated_at: now_ms
+    }
+}
+
+priv fn handle_packages_install(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let p = std.json.decode<PackageInstallReq>(req.text) catch {
+        std.json.Bad { .. } => return agent.Reply { status: "invalid", message: "无效的 packages_install 参数。" }
+    }
+    if p.source.trim().is_empty() {
+        return agent.Reply { status: "invalid", message: "请提供要安装的包来源 (npm:/git:/https:/本地路径)。" }
+    }
+    let prev = plugins.preview_install(a.home, p.source) catch {
+        plugins.PackageError.UnsafeUrl => return agent.Reply { status: "denied", message: "拒绝不安全的包 URL。" }
+        plugins.PackageError.PathEscape | plugins.PackageError.UnsafePath => return agent.Reply { status: "denied", message: "安装目标路径越界。" }
+        plugins.PackageError.InvalidSource | plugins.PackageError.IoError | plugins.PackageError.JsonError |
+        plugins.PackageError.NotFound | plugins.PackageError.AlreadyInstalled | plugins.PackageError.UntrustedProject |
+        plugins.PackageError.InstallFailed | plugins.PackageError.ImportNotConfirmed => {
+            return agent.Reply { status: "invalid", message: "无法解析该包来源格式。" }
+        }
+    }
+    if !p.confirm {
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(PackageInstallResp {
+                preview: true, source: prev.source, kind: prev.kind
+                resolved_name: prev.resolved_name, version_or_ref: prev.version_or_ref
+                target_dir: prev.target_dir, requires_trust_confirmation: true
+            })
+        }
+    }
+    let now = wall()
+    let installed = plugins.install_package(a.home, p.source, now) catch {
+        plugins.PackageError.NotFound => return agent.Reply { status: "missing", message: "本地包目录不存在。" }
+        plugins.PackageError.UnsafeUrl => return agent.Reply { status: "denied", message: "拒绝不安全的包 URL。" }
+        plugins.PackageError.PathEscape => return agent.Reply { status: "denied", message: "包内路径越界，已拒绝安装。" }
+        plugins.PackageError.InvalidSource | plugins.PackageError.UnsafePath | plugins.PackageError.IoError |
+        plugins.PackageError.JsonError | plugins.PackageError.AlreadyInstalled | plugins.PackageError.UntrustedProject |
+        plugins.PackageError.InstallFailed | plugins.PackageError.ImportNotConfirmed => {
+            return agent.Reply { status: "error", message: "安装包失败，请检查网络、来源或依赖。" }
+        }
+    }
+    let rec = installed_pkg_to_db_record(installed, p.kind, now)
+    let _ = agentdb.upsert_installed_package(mut a.db, rec, now)?
+    // Reload service & session facets if this was a Pi package so active sessions pick up the new package immediately.
+    if rec.kind == "pi_package" {
+        if a.plugins.sup.is_running(plugins.service_key("amazme.pi-compat")) {
+            let _ = a.plugins.sup.stop_plugin(plugins.service_key("amazme.pi-compat"), "reload")
+        }
+        for k in a.plugins.sup.list_running_keys() {
+            if k.starts_with("session:amazme.pi-compat:") {
+                let _ = a.plugins.sup.stop_plugin(k, "reload")
+            }
+        }
+    }
+    ensure_enabled_service_plugins(mut a)?
+    a.notices.push(wire.Notice { kind: "agent", list: true })
+    agent.Reply {
+        status: "ok"
+        content: std.json.encode(PackageInstallResp {
+            preview: false, source: prev.source, kind: prev.kind
+            resolved_name: prev.resolved_name, version_or_ref: prev.version_or_ref
+            target_dir: prev.target_dir, requires_trust_confirmation: false
+            package: .Some(move rec), extensions: installed.extensions
+        })
+    }
+}
+
+priv fn handle_packages_remove(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let id = ""
+    let trimmed = req.text.trim()
+    if trimmed.starts_with("{") {
+        let p = std.json.decode<PackageRemoveReq>(trimmed) catch {
+            std.json.Bad { .. } => return agent.Reply { status: "invalid", message: "无效的 packages_remove 参数。" }
+        }
+        id = p.id.trim()
+    } else {
+        id = trimmed
+    }
+    if id.is_empty() {
+        return agent.Reply { status: "invalid", message: "缺少要移除的包 ID。" }
+    }
+    let db_rm = agentdb.remove_installed_package(mut a.db, id)?
+    let fs_rm = (try plugins.remove_package(a.home, id)).ok() ?? false
+    // Stop any running service/session facets for this plugin (or picompat when a Pi package is removed),
+    // cleanly restoring any overridden built-in tools or providers!
+    let _ = a.plugins.sup.stop_plugin(plugins.service_key(id), "disable")
+    let _ = a.plugins.sup.stop_plugin(plugins.service_key("amazme.pi-compat"), "reload")
+    for k in a.plugins.sup.list_running_keys() {
+        if k.starts_with("session:$id:") || k.starts_with("session:amazme.pi-compat:") {
+            let _ = a.plugins.sup.stop_plugin(k, "disable")
+        }
+    }
+    // Remove providers registered by this plugin
+    let kept_prov = Vec.new<providers.ExtensionProviderEntry>()
+    for sp in a.plugins.service_providers {
+        if sp.plugin_id != id { kept_prov.push(sp.clone()) }
+    }
+    a.plugins.service_providers = move kept_prov
+    a.notices.push(wire.Notice { kind: "agent", list: true })
+    agent.Reply {
+        status: "ok"
+        content: std.json.encode(PackageRemoveResp { id, removed: db_rm || fs_rm })
+    }
+}
+
+priv fn handle_packages_update(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let p = if req.text.trim().is_empty() { PackageUpdateReq {} } else {
+        std.json.decode<PackageUpdateReq>(req.text) catch {
+            std.json.Bad { .. } => return agent.Reply { status: "invalid", message: "无效的 packages_update 参数。" }
+        }
+    }
+    let now = wall()
+    let all = agentdb.list_installed_packages(mut a.db)?
+    let updated = Vec.new<agentdb.InstalledPackageRecord>()
+    let errors = Vec.new<str>()
+    for item in all {
+        if !p.id.is_empty() && item.id != p.id { continue }
+        if item.source_spec.is_empty() { continue }
+        let .Ok(res) = try plugins.install_package(a.home, item.source_spec, now) else {
+            errors.push("${item.id}: 更新失败")
+            continue
+        }
+        let rec = installed_pkg_to_db_record(res, item.kind, now)
+        rec.enabled = item.enabled
+        let _ = agentdb.upsert_installed_package(mut a.db, rec, now)?
+        updated.push(move rec)
+    }
+    a.notices.push(wire.Notice { kind: "agent", list: true })
+    agent.Reply {
+        status: "ok"
+        content: std.json.encode(PackageUpdateResp { updated: move updated, errors: move errors })
+    }
+}
+
+priv fn handle_packages_import_pi_preview(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Env, std.sys.Fs }
+{
+    let p = if req.text.trim().is_empty() { ImportPiPreviewReq {} } else {
+        std.json.decode<ImportPiPreviewReq>(req.text) catch {
+            std.json.Bad { .. } => return agent.Reply { status: "invalid", message: "无效的导入预览参数。" }
+        }
+    }
+    let spath = if p.settings_path.trim().is_empty() { default_pi_settings_path() } else { p.settings_path.trim() }
+    let .Ok(prev) = try plugins.preview_import_from_pi(a.home, spath) else {
+        return agent.Reply { status: "error", message: "读取 Pi 包列表失败。" }
+    }
+    let cands = Vec.new<ImportPiCandidateWire>()
+    for c in prev.candidates {
+        cands.push(ImportPiCandidateWire {
+            source: c.source.clone(), kind: c.kind.clone(), resolved_name: c.resolved_name.clone()
+            version_or_ref: c.version_or_ref.clone(), already_installed: c.already_installed
+        })
+    }
+    agent.Reply {
+        status: "ok"
+        content: std.json.encode(ImportPiPreviewResp {
+            settings_path: prev.settings_path, settings_exists: prev.settings_exists
+            credentials_excluded: true, candidates: move cands
+        })
+    }
+}
+
+priv fn handle_packages_import_pi_apply(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let p = std.json.decode<ImportPiApplyReq>(req.text) catch {
+        std.json.Bad { .. } => return agent.Reply { status: "invalid", message: "无效的导入参数。" }
+    }
+    if !p.confirmed {
+        return agent.Reply { status: "denied", message: "从 Pi 导入包列表前必须经过用户明确确认。" }
+    }
+    let now = wall()
+    let imported = Vec.new<agentdb.InstalledPackageRecord>()
+    let skipped = Vec.new<str>()
+    let errors = Vec.new<str>()
+
+    if !p.sources.is_empty() {
+        for src in p.sources {
+            let .Ok(inst) = try plugins.install_package(a.home, src, now) else {
+                errors.push("$src: 安装失败")
+                continue
+            }
+            let rec = installed_pkg_to_db_record(inst, "", now)
+            let _ = agentdb.upsert_installed_package(mut a.db, rec, now)?
+            imported.push(move rec)
+        }
+    } else {
+        let spath = if p.settings_path.trim().is_empty() { default_pi_settings_path() } else { p.settings_path.trim() }
+        let .Ok(prev) = try plugins.preview_import_from_pi(a.home, spath) else {
+            return agent.Reply { status: "error", message: "读取 Pi 包列表失败。" }
+        }
+        for c in prev.candidates {
+            if c.already_installed {
+                skipped.push(c.source.clone())
+                continue
+            }
+            let .Ok(inst) = try plugins.install_package(a.home, c.source, now) else {
+                errors.push("${c.source}: 安装失败")
+                continue
+            }
+            let rec = installed_pkg_to_db_record(inst, "", now)
+            let _ = agentdb.upsert_installed_package(mut a.db, rec, now)?
+            imported.push(move rec)
+        }
+    }
+    ensure_enabled_service_plugins(mut a)?
+    a.notices.push(wire.Notice { kind: "agent", list: true })
+    agent.Reply {
+        status: "ok"
+        content: std.json.encode(ImportPiApplyResp {
+            imported: move imported, skipped: move skipped, errors: move errors
+        })
+    }
+}
+
+priv fn handle_project_trust_list(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let records = agentdb.list_trusted_project_packages(mut a.db, req.folder)?
+    if req.call == "discover" && !req.folder.trim().is_empty() {
+        let norm = std.path.normalize(req.folder.trim())
+        let db_trusted = agentdb.is_project_package_trusted(mut a.db, norm, "*")?
+        if db_trusted && !plugins.is_project_trusted(a.home, norm) {
+            let _synced = (try plugins.set_project_trust(a.home, norm, true, 0)).is_ok()
+        }
+        let disc = plugins.discover_project_packages(a.home, norm)
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(ProjectTrustDiscoverResp {
+                trusted: disc.trusted, project_dir: disc.project_dir
+                candidate_dirs: disc.candidate_dirs, discovered_extensions: disc.discovered_extensions
+                blocked_reason: disc.blocked_reason, records: move records
+            })
+        }
+    }
+    agent.Reply { status: "ok", content: std.json.encode(records) }
+}
+
+priv fn handle_project_trust_set(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let p = std.json.decode<ProjectTrustSetReq>(req.text) catch {
+        std.json.Bad { .. } => return agent.Reply { status: "invalid", message: "无效的 project_trust_set 参数。" }
+    }
+    let root = p.project_root.trim()
+    if root.is_empty() || !root.starts_with("/") {
+        return agent.Reply { status: "invalid", message: "project_root 必须为有效的绝对路径。" }
+    }
+    let norm = std.path.normalize(root)
+    let pkg_path = if p.package_path.trim().is_empty() { "*" } else { p.package_path.trim() }
+    let now = wall()
+    let _ = agentdb.set_project_package_trust(mut a.db, agentdb.TrustedProjectPackage {
+        project_root: norm.clone(), package_path: pkg_path.clone(), fingerprint: p.fingerprint
+        trusted: p.trusted, decided_at: now
+    }, now)?
+    if pkg_path == "*" {
+        let _synced = (try plugins.set_project_trust(a.home, norm, p.trusted, now)).is_ok()
+    }
+    if !req.session.is_empty() {
+        let _ = run_session_lifecycle_hook(mut a, req.session, "project_trust",
+            "{\"type\":\"project_trust\",\"projectRoot\":${std.json.encode(norm)},\"trusted\":${if p.trusted { "true" } else { "false" }}}")?
+    }
+    a.notices.push(wire.Notice { kind: "agent", list: true })
+    agent.Reply {
+        status: "ok"
+        content: std.json.encode(ProjectTrustSetResp {
+            project_root: move norm, package_path: move pkg_path, trusted: p.trusted
+        })
+    }
+}
+
+// ============================================================================
+// Plugin Declarative Views, UI Events, Dialogs, State & Contracts RPCs
+// ============================================================================
+
+priv fn handle_plugin_views_list(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error }
+{
+    flush_plugin_host_mutations(mut a)?
+    let slot_filter = req.call.trim()
+    let views = Vec.new<SlotViewWire>()
+    for e in a.plugins.sup.host.slots.entries {
+        if !slot_filter.is_empty() && e.slot != slot_filter { continue }
+        if !req.session.is_empty() && !e.session_id.is_empty() && e.session_id != req.session { continue }
+        views.push(SlotViewWire {
+            plugin_id: e.plugin_id.clone(), session_id: e.session_id.clone(), slot: e.slot.clone()
+            view_id: e.view_id.clone(), placement: e.placement.clone(), title: e.title.clone()
+            revision: e.revision, node: e.node.clone()
+        })
+    }
+    let statuses = Vec.new<PluginStatusWire>()
+    for k in a.plugins.sup.host.statuses.keys_view() {
+        if a.plugins.sup.host.statuses.lookup(k) is .Some(v) {
+            statuses.push(PluginStatusWire { key: k.clone(), text: v })
+        }
+    }
+    agent.Reply {
+        status: "ok"
+        content: std.json.encode(PluginViewsListResp {
+            revision: a.plugins.ui_revision
+            views: move views
+            statuses: move statuses
+            notifications: a.plugins.notifications.clone()
+            window_title: a.plugins.sup.host.window_title.clone()
+            editor_actions: a.plugins.editor_actions.clone()
+        })
+    }
+}
+
+priv fn normalize_ui_event_kind(kind: str) -> str {
+    match kind {
+        "slider" | "input" => "change"
+        other => other.clone()
+    }
+}
+
+priv fn handle_plugin_ui_event(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let doc = std.json.Cursor.new(req.text)
+    if !((try doc.kind()) is .Ok(.Object)) {
+        return agent.Reply { status: "invalid", message: "无效的 plugin_ui_event 参数。" }
+    }
+    let plugin_id = (try doc.str_or("plugin_id", "")).ok() ?? ""
+    let slot = (try doc.str_or("slot", "")).ok() ?? ""
+    let view_id = (try doc.str_or("view_id", "")).ok() ?? ""
+    let node_id = (try doc.str_or("node_id", "")).ok() ?? ""
+    let raw_kind = (try doc.str_or("kind", "")).ok() ?? ""
+    let kind = normalize_ui_event_kind(raw_kind)
+    let data = (try doc.str_or("data", "")).ok() ?? ""
+    let width = ((try doc.opt_u64("width")).ok() ?? .None) ?? 0u64
+    let height = ((try doc.opt_u64("height")).ok() ?? .None) ?? 0u64
+    let val_raw = ""
+    if (try doc.get_field("value")) is .Ok(.Some(vv)) {
+        if (try vv.raw()) is .Ok(bytes) {
+            val_raw = (try std.text.from_utf8_slice(bytes)).ok() ?? ""
+        }
+    }
+    if plugin_id.is_empty() || slot.is_empty() || view_id.is_empty() || kind.is_empty() {
+        return agent.Reply { status: "invalid", message: "plugin_ui_event 缺少 plugin_id/slot/view_id/kind。" }
+    }
+
+    let pw = std.json.Writer.new()
+    pw.begin_object()
+    pw.field_str("sessionId", req.session)
+    pw.field_str("slot", slot)
+    pw.field_str("viewId", view_id)
+    if !node_id.is_empty() { pw.field_str("nodeId", node_id) }
+    pw.field_str("kind", kind)
+    if !val_raw.is_empty() { let _ok = (try pw.field_raw("value", val_raw)).is_ok() }
+    if !data.is_empty() { pw.field_str("data", data) }
+    if width > 0 { pw.field_u64("width", width) }
+    if height > 0 { pw.field_u64("height", height) }
+    pw.end_object()
+    let params = std.json.Writer.finish(move pw)
+
+    // Route to session facet if running, else service facet!
+    let target_key = if !req.session.is_empty() && a.plugins.sup.is_running(plugins.session_key(plugin_id, req.session)) {
+        plugins.session_key(plugin_id, req.session)
+    } else if a.plugins.sup.is_running(plugins.service_key(plugin_id)) {
+        plugins.service_key(plugin_id)
+    } else {
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(PluginUiEventResp { handled: false, revision: a.plugins.ui_revision })
+        }
+    }
+
+    // Use async begin_call + brief pump so ui.event handlers that pop ui.dialog NEVER deadlock!
+    let .Ok(rpc) = try a.plugins.sup.begin_call(target_key, "ui.event", params, 30_000_000_000) else {
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(PluginUiEventResp { handled: false, revision: a.plugins.ui_revision })
+        }
+    }
+    let rpc_opt: Option<plugins.PendingRpcCall> = Option.Some(move rpc)
+    let handled = false
+    let deadline = std.sys.Clock.now() + 1_500_000_000
+    while std.sys.Clock.now() < deadline {
+        let .Some(cur_rpc) = rpc_opt.take() else { break }
+        match a.plugins.sup.step_call(mut cur_rpc, wall()) {
+            .Pending => {
+                rpc_opt = .Some(move cur_rpc)
+                std.sys.Clock.sleep(std.time.millis(2))
+            }
+            .WaitingDialog { .. } => {
+                // Park asynchronously so desktop can call plugin_dialog_pending + plugin_dialog_reply!
+                a.plugins.active_rpcs.push(PendingAsyncPluginRpc {
+                    session_id: req.session.clone(), plugin_id: plugin_id.clone(), kind: "ui.event", rpc: move cur_rpc
+                })
+                handled = true
+                break
+            }
+            .Done { result_json } => {
+                let rdoc = std.json.Cursor.new(result_json)
+                handled = (try rdoc.bool_or("handled", false)).ok() ?? false
+                break
+            }
+            .RpcErr { .. } | .Failed { .. } => break
+        }
+    }
+    if rpc_opt.take() is .Some(left_rpc) {
+        a.plugins.active_rpcs.push(PendingAsyncPluginRpc {
+            session_id: req.session.clone(), plugin_id: plugin_id.clone(), kind: "ui.event", rpc: move left_rpc
+        })
+    }
+    flush_plugin_host_mutations(mut a)?
+    agent.Reply {
+        status: "ok"
+        content: std.json.encode(PluginUiEventResp { handled, revision: a.plugins.ui_revision })
+    }
+}
+
+priv fn handle_plugin_dialog_pending(a: Assistant, req: agent.Request) -> agent.Reply {
+    let dialogs = Vec.new<plugins.PendingUiDialog>()
+    if a.plugins.active_oauth is .Some(flow) && flow.rpc is .Some(rpc) && rpc.pending_dialog is .Some(dlg) {
+        if req.session.is_empty() || dlg.session_id.is_empty() || dlg.session_id == req.session {
+            dialogs.push(dlg.clone())
+        }
+    }
+    for ar in a.plugins.active_rpcs {
+        if ar.rpc.pending_dialog is .Some(dlg) {
+            if req.session.is_empty() || dlg.session_id.is_empty() || dlg.session_id == req.session {
+                dialogs.push(dlg.clone())
+            }
+        }
+    }
+    for st in a.plugins.active_streams {
+        if st.rpc.pending_dialog is .Some(dlg) {
+            if req.session.is_empty() || dlg.session_id.is_empty() || dlg.session_id == req.session {
+                dialogs.push(dlg.clone())
+            }
+        }
+    }
+    agent.Reply { status: "ok", content: std.json.encode(PluginDialogPendingResp { dialogs: move dialogs }) }
+}
+
+priv fn handle_plugin_dialog_reply(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let p = std.json.decode<PluginDialogReplyReq>(req.text) catch {
+        std.json.Bad { .. } => return agent.Reply { status: "invalid", message: "无效的 plugin_dialog_reply 参数。" }
+    }
+    if p.dialog_id.is_empty() {
+        return agent.Reply { status: "invalid", message: "缺少 dialog_id。" }
+    }
+    let res = plugins.UiDialogResult {
+        value: p.value, confirmed: p.confirmed, cancelled: p.cancelled
+    }
+    let accepted = false
+
+    // 1. Check active OAuth flow
+    if a.plugins.active_oauth.take() is .Some(f) {
+        let matched = if f.rpc is .Some(r) && r.pending_dialog is .Some(d) { d.dialog_id == p.dialog_id } else { false }
+        if matched {
+            if f.rpc.take() is .Some(r) {
+                accepted = a.plugins.sup.answer_dialog(mut r, res)
+                f.rpc = .Some(move r)
+                // Pump briefly so OAuth completes promptly!
+                let deadline = std.sys.Clock.now() + 500_000_000
+                while std.sys.Clock.now() < deadline {
+                    step_active_oauth(mut a, mut f)?
+                    if f.status == "completed" || f.status == "error" { break }
+                    std.sys.Clock.sleep(std.time.millis(5))
+                }
+            }
+            if f.status != "completed" && f.status != "error" {
+                a.plugins.active_oauth = .Some(move f)
+            }
+        } else {
+            a.plugins.active_oauth = .Some(move f)
+        }
+    }
+
+    // 2. Check active async RPCs
+    if !accepted {
+        for i in 0..a.plugins.active_rpcs.len() {
+            let matched = if a.plugins.active_rpcs[i].rpc.pending_dialog is .Some(d) { d.dialog_id == p.dialog_id } else { false }
+            if matched {
+                accepted = a.plugins.sup.answer_dialog(mut a.plugins.active_rpcs[i].rpc, res)
+                break
+            }
+        }
+    }
+
+    // 3. Check active streams
+    if !accepted {
+        for i in 0..a.plugins.active_streams.len() {
+            let matched = if a.plugins.active_streams[i].rpc.pending_dialog is .Some(d) { d.dialog_id == p.dialog_id } else { false }
+            if matched {
+                accepted = a.plugins.sup.answer_dialog(mut a.plugins.active_streams[i].rpc, res)
+                break
+            }
+        }
+    }
+
+    if accepted {
+        poll_plugins(mut a)?
+        flush_plugin_host_mutations(mut a)?
+    }
+    agent.Reply {
+        status: "ok"
+        content: std.json.encode(PluginDialogReplyResp { dialog_id: p.dialog_id, accepted })
+    }
+}
+
+priv fn handle_plugin_state_push(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Clock }
+{
+    let doc = std.json.Cursor.new(req.text)
+    if !((try doc.kind()) is .Ok(.Object)) {
+        return agent.Reply { status: "invalid", message: "无效的 plugin_state_push 参数。" }
+    }
+    let topic = (try doc.str_or("topic", "")).ok() ?? ""
+    if !plugins.valid_state_topic(topic) {
+        return agent.Reply { status: "invalid", message: "不支持的状态主题：$topic" }
+    }
+    let val_raw = "null"
+    if (try doc.get_field("value")) is .Ok(.Some(v)) {
+        if (try v.raw()) is .Ok(bytes) {
+            val_raw = (try std.text.from_utf8_slice(bytes)).ok() ?? "null"
+        }
+    }
+    // Mirror composer.draft into host editor_text for synchronous getEditorText callbacks
+    if topic == "composer.draft" {
+        if (try std.json.Cursor.new(val_raw).opt_str("text")) is .Ok(.Some(txt)) {
+            a.plugins.sup.host.editor_text = move txt
+        }
+    }
+    if !(try a.plugins.sup.publish_state(topic, val_raw)).is_ok() {
+        return agent.Reply { status: "error", message: "广播状态主题失败。" }
+    }
+    let rev = a.plugins.sup.host.state_revisions.lookup(topic) ?? 1
+    let notified = 0u64
+    for key in a.plugins.sup.list_running_keys() {
+        let subs = a.plugins.sup.host.subscriptions.lookup(key) ?? []
+        if subs.contains(topic) { notified += 1 }
+    }
+    agent.Reply {
+        status: "ok"
+        content: std.json.encode(PluginStatePushResp { topic, revision: rev, notified_plugins: notified })
+    }
+}
+
+priv fn handle_plugin_contract_call(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let doc = std.json.Cursor.new(req.text)
+    if !((try doc.kind()) is .Ok(.Object)) {
+        return agent.Reply { status: "invalid", message: "无效的 plugin_contract_call 参数。" }
+    }
+    let caller = (try doc.str_or("caller", "host")).ok() ?? "host"
+    let contract = (try doc.str_or("contract", "")).ok() ?? ""
+    let range = (try doc.str_or("range", "*")).ok() ?? "*"
+    let method = (try doc.str_or("method", "")).ok() ?? ""
+    if contract.is_empty() || method.is_empty() {
+        return agent.Reply { status: "invalid", message: "plugin_contract_call 缺少 contract 或 method。" }
+    }
+    let params_raw = "{}"
+    if (try doc.get_field("params")) is .Ok(.Some(pv)) {
+        if (try pv.raw()) is .Ok(bytes) {
+            params_raw = (try std.text.from_utf8_slice(bytes)).ok() ?? "{}"
+        }
+    }
+    ensure_enabled_service_plugins(mut a)?
+    let res = a.plugins.sup.invoke_contract(plugins.ContractInvokeRequest {
+        caller_plugin: caller, contract, range, method, params_json: params_raw
+    }, 15_000_000_000) catch {
+        plugins.TransportError.NotFound => return agent.Reply { status: "missing", message: "未找到满足版本范围的插件契约。" }
+        plugins.TransportError.SpawnFailed | plugins.TransportError.IoError | plugins.TransportError.Protocol |
+        plugins.TransportError.Timeout | plugins.TransportError.Crashed | plugins.TransportError.RpcError |
+        plugins.TransportError.CapabilityDenied | plugins.TransportError.EngineIncompatible |
+        plugins.TransportError.FacetMismatch | plugins.TransportError.PluginNotRunning => {
+            return agent.Reply { status: "error", message: "调用插件契约失败。" }
+        }
+    }
+    flush_plugin_host_mutations(mut a)?
+    // Normalize camelCase providerPlugin -> snake_case provider_plugin per #40 wire schema while preserving value
+    let rdoc = std.json.Cursor.new(res)
+    let pp = (try rdoc.str_or("providerPlugin", "")).ok() ?? ""
+    let ver = (try rdoc.str_or("version", "")).ok() ?? ""
+    let vraw = "null"
+    if (try rdoc.get_field("value")) is .Ok(.Some(v)) {
+        if (try v.raw()) is .Ok(bytes) {
+            vraw = (try std.text.from_utf8_slice(bytes)).ok() ?? "null"
+        }
+    }
+    let ow = std.json.Writer.new()
+    ow.begin_object()
+    ow.field_str("provider_plugin", pp)
+    ow.field_str("version", ver)
+    let _ = ow.field_raw("value", vraw) catch { std.json.Bad { .. } => { ow.key("value"); ow.null() } }
+    ow.end_object()
+    agent.Reply { status: "ok", content: std.json.Writer.finish(move ow) }
+}
+
+priv fn handle_plugin_command_run(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let p = std.json.decode<PluginCommandRunReq>(req.text) catch {
+        std.json.Bad { .. } => return agent.Reply { status: "invalid", message: "无效的 plugin_command_run 参数。" }
+    }
+    let cname = p.name.trim()
+    if cname.starts_with("/") { cname = cname[1..cname.len()].clone() }
+    if cname.is_empty() || req.session.is_empty() {
+        return agent.Reply { status: "invalid", message: "plugin_command_run 需要有效的 session 与命令名。" }
+    }
+    let cwd = if agentdb.project(mut a.db, req.session)? is .Some(b) { b.0 } else { "" }
+    ensure_enabled_service_plugins(mut a)?
+    ensure_session_plugins(mut a, req.session, cwd)?
+    let cmds = a.plugins.session_commands.lookup(req.session) ?? []
+    let owner = ""
+    for c in cmds {
+        if c.spec.name == cname { owner = c.plugin_id.clone() }
+    }
+    if owner.is_empty() {
+        return agent.Reply { status: "missing", message: "未找到插件命令：/$cname" }
+    }
+    let pw = std.json.Writer.new()
+    pw.begin_object()
+    pw.field_str("sessionId", req.session)
+    pw.field_str("name", cname)
+    pw.field_str("args", p.args)
+    pw.field_str("cwd", cwd)
+    pw.end_object()
+    let .Ok(rpc) = try a.plugins.sup.begin_call(
+        plugins.session_key(owner, req.session),
+        "command.execute",
+        std.json.Writer.finish(move pw),
+        30_000_000_000,
+    ) else {
+        return agent.Reply { status: "error", message: "执行插件命令失败。" }
+    }
+    let rpc_opt: Option<plugins.PendingRpcCall> = Option.Some(move rpc)
+    let deadline = std.sys.Clock.now() + 3_000_000_000
+    while std.sys.Clock.now() < deadline {
+        let .Some(cur_rpc) = rpc_opt.take() else { break }
+        match a.plugins.sup.step_call(mut cur_rpc, wall()) {
+            .Pending => {
+                rpc_opt = .Some(move cur_rpc)
+                std.sys.Clock.sleep(std.time.millis(2))
+            }
+            .WaitingDialog { .. } => {
+                a.plugins.active_rpcs.push(PendingAsyncPluginRpc {
+                    session_id: req.session.clone(), plugin_id: owner.clone(), kind: "command.execute", rpc: move cur_rpc
+                })
+                flush_plugin_host_mutations(mut a)?
+                return agent.Reply { status: "ok", content: "{\"ok\":true,\"pending_dialog\":true}" }
+            }
+            .Done { result_json } => {
+                flush_plugin_host_mutations(mut a)?
+                return agent.Reply { status: "ok", content: move result_json }
+            }
+            .RpcErr { message, .. } => {
+                flush_plugin_host_mutations(mut a)?
+                return agent.Reply { status: "error", message }
+            }
+            .Failed { .. } => {
+                flush_plugin_host_mutations(mut a)?
+                return agent.Reply { status: "error", message: "插件命令进程异常退出。" }
+            }
+        }
+    }
+    if rpc_opt.take() is .Some(left_rpc) {
+        a.plugins.active_rpcs.push(PendingAsyncPluginRpc {
+            session_id: req.session.clone(), plugin_id: owner.clone(), kind: "command.execute", rpc: move left_rpc
+        })
+    }
+    flush_plugin_host_mutations(mut a)?
+    agent.Reply { status: "ok", content: "{\"ok\":true,\"pending\":true}" }
+}
+
+priv fn handle_plugin_shortcut_trigger(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let p = std.json.decode<PluginShortcutReq>(req.text) catch {
+        std.json.Bad { .. } => return agent.Reply { status: "invalid", message: "无效的快捷键参数。" }
+    }
+    if p.key.trim().is_empty() || req.session.is_empty() {
+        return agent.Reply { status: "invalid", message: "缺少 session 或快捷键。" }
+    }
+    let cwd = if agentdb.project(mut a.db, req.session)? is .Some(b) { b.0 } else { "" }
+    ensure_session_plugins(mut a, req.session, cwd)?
+    let shortcuts = a.plugins.session_shortcuts.lookup(req.session) ?? []
+    let owner = ""
+    for sc in shortcuts {
+        if sc.spec.key == p.key.trim() { owner = sc.plugin_id.clone() }
+    }
+    if owner.is_empty() {
+        return agent.Reply { status: "missing", message: "未找到插件快捷键：${p.key}" }
+    }
+    let params = "{\"sessionId\":${std.json.encode(req.session)},\"key\":${std.json.encode(p.key.trim())}}"
+    let .Ok(raw) = try a.plugins.sup.call_session(plugins.SessionTarget { plugin_id: owner, session_id: req.session.clone() }, "shortcut.trigger", params, 10_000_000_000) else {
+        return agent.Reply { status: "error", message: "触发插件快捷键失败。" }
+    }
+    flush_plugin_host_mutations(mut a)?
+    agent.Reply { status: "ok", content: move raw }
+}
+
+priv fn handle_plugin_render_message(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let doc = std.json.Cursor.new(req.text)
+    if !((try doc.kind()) is .Ok(.Object)) || req.session.is_empty() {
+        return agent.Reply { status: "invalid", message: "无效的 plugin_render_message 参数。" }
+    }
+    let ctype = (try doc.str_or("custom_type", "")).ok() ?? ""
+    let width = ((try doc.opt_u64("width")).ok() ?? .None) ?? 80u64
+    let expanded = (try doc.bool_or("expanded", false)).ok() ?? false
+    let msg_raw = "{}"
+    if (try doc.get_field("message")) is .Ok(.Some(m)) {
+        if (try m.raw()) is .Ok(bytes) { msg_raw = (try std.text.from_utf8_slice(bytes)).ok() ?? "{}" }
+    }
+    let cwd = if agentdb.project(mut a.db, req.session)? is .Some(b) { b.0 } else { "" }
+    ensure_session_plugins(mut a, req.session, cwd)?
+    let renderers = a.plugins.session_renderers.lookup(req.session) ?? []
+    let owner = ""
+    for r in renderers {
+        if r.custom_type == ctype { owner = r.plugin_id.clone() }
+    }
+    if owner.is_empty() {
+        return agent.Reply { status: "ok", content: "{\"view\":null}" }
+    }
+    let pw = std.json.Writer.new()
+    pw.begin_object()
+    pw.field_str("sessionId", req.session)
+    pw.field_str("customType", ctype)
+    let _ = pw.field_raw("message", msg_raw) catch { std.json.Bad { .. } => { pw.field_object("message") { _ => () } } }
+    pw.field_u64("width", width)
+    pw.field_bool("expanded", expanded)
+    pw.end_object()
+    let .Ok(raw) = try a.plugins.sup.call_session(plugins.SessionTarget { plugin_id: owner, session_id: req.session.clone() }, "render.message", std.json.Writer.finish(move pw), 10_000_000_000) else {
+        return agent.Reply { status: "ok", content: "{\"view\":null}" }
+    }
+    flush_plugin_host_mutations(mut a)?
+    agent.Reply { status: "ok", content: move raw }
+}

@@ -272,7 +272,7 @@ priv fn settle(mut db: bsqlite.Database, w: agent.Work, r: agent.Result, now: u6
         if bill {
             let _ = db.exec_params("UPDATE attempts SET billed=1,input=?,output=? WHERE sid=? AND attempt=?",
                 [num(r.input),num(r.output),text(w.session),num(w.attempt)])?
-            let prov = if w.provider.is_empty() { "deepseek" } else { w.provider.clone() }
+            let prov = if w.provider.is_empty() { "deepseek" } else { v14_canonical_provider_id(w.provider) }
             let role = if s.view.readonly { "subagent" } else { "main" }
             let ctx_tokens = if w.kind == "compact" { r.output } else { r.input + r.output }
             record_usage_tx(mut db, w.session, w.attempt, w.run, s.view.turn, prov, w.model, role,

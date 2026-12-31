@@ -32,7 +32,11 @@ pub fn mutates(op: str) -> bool {
         "schedule_save" | "schedule_delete" | "automation_set" |
         "plugin_kv_set" | "plugin_kv_delete" | "plugin_table_put" | "plugin_table_delete" |
         "plugin_migrate_owner" | "session_append_entry" | "session_set_label" |
-        "package_upsert" | "package_remove" | "project_trust_set" => true
+        "package_upsert" | "package_remove" | "project_trust_set" |
+        "packages_install" | "packages_remove" | "packages_update" | "packages_import_pi_apply" |
+        "provider_oauth_login" | "provider_oauth_refresh" |
+        "plugin_ui_event" | "plugin_dialog_reply" | "plugin_state_push" |
+        "plugin_command_run" | "plugin_shortcut_trigger" => true
         _ => false
     }
 }
@@ -45,7 +49,9 @@ test "read queries never wake workers or require a mutation id" {
         "checkpoints", "session_refs", "session_search", "session_recent", "session_read", "bg_jobs", "bg_read",
         "swarm_show", "swarm_list", "swarm_board", "schedules", "automation_get",
         "plugin_kv_get", "plugin_kv_list", "plugin_table_query",
-        "session_custom_entries", "session_entry_labels", "packages_list", "project_trust_list"] {
+        "session_custom_entries", "session_entry_labels", "packages_list", "project_trust_list",
+        "packages_import_pi_preview", "provider_refresh_models", "provider_models_json", "picompat_config",
+        "plugin_views_list", "plugin_dialog_pending", "plugin_contract_call", "plugin_render_message"] {
         assert !mutates(name)
     }
     assert mutates("withdraw") && mutates("resume") && mutates("pause") && mutates("integrate") && mutates("send")
@@ -54,4 +60,7 @@ test "read queries never wake workers or require a mutation id" {
     assert mutates("bg_save") && mutates("bg_write") && mutates("bg_stop")
     assert mutates("swarm_create") && mutates("swarm_post") && mutates("swarm_review") && mutates("swarm_cancel")
     assert mutates("schedule_save") && mutates("schedule_delete") && mutates("automation_set")
+    assert mutates("packages_install") && mutates("packages_remove") && mutates("packages_update") && mutates("packages_import_pi_apply")
+    assert mutates("provider_oauth_login") && mutates("provider_oauth_refresh")
+    assert mutates("plugin_ui_event") && mutates("plugin_dialog_reply") && mutates("plugin_state_push")
 }

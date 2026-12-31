@@ -22,13 +22,29 @@ MANIFEST = """Package {{
 }}
 """
 DISABLED = """namespace vault
+@derive(std.Json, Eq)
+pub struct OAuthCredential {
+    pub access_token: str = ""
+    pub refresh_token: str = ""
+    pub expires_at_ms: u64 = 0
+    pub token_type: str = "Bearer"
+    pub scope: str = ""
+    pub account_id: str = ""
+}
 pub fn read() -> Option<str> needs { std.sys.Process } { .None }
 pub fn read_provider(_provider: str) -> Option<str> needs { std.sys.Process } { .None }
 pub fn save(_key: str) -> bool needs { std.sys.Process } { false }
 pub fn save_provider(_provider: str, _key: str) -> bool needs { std.sys.Process } { false }
 pub fn delete_provider(_provider: str) -> bool needs { std.sys.Process } { false }
+pub fn read_oauth(_provider: str) -> Option<OAuthCredential> needs { std.sys.Process } { Vec.new<OAuthCredential>().get_cloned(0) }
+pub fn save_oauth(_provider: str, _cred: OAuthCredential) -> bool needs { std.sys.Process } { false }
+pub fn delete_oauth(_provider: str) -> bool needs { std.sys.Process } { false }
 pub fn valid(_key: str) -> bool { false }
 pub fn valid_provider(_provider: str) -> bool { false }
+pub fn valid_oauth(_cred: OAuthCredential) -> bool { false }
+pub fn canonical_provider(provider: str) -> str { provider.clone() }
+pub fn legacy_aliases(_provider: str) -> Vec<str> { [] }
+pub fn lookup_candidates(provider: str) -> Vec<str> { [provider.clone()] }
 """
 
 

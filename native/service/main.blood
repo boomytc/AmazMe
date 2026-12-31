@@ -3,7 +3,7 @@ namespace service
 priv fn wall() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
 
 priv fn run_loop(listener: std.os.Fd, ep: wire.Endpoint, mut db: journal.Store, mut a: Assistant, worker: str, home: str)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc }
     fails { std.sys.IoError, std.os.Errno, bsqlite.Error } {
     let jobs = Vec.new<Job>()
     defer stop_all(move jobs)
@@ -42,7 +42,7 @@ priv fn run_loop(listener: std.os.Fd, ep: wire.Endpoint, mut db: journal.Store, 
                 }
             }
         }
-        let idle = !control.schedule && watchers_idle(peers.view_of()) && jobs.is_empty() && !a.wake && !a.check && a.steps.is_empty() && a.bg_waits.is_empty()
+        let idle = !control.schedule && watchers_idle(peers.view_of()) && jobs.is_empty() && !a.wake && !a.check && a.steps.is_empty() && a.bg_waits.is_empty() && !plugins_busy(a.plugins)
         if idle && due_ms is .Some(target_ms) {
             let now_ms = wall()
             let wait_ms = if target_ms <= now_ms { 1i32 } else { std.num.min(target_ms - now_ms, 60_000).to_i32() }
@@ -63,6 +63,7 @@ priv fn run_loop(listener: std.os.Fd, ep: wire.Endpoint, mut db: journal.Store, 
         }
         if a.wake || a.check { dispatch(mut a)? }
         poll_steps(mut a)?
+        poll_plugins(mut a)?
         if advance(mut db, mut jobs, mut notices)? { control.schedule = true }
         if !a.notices.is_empty() {
             for item in a.notices { notices.push(item.clone()) }
@@ -71,7 +72,7 @@ priv fn run_loop(listener: std.os.Fd, ep: wire.Endpoint, mut db: journal.Store, 
         if !notices.is_empty() { deliver_notices(mut control, mut peers, mut notices) }
         if has_pending_notice(peers.view_of()) { flush_watchers(mut peers) }
         let active_peers = !watchers_idle(peers.view_of())
-        if !jobs.is_empty() || active_peers || !a.steps.is_empty() || !a.bg_waits.is_empty() {
+        if !jobs.is_empty() || active_peers || !a.steps.is_empty() || !a.bg_waits.is_empty() || plugins_busy(a.plugins) {
             if !has_pending_notice(peers.view_of()) { std.sys.Clock.sleep(std.time.millis(2)) }
         }
     }
@@ -133,6 +134,7 @@ priv fn serve(root: wire.Instance, worker: str) -> u8
     let bin = std.path.parent(service_path) catch { std.NotFound {} => return 2 }
     let a = Assistant {
         db: agentdb.open("$home/conversations.sqlite", wall())?
+        plugins: new_plugin_manager(home)
         home: home.clone(), bin: move bin, steps: Vec.new<Attempt>()
     }
     defer close_assistant(move a)

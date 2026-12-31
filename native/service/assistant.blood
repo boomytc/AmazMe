@@ -8,12 +8,16 @@ priv const LINE: u64 = 16_777_216
 
 @derive(std.Json)
 priv struct Inference {
-    protocol: str = "deepseek"
+    api: str = "openai-completions"
+    protocol: str = "openai_compat"
     mode: str = "stream"
     url: str = ""
     zdr: bool = false
     allow_custom_https: bool = false
-    key: str
+    local: bool = false
+    auth_header: bool = false
+    headers: Vec<providers.KeyPair> = []
+    key: str = ""
     body: str = ""
 }
 
@@ -62,6 +66,8 @@ priv struct Attempt {
     result: Option<agent.Result> = .None
     eof: bool = false
     before_tree: str = ""
+    plugin_auto_approve: bool = false
+    plugin_approve_id: str = ""
 }
 
 @derive(std.Json)
@@ -115,6 +121,7 @@ priv struct BgWait {
 
 priv struct Assistant {
     db: agentdb.Store
+    plugins: PluginManager
     steps: Vec<Attempt>
     bg_waits: Vec<BgWait> = Vec.new<BgWait>()
     runner: Vec<std.sys.IoChild> = Vec.new<std.sys.IoChild>()
@@ -156,8 +163,9 @@ priv fn dispose_steps(move steps: Vec<Attempt>) needs { std.sys.Process } {
     }
 }
 
-priv fn close_assistant(move a: Assistant) needs { std.sys.Fs, std.sys.Process } {
-    let Assistant { db, steps, runner, .. } = move a
+priv fn close_assistant(move a: Assistant) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let Assistant { db, plugins: pm, steps, runner, .. } = move a
+    shutdown_plugin_manager(move pm)
     dispose_steps(move steps)
     dispose_runner(move runner)
     agentdb.close(move db)
@@ -482,34 +490,44 @@ priv fn handle_computer_use(mut a: Assistant, req: agent.Request) -> agent.Reply
     agent.Reply { status: "ok", content: out }
 }
 
+priv fn default_provider_from_prefs(prefs: providers.ModelPrefs) -> str {
+    let raw = prefs.global_default.trim()
+    if !raw.is_empty() {
+        let pos = raw.find(":") catch { std.NotFound {} => raw.len() }
+        if pos > 0 && pos < raw.len() {
+            return providers.canonical_provider_id(raw[0..pos].clone())
+        }
+    }
+    "deepseek"
+}
+
 priv fn handle_providers_status(mut a: Assistant, req: agent.Request) -> agent.Reply
-    needs { std.sys.Fs, std.sys.Process } fails { bsqlite.Error }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
 {
-    let raw_prefs = agentdb.load_prefs_json(mut a.db)?
-    let prefs = std.json.decode<providers.ModelPrefs>(raw_prefs) catch { std.json.Bad { .. } => providers.ModelPrefs {} }
-    let ids = Vec.new<str>()
+    ensure_enabled_service_plugins(mut a)?
+    let (reg, _) = build_provider_registry(mut a)?
+    let contracts = providers.resolve_provider_contracts(reg)
+    let filter_ids = Vec.new<str>()
     let seen = Set.new<str>()
     if !req.model.is_empty() {
         for part in req.model.split(",") {
-            let pid = part.trim()
-            if vault.valid_provider(pid) && seen.insert(pid.clone()) { ids.push(pid.clone()) }
-        }
-    } else {
-        for p in providers.builtin_providers() {
-            if seen.insert(p.id.clone()) { ids.push(p.id.clone()) }
-        }
-        for cfg in prefs.providers {
-            if vault.valid_provider(cfg.id) && seen.insert(cfg.id.clone()) { ids.push(cfg.id.clone()) }
+            let pid = providers.canonical_provider_id(part.trim())
+            if vault.valid_provider(pid) && seen.insert(pid.clone()) { filter_ids.push(pid) }
         }
     }
     let out = ProvidersStatusResp {}
-    for id in ids {
-        let local = providers.is_local_provider(id)
-        let configured = if local { true } else { vault.read_provider(id).is_some() }
-        out.providers.push(ProviderKeyStatus {
-            id: id.clone(), configured, auth_kind: if local { "none_local" } else { "keychain" }
-        })
-        out.status.insert(id.clone(), configured)
+    for c in contracts {
+        let id = providers.canonical_provider_id(c.info.id)
+        if !filter_ids.is_empty() && !filter_ids.contains(id) { continue }
+        let local = c.info.auth_kind == "none_local" || providers.is_local_provider(id)
+        let auth = resolve_provider_auth(c)
+        let configured = local || auth.ok
+        let auth_kind = if local { "none_local" }
+            else if vault.valid_provider(id) && vault.read_oauth(id).is_some() { "oauth" }
+            else if c.authorize.kind == "env" || c.authorize.kind == "command" || c.authorize.kind == "literal" { c.authorize.kind.clone() }
+            else { c.info.auth_kind.clone() }
+        out.providers.push(ProviderKeyStatus { id: id.clone(), configured, auth_kind })
+        out.status.insert(id, configured)
     }
     agent.Reply { status: "ok", content: std.json.encode(out) }
 }
@@ -689,7 +707,7 @@ priv fn restore_checkpoint(mut a: Assistant, req: agent.Request) -> agent.Reply
 }
 
 priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .None) -> agent.Reply
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
     if req.op == "computer_use" {
         return handle_computer_use(mut a, req)?
     }
@@ -699,12 +717,42 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
     if req.op == "extensions_list" {
         return handle_extensions_list(mut a, req)?
     }
+    if req.op == "packages_install" { return handle_packages_install(mut a, req)? }
+    if req.op == "packages_remove" { return handle_packages_remove(mut a, req)? }
+    if req.op == "packages_update" { return handle_packages_update(mut a, req)? }
+    if req.op == "packages_import_pi_preview" { return handle_packages_import_pi_preview(mut a, req) }
+    if req.op == "packages_import_pi_apply" { return handle_packages_import_pi_apply(mut a, req)? }
+    if req.op == "project_trust_list" { return handle_project_trust_list(mut a, req)? }
+    if req.op == "project_trust_set" { return handle_project_trust_set(mut a, req)? }
+    if req.op == "provider_refresh_models" { return handle_provider_refresh_models(mut a, req)? }
+    if req.op == "provider_oauth_login" { return handle_provider_oauth_login(mut a, req)? }
+    if req.op == "provider_oauth_refresh" { return handle_provider_oauth_refresh(mut a, req)? }
+    if req.op == "provider_models_json" { return handle_provider_models_json(mut a, req)? }
+    if req.op == "picompat_config" { return handle_picompat_config(mut a, req)? }
+    if req.op == "plugin_views_list" { return handle_plugin_views_list(mut a, req)? }
+    if req.op == "plugin_ui_event" { return handle_plugin_ui_event(mut a, req)? }
+    if req.op == "plugin_dialog_pending" { return handle_plugin_dialog_pending(a, req) }
+    if req.op == "plugin_dialog_reply" { return handle_plugin_dialog_reply(mut a, req)? }
+    if req.op == "plugin_state_push" { return handle_plugin_state_push(mut a, req) }
+    if req.op == "plugin_contract_call" { return handle_plugin_contract_call(mut a, req)? }
+    if req.op == "plugin_command_run" { return handle_plugin_command_run(mut a, req)? }
+    if req.op == "plugin_shortcut_trigger" { return handle_plugin_shortcut_trigger(mut a, req)? }
+    if req.op == "plugin_render_message" { return handle_plugin_render_message(mut a, req)? }
     if req.op == "config" || req.op == "status" {
-        let prov = if req.model.is_empty() { "deepseek" } else { req.model.clone() }
-        let ready = if providers.is_local_provider(prov) { true } else { vault.read_provider(prov).is_some() }
+        let prefs = load_model_prefs(mut a)?
+        let fallback_prov = default_provider_from_prefs(prefs)
+        let prov = providers.canonical_provider_id(if req.model.is_empty() { fallback_prov } else { req.model.clone() })
+        let (reg, _) = build_provider_registry(mut a)?
+        let ready = if providers.lookup_provider_contract(reg, prov) is .Some(c) {
+            c.info.auth_kind == "none_local" || resolve_provider_auth(c).ok
+        } else if providers.is_local_provider(prov) {
+            true
+        } else {
+            vault.read_provider(prov).is_some() || vault.read_oauth(prov).is_some()
+        }
         return agent.Reply {
             status: "ok", configured: ready
-            message: if ready { if prov == "deepseek" { agent.MODEL } else { prov } } else { "请先运行 ./start.sh auth 配置 DeepSeek。" }
+            message: if ready { if prov == "deepseek" { agent.MODEL } else { prov } } else { "请先在设置中配置供应商凭据（或运行 ./start.sh auth）。" }
         }
     }
     if req.op == "bg_jobs" { return live_jobs(mut a, req)? }
@@ -740,23 +788,111 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
         }) else { return agent.Reply { status: "failed" } }
         if !resp.ok || resp.running { return agent.Reply { status: "conflict" } }
     }
-    let reply = if req.op == "rewind" { restore_checkpoint(mut a, req)? } else {
-        let root = if req.op != "create" { "" }
-            else if req.folder.is_empty() && req.expected == agent.CHAT_ONLY { agent.CHAT_ONLY }
-            else { project.authorize(req.folder, a.home) }
-        agentdb.request(mut a.db, req, wall(), root, expansion)?
+    // Plugin lifecycle & input hooks on interactive commands
+    let effective_req = req.clone()
+    let effective_exp = expansion.clone()
+    if req.op == "set_model" && !req.model.is_empty() {
+        let pos = req.model.find(":") catch { std.NotFound {} => req.model.len() }
+        if pos > 0 && pos < req.model.len() {
+            let canon = providers.canonical_provider_id(req.model[0..pos].clone())
+            effective_req.model = "$canon:${req.model[pos + 1..req.model.len()]}"
+        }
     }
-    maybe_auto_title(mut a, req, reply)?
+    if req.op == "send" && !req.session.is_empty() && !req.text.trim().is_empty() {
+        // Check registered plugin slash command first (`/cmd args`)
+        let trimmed = req.text.trim()
+        if trimmed.starts_with("/") {
+            let sp = trimmed.find(" ") catch { std.NotFound {} => trimmed.len() }
+            let cmd_name = trimmed[1..sp].trim()
+            let cmd_args = if sp < trimmed.len() { trimmed[sp + 1..trimmed.len()].trim() } else { "" }
+            let cwd = if agentdb.project(mut a.db, req.session)? is .Some(b) { b.0 } else { "" }
+            ensure_session_plugins(mut a, req.session, cwd)?
+            let registered_cmds = a.plugins.session_commands.lookup(req.session) ?? []
+            let is_plugin_cmd = for c in registered_cmds {
+                if c.spec.name == cmd_name { break true }
+            } else { false }
+            if is_plugin_cmd {
+                return handle_plugin_command_run(mut a, agent.Request {
+                    op: "plugin_command_run", session: req.session.clone()
+                    text: std.json.encode(PluginCommandRunReq { name: cmd_name, args: cmd_args })
+                })?
+            }
+        }
+        // Run `input` hook (`continue` | `transform` | `handled`)
+        let (action, next_text) = run_input_hook(mut a, req.session, req.text)?
+        if action == "handled" {
+            return agent.Reply { status: "ok", message: "handled_by_plugin" }
+        }
+        if action == "transform" {
+            effective_req.text = next_text.clone()
+            if effective_exp.is_some() { effective_exp = .Some(next_text) }
+        }
+    }
+    if req.op == "switch" && !req.session.is_empty() {
+        if run_session_lifecycle_hook(mut a, req.session, "session_before_switch", "{\"type\":\"session_before_switch\",\"target\":${std.json.encode(req.branch)}}")? {
+            return agent.Reply { status: "conflict", message: "插件取消了分支切换。" }
+        }
+    }
+    if req.op == "fork" && !req.session.is_empty() {
+        if run_session_lifecycle_hook(mut a, req.session, "session_before_fork", "{\"type\":\"session_before_fork\",\"branch\":${std.json.encode(req.branch)}}")? {
+            return agent.Reply { status: "conflict", message: "插件取消了会话分叉。" }
+        }
+    }
+    if (req.op == "compact" || req.op == "auto_compact") && !req.session.is_empty() {
+        if run_session_lifecycle_hook(mut a, req.session, "session_before_compact", "{\"type\":\"session_before_compact\"}")? {
+            return agent.Reply { status: "conflict", message: "插件取消了上下文压缩。" }
+        }
+    }
+
+    let reply = if effective_req.op == "rewind" { restore_checkpoint(mut a, effective_req)? } else {
+        let root = if effective_req.op != "create" { "" }
+            else if effective_req.folder.is_empty() && effective_req.expected == agent.CHAT_ONLY { agent.CHAT_ONLY }
+            else { project.authorize(effective_req.folder, a.home) }
+        agentdb.request(mut a.db, effective_req, wall(), root, effective_exp)?
+    }
+    maybe_auto_title(mut a, effective_req, reply)?
+
+    // Post-command plugin lifecycle & state broadcasts
+    if reply.status == "ok" {
+        if effective_req.op == "set_model" && !effective_req.session.is_empty() && reply.view is .Some(v) {
+            let _ = run_session_lifecycle_hook(mut a, v.id, "model_select",
+                "{\"type\":\"model_select\",\"model\":{\"provider\":${std.json.encode(v.provider)},\"id\":${std.json.encode(v.model)}}}")?
+            let _ = run_session_lifecycle_hook(mut a, v.id, "thinking_level_select",
+                "{\"type\":\"thinking_level_select\",\"level\":${std.json.encode(v.thinking)}}")?
+            let val = "{\"provider\":${std.json.encode(v.provider)},\"model\":${std.json.encode(v.model)},\"thinking\":${std.json.encode(v.thinking)}}"
+            let _pub_ok = (try a.plugins.sup.publish_state("model.selection", val)).is_ok()
+        } else if (effective_req.op == "delete" || effective_req.op == "archive") && !effective_req.session.is_empty() {
+            let _ = run_session_lifecycle_hook(mut a, effective_req.session, "session_shutdown", "{\"type\":\"session_shutdown\"}")?
+            let active_pids = a.plugins.session_plugins.lookup(effective_req.session) ?? []
+            for pid in active_pids {
+                let _ = a.plugins.sup.stop_plugin(plugins.session_key(pid, effective_req.session), "session_close")
+            }
+            let _ = a.plugins.session_plugins.remove(effective_req.session)
+        } else if effective_req.op == "set_prefs" && effective_req.expected == "extensions" {
+            // Stop any disabled plugins immediately so built-in overrides restore cleanly!
+            let ext_prefs = std.json.decode<providers.ExtensionPrefs>(effective_req.text) catch { std.json.Bad { .. } => providers.ExtensionPrefs {} }
+            for key in a.plugins.sup.list_running_keys() {
+                let parts = key.split(":")
+                if parts.len() >= 2 {
+                    let pid = parts[1]
+                    if !providers.is_extension_enabled(ext_prefs, pid) {
+                        let _ = a.plugins.sup.stop_plugin(key, "disable")
+                    }
+                }
+            }
+        }
+    }
+
     // Only a committed command can have created or invalidated runnable
     // work. Pausing or taking back a queued input leaves any in-flight
     // attempt, pending approval and scheduling decision intact.
-    if agent.mutates(req.op) && reply.status == "ok" {
-        if req.op != "pause" && req.op != "withdraw" && req.op != "pin" && req.op != "unpin" {
+    if agent.mutates(effective_req.op) && reply.status == "ok" {
+        if effective_req.op != "pause" && effective_req.op != "withdraw" && effective_req.op != "pin" && effective_req.op != "unpin" {
             a.check = true
             a.wake = true
         }
-        let multi = req.op == "integrate" || req.op == "child" || req.op == "plan" || req.op == "cancel_task" || req.op == "delete"
-        let sid = if multi { "" } else if reply.view is .Some(v) { v.id.clone() } else { req.session.clone() }
+        let multi = effective_req.op == "integrate" || effective_req.op == "child" || effective_req.op == "plan" || effective_req.op == "cancel_task" || effective_req.op == "delete"
+        let sid = if multi { "" } else if reply.view is .Some(v) { v.id.clone() } else { effective_req.session.clone() }
         let sseq = if multi { 0u64 } else if reply.view is .Some(v) { v.seq } else { 0 }
         a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: move sid, session_seq: sseq })
     }
@@ -784,151 +920,48 @@ priv fn spawn_step(bin: str, home: str, w: agent.Work, move payload: std.bytes.B
     Attempt { child: move child, sending: move payload, work: w.clone(), time: now, last: now }
 }
 
-priv fn default_protocol_for(provider: str) -> str {
-    if providers.provider_preset(provider) is .Some(p) && !p.protocol.is_empty() {
-        return p.protocol
+priv fn model_spec_from_registry(
+    reg: providers.ProviderRegistry,
+    provider: str,
+    model_id: str,
+) -> (providers.ProviderContract, providers.ModelSpec, bool) {
+    let canon = providers.canonical_provider_id(provider)
+    let contract = providers.lookup_provider_contract(reg, canon) ?? providers.ProviderContract {
+        info: providers.ProviderInfo {
+            id: canon.clone(), name: canon.clone(), api: "openai-completions", protocol: "openai_compat"
+        }
     }
-    match provider {
-        "deepseek" => "deepseek"
-        "anthropic" | "minimax" | "minimax-cn" | "custom_anthropic" => "anthropic"
-        "gemini" => "gemini"
-        "openai" | "xai" => "openai_responses"
-        "local" | "ollama" | "lmstudio" => "local"
-        "custom_openai" => "custom"
-        _ => "openai_compat"
+    let found: Option<providers.ModelSpec> = for m in contract.models {
+        if m.id == model_id { break Option.Some(m.clone()) }
+    } else { Option.None }
+    let spec = found ?? providers.ModelSpec {
+        id: model_id.clone(), name: model_id.clone(), provider: canon.clone()
+        protocol: contract.info.protocol.clone(), api: contract.info.api.clone()
+        base_url: contract.info.default_base_url.clone(), compat: contract.info.compat.clone()
+        headers: contract.info.headers.clone()
     }
+    let allow_custom_https = contract.info.source == "models_json" ||
+        contract.info.source == "settings" || contract.info.source.starts_with("extension:") ||
+        !contract.info.overridden_by.is_empty() || canon.starts_with("custom") || contract.info.protocol == "custom"
+    (move contract, move spec, allow_custom_https)
 }
 
-priv fn model_spec_for(provider: str, model_id: str, prefs: providers.ModelPrefs) -> (providers.ModelSpec, str, bool, bool) {
-    let custom_url = ""
-    let cfg_zdr = false
-    let cfg_proto = ""
-    let found_custom = Option.None<providers.ModelSpec>
-    let cfg_overrides = Vec.new<providers.ModelOverride>()
-    for cfg in prefs.providers {
-        if cfg.id == provider {
-            cfg_proto = cfg.protocol.clone()
-            custom_url = cfg.base_url.clone()
-            cfg_zdr = cfg.zdr_required
-            cfg_overrides = cfg.overrides.clone()
-            for cm in cfg.custom_models {
-                if cm.id == model_id {
-                    let spec = cm.clone()
-                    spec.provider = provider.clone()
-                    if spec.name.is_empty() { spec.name = model_id.clone() }
-                    if spec.protocol.is_empty() || (spec.protocol == "deepseek" && provider != "deepseek") {
-                        spec.protocol = if !cfg_proto.is_empty() { cfg_proto.clone() } else { default_protocol_for(provider) }
-                    }
-                    found_custom = .Some(move spec)
-                    break
-                }
-            }
-            break
-        }
+priv fn prepare_tool_packet(w: agent.Work, mut packet: std.bytes.Bytes) -> str {
+    let request = w.clone()
+    if request.kind == "tool" && request.call is .Some(c) && !c.seal.is_empty() {
+        let .Some(raw) = agent.worker_seal(w, c.seal) else { return "审批标识已失效。" }
+        let call = c.clone()
+        call.seal = move raw
+        request.call = .Some(move call)
     }
-    let base = if found_custom is .Some(cm) {
-        cm
-    } else {
-        for spec in providers.builtin_catalog() {
-            if spec.provider == provider && spec.id == model_id { break spec.clone() }
-        } else {
-            providers.ModelSpec {
-                id: model_id.clone(), name: model_id.clone()
-                provider: provider.clone(), protocol: default_protocol_for(provider)
-            }
-        }
-    }
-    if !cfg_proto.is_empty() { base.protocol = cfg_proto }
-    if !cfg_overrides.is_empty() { base = providers.apply_override(base, cfg_overrides.view_of()) }
-    let allow_custom_https = !custom_url.is_empty() || provider.starts_with("custom") || base.protocol == "custom"
-    (move base, move custom_url, cfg_zdr, allow_custom_https)
-}
-
-priv fn prepare(w: agent.Work, home: str, prefs: providers.ModelPrefs, mut packet: std.bytes.Bytes) -> str
-    needs { std.sys.Process, std.os.Libc } {
-    if w.kind == "model" || w.kind == "compact" {
-        let prov = if w.provider.is_empty() { "deepseek" } else { w.provider.clone() }
-        let (spec, custom_url, cfg_zdr, allow_custom_https) = model_spec_for(prov, w.model, prefs)
-        let zdr_req = w.zdr || prefs.zdr_default || cfg_zdr
-        let key = if providers.is_local_provider(prov) { "" } else {
-            let .Some(k) = vault.read_provider(prov) else {
-                return if prov == "deepseek" { "未配置 DeepSeek。运行 ./start.sh auth 后可重试。" }
-                    else { "未配置供应商 $prov 的凭据，请在设置中保存密钥后重试。" }
-            }
-            move k
-        }
-        if w.kind == "compact" {
-            let turns = Vec.with_capacity<providers.TurnInput>(w.messages.len())
-            for m in w.messages {
-                if m.text.trim().is_empty() { continue }
-                turns.push(providers.TurnInput { role: "user", text: m.text.clone() })
-            }
-            if turns.is_empty() { return "当前对话无法构成有效的压缩请求。" }
-            let encoded = providers.encode_request(providers.RequestOptions {
-                model: spec, system: prompt.compact_system_prompt(w), messages: move turns
-                tools: [], thinking: "off", fast_mode: false, zdr_required: zdr_req
-                base_url: custom_url, max_output: if w.max_output == 0 { 2048 } else { w.max_output }
-            })
-            if !encoded.ok || encoded.body.is_empty() || encoded.body.len() > 4_194_304 {
-                return if encoded.error.is_empty() { "当前对话无法构成有效的压缩请求。" } else { encoded.error }
-            }
-            packet.push_str(std.json.encode(Inference {
-                protocol: encoded.protocol, url: encoded.url, zdr: zdr_req, allow_custom_https
-                key: key.clone(), body: encoded.body
-            }))
-        } else if prov == "deepseek" && (w.model.is_empty() || w.model == agent.MODEL) && custom_url.is_empty() {
-            if zdr_req {
-                return "当前模型 ${spec.id} 不支持 ZDR 零数据留存，拒绝静默降级。"
-            }
-            let names = if w.root == agent.CHAT_ONLY { [] } else { mcp.names(home) }
-            let body = prompt.build_with_runner(w, if w.root == agent.CHAT_ONLY { "" } else { project.instructions(w) }, names.view_of())
-            if body.is_empty() || body.len() > 4_194_304 { return "当前对话无法构成有效请求，请压缩后重试。" }
-            packet.push_str(std.json.encode(Inference { key: key.clone(), body: move body }))
-        } else {
-            let names = if w.root == agent.CHAT_ONLY { [] } else { mcp.names(home) }
-            let .Some(norm) = prompt.normalize(w, if w.root == agent.CHAT_ONLY { "" } else { project.instructions(w) }) else {
-                return "当前对话无法构成有效请求，请压缩后重试。"
-            }
-            let turns = Vec.with_capacity<providers.TurnInput>(norm.messages.len())
-            for m in norm.messages {
-                turns.push(providers.TurnInput {
-                    role: m.role.clone(), text: m.text.clone(), reasoning: m.reasoning.clone()
-                    call_id: m.call_id.clone(), calls: m.calls.clone()
-                })
-            }
-            let encoded = providers.encode_request(providers.RequestOptions {
-                model: spec, system: norm.system, messages: move turns
-                tools: if w.root == agent.CHAT_ONLY { [] } else {
-                    providers.default_tools(providers.ToolCaps { readonly: w.readonly, review: w.review, has_goal: !w.goal.is_empty() }, names.view_of())
-                }
-                thinking: w.thinking.clone(), fast_mode: w.fast_mode, zdr_required: zdr_req
-                base_url: custom_url, max_output: w.max_output
-            })
-            if !encoded.ok || encoded.body.is_empty() || encoded.body.len() > 4_194_304 {
-                return if encoded.error.is_empty() { "当前对话无法构成有效请求，请压缩后重试。" } else { encoded.error }
-            }
-            packet.push_str(std.json.encode(Inference {
-                protocol: encoded.protocol, url: encoded.url, zdr: zdr_req, allow_custom_https
-                key: key.clone(), body: encoded.body
-            }))
-        }
-    } else {
-        let request = w.clone()
-        if request.kind == "tool" && request.call is .Some(c) && !c.seal.is_empty() {
-            let .Some(raw) = agent.worker_seal(w, c.seal) else { return "审批标识已失效。" }
-            let call = c.clone()
-            call.seal = move raw
-            request.call = .Some(move call)
-        }
-        packet.push_str(std.json.encode(request))
-    }
+    packet.push_str(std.json.encode(request))
     packet.push_byte(10)
     ""
 }
 
 // New work is claimed and persisted before the first byte goes to a child.
 // Do not retry on ambiguous delivery of a chargeable request or a write.
-priv fn dispatch(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc }
+priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc }
     fails { bsqlite.Error } {
     if a.check {
         let i = 0u64
@@ -955,7 +988,7 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.Pr
         }
     }
     a.wake = false
-    if a.steps.len() + a.bg_waits.len() >= MAX_STEPS { return }
+    if a.steps.len() + a.bg_waits.len() + a.plugins.active_streams.len() >= MAX_STEPS { return }
     let .Some(w) = agentdb.claim(mut a.db, wall(), true)? else { return }
     a.wake = true
     a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })
@@ -965,9 +998,183 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.Pr
         let _ = agentdb.complete(mut a.db, w, local_failure("项目目录已更换或无法访问，请重新选择项目。"), wall())?
         return
     }
+
+    // 1. Model / compact dispatch: 4-layer ProviderRegistry + plugin hooks + native vs pi-compat routing!
+    if w.kind == "model" || w.kind == "compact" {
+        ensure_enabled_service_plugins(mut a)?
+        let (reg, _) = build_provider_registry(mut a)?
+        let fallback_prov = default_provider_from_prefs(reg.prefs)
+        let prov = providers.canonical_provider_id(if w.provider.is_empty() { fallback_prov } else { w.provider.clone() })
+        let (contract, spec, allow_custom_https) = model_spec_from_registry(reg, prov, w.model)
+        let zdr_req = w.zdr || contract.request_params.zdr_required
+        let auth = resolve_provider_auth(contract)
+        let is_local = contract.info.auth_kind == "none_local" || providers.is_local_provider(prov)
+        if !auth.ok && !is_local {
+            let err_msg = if !auth.error.is_empty() { auth.error } else { "未配置供应商 $prov 的凭据，请在设置中保存密钥后重试。" }
+            let _ = agentdb.complete(mut a.db, w, local_failure(err_msg), wall())?
+            return
+        }
+
+        let system = ""
+        let turns = Vec.new<providers.TurnInput>()
+        let tools = Vec.new<providers.ToolSpec>()
+        let extra_headers = auth.headers.clone()
+        if w.kind == "compact" {
+            system = prompt.compact_system_prompt(w)
+            for m in w.messages {
+                if m.text.trim().is_empty() { continue }
+                turns.push(providers.TurnInput { role: "user", text: m.text.clone() })
+            }
+            if turns.is_empty() {
+                let _ = agentdb.complete(mut a.db, w, local_failure("当前对话无法构成有效的压缩请求。"), wall())?
+                return
+            }
+        } else {
+            let names = if w.root == agent.CHAT_ONLY { [] } else { mcp.names(a.home) }
+            let .Some(norm) = prompt.normalize(w, if w.root == agent.CHAT_ONLY { "" } else { project.instructions(w) }) else {
+                let _ = agentdb.complete(mut a.db, w, local_failure("当前对话无法构成有效请求，请压缩后重试。"), wall())?
+                return
+            }
+            system = norm.system
+            for m in norm.messages {
+                turns.push(providers.TurnInput {
+                    role: m.role.clone(), text: m.text.clone(), reasoning: m.reasoning.clone()
+                    call_id: m.call_id.clone(), calls: m.calls.clone()
+                })
+            }
+            run_model_pre_hooks(mut a, w, mut system, mut turns, mut extra_headers)?
+            tools = if w.root == agent.CHAT_ONLY { [] } else { effective_tools_for_session(a, w, names.view_of()) }
+        }
+
+        let encoded = providers.encode_request(providers.RequestOptions {
+            model: spec.clone(), system: system.clone(), messages: turns.clone(), tools: tools.clone()
+            thinking: if w.kind == "compact" { "off" } else { w.thinking.clone() }
+            fast_mode: if w.kind == "compact" { false } else { w.fast_mode || contract.request_params.fast_mode }
+            zdr_required: zdr_req, base_url: auth.base_url.clone()
+            max_output: if w.kind == "compact" && w.max_output == 0 { 2048 } else { w.max_output }
+            headers: extra_headers.clone(), auth_header: auth.auth_header
+            compat: contract.info.compat.clone()
+        })
+        if !encoded.ok {
+            let err_msg = if encoded.error.is_empty() { "当前对话无法构成有效请求。" } else { encoded.error }
+            let _ = agentdb.complete(mut a.db, w, local_failure(err_msg), wall())?
+            return
+        }
+
+        // Route non-native APIs (`encoded.dispatch == "pi-compat"`) OR plugin custom-stream providers via PluginSupervisor!
+        let custom_owner = a.plugins.provider_custom_stream.lookup(prov) ?? ""
+        if encoded.dispatch == "pi-compat" || !custom_owner.is_empty() {
+            let target_plugin = if !custom_owner.is_empty() { custom_owner } else { "amazme.pi-compat" }
+            let stream_auth = auth.clone()
+            stream_auth.headers = encoded.headers.clone()
+            if !start_plugin_stream_request(mut a, w, target_plugin, spec, stream_auth, system, turns, tools)? {
+                let _ = agentdb.complete(mut a.db, w, local_failure("无法启动非原生供应商流式进程 ($target_plugin)。请检查 Node >= 22.19 或插件状态。"), wall())?
+            }
+            return
+        }
+
+        let final_body = if w.kind == "model" {
+            run_before_provider_request_hook(mut a, w, encoded.body)?
+        } else {
+            encoded.body
+        }
+        if final_body.is_empty() || final_body.len() > 4_194_304 {
+            let _ = agentdb.complete(mut a.db, w, local_failure("当前对话无法构成有效请求，请压缩后重试。"), wall())?
+            return
+        }
+        let input = std.bytes.Bytes.new()
+        input.push_str(std.json.encode(Inference {
+            api: encoded.api, protocol: encoded.protocol, url: encoded.url
+            zdr: zdr_req, allow_custom_https, local: is_local
+            auth_header: auth.auth_header || encoded.auth_header
+            headers: encoded.headers, key: auth.api_key, body: move final_body
+        }))
+        input.push_byte(10)
+        let step = spawn_step(a.bin, a.home, w, move input) catch {
+            std.sys.IoError { .. } => {
+                let _ = agentdb.complete(mut a.db, w, local_failure("无法启动模型工作进程，请检查原生产物。"), wall())?
+                return
+            }
+        }
+        a.steps.push(move step)
+        return
+    }
+
+    // 2. Tool / prepare dispatch: run `tool_call` hooks ONCE per tool call (avoid double firing across prepare -> tool!)
+    let plugin_auto_approve = false
+    let plugin_approve_id = ""
+    let call0 = w.call.clone()
+    if (w.kind == "prepare" || w.kind == "tool") && call0 is .Some(c0) {
+        let tc_key = "${w.session}:${c0.id}"
+        let already_evaluated = w.kind == "tool" && a.plugins.evaluated_tool_calls.remove(tc_key)
+        if !already_evaluated {
+            let eval = evaluate_tool_call_hooks(mut a, w, c0)?
+            if w.kind == "prepare" {
+                if a.plugins.evaluated_tool_calls.len() > 512 { a.plugins.evaluated_tool_calls.clear() }
+                let _ = a.plugins.evaluated_tool_calls.insert(tc_key)
+            }
+            if eval.blocked {
+                let _ = a.plugins.evaluated_tool_calls.remove("${w.session}:${c0.id}")
+                let _ = agentdb.complete(mut a.db, w, local_failure("Tool blocked by plugin (${eval.block_plugin}): ${eval.block_reason}"), wall())?
+                a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })
+                a.wake = true
+                a.check = true
+                return
+            }
+            if eval.rewritten {
+                let updated_call = c0.clone()
+                updated_call.arguments = eval.rewritten_args.clone()
+                w.call = .Some(updated_call)
+                let _ = agentdb.update_active_call_args(mut a.db, w.session, c0.id, eval.rewritten_args)?
+            }
+            if eval.auto_approved && w.kind == "prepare" {
+                plugin_auto_approve = true
+                plugin_approve_id = eval.approve_plugin
+            }
+        }
+    }
+
+    // Check if an active session plugin owns/overrides this tool!
+    if w.call is .Some(c1) {
+        if find_plugin_tool_owner(a, w.session, c1.name) is .Some(binding) {
+            if w.kind == "prepare" {
+                let preview = "插件工具 ${c1.name}（由 ${binding.plugin_id} 接管）：${c1.arguments}"
+                let seal = bg_seal(w.folder, c1.name, c1.arguments)
+                let now_ms = wall()
+                let _ = agentdb.complete(mut a.db, w, agent.Result { preview, seal }, now_ms)?
+                if plugin_auto_approve {
+                    let _ = agentdb.plugin_auto_approve_pending(mut a.db, agentdb.PluginPendingDecision {
+                        sid: w.session.clone(), run: w.run.clone(), plugin_id: plugin_approve_id.clone()
+                    }, now_ms)?
+                }
+                a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })
+                a.wake = true
+                a.check = true
+                return
+            }
+            if w.kind == "tool" {
+                let res = execute_plugin_tool(mut a, w, binding, c1)?
+                let _ = agentdb.complete(mut a.db, w, res, wall())?
+                a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })
+                a.wake = true
+                a.check = true
+                return
+            }
+        }
+    }
+
     if is_bg_tool(w) {
         if run_bg_tool(mut a, w)? is .Some(res) {
-            let _ = agentdb.complete(mut a.db, w, res, wall())?
+            let final_res = if w.kind == "tool" && w.call is .Some(c) {
+                run_tool_result_hooks(mut a, w, c, res)?
+            } else { res }
+            let now_ms = wall()
+            let _ = agentdb.complete(mut a.db, w, final_res, now_ms)?
+            if w.kind == "prepare" && plugin_auto_approve {
+                let _ = agentdb.plugin_auto_approve_pending(mut a.db, agentdb.PluginPendingDecision {
+                    sid: w.session.clone(), run: w.run.clone(), plugin_id: plugin_approve_id.clone()
+                }, now_ms)?
+            }
             let sid = if w.readonly { "" } else { w.session.clone() }
             a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: move sid })
             a.wake = true
@@ -975,10 +1182,8 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.Pr
         }
         return
     }
-    let raw_prefs = agentdb.load_prefs_json(mut a.db)?
-    let prefs = std.json.decode<providers.ModelPrefs>(raw_prefs) catch { std.json.Bad { .. } => providers.ModelPrefs {} }
     let input = std.bytes.Bytes.new()
-    let error = prepare(w, a.home, prefs, mut input)
+    let error = prepare_tool_packet(w, mut input)
     if !error.is_empty() {
         let _ = agentdb.complete(mut a.db, w, local_failure(error), wall())?
         return
@@ -997,6 +1202,8 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.Pr
         }
     }
     step.before_tree = move before_tree
+    step.plugin_auto_approve = plugin_auto_approve
+    step.plugin_approve_id = move plugin_approve_id
     a.steps.push(move step)
 }
 
@@ -1170,12 +1377,25 @@ priv fn poll_steps(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.
         let w = job.work.clone()
         let result = job.result.clone()
         let before_tree = job.before_tree.clone()
+        let plugin_auto_approve = job.plugin_auto_approve
+        let plugin_approve_id = job.plugin_approve_id.clone()
         // Reap the group before releasing a cross-session write barrier.
         dispose_step(move job)
         if phase is .Finished && result is .Some(r) {
             let now_ms = wall()
-            let _ = agentdb.complete(mut a.db, w, r, now_ms)?
-            if !before_tree.is_empty() && !r.failed {
+            let final_r = if w.kind == "tool" && w.call is .Some(c) {
+                run_tool_result_hooks(mut a, w, c, r)?
+            } else { r }
+            if w.kind == "model" {
+                run_model_post_hooks(mut a, w, final_r)?
+            }
+            let _ = agentdb.complete(mut a.db, w, final_r, now_ms)?
+            if w.kind == "prepare" && plugin_auto_approve && !final_r.failed {
+                let _ = agentdb.plugin_auto_approve_pending(mut a.db, agentdb.PluginPendingDecision {
+                    sid: w.session.clone(), run: w.run.clone(), plugin_id: move plugin_approve_id
+                }, now_ms)?
+            }
+            if !before_tree.is_empty() && !final_r.failed {
                 let (turn_n, prior) = agentdb.checkpoint_target(mut a.db, w)?
                 let idx_post = "${a.home}/rewind-post-${w.session}-${w.attempt}"
                 let ref_post = "refs/amazme-rewind/${w.session}/${turn_n}"
