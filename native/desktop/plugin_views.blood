@@ -90,6 +90,22 @@ priv struct PluginDialogsPayload {
     dialogs: Vec<PluginDialogRequest> = []
 }
 
+@derive(Eq, Hash)
+priv struct PluginControlTarget {
+    session_revision: u64
+    session_id: str
+    plugin_id: str
+    slot: str
+    view_id: str
+    revision: u64
+    node_id: str
+}
+
+priv enum PluginControlValue {
+    Input(str)
+    Slider(f64)
+}
+
 priv enum PluginUiAction {
     EmitEvent {
         plugin_id: str
@@ -102,20 +118,13 @@ priv enum PluginUiAction {
         width: u64 = 0
         height: u64 = 0
     }
-    EditNodeInput {
-        draft_key: str
-        plugin_id: str
-        slot: str
-        view_id: str
-        node_id: str
-        value: str
+    EditNodeValue {
+        target: PluginControlTarget
+        value: PluginControlValue
     }
     SubmitNodeInput {
-        draft_key: str
-        plugin_id: str
-        slot: str
-        view_id: str
-        node_id: str
+        target: PluginControlTarget
+        prefill: str
     }
     AnsiFocus { key: str, owner: ui.Id = ui.Id.none() }
     AnsiBlur { key: str }
@@ -147,7 +156,8 @@ priv struct PluginUiState {
     dialog_input_draft: str = ""
     dialog_selected_index: u64 = 0
     last_seen_notif_id: u64 = 0
-    input_drafts: Map<str, str> = Map.new<str, str>()
+    input_drafts: Map<PluginControlTarget, PluginControlValue> = Map.new()
+    last_value_request: Option<(PluginControlTarget, str)> = .None
     focused_ansi_key: str = ""
     ansi_last_size: Map<str, str> = Map.new<str, str>()
     last_pushed_topics: Map<str, str> = Map.new<str, str>()
@@ -177,6 +187,7 @@ priv fn reset_plugin_session(mut s: State) {
     s.plugin_ui.dialogs.retain(|dlg: PluginDialogRequest| -> bool { dlg.session_id.is_empty() })
     sync_active_dialog_draft(mut s)
     s.plugin_ui.input_drafts.clear()
+    s.plugin_ui.last_value_request = .None
     s.plugin_ui.focused_ansi_key = ""
     s.plugin_ui.ansi_last_size.clear()
     s.plugin_ui.shortcuts.clear()
@@ -298,6 +309,40 @@ priv fn enqueue_plugin_ui_event(mut s: State, ev: PluginUiEventPayload) {
     })
 }
 
+priv fn plugin_control_target(s: State, entry: PluginSlotEntry, node_id: str) -> PluginControlTarget {
+    PluginControlTarget {
+        session_revision: s.plugin_ui.session_revision, session_id: entry.session_id.clone()
+        plugin_id: entry.plugin_id.clone(), slot: entry.slot.clone(), view_id: entry.view_id.clone()
+        revision: entry.revision, node_id: node_id.clone()
+    }
+}
+
+priv fn current_plugin_control(s: State, target: PluginControlTarget) -> bool {
+    if target.session_revision != s.plugin_ui.session_revision ||
+        (!target.session_id.is_empty() && target.session_id != s.book.session) { return false }
+    for entry in s.plugin_ui.views {
+        if entry.revision == target.revision && entry.session_id == target.session_id &&
+            entry.plugin_id == target.plugin_id && entry.slot == target.slot && entry.view_id == target.view_id { return true }
+    }
+    if target.slot == "message.foot" && target.revision == 0 {
+        for message in s.plugin_ui.custom_messages {
+            if target.view_id == message.id && target.plugin_id == "renderer.${message.custom_type}" { return true }
+        }
+    }
+    false
+}
+
+priv fn plugin_input_value(s: State, target: PluginControlTarget, prefill: str) -> str {
+    if s.plugin_ui.input_drafts.lookup(target) is .Some(.Input(text)) { text.clone() } else { prefill.clone() }
+}
+
+priv fn plugin_value_event(mut s: State, target: PluginControlTarget, kind: str, json: str) {
+    enqueue_plugin_ui_event(mut s, PluginUiEventPayload {
+        plugin_id: target.plugin_id.clone(), slot: target.slot.clone(), view_id: target.view_id.clone()
+        node_id: target.node_id.clone(), kind: kind.clone(), value_json: json.clone()
+    })
+}
+
 priv fn plugin_ui_action(mut s: State, action: PluginUiAction) {
     match action {
         .EmitEvent { plugin_id, slot, view_id, node_id, kind, value_json, data, width, height } => {
@@ -306,19 +351,36 @@ priv fn plugin_ui_action(mut s: State, action: PluginUiAction) {
                 kind: kind.clone(), value_json: value_json.clone(), data: data.clone(), width, height
             })
         }
-        .EditNodeInput { draft_key, plugin_id, slot, view_id, node_id, value } => {
-            s.plugin_ui.input_drafts.insert(draft_key.clone(), value.clone())
-            enqueue_plugin_ui_event(mut s, PluginUiEventPayload {
-                plugin_id: plugin_id.clone(), slot: slot.clone(), view_id: view_id.clone(), node_id: node_id.clone()
-                kind: "change", value_json: std.json.encode(value)
-            })
+        .EditNodeValue { target, value } => {
+            if !current_plugin_control(s, target) { return }
+            let json = match value {
+                .Input(text) => std.json.encode(text)
+                .Slider(number) => slider_number(number)
+            }
+            // A change carries the entire current value. Replace only another
+            // unsent change at the very end of the queue for this exact field.
+            // The first event may already be in flight. Never cross a submit.
+            let count = s.controls.pending_rpc.len()
+            if count > 1 && s.plugin_ui.last_value_request is .Some((prior, id)) &&
+                target == prior && s.controls.pending_rpc[count - 1].id == id {
+                let _ = s.controls.pending_rpc.pop() ?? agent.Request {}
+            }
+            let index = s.controls.pending_rpc.len()
+            plugin_value_event(mut s, target, "change", json)
+            if s.controls.pending_rpc.len() > index {
+                s.plugin_ui.last_value_request = .Some((target.clone(), s.controls.pending_rpc[index].id.clone()))
+            } else if value is .Slider(_) {
+                s.notice = "插件暂忙，请稍后调整。"
+                return
+            }
+            s.plugin_ui.input_drafts.insert(target.clone(), value.clone())
         }
-        .SubmitNodeInput { draft_key, plugin_id, slot, view_id, node_id } => {
-            let val = s.plugin_ui.input_drafts.get(draft_key) ?? ""
-            enqueue_plugin_ui_event(mut s, PluginUiEventPayload {
-                plugin_id: plugin_id.clone(), slot: slot.clone(), view_id: view_id.clone(), node_id: node_id.clone()
-                kind: "submit", value_json: std.json.encode(val)
-            })
+        .SubmitNodeInput { target, prefill } => {
+            if !current_plugin_control(s, target) { return }
+            let value = plugin_input_value(s, target, prefill)
+            let before = s.controls.pending_rpc.len()
+            plugin_value_event(mut s, target, "submit", std.json.encode(value))
+            if s.controls.pending_rpc.len() == before { s.notice = "插件暂忙，请稍后按回车重试。" }
         }
         .AnsiFocus { key, .. } => {
             s.plugin_ui.focused_ansi_key = key.clone()
@@ -423,6 +485,12 @@ priv fn apply_plugin_views_payload(mut s: State, payload: PluginViewsPayload) {
     s.plugin_ui.message_renderers = payload.message_renderers.clone()
     let session = s.book.session.clone()
     s.plugin_ui.custom_messages = payload.custom_messages.filter { ce => ce.sid == session }
+    // Preserve an in-flight edit through identical polls. A replaced view owns its new values.
+    let stale = Vec.new<PluginControlTarget>()
+    for target in s.plugin_ui.input_drafts.keys_view() {
+        if !current_plugin_control(s, target) { stale.push(target.clone()) }
+    }
+    for target in stale { let _ = s.plugin_ui.input_drafts.remove(target) }
     for ce in s.plugin_ui.custom_messages {
         if ce.id.is_empty() || !s.plugin_ui.message_renderers.contains(ce.custom_type) { continue }
         let rkey = "${s.book.session}:${ce.id}"
@@ -753,42 +821,34 @@ priv fn render_plugin_node(s: State, entry: PluginSlotEntry, node: plugins.ViewN
         }
         "slider" => {
             let lbl = if !node.label.is_empty() { node.label.clone() } else { "滑杆" }
-            let min_v = node.min.to_f32()
-            let max_v = if node.max > node.min { node.max.to_f32() } else { min_v + 100.0 }
-            let step_v = if node.step > 0.0 { node.step.to_f32() } else { 1.0 }
-            let cur_v = std.f32.min(max_v, std.f32.max(min_v, node.value.to_f32()))
-            let slider_w = std.f32.max(96.0, std.f32.min(220.0, avail_w - 48.0))
-            let pid = entry.plugin_id.clone()
-            let sl = entry.slot.clone()
-            let vid = entry.view_id.clone()
-            let node_id = nid.clone()
+            let target = plugin_control_target(s, entry, nid)
+            let lo = node.min
+            let hi = std.f64.max(lo, node.max)
+            let step = if node.step > 0.0 { node.step } else { 1.0 }
+            let ticks = (hi - lo) / step
+            let disabled = node.disabled || !ticks.is_finite() || ticks <= 0.0
+            let value = if s.plugin_ui.input_drafts.lookup(target) is .Some(.Slider(n)) { n } else { node.value }
+            let current = std.f64.clamp(value, lo, hi)
+            let slider_w = std.f32.clamp(avail_w, 24.0, 320.0)
             v.col(key, ui.Box { gap: 4.0 }) { mut v =>
                 v.row("head", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                     v.text_box("lbl", lbl.clone(), .Hug, .Hug, v.style(ui.Style {
-                        font: theme_font(s, 12.0, false), color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                        font: theme_font(s, 12.0, false), color: .Some(bloodlineui.color(if disabled { t.muted } else { t.text })), text_trim: .Cap
                     }))
-                    v.text_box("val", "${cur_v.to_i64()}", .Hug, .Hug, v.style(ui.Style {
-                        font: tabular_font(11.5, true), color: .Some(bloodlineui.color(t.accent)), text_trim: .Cap
+                    v.text_box("val", slider_number(current), .Hug, .Hug, v.style(ui.Style {
+                        font: tabular_font(11.5, true), color: .Some(bloodlineui.color(if disabled { t.muted } else { t.accent })), text_trim: .Cap
                     }))
                 }
-                ui.kit.slider(mut v, "ctrl", lbl, cur_v,
-                    ui.kit.SliderSpec { min: min_v, max: max_v, step: step_v, width: slider_w },
-                    if t.dark { .Dark } else { .Light }) { new_val =>
-                    plugin_ui(.EmitEvent {
-                        plugin_id: pid.clone(), slot: sl.clone(), view_id: vid.clone(), node_id: node_id.clone()
-                        kind: "change", value_json: "${new_val.to_f64()}"
-                    })
+                number_slider(mut v, "ctrl", lbl,
+                    NumberSlider { low: lo, high: hi, step, value: current, disabled }, slider_w, t) { value =>
+                    plugin_ui(.EditNodeValue { target: target.clone(), value: .Slider(value) })
                 }
             }
         }
         "input" => {
-            let dkey = "${entry.plugin_id}:${entry.slot}:${entry.view_id}:$nid"
-            let cur = s.plugin_ui.input_drafts.get(dkey) ?? node.input_value.clone()
-            let pid = entry.plugin_id.clone()
-            let sl = entry.slot.clone()
-            let vid = entry.view_id.clone()
-            let node_id = nid.clone()
-            let dk = dkey.clone()
+            let target = plugin_control_target(s, entry, nid)
+            let cur = plugin_input_value(s, target, node.input_value)
+            let field_t = if node.disabled { bloodlineui.Theme { panel: t.page, text: t.muted, muted: t.border, ..t } } else { t }
             v.row(key, ui.Box { gap: 6.0, align: .Center }) { mut v =>
                 if !node.label.is_empty() {
                     v.text_box("lbl", node.label, .Hug, .Hug, v.style(ui.Style {
@@ -796,17 +856,16 @@ priv fn render_plugin_node(s: State, entry: PluginSlotEntry, node: plugins.ViewN
                     }))
                 }
                 v.field("field:${s.plugin_ui.session_revision}", node.placeholder, cur,
-                    ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move val =>
-                    plugin_ui(.EditNodeInput {
-                        draft_key: dk.clone(), plugin_id: pid.clone(), slot: sl.clone()
-                        view_id: vid.clone(), node_id: node_id.clone(), value: move val
-                    })
+                    ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: bloodlineui.field_style(mut v, field_t, false) }) { move val =>
+                    plugin_ui(.EditNodeValue { target: target.clone(), value: .Input(move val) })
                 }
+                if !node.label.is_empty() { v.describe_label(node.label) }
+                if node.disabled { v.describe(ui.DISABLED, cur); return }
                 v.on_input { move ev =>
                     match ev.kind {
+                        .Key { key: .Enter, repeat: true } => .Take
                         .Key { key: .Enter, .. } => .Send(plugin_ui(.SubmitNodeInput {
-                            draft_key: dkey.clone(), plugin_id: entry.plugin_id.clone(), slot: entry.slot.clone()
-                            view_id: entry.view_id.clone(), node_id: nid.clone()
+                            target: target.clone(), prefill: node.input_value.clone()
                         }))
                         _ => .Pass
                     }
@@ -906,16 +965,20 @@ priv fn render_plugin_node(s: State, entry: PluginSlotEntry, node: plugins.ViewN
         "group" => {
             let g = std.f32.min(20.0, std.f32.max(2.0, node.gap.to_f32()))
             if node.direction == "row" {
+                let count = std.num.max(1u64, node.children.len()).to_f32()
+                let font = theme_font(s, 12.0, true)
+                let title_w = if node.title.is_empty() { 0.0f32 } else { v.measure_text(node.title, font).ceil() + g }
+                let cell_w = std.f32.max(0.0, avail_w - title_w - g * (count - 1.0)) / count
                 v.row(key, ui.Box { gap: g, align: .Center }) { mut v =>
                     if !node.title.is_empty() {
                         v.text_box("title", node.title, .Hug, .Hug, v.style(ui.Style {
-                            font: theme_font(s, 12.0, true), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                            font, color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                         }))
                     }
                     for i in 0..node.children.len() {
                         let ch = node.children[i]
                         let ck = plugin_node_key("c", i, ch)
-                        render_plugin_node(s, entry, ch, ck, depth + 1, mut v, t, avail_w)
+                        render_plugin_node(s, entry, ch, ck, depth + 1, mut v, t, cell_w)
                     }
                 }
             } else {

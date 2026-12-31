@@ -1,0 +1,126 @@
+namespace desktop
+
+priv fn slider_number(value: f64) -> str {
+    if value == 0.0 { return "0" }
+    let text = ""
+    std.text.push_f64_shortest_compact(mut text, value)
+    move text
+}
+
+// Only the drawn coordinates are f32. Count steps and recover ordinary
+// decimal values before crossing the plugin boundary.
+priv fn slider_at_step(n: f64, lo: f64, hi: f64, step: f64) -> f64 {
+    if n <= 0.0 { return lo }
+    let scale = 1.0f64
+    for _ in 0..=18 {
+        let start = (lo * scale).round()
+        let increment = (step * scale).round()
+        if increment > 0.0 && start / scale == lo && increment / scale == step {
+            return std.f64.clamp((start + n * increment) / scale, lo, hi)
+        }
+        scale *= 10.0
+    }
+    std.f64.clamp(lo + n * step, lo, hi)
+}
+
+@derive(Copy)
+priv struct NumberSlider {
+    low: f64
+    high: f64
+    step: f64
+    value: f64
+    disabled: bool = false
+}
+
+priv fn slider_key_value(r: NumberSlider, key: ui.KeyIn, rtl: bool) -> Option<f64> {
+    if key is .Home { return .Some(r.low) }
+    if key is .End { return .Some(r.high) }
+    let delta = match key {
+        .Left => if rtl { 1.0f64 } else { -1.0f64 }
+        .Right => if rtl { -1.0f64 } else { 1.0f64 }
+        .Up => 1.0f64
+        .Down => -1.0f64
+        .PageUp => 10.0f64
+        .PageDown => -10.0f64
+        _ => return .None
+    }
+    let index = (r.value - r.low) / r.step
+    let nearest = index.round()
+    // A range may end with a short step. Moving back from the endpoint
+    // must land on the last detent, including for negative minima.
+    let base = if slider_at_step(nearest, r.low, r.high, r.step) == r.value { nearest }
+        else if delta < 0.0 { index.ceil() } else { index.floor() }
+    .Some(slider_at_step(base + delta, r.low, r.high, r.step))
+}
+
+priv fn slider_drag_value(r: NumberSlider, fraction: f64) -> f64 {
+    if fraction <= 0.0 { return r.low }
+    if fraction >= 1.0 { return r.high }
+    let distance = fraction * (r.high - r.low)
+    let value = slider_at_step((distance / r.step).round(), r.low, r.high, r.step)
+    let raw = r.low + distance
+    if r.high - raw < (value - raw).abs() { r.high } else { value }
+}
+
+priv fn number_slider(mut v: ui.View<Msg>, key: str, label: str, r: NumberSlider, width: f32, t: bloodlineui.Theme,
+    change: |f64| -> Msg) {
+    let span = r.high - r.low
+    let steps = span / r.step
+    let disabled = r.disabled || steps <= 0.0 || !steps.is_finite()
+    let area = ui.Size { w: std.f32.max(24.0, width), h: 24.0 }
+    let rtl = v.rtl()
+    let ratio = if span > 0.0 { std.f32.clamp(((r.value - r.low) / span).to_f32(), 0.0, 1.0) } else { 0.0f32 }
+    v.stack(key, ui.Box { w: .Fixed { pt: area.w }, h: .Fixed { pt: area.h } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        if disabled {
+            v.col("action", ui.Box { w: .Fill, h: .Fill }) { _ => }
+            v.describe_label(label)
+            v.describe(ui.DISABLED, slider_number(r.value))
+        } else {
+            let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+            v.button_box("action", "", .Fill, .Fill, clear, change(slider_key_value(r, .Up, rtl) ?? r.value))
+            v.describe_label(label)
+            v.describe(0u8, slider_number(r.value))
+            let first = r.low.to_f32()
+            let last = r.high.to_f32()
+            if first.is_finite() && last.is_finite() && last > first {
+                v.describe_range(r.value.to_f32(), first, last, true, true)
+            }
+            v.on_drag { e =>
+                if e.kind is .Cancel { return .None }
+                let x = std.f32.clamp((e.x - e.rect.x - 8.0) / std.f32.max(1.0, e.rect.w - 16.0), 0.0, 1.0)
+                let p = if rtl { 1.0 - x } else { x }
+                let next = slider_drag_value(r, p.to_f64())
+                if next == r.value { .None } else { .Some(change(next)) }
+            }
+            for k in [ui.KeyIn.Left, .Right, .Up, .Down, .PageUp, .PageDown, .Home, .End] {
+                if slider_key_value(r, k, rtl) is .Some(value) { v.on_key(k, ui.Mods {}, change(value)) }
+            }
+        }
+        v.canvas_static("rail", area) { mut c =>
+            let left = if rtl { area.w - 8.0 } else { 8.0f32 }
+            let right = area.w - left
+            let x = left + (right - left) * ratio
+            rail_line(mut c, left, 12.0, right, 12.0, 4.0, ui.Color.from_rgb(t.muted, if t.dark { 0.48 } else { 0.40 }))
+            if ratio > 0.0 {
+                let active = if disabled { ui.Color.from_rgb(t.muted, 0.45) } else { bloodlineui.color(t.accent) }
+                rail_line(mut c, left, 12.0, x, 12.0, 4.0, active)
+            }
+        }
+        v.decorative()
+        let travel = area.w - 16.0
+        let thumb_x = travel * ratio
+        v.row("position", ui.Box { w: .Fill, h: .Fill, align: .Center,
+            pad: ui.Insets { left: thumb_x, right: travel - thumb_x } }) { mut v =>
+            let thumb = v.style(ui.Style {
+                corners: .Circle, radius: 8.0
+                bg: .Some(bloodlineui.color(if disabled { t.raised } else { 0xffffff }))
+                border: .Some(ui.Color.from_rgb(t.text, 0.16)), border_w: 0.75
+                shadow_blur: 2.0, shadow_dy: 0.5, shadow_alpha: 0.20
+                focus_for: if disabled { ui.Id.none() } else { owner }
+            })
+            v.col("thumb", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: thumb }) { _ => }
+        }
+        v.decorative()
+    }
+}

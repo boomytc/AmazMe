@@ -220,9 +220,9 @@ priv fn icon_editor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 v.describe_label(labels[i])
             }
         }
-        ui.kit.slider(mut v, "slider", "连笔风格", p.pen.to_f32(),
-            ui.kit.SliderSpec { min: 0.0, max: 100.0, step: 1.0, width: fit - 34.0 },
-            if t.dark { .Dark } else { .Light }) { value => icon_msg(.Pen { value: value.to_u64() }) }
+        number_slider(mut v, "slider", "连笔风格", NumberSlider {
+            low: 0.0, high: 100.0, step: 1.0, value: p.pen.to_f64()
+        }, fit - 34.0, t) { value => icon_msg(.Pen { value: value.to_u64() }) }
     }
     v.row("export", ui.Box { gap: 6.0, align: .Center }) { mut v =>
         icon_caption(mut v, "hint", "菜单栏保持单色", t.muted, 12.0, false)

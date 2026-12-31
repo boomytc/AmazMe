@@ -430,6 +430,20 @@ class ReferencePlugin:
             return {"ok": ok, "result": res}
         if name == "ref-get-events":
             return {"ok": True, "events": list(self._contract_events)}
+        if name == "ref-status" and params.get("args", "").strip() == "controls":
+            children = [
+                {"kind": "text", "id": "title", "text": "文件检查", "bold": True},
+                {"kind": "input", "id": "path", "label": "目录", "value": "Sources", "placeholder": "选择目录"},
+                {"kind": "input", "id": "mode", "label": "模式", "value": "仅检查", "disabled": True},
+                {"kind": "slider", "id": "weight", "label": "匹配程度", "value": 0.25, "min": 0, "max": 1, "step": 0.05},
+                {"kind": "slider", "id": "fixed", "label": "锁定值", "value": 0.7, "min": 0, "max": 1,
+                 "step": 0.1, "disabled": True},
+            ]
+            ok, _ = self.call_host("ui.view_update", {
+                "sessionId": sid, "slot": "panel.right_tab", "viewId": "ref-controls",
+                "title": "检查选项", "node": {"kind": "group", "id": "settings", "gap": 12, "children": children},
+            })
+            return {"ok": ok, "output": "controls"}
         if name == "ref-status":
             _, state_res = self.call_host("state.get", {"topic": "model.selection"})
             model_val = state_res.get("value") or {}
@@ -494,6 +508,19 @@ class ReferencePlugin:
     def handle_ui_event(self, params: dict) -> dict:
         sid = params.get("sessionId", "")
         kind = params.get("kind", "")
+        if params.get("viewId") == "ref-controls":
+            node = params.get("nodeId")
+            if kind == "submit" and node == "path":
+                text = "检查目录 · " + (params.get("value") or "未指定")
+            elif kind == "change" and node == "weight":
+                text = f"匹配程度 · {params.get('value')}"
+            else:
+                return {"handled": False}
+            ok, _ = self.call_host("ui.view_update", {
+                "sessionId": sid, "slot": "composer.footer", "viewId": "selection",
+                "node": {"kind": "text", "id": "selected", "text": text},
+            })
+            return {"handled": ok}
         if kind == "click" and params.get("nodeId") == "btn-refresh":
             self._clicks += 1
             self.call_host(

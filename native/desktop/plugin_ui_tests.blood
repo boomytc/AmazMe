@@ -82,9 +82,11 @@ test "all 10 declarative ViewNode primitives render via BloodlineUI and emit can
         s.controls.pending_rpc.clear()
 
         // Trigger input edit & submit -> kind="change" & kind="submit"
-        let dk = "amazme.ref:composer.below:all-10:inp-1"
-        act(mut s, plugin_ui(.EditNodeInput { draft_key: dk.clone(), plugin_id: "amazme.ref", slot: "composer.below", view_id: "all-10", node_id: "inp-1", value: "hello" }))
-        act(mut s, plugin_ui(.SubmitNodeInput { draft_key: dk, plugin_id: "amazme.ref", slot: "composer.below", view_id: "all-10", node_id: "inp-1" }))
+        let field = base.child("c:inp-1").child("field:${s.plugin_ui.session_revision}")
+        click(mut scene, mut s, field)
+        scene.input(mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+        scene.input(mut s, .Commit { text: "hello", composed: false })
+        scene.input(mut s, .Key { key: .Enter })
         let found_chg = for req in s.controls.pending_rpc {
             if req.op == "plugin_ui_event" && req.text.contains("\"kind\":\"change\"") && req.text.contains("\"hello\"") { break true }
         } else { false }
@@ -93,6 +95,136 @@ test "all 10 declarative ViewNode primitives render via BloodlineUI and emit can
         } else { false }
         assert found_chg && found_sub
     }
+}
+
+test "plugin fields submit the displayed prefill or an explicit empty edit and follow view replacement" {
+    let s = plugin_demo_state()
+    let entry = slot_entry("composer.below", "filter", "",
+        plugins.parse_view_node_json("{\"kind\":\"input\",\"id\":\"term\",\"label\":\"筛选\",\"value\":\"预填值\"}")?)
+    apply_plugin_views_payload(mut s, PluginViewsPayload { views: [entry.clone()] })
+    let target = plugin_control_target(s, entry, "term")
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let field = ui.key("root").child("body").child("slot:composer.below").child("v:amazme.ref:filter:0").child("node").child("field:0")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, field)
+    scene.input(mut s, .Key { key: .Enter })
+    assert s.controls.pending_rpc.len() == 1
+    let first = std.json.Cursor.new(s.controls.pending_rpc[0].text)
+    assert first.field("kind")?.as_str()? == "submit" && first.field("value")?.as_str()? == "预填值"
+    scene.input(mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    scene.input(mut s, .Key { key: .Backspace })
+    apply_plugin_views_payload(mut s, PluginViewsPayload { views: [entry.clone()] })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Enter })
+    assert s.controls.pending_rpc.len() == 3
+    let cleared = std.json.Cursor.new(s.controls.pending_rpc[2].text)
+    assert cleared.field("kind")?.as_str()? == "submit" && cleared.field("value")?.as_str()?.is_empty()
+    s.controls.pending_rpc.clear()
+    entry.revision += 1
+    entry.node.input_value = "更新值"
+    apply_plugin_views_payload(mut s, PluginViewsPayload { views: [entry.clone()] })
+    act(mut s, plugin_ui(.EditNodeValue { target, value: .Input("过期") }))
+    assert s.plugin_ui.input_drafts.is_empty() && s.controls.pending_rpc.is_empty()
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, field)
+    scene.input(mut s, .Key { key: .Enter })
+    assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].text.contains("更新值")
+    assert s.note.doc.text().is_empty() && s.conversation.plan.is_none()
+}
+
+test "disabled plugin fields and sliders reject focus, typing, activation and drag" {
+    let s = plugin_demo_state()
+    let entry = slot_entry("composer.below", "settings", "", plugins.ViewNode {
+        kind: "group", children: [
+            plugins.ViewNode { kind: "input", id: "q", label: "筛选", input_value: "锁定", disabled: true }
+            plugins.ViewNode { kind: "slider", id: "t", label: "温度", value: 0.25, min: 0.0, max: 1.0, step: 0.05, disabled: true }
+        ]
+    })
+    apply_plugin_views_payload(mut s, PluginViewsPayload { views: [entry.clone()] })
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let base = ui.key("root").child("body").child("slot:composer.below").child("v:amazme.ref:settings:0").child("node")
+    let field = base.child("c:q").child("field:0")
+    let slider = base.child("c:t")
+    let action = slider.child("ctrl").child("action")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.a11y.speak(slider.child("head").child("val")).contains("0.25")
+    for id in [field, action] {
+        assert scene.a11y.node(id) is .Some(sem) && sem.flags & ui.DISABLED != 0u8
+        click(mut scene, mut s, id)
+        scene.input(mut s, .Focus { id })
+        scene.input(mut s, .Activate { id })
+        scene.input(mut s, .Key { key: .Right })
+        scene.input(mut s, .Commit { text: "blocked", composed: false })
+        scene.input(mut s, .Key { key: .Enter })
+        assert scene.focused() != id
+    }
+    let r = box(scene, action)
+    scene.input(mut s, .Down { x: r.x + 8.0, y: r.y + 8.0 })
+    scene.input(mut s, .Move { x: r.x + r.w - 10.0, y: r.y + 8.0 })
+    scene.input(mut s, .Up { x: r.x + r.w - 10.0, y: r.y + 8.0 })
+    assert s.controls.pending_rpc.is_empty() && s.plugin_ui.input_drafts.is_empty()
+}
+
+test "plugin slider labels and numeric events agree on decimal increments before the plugin responds" {
+    let s = plugin_demo_state()
+    let entry = slot_entry("composer.below", "level", "",
+        plugins.parse_view_node_json("{\"kind\":\"slider\",\"id\":\"t\",\"label\":\"温度\",\"min\":-0.5,\"max\":1.0,\"step\":0.1,\"value\":-0.2}")?)
+    apply_plugin_views_payload(mut s, PluginViewsPayload { views: [entry.clone()] })
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let slider = ui.key("root").child("body").child("slot:composer.below").child("v:amazme.ref:level:0").child("node")
+    let action = slider.child("ctrl").child("action")
+    let label = slider.child("head").child("val")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let thumb = slider.child("ctrl").child("position").child("thumb")
+    let .Some(ix) = scene.slab.shown.find(thumb) else { assert false; return }
+    assert scene.slab.shown.style[ix].focus_for == action && box(scene, thumb).w == 16.0
+    let .Some(hit) = scene.slab.shown.find(action) else { assert false; return }
+    assert scene.slab.shown.style[hit].focus_for.is_none() && box(scene, action).h == 24.0
+    let before = box(scene, thumb)
+    scene.input(mut s, .Focus { id: action })
+    for expected in ["-0.1", "0", "0.1", "0.2", "0.3"] {
+        scene.input(mut s, .Key { key: .Right })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.a11y.speak(label).contains(expected) && scene.a11y.speak(action).contains(expected)
+        assert s.controls.pending_rpc.len() == 1
+        let sent = std.json.Cursor.new(s.controls.pending_rpc[0].text)
+        assert sent.field("kind")?.as_str()? == "change" && sent.field("node_id")?.as_str()? == "t"
+        assert sent.field("value")?.as_f64()? == std.num.parse_f64(expected)?
+        s.controls.pending_rpc.clear()
+    }
+    assert box(scene, thumb).x > before.x && box(scene, thumb).y == before.y
+    assert slider_number(slider_at_step(3.0, 0.025, 1.0, 0.1)) == "0.325"
+    assert slider_at_step(1.0, 1_000_000.001, 1_000_001.0, 0.001) == 1_000_000.002
+    assert slider_number(slider_at_step(20.0, -1.0, 1.0, 0.1)) == "1"
+    entry.revision += 1
+    entry.node.step = 0.01
+    apply_plugin_views_payload(mut s, PluginViewsPayload { views: [entry.clone()] })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let r = box(scene, action)
+    let y = r.y + r.h / 2.0
+    scene.input(mut s, .Down { x: r.x + 8.0, y })
+    let first = s.controls.pending_rpc[0].clone()
+    for i in 1..=32 {
+        scene.input(mut s, .Move { x: r.x + r.w * i.to_f32() / 32.0, y })
+    }
+    scene.input(mut s, .Up { x: r.x + r.w, y })
+    let n = s.controls.pending_rpc.len()
+    assert n > 1 && s.controls.pending_rpc[0] == first
+    assert std.json.Cursor.new(s.controls.pending_rpc[n - 1].text).field("value")?.as_f64()? == 1.0
+    apply_plugin_views_payload(mut s, PluginViewsPayload {})
+    assert s.plugin_ui.input_drafts.is_empty()
 }
 
 test "all 14 fine-grained UI slots render cleanly at 1120px and narrow 600px with zero empty footprint" {
@@ -351,8 +483,10 @@ test "plugin snapshots follow the restored session and reject responses from an 
     let stale = agent.Request { op: "plugin_views_list", session: a.id.clone() }
     let patch = PluginViewsPayload { editor_actions: [PluginEditorAction { id: 10, session_id: a.id.clone(), action: "set", text: "late" }] }
     act(mut s, .Typed { value: "草稿甲" })
-    act(mut s, plugin_ui(.EditNodeInput { draft_key: "field", plugin_id: "p", slot: "composer.below",
-        view_id: "v", node_id: "filter", value: "甲的查询" }))
+    let entry = slot_entry("composer.below", "v", "", plugins.ViewNode { kind: "input", id: "filter" })
+    let target = plugin_control_target(s, entry, "filter")
+    s.plugin_ui.views.push(move entry)
+    act(mut s, plugin_ui(.EditNodeValue { target, value: .Input("甲的查询") }))
     act(mut s, plugin_ui(.AnsiFocus { key: "p:composer.below:v:panel" }))
     assert !s.plugin_ui.pending_state_pushes.is_empty() && !s.controls.pending_rpc.is_empty()
     act(mut s, .Visit { session: b.id.clone(), folder: b.folder.clone() })
@@ -825,4 +959,91 @@ test "desktop wires plugin_shortcut_trigger, plugin_render_message ANSI output, 
         if r.op == "fetch_balance" && r.model == "ref-cloud" { break true }
     } else { false }
     assert saw_dynamic_bal
+}
+
+test "rapid edits preserve the first in-flight change, latest text and final submit without crossing other inputs" {
+    let s = plugin_demo_state()
+    let entry = slot_entry("composer.below", "filter", "",
+        plugins.parse_view_node_json("{\"kind\":\"input\",\"id\":\"term\",\"label\":\"筛选\"}")?)
+    apply_plugin_views_payload(mut s, PluginViewsPayload { views: [entry.clone()] })
+    let target = plugin_control_target(s, entry, "term")
+    for n in 0..82 {
+        act(mut s, plugin_ui(.EditNodeValue { target: target.clone(), value: .Input("目录$n") }))
+    }
+    act(mut s, plugin_ui(.SubmitNodeInput { target: target.clone(), prefill: "" }))
+    let count = s.controls.pending_rpc.len()
+    let sent = std.json.Cursor.new(s.controls.pending_rpc[count - 1].text)
+    assert sent.field("kind")?.as_str()? == "submit"
+    assert sent.field("value")?.as_str()? == "目录81"
+    assert std.json.Cursor.new(s.controls.pending_rpc[0].text).field("value")?.as_str()? == "目录0"
+    assert std.json.Cursor.new(s.controls.pending_rpc[count - 2].text).field("value")?.as_str()? == "目录81"
+    let previous_submit = s.controls.pending_rpc[count - 1].clone()
+    for n in 0..48 {
+        act(mut s, plugin_ui(.EditNodeValue { target: target.clone(), value: .Input("位置$n") }))
+    }
+    act(mut s, plugin_ui(.SubmitNodeInput { target: target.clone(), prefill: "" }))
+    assert s.controls.pending_rpc[count - 1] == previous_submit
+    let last = s.controls.pending_rpc.len() - 1
+    assert std.json.Cursor.new(s.controls.pending_rpc[last].text).field("value")?.as_str()? == "位置47"
+    assert s.note.doc.len() == 0 && s.conversation.plan.is_none()
+}
+
+test "a numeric slider reaches both stops and respects short final steps and right-to-left direction" {
+    let r = NumberSlider { low: -0.5, high: 0.5, step: 0.3, value: 0.5 }
+    assert slider_key_value(r, .Left, false) == .Some(0.4)
+    assert slider_key_value(r, .Right, true) == .Some(0.4)
+    assert slider_drag_value(r, 0.96) == 0.5 && slider_drag_value(r, 0.94) == 0.4
+    assert slider_key_value(r, .Right, false) == .Some(0.5)
+    r.value = 0.4
+    assert slider_key_value(r, .Right, false) == .Some(0.5)
+    assert slider_key_value(r, .Down, false) == .Some(0.1)
+    assert slider_key_value(r, .PageDown, false) == .Some(-0.5)
+    assert slider_key_value(r, .Home, false) == .Some(-0.5) && slider_key_value(r, .End, false) == .Some(0.5)
+}
+
+test "keyboard steps stay exact even when adjacent detents share one f32 coordinate" {
+    let r = NumberSlider { low: 0.0, high: 1.0, step: 0.00000001, value: 0.5 }
+    assert slider_key_value(r, .Right, false) == .Some(0.50000001)
+    assert slider_key_value(r, .Left, false) == .Some(0.49999999)
+    let d = NumberSlider { low: 1_000_000.001, high: 1_000_001.0, step: 0.001, value: 1_000_000.002 }
+    assert slider_key_value(d, .Right, false) == .Some(1_000_000.003)
+    assert slider_key_value(d, .Left, false) == .Some(1_000_000.001)
+}
+
+test "sliders fit a right panel alone and in pairs with matching hit regions and endpoints" {
+    for pair in [false, true] {
+        let s = plugin_demo_state()
+        s.conversation.viewport = 1120.0
+        s.conversation.viewport_h = 620.0
+        let r = plugins.ViewNode { kind: "slider", id: "t", label: "匹配程度", min: 0.0, max: 1.0, step: 0.05, value: 1.0 }
+        let group = plugins.ViewNode {
+            kind: "group", id: "config", direction: if pair { "row" } else { "column" }
+            children: [r.clone(), plugins.ViewNode { id: "next", label: "阈值", ..r.clone() }]
+        }
+        let entry = slot_entry("panel.right_tab", "form", "检查选项", group)
+        let tab = plugin_right_tab_key(entry)
+        s.plugin_ui.views.push(move entry)
+        act(mut s, .SetRightPane { tab: tab.clone() })
+        let scene = ui.Scene.open<Msg>(4096, 1120.0, 620.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        let root = ui.key("root").child("right-pane").child("right-body:$tab").child("plugin-right-tab")
+        let left = root.child("c:t").child("ctrl")
+        let right = root.child("c:next").child("ctrl")
+        let frame = box(scene, root)
+        let a = box(scene, left.child("action"))
+        let b = box(scene, right.child("action"))
+        assert aligned(a.x, frame.x) && aligned(b.x + b.w, frame.x + frame.w) && aligned(a.w, b.w)
+        if pair { assert aligned(a.y, b.y) && a.x + a.w + 5.0 <= b.x }
+        else { assert aligned(a.x, b.x) && a.y + a.h <= b.y }
+        let thumb = box(scene, right.child("position").child("thumb"))
+        assert aligned(thumb.x + thumb.w, b.x + b.w)
+        scene.input(mut s, .Down { x: b.x + 8.0, y: b.y + 12.0 })
+        scene.input(mut s, .Up { x: b.x + 8.0, y: b.y + 12.0 })
+        assert s.controls.pending_rpc.len() == 1
+        let reply = std.json.Cursor.new(s.controls.pending_rpc[0].text)
+        assert reply.field("node_id")?.as_str()? == "next" && reply.field("value")?.as_f64()? == 0.0
+    }
 }

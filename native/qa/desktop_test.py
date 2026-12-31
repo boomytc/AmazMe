@@ -954,6 +954,52 @@ def side_panels(bindir):
     print("ok • side views, folder results, external ANSI key delivery and compact panel dismissal")
 
 
+def plugin_controls(bindir):
+    """Exercise a real external session facet and the field values macOS exposes."""
+    with Lab(bindir) as lab:
+        source = Path(__file__).resolve().parents[1] / "plugins" / "reference_plugin"
+        sid = "control-values"
+        for req in [
+            dict(op="packages_install", id="setup", text=json.dumps({"source": str(source), "confirm": True})),
+            dict(op="create", id="new", session=sid, folder=str(lab.folder), title="检查工作区"),
+            dict(op="plugin_command_run", id="controls", session=sid,
+                 text=json.dumps({"name": "ref-status", "args": "controls"})),
+        ]:
+            assert lab.ask("agent", flow=req)["flow"]["status"] == "ok"
+        ui = Workbench(lab)
+        with ui.open("--session", sid, "--width", "1152", "--height", "680", isolated=True):
+            ui.act("type", "保留草稿")
+            ui.act("press", "展开右侧边栏")
+            ui.visible("检查选项")
+            ui.act("press", "检查选项")
+            ui.visible("文件检查")
+            for _ in range(32):
+                if ui.info().get("focused", {}).get("description") == "目录":
+                    break
+                ui.act("tab")
+            assert ui.note() == "Sources"
+            ui.act("return")
+            ui.visible("检查目录 · Sources")
+            ui.act("select-all")
+            ui.act("backspace")
+            ui.act("return")
+            ui.visible("检查目录 · 未指定")
+            ui.act("type", "Sources/UI")
+            ui.act("return")
+            ui.visible("检查目录 · Sources/UI")
+            ui.act("tab")
+            until(lambda: ui.info().get("focused", {}).get("title") == "匹配程度", "skip the disabled field")
+            assert ui.note() == "0.25"
+            ui.act("right")
+            ui.visible("匹配程度 · 0.3")
+            assert ui.note() == "0.3" and ui.drafts() == ["保留草稿"]
+            ui.evidence("plugin-controls")
+            ui.act("tab")
+            assert ui.info().get("focused", {}).get("title") != "锁定值"
+        assert lab.agent("show", sid)["view"]["phase"] == "idle"
+    print("ok • plugin prefill, explicit clearing, disabled fields and a decimal slider without sending a draft")
+
+
 def voice_controls(bindir):
     """Replace only the private lab's capture bridge. Never request microphone access."""
     with Lab(bindir) as lab:
@@ -1254,6 +1300,7 @@ if __name__ == "__main__":
     titlebar(Path(sys.argv[1]))
     sidebar_actions(Path(sys.argv[1]))
     side_panels(Path(sys.argv[1]))
+    plugin_controls(Path(sys.argv[1]))
     icon_appearance(Path(sys.argv[1]))
     main(Path(sys.argv[1]))
     picker_panels(Path(sys.argv[1]))
