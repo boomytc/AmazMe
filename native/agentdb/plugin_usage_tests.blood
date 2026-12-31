@@ -13,6 +13,9 @@ test "plugin usage keys persist per session without replacing attempts or same-t
         let original = d.db.query("SELECT sid,run FROM usage_ledger WHERE seq=1000000001 ORDER BY sid")?
         assert original.len() == 2 && cell(original, 0, 1)? == "plugin-1" && cell(original, 1, 1)? == "plugin-1"
         let _ = d.db.exec("""
+            INSERT INTO messages VALUES('s',1000000000,'{"seq":1000000000,"role":"user","text":"before"}');
+            INSERT INTO history VALUES('s','main',1000000000);
+            INSERT INTO context_marks VALUES('s',1000000000,'user');
             INSERT INTO attempts(sid,attempt,run,branch,kind,writing,resource,folder,phase,reserved,started,billed,input,output)
             VALUES ('s',1000000001,'native','main','model',0,'','','done',0,20,1,100,10);
             """)?

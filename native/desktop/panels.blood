@@ -206,7 +206,8 @@ priv fn right_activity_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
         let has_usage = m.session_input > 0 || m.session_output > 0
         let source = cost_source(cost, has_usage)
         let amount = if cost_complete(cost) { " ${cost_amount(cost)}" } else { "" }
-        body_text(mut v, "tokens", "${format_tokens_compact(m.context_tokens)} / ${format_tokens_compact(m.context_window)} · $source$amount", t)
+        let used = if s.context_monitor.context_known { format_tokens_compact(m.context_tokens) } else { "—" }
+        body_text(mut v, "tokens", "$used / ${format_tokens_compact(m.context_window)} · $source$amount", t)
         let exact = "${context_tooltip(s.context_monitor)} · ${cost_detail(cost, has_usage)}"
         v.describe_label(exact)
         hint_for(mut v, exact, t)

@@ -20,7 +20,7 @@ priv fn usage_response(mut s: State, req: agent.Request, revision: u64, reply: a
     if reply.usage is .Some(u) && u.period == req.text {
         s.usage.data = .Some(u.clone())
         if s.controls.settings_tab == "usage" && !s.book.session.is_empty() {
-            enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: s.book.session.clone() })
+            request_usage_detail(mut s)
         }
     } else { s.usage.error = "未收到所选时段的用量，请刷新。" }
 }

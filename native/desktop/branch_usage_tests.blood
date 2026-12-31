@@ -1,0 +1,138 @@
+namespace desktop
+
+priv fn receipt(branch: str, seq: u64) -> agent.Reply {
+    let detail = agent.UsageDetail {
+        branch: branch.clone(), turn_known: true, context_known: true, session_rate_duration_ms: 2_500
+        session_rate_output: 175, recent_tps_tenths: [1_000, 400, 300], ..quote_fixture()
+    }
+    agent.Reply { status: "ok", seq, usage_detail: .Some(move detail) }
+}
+
+test "changing branches coalesces only usage for that branch and ignores stale samples and failures" {
+    let c = agent.Session { id: "quote", seq: 3, folder: "/demo", phase: "done", run: "r", input: 55, output: 9, used: 64 }
+    let s = seeded_dialogue_chat(c.clone())
+    s.online = true
+    s.controls.pending_rpc.clear()
+    s.context_monitor.open = true
+    request_usage_detail(mut s)
+    request_usage_detail(mut s)
+    assert s.controls.pending_rpc.len() == 1
+    let main = s.controls.pending_rpc[0].clone()
+    assert main.branch == "main" && main.session == c.id && main.after == c.seq
+    control_rpc_received(mut s, main, receipt("main", c.seq))
+    assert s.context_monitor.sampled && s.context_monitor.metrics.context_tokens == 60_000
+    request_usage_detail(mut s)
+    let other = agent.Request { op: "bg_jobs", session: c.id.clone() }
+    enqueue_control_rpc(mut s, other.clone())
+    let side = agent.Session { branch: "fix", seq: 6, run: "", phase: "idle", used: 0, ..c.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(side.clone()) })
+    assert !s.context_monitor.sampled && !s.context_monitor.context_known && !s.context_monitor.turn_known
+    assert s.context_monitor.session_rate_duration_ms == 0 && s.context_monitor.metrics.recent_tps_tenths.is_empty()
+    assert build_state_topic_json(s, "usage.context") == "null"
+    assert s.controls.pending_rpc.len() == 2 && s.controls.pending_rpc[0] == other
+    let fix = s.controls.pending_rpc[1].clone()
+    assert fix.op == "usage_detail" && fix.session == c.id && fix.branch == "fix" && fix.after == side.seq
+    chat_received(mut s, main, s.revision, agent.Reply { status: "offline" }, 300)
+    assert s.online && s.controls.pending_rpc.contains(fix)
+    control_rpc_received(mut s, main, receipt("main", 6))
+    assert !s.context_monitor.sampled && s.controls.pending_rpc.contains(fix)
+    control_rpc_received(mut s, fix, receipt("main", 6))
+    assert !s.context_monitor.sampled
+    request_usage_detail(mut s)
+    control_rpc_received(mut s, fix, receipt("fix", 5))
+    assert !s.context_monitor.sampled
+    request_usage_detail(mut s)
+    control_rpc_received(mut s, fix, receipt("fix", 6))
+    assert s.context_monitor.sampled && s.context_monitor.context_known && s.context_monitor.turn_known
+    assert s.controls.pending_rpc == [other.clone()]
+    let newer = agent.Session { input: 71, seq: 11, ..c.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(newer.clone()) })
+    let back = s.controls.pending_rpc[1].clone()
+    assert back.branch == "main" && back.after == newer.seq
+    control_rpc_received(mut s, main, receipt("main", 3))
+    assert !s.context_monitor.sampled && s.controls.pending_rpc.contains(back)
+    control_rpc_received(mut s, back, receipt("main", 11))
+    assert s.context_monitor.sampled && s.controls.pending_rpc == [other.clone()]
+}
+
+test "unknown branch occupancy and missing turn have no misleading zero or cached share" {
+    let c = agent.Session { id: "quote", seq: 4, folder: "/demo", phase: "idle", branch: "fresh", input: 500 }
+    let s = seeded_dialogue_chat(c.clone())
+    let q = agent.Request { op: "usage_detail", session: "quote", branch: "fresh" }
+    let missing = agent.UsageDetail { branch: "fresh", ..quote_fixture() }
+    let frame = agent.Reply { status: "ok", seq: c.seq, usage_detail: .Some(missing.clone()) }
+    s.context_monitor.open = true
+    control_rpc_received(mut s, q, frame)
+    let mon = s.context_monitor
+    assert mon.sampled && !mon.turn_known && !mon.context_known && mon.metrics.context_tokens == 0
+    assert !mon.metrics.warning && context_ring_label(mon) == "—" && !context_tooltip(mon).contains("%")
+    assert build_state_topic_json(s, "usage.context") == "null" && mon.metrics.session_input == 206_000
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let panel = popover_anchor().child("context-monitor")
+    let data = panel.child("breakdown")
+    for key in ["turn", "context"] {
+        s.context_monitor.scope = key.clone()
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(data.child("unavailable")).is_some() && scene.rect_of(data.child("sum")).is_none()
+        assert scene.rect_of(data.child("remaining")).is_none()
+    }
+    let waiting = agent.UsageDetail { branch: "fresh", turn_known: true }
+    control_rpc_received(mut s, q, agent.Reply { status: "ok", seq: c.seq, usage_detail: .Some(waiting) })
+    assert s.context_monitor.turn_known && !s.context_monitor.context_known && s.context_monitor.metrics.turn_input == 0
+    s.context_monitor.scope = "turn"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(data.child("sum")).is_some() && scene.rect_of(data.child("unavailable")).is_none()
+    let empty = agent.UsageDetail { branch: "fresh", context_known: true }
+    control_rpc_received(mut s, q, agent.Reply { status: "ok", seq: c.seq, usage_detail: .Some(empty) })
+    assert !s.context_monitor.turn_known && context_ring_label(s.context_monitor) == "0%"
+    assert build_state_topic_json(s, "usage.context").contains("\"tokens\":0")
+}
+
+test "weighted generation speed counts timed output while the chart follows visible calls" {
+    let s = seeded_dialogue_chat(agent.Session { id: "quote", seq: 3, phase: "done", folder: "/demo" })
+    s.context_monitor.open = true
+    let req = agent.Request { op: "usage_detail", branch: "main", session: "quote" }
+    control_rpc_received(mut s, req, receipt("main", 3))
+    assert context_rate_label(s.context_monitor) == "会话均值 70.0 tok/s"
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let rate = popover_anchor().child("context-monitor").child("rate-row")
+    hover_control(mut scene, mut s, rate.child("spark").child("s:4"))
+    assert s.hint.text.contains("100.0 tok/s")
+    hover_control(mut scene, mut s, rate.child("avg"))
+    assert s.hint.text.contains("175") && s.hint.text.contains("2,500")
+    let legacy = agent.UsageDetail { recent_tps_tenths: [900, 300] }
+    control_rpc_received(mut s, req, agent.Reply { status: "ok", usage_detail: .Some(legacy) })
+    assert context_rate_label(s.context_monitor) == "近期均值 60.0 tok/s"
+}
+
+test "a branch without a current run restores its ring once even with the popover closed" {
+    let c = agent.Session { id: "quote", seq: 3, folder: "/demo", phase: "done", run: "main-run", input: 55, output: 9, used: 64 }
+    let s = seeded_dialogue_chat(c.clone())
+    s.controls.pending_rpc.clear()
+    let side = agent.Session { seq: 5, branch: "empty", phase: "idle", run: "", used: 0, ..c.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(side.clone()) })
+    assert !s.context_monitor.open && s.controls.pending_rpc.len() == 1
+    let first = s.controls.pending_rpc[0].clone()
+    assert first.branch == "empty" && first.op == "usage_detail"
+    control_rpc_received(mut s, first, agent.Reply { status: "ok", seq: side.seq,
+        usage_detail: .Some(agent.UsageDetail { branch: "empty" }) })
+    assert context_ring_label(s.context_monitor) == "—"
+    let home = agent.Session { seq: 8, branch: "main", ..side.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(home.clone()) })
+    assert s.controls.pending_rpc.len() == 1
+    let second = s.controls.pending_rpc[0].clone()
+    assert second.branch == "main" && second.after == 8
+    control_rpc_received(mut s, second, receipt("main", home.seq))
+    for _ in 0..4 { install_chat(mut s, agent.Reply { status: "ok", view: .Some(home.clone()) }) }
+    assert context_ring_label(s.context_monitor) == "6%" && s.controls.pending_rpc.is_empty()
+    assert !s.context_monitor.open && s.conversation.plan.is_none()
+}

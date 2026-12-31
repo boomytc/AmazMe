@@ -1,0 +1,231 @@
+namespace agentdb
+
+priv fn branch_detail(mut d: Store, sid: str = "s", branch: str = "main")
+    -> agent.UsageDetail needs { std.sys.Fs } fails { bsqlite.Error } {
+    let q = agent.Request { op: "usage_detail", session: sid.clone(), branch: branch.clone() }
+    let result = request(mut d, q, 300)?
+    let .Some(detail) = result.usage_detail else { fail .NotFound }
+    if result.status != "ok" || result.seq != show_one(mut d, sid)?.seq || detail.branch != branch { fail .Mismatch }
+    detail.clone()
+}
+
+priv fn usage_branch(mut d: Store, op: str, id: str, branch: str, at: u64 = 0, prompt: str = "")
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let cmd = agent.Request { op: op.clone(), session: "s", id: id.clone(), branch: branch.clone(), at, text: prompt.clone() }
+    if request(mut d, cmd, 20)?.status != "ok" { fail .Corrupt }
+}
+
+test "branch usage honors inherited prefixes, rewinds, sibling switches and clean handoff" {
+    provide { std.sys.MemFs } {
+        let d = open("/branch-turn.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let empty = branch_detail(mut d)?
+        assert !empty.turn_known && empty.context_known && empty.turn_input == 0 && empty.context_tokens == 0
+        usage_branch(mut d, "fork", "f-empty", "blank")?
+        usage_branch(mut d, "switch", "s-main", "main")?
+        assert send(mut d, "s", "one", "first question")?.status == "ok"
+        let one = take_at(mut d, 3)?
+        assert complete(mut d, one, answer("main response"), 8)?
+        let show = agent.Request { op: "show", session: "s" }
+        let main = request(mut d, show, 9)?
+        let base = branch_detail(mut d)?
+        assert base.context_known && base.turn_known && base.context_tokens == 64 && base.turn_input == 55
+        assert base.session_rate_duration_ms == 5 && base.session_rate_output == 9
+        usage_branch(mut d, "fork", "fork-A", "A")?
+        let inherited = branch_detail(mut d, "s", "A")?
+        assert inherited.turn_known && inherited.context_known && inherited.context_tokens == 64
+        assert inherited.turn_cost == base.turn_cost && inherited.recent_tps_tenths == [18_000u64]
+        assert send(mut d, "s", "two", "follow-up")?.status == "ok"
+        let two = take_at(mut d, 11)?
+        let second = answer("alt response")
+        second.input = 500
+        second.output = 10
+        assert complete(mut d, two, second, 13)?
+        let alt = branch_detail(mut d, "s", "A")?
+        assert alt.turn_input == 500 && alt.context_tokens == 510 && alt.recent_tps_tenths == [18_000u64, 50_000]
+        assert alt.session_rate_output == 19 && alt.session_rate_duration_ms == 7
+        let stale = agent.Request { op: "usage_detail", session: "s", branch: "main" }
+        assert request(mut d, stale, 14)?.status == "conflict"
+        usage_branch(mut d, "fork", "fork-B", "B")?
+        usage_branch(mut d, "fork", "fork-old", "old", main.messages[1].seq)?
+        let old = branch_detail(mut d, "s", "old")?
+        assert old.context_known && old.context_tokens == 64 && old.turn_input == 55 && old.turn_output == 9
+        assert old.session_input == 555 && old.session_output == 19 && old.session_cost == alt.session_cost
+        assert old.recent_tps_tenths == base.recent_tps_tenths
+        usage_branch(mut d, "fork", "before-answer", "prompt", main.messages[0].seq)?
+        let prompt = branch_detail(mut d, "s", "prompt")?
+        assert prompt.turn_known && prompt.turn_input == 0 && !prompt.context_known && prompt.context_tokens == 0
+        assert prompt.recent_tps_tenths.is_empty() && prompt.session_input == 555
+        usage_branch(mut d, "switch", "back", "main")?
+        let back = branch_detail(mut d)?
+        assert back.context_tokens == 64 && back.turn_cost == base.turn_cost && back.recent_tps_tenths == base.recent_tps_tenths
+        usage_branch(mut d, "handoff", "fresh", "new", 0, "short note")?
+        let fresh = branch_detail(mut d, "s", "new")?
+        assert !fresh.turn_known && fresh.turn_input == 0 && !fresh.context_known && fresh.recent_tps_tenths.is_empty()
+        usage_branch(mut d, "switch", "no-history", "blank")?
+        let blank = branch_detail(mut d, "s", "blank")?
+        assert !blank.turn_known && blank.turn_input == 0 && blank.context_known && blank.context_tokens == 0
+        assert blank.recent_tps_tenths.is_empty() && blank.session_input == 555
+        usage_branch(mut d, "switch", "return-A", "A")?
+        assert branch_detail(mut d, "s", "A")? == alt
+    }
+}
+
+test "a manual summary has no measured context and a missing legacy price is never guessed" {
+    provide { std.sys.MemFs } {
+        let d = open("/branch-unknown.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        assert send(mut d, "s", "r", "question")?.status == "ok"
+        let queued = branch_detail(mut d)?
+        assert queued.turn_known && queued.turn_input == 0 && queued.turn_output == 0
+        let w = take(mut d, "model")?
+        let running = branch_detail(mut d)?
+        assert running.turn_known && running.turn_input == 0 && running.turn_output == 0 && !running.context_known
+        assert complete(mut d, w, answer("response"), 6)?
+        usage_branch(mut d, "fork", "fork", "A")?
+        let _ = request(mut d, agent.Request { op: "compact", session: "s", id: "compact", text: "manual summary" }, 7)?
+        let compact = branch_detail(mut d, "s", "A")?
+        assert !compact.context_known && compact.context_tokens == 0 && compact.turn_input == 55
+        usage_branch(mut d, "switch", "back", "main")?
+        assert branch_detail(mut d)?.context_known
+        let _ = d.db.exec("DELETE FROM usage_ledger WHERE sid='s'")?
+        let legacy = branch_detail(mut d)?
+        assert legacy.turn_input == 55 && legacy.turn_cost.unpriced && !legacy.context_known
+        let _ = d.db.exec("DELETE FROM context_marks WHERE sid='s'")?
+        let unknown = branch_detail(mut d)?
+        assert !unknown.turn_known && !unknown.context_known && unknown.session_input == 55
+    }
+}
+
+test "only the matching completed compressor can set occupancy after a summary" {
+    provide { std.sys.MemFs } {
+        let d = open("/branch-compact.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        for id in ["first", "second"] {
+            let _ = send(mut d, "s", id, id)?
+            let model = take(mut d, "model")?
+            assert complete(mut d, model, answer("longer reply"), 6)?
+        }
+        let show = request(mut d, agent.Request { op: "show", session: "s" }, 7)?
+        let ac = agent.Request { op: "auto_compact", id: "ac", session: "s" }
+        assert request(mut d, ac, 8)?.status == "ok"
+        let compressor = take_at(mut d, 9)?
+        assert compressor.kind == "compact"
+        let compressed = agent.Result { text: "summary", usage_known: true, input: 100, output: 30 }
+        assert complete(mut d, compressor, compressed, 12)?
+        let after = branch_detail(mut d)?
+        assert after.context_known && after.context_tokens == 30 && after.turn_input == 155 && after.turn_output == 39
+        usage_branch(mut d, "fork", "with", "with")?
+        let inherited = branch_detail(mut d, "s", "with")?
+        assert inherited.context_known && inherited.context_tokens == 30 && inherited.turn_cost == after.turn_cost
+        usage_branch(mut d, "fork", "without", "without", show.messages[3].seq)?
+        let prior = branch_detail(mut d, "s", "without")?
+        assert prior.context_known && prior.context_tokens == 64 && prior.turn_input == 55 && prior.turn_output == 9
+        assert prior.session_cost == after.session_cost && prior.session_rate_duration_ms == 9
+    }
+}
+
+test "visible team turn counts inherited members once while session speed includes the entire team" {
+    provide { std.sys.MemFs } {
+        let d = open("/branch-team.db")?
+        defer close(move d)
+        parallel(mut d)?
+        let a = take_at(mut d, 8)?
+        let b = take_at(mut d, 9)?
+        assert complete(mut d, a, answer("left"), 11)?
+        assert complete(mut d, b, answer("right"), 14)?
+        let parent = take_at(mut d, 15)?
+        assert complete(mut d, parent, answer("combined"), 21)?
+        let q = agent.Request { op: "show", session: "team" }
+        let history = request(mut d, q, 22)?
+        let plugin = providers.UsageRecord { role: "plugin", input_tokens: 2000, output_tokens: 3000, cost_micros: 12 }
+        assert append_plugin_usage(mut d, "team", plugin, 23)?
+        let base = branch_detail(mut d, "team", "main")?
+        assert base.turn_input == 175 && base.turn_output == 47 && base.context_tokens == 64
+        assert base.session_input == 2175 && base.session_output == 3047 && base.session_cost.plugin_micros == 12
+        assert base.session_rate_output == 47 && base.session_rate_duration_ms == 18
+        assert base.recent_tps_tenths == [50_000u64, 15_000]
+        let fork = agent.Request { op: "fork", session: "team", id: "copy", branch: "copy" }
+        assert request(mut d, fork, 24)?.status == "ok"
+        let copy = branch_detail(mut d, "team", "copy")?
+        assert copy.turn_cost == base.turn_cost && copy.turn_input == 175 && copy.session_input == 2175
+        let cut = agent.Request { op: "fork", session: "team", id: "cut", branch: "cut", at: history.messages[0].seq }
+        assert request(mut d, cut, 25)?.status == "ok"
+        let before = branch_detail(mut d, "team", "cut")?
+        assert before.turn_input == 0 && before.turn_output == 0 && before.turn_known
+        assert before.recent_tps_tenths.is_empty() && before.session_rate_output == 47 && before.session_cost == base.session_cost
+    }
+}
+
+test "late paid failures keep their charge but never inflate rate samples or claim a measured context" {
+    provide { std.sys.MemFs } {
+        let d = open("/branch-interrupt.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = send(mut d, "s", "first", "first")?
+        let first = take_at(mut d, 3)?
+        assert complete(mut d, first, answer("reply"), 7)?
+        let _ = send(mut d, "s", "second", "second")?
+        let second = take_at(mut d, 9)?
+        assert interrupt(mut d, second, 12)?
+        let absent = branch_detail(mut d)?
+        assert !absent.turn_known && !absent.context_known
+        let _ = complete(mut d, second, answer("late reply"), 14)?
+        let actual = branch_detail(mut d)?
+        assert actual.session_input == 110 && actual.turn_input == 55 && !actual.context_known
+        assert actual.session_rate_output == 9 && actual.session_rate_duration_ms == 4
+        assert actual.recent_tps_tenths == [22_500u64]
+        usage_branch(mut d, "fork", "share", "share")?
+        let shared = branch_detail(mut d, "s", "share")?
+        assert shared.turn_input == 0 && !shared.context_known && shared.recent_tps_tenths == actual.recent_tps_tenths
+    }
+}
+
+test "sibling marks and mismatched receipts cannot supply a branch sample" {
+    provide { std.sys.MemFs } {
+        let d = open("/branch-dirty.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        for id in ["root", "leaf"] {
+            let _ = send(mut d, "s", id, id)?
+            let work = take(mut d, "model")?
+            let result = answer("ok")
+            if id == "leaf" { result.input = 500 }
+            assert complete(mut d, work, result, 7)?
+            if id == "root" { usage_branch(mut d, "fork", "fork", "A")? }
+        }
+        usage_branch(mut d, "switch", "root-again", "main")?
+        // The newest global user marker belongs to A, behind a new summary
+        // on main. The summary must not make that question visible.
+        let compact = agent.Request { op: "compact", id: "manual", session: "s", text: "summary" }
+        assert request(mut d, compact, 15)?.status == "ok"
+        let main = branch_detail(mut d)?
+        assert main.turn_known && main.turn_input == 55 && !main.context_known
+        assert main.recent_tps_tenths == [22_500u64]
+        let _ = d.db.exec("UPDATE usage_ledger SET run='stale' WHERE run='root'")?
+        let stale = branch_detail(mut d)?
+        assert stale.recent_tps_tenths.is_empty() && stale.turn_cost.unpriced && !stale.context_known
+        usage_branch(mut d, "switch", "leaf-again", "A")?
+        let _ = d.db.exec("UPDATE branches SET parent='unavailable' WHERE sid='s' AND name='A'")?
+        let broken = branch_detail(mut d, "s", "A")?
+        assert !broken.turn_known && !broken.context_known && broken.recent_tps_tenths.is_empty()
+        assert broken.session_input == 555 && broken.session_output == 18
+    }
+}
+
+test "a single older ledger lacking history is not a proven zero turn" {
+    provide { std.sys.MemFs } {
+        let d = open("/branch-unattributed.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = d.db.exec("""
+            INSERT INTO attempts(sid,attempt,run,branch,kind,writing,resource,folder,phase,reserved,started,billed,input,output)
+            VALUES ('s',3,'old','main','model',0,'','','done',0,5,1,80,9);
+            """)?
+        let old = branch_detail(mut d)?
+        assert !old.turn_known && !old.context_known && old.session_input == 80 && old.session_output == 9
+    }
+}

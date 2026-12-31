@@ -1,0 +1,189 @@
+namespace agentdb
+
+priv struct UsageScope {
+    through: Map<str, u64> = Map.new()
+    multiple: bool = false
+    valid: bool = true
+    head: u64 = 0
+    user: u64 = 0
+    summary: u64 = 0
+}
+
+priv fn usage_has_message(mut db: bsqlite.Database, sid: str, branch: str, seq: u64)
+    -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    !db.query_params("SELECT 1 FROM history WHERE sid=? AND branch=? AND seq=?",
+        [text(sid), text(branch), num(seq)])?.is_empty()
+}
+
+// A direct mark lookup suffices unless a sibling spoke between our last
+// question and the selected branch tip. Verify this before using a mark.
+priv fn usage_mark(mut db: bsqlite.Database, v: agent.Session, scope: UsageScope, role: str)
+    -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let upper = if scope.multiple { scope.head } else { std.i64.MAX.to_u64() }
+    let rows = db.query_params("""
+        SELECT seq FROM context_marks WHERE sid=? AND role=? AND seq<=? ORDER BY seq DESC LIMIT 1
+        """, [text(v.id), text(role), num(upper)])?
+    if rows.is_empty() { return 0 }
+    let seq = integer(rows, 0, 0)?
+    if !scope.multiple || usage_has_message(mut db, v.id, v.branch, seq)? { return seq }
+    let found = db.query_params("""
+        SELECT COALESCE(MAX(seq),0) FROM context_marks WHERE sid=? AND role=? AND seq IN (
+            SELECT seq FROM history WHERE sid=? AND branch=?
+        )
+        """, [text(v.id), text(role), text(v.id), text(v.branch)])?
+    integer(found, 0, 0)?
+}
+
+// Forks copy an existing history prefix. A handoff records its origin and
+// cut as well, but stores only a new summary. Check the actual history key
+// at every edge. Cuts can move back past several intermediate forks.
+priv fn usage_scope(mut db: bsqlite.Database, v: agent.Session)
+    -> Option<UsageScope> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let branches = db.query_params("SELECT name,parent,cut FROM branches WHERE sid=?", [text(v.id)])?
+    let edges = Map.new<str, u64>()
+    for i in 0..branches.len() { edges.insert(cell(branches, i, 0)?, i) }
+    if edges.lookup(v.branch).is_none() { return .None }
+    let scope = UsageScope { multiple: branches.len() > 1 }
+    let name = v.branch.clone()
+    let upper = std.i64.MAX.to_u64()
+    while !name.is_empty() {
+        let .Some(i) = edges.lookup(name) else { scope.valid = false; break }
+        if scope.through.lookup(name).is_some() { scope.valid = false; break }
+        scope.through.insert(name.clone(), upper)
+        let cut = integer(branches, i, 2)?
+        if cut == 0 { break }
+        if !usage_has_message(mut db, v.id, name, cut)? {
+            let prefix = db.query_params("SELECT 1 FROM history WHERE sid=? AND branch=? AND seq<? LIMIT 1",
+                [text(v.id), text(name), num(cut)])?
+            if !prefix.is_empty() { scope.valid = false }
+            break
+        }
+        upper = std.num.min(upper, cut)
+        name = cell(branches, i, 1)?
+        if name.is_empty() || !usage_has_message(mut db, v.id, name, cut)? { scope.valid = false; break }
+    }
+    let tip = db.query_params("SELECT seq FROM history WHERE sid=? AND branch=? ORDER BY seq DESC LIMIT 1",
+        [text(v.id), text(v.branch)])?
+    if !tip.is_empty() { scope.head = integer(tip, 0, 0)? }
+    scope.user = usage_mark(mut db, v, scope, "user")?
+    scope.summary = usage_mark(mut db, v, scope, "summary")?
+    if scope.head != 0 && scope.user == 0 {
+        // A clean summary is not a billed turn. Older databases that
+        // contain other history but no user marks cannot prove this.
+        let prior = db.query_params("SELECT seq FROM history WHERE sid=? AND branch=? AND seq<? LIMIT 1",
+            [text(v.id), text(v.branch), num(scope.summary)])?
+        if scope.summary == 0 || !prior.is_empty() { scope.valid = false }
+    }
+    .Some(move scope)
+}
+
+priv fn current_usage_member(mut db: bsqlite.Database, sid: str, scope: UsageScope, joined: u64,
+    mut detail: agent.UsageDetail) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !scope.valid || joined == 0 || scope.user == 0 || joined < scope.user { return false }
+    if !scope.multiple { return true }
+    let row = db.query_params("SELECT COALESCE(json_extract(body,'$.branch'),'') FROM activity WHERE sid=? AND seq=?",
+        [text(sid), num(joined)])?
+    if row.is_empty() || cell(row, 0, 0)?.is_empty() { detail.turn_known = false; return false }
+    joined <= (scope.through.lookup(cell(row, 0, 0)?) ?? 0u64)
+}
+
+// A paid attempt can be followed by a manual summary. Only a recorded
+// completion of the matching compressor can provide a new occupancy.
+priv fn measured_summary(mut db: bsqlite.Database, sid: str, summary: u64, attempt: u64)
+    -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let row = db.query_params("""
+        SELECT 1 FROM activity WHERE sid=? AND seq=? AND json_extract(body,'$.kind')='completed'
+            AND json_extract(body,'$.work')='compact' AND json_extract(body,'$.attempt')=?
+        """, [text(sid),num(summary),num(attempt)])?
+    !row.is_empty()
+}
+
+// Fetch the current question's own attempts once per visible branch range.
+// An attempt ID is the session watermark at claim time, not the run's turn
+// counter. Late settlements and retries therefore keep their origin.
+priv fn visible_turn(mut db: bsqlite.Database, v: agent.Session, scope: UsageScope,
+    catalog: [providers.ModelSpec], mut detail: agent.UsageDetail) -> Option<u64>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !scope.valid || scope.user == 0 { return .None }
+    let newest = 0u64
+    let context = Option.None<u64>
+    for branch in scope.through.keys_view() {
+        let upper = scope.through.lookup(branch) ?? 0u64
+        if upper < scope.user { continue }
+        let rows = db.query_params("""
+            SELECT COALESCE(u.provider,''),COALESCE(u.model,''),a.input,a.output,
+                   COALESCE(u.cache_read,0),COALESCE(u.cache_write,0),COALESCE(u.cost_micros,0),
+                   a.attempt,a.phase,a.billed,COALESCE(u.role,'')
+            FROM attempts a LEFT JOIN usage_ledger u ON u.sid=a.sid AND u.seq=a.attempt AND u.run=a.run
+                AND u.input_tokens=a.input AND u.output_tokens=a.output
+            WHERE a.sid=? AND a.branch=? AND a.attempt>=? AND a.attempt<=? AND a.kind IN ('model','compact')
+            """, [text(v.id),text(branch),num(scope.user),num(upper)])?
+        for i in 0..rows.len() {
+            let seq = integer(rows, i, 7)?
+            let billed = integer(rows, i, 9)? == 1
+            if seq > newest {
+                newest = seq
+                let phase = cell(rows, i, 8)?
+                let role = cell(rows, i, 10)?
+                let usable = billed && (phase == "settled" || phase == "done") &&
+                    (role == "main" || (v.readonly && role == "subagent"))
+                context = if usable { .Some(seq) } else { .None }
+            }
+            if !billed {
+                // An in-flight request has no settled usage yet. A finished
+                // request without a receipt cannot be treated as a free call.
+                if cell(rows, i, 8)? != "running" { detail.turn_known = false }
+                continue
+            }
+            providers.add_cost(mut detail.turn_cost, quote_group(catalog, rows, i)?)
+            detail.turn_input += integer(rows, i, 2)?
+            detail.turn_output += integer(rows, i, 3)?
+            detail.turn_cache_read += integer(rows, i, 4)?
+            detail.turn_cache_write += integer(rows, i, 5)?
+        }
+    }
+    if newest == 0 && scope.head > scope.user && detail.turn_input == 0 && detail.turn_output == 0 {
+        detail.turn_known = false
+    }
+    if scope.summary > newest && !measured_summary(mut db, v.id, scope.summary, newest)? { return .None }
+    context
+}
+
+// Most conversations have a single branch. Only a fork needs an explicit
+// map of rate sample keys, read in compact ranges rather than a ledger join.
+priv fn visible_rate_keys(mut db: bsqlite.Database, sid: str, scope: UsageScope)
+    -> Vec<u64> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let keys = Vec.new<u64>()
+    if !scope.multiple || !scope.valid { return move keys }
+    let rows = db.query_params("""
+        SELECT branch,GROUP_CONCAT(attempt) FROM attempts
+        WHERE sid=? AND kind IN ('model','compact') AND billed=1 AND phase IN ('settled','done')
+        GROUP BY branch,attempt/512
+        """, [text(sid)])?
+    for i in 0..rows.len() {
+        let .Some(through) = scope.through.lookup(cell(rows, i, 0)?) else { continue }
+        for key in cell(rows, i, 1)?.split(",") {
+            let seq: Option<u64> = try std.num.parse_u64(key)
+            if seq is .Some(n) && n <= through { keys.push(n) }
+        }
+    }
+    keys.sort()
+    move keys
+}
+
+// A late bill on an interrupted or cancelled attempt is still a charge,
+// never a throughput sample. Remove those exceptional rows only.
+priv fn exclude_failed_rates(mut db: bsqlite.Database, sid: str, mut detail: agent.UsageDetail)
+    -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("""
+        SELECT a.attempt,u.output_tokens,u.duration_ms FROM attempts a JOIN usage_ledger u
+            ON a.sid=u.sid AND a.attempt=u.seq
+        WHERE a.sid=? AND a.kind IN ('model','compact') AND a.billed=1
+            AND a.phase NOT IN ('settled','done') AND u.output_tokens>0 AND u.duration_ms>0
+        """, [text(sid)])?
+    for i in 0..rows.len() {
+        detail.session_rate_output = detail.session_rate_output.saturating_sub(integer(rows, i, 1)?)
+        detail.session_rate_duration_ms = detail.session_rate_duration_ms.saturating_sub(integer(rows, i, 2)?)
+    }
+    rows.len()
+}

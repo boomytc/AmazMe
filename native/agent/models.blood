@@ -13,6 +13,12 @@ pub struct ImageAttachment {
 
 @derive(std.Json, Eq)
 pub struct UsageDetail {
+    // An empty branch identifies replies from before branch-aware usage.
+    pub branch: str = ""
+    pub context_known: bool = false
+    pub turn_known: bool = false
+    pub session_rate_output: u64 = 0
+    pub session_rate_duration_ms: u64 = 0
     pub context_tokens: u64 = 0
     pub context_window: u64 = 128_000
     pub turn_input: u64 = 0

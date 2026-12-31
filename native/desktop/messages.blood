@@ -399,6 +399,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
 priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move reply: agent.Reply, now: u64) {
     s.busy = false
     if evidence_op(req.op) { evidence_received(mut s, req, revision, move reply, now); return }
+    if req.op == "usage_detail" && stale_usage(s, req, reply) { discard_usage(mut s, req); return }
     if !s.book.chat { return }
     if plugin_session_rpc(req.op) && (req.session != s.book.session || revision < s.plugin_ui.session_revision) { return }
     if req.op == "show" && req.expected == "side-child" {

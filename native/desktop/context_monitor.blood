@@ -4,6 +4,10 @@ priv struct ContextMonitorState {
     open: bool = false
     scope: str = "session"
     sampled: bool = false
+    context_known: bool = true
+    turn_known: bool = false
+    session_rate_output: u64 = 0
+    session_rate_duration_ms: u64 = 0
     session_cost: agent.UsageCost = agent.UsageCost {}
     turn_cost: agent.UsageCost = agent.UsageCost {}
     metrics: providers.ContextMetrics = providers.ContextMetrics {}
@@ -13,6 +17,10 @@ priv struct ContextMonitorState {
 
 priv fn clear_usage_detail(mut mon: ContextMonitorState, window: u64) {
     mon.sampled = false
+    mon.context_known = true
+    mon.turn_known = false
+    mon.session_rate_output = 0
+    mon.session_rate_duration_ms = 0
     mon.session_cost = agent.UsageCost {}
     mon.turn_cost = agent.UsageCost {}
     mon.metrics = providers.ContextMetrics { context_window: window }
@@ -49,6 +57,7 @@ priv fn context_tabs(mut v: ui.View<Msg>, back: ContextTarget, next: ContextTarg
 
 priv fn context_shares(mon: ContextMonitorState) -> (str, str) {
     let m = mon.metrics
+    if !mon.context_known { return ("—", "—") }
     if m.context_tokens == 0 && m.fill_bps == 0 { return ("0%", "100%") }
     if m.fill_bps < 100 { return ("<1%", ">99%") }
     if m.fill_bps >= 10_000 { return ("100%", "0%") }
@@ -130,6 +139,7 @@ priv fn context_tooltip(mon: ContextMonitorState) -> str {
     let (used_pct, left) = context_shares(mon)
     let used = token_number(mon.metrics.context_tokens)
     let total = token_number(mon.metrics.context_window)
+    if !mon.context_known { return "上下文占用暂无数据 · 窗口上限 $total" }
     let source = if mon.sampled { "上下文窗口" } else { "上下文估算" }
     "$source · 已用 $used_pct（剩余 $left） · $used / $total"
 }
@@ -196,14 +206,14 @@ priv fn context_capacity_row(mut v: ui.View<Msg>, key: str, label: str, tokens: 
     }
 }
 
-priv fn scope_tile(mut v: ui.View<Msg>, key: str, label: str, total: u64, active: bool, t: bloodlineui.Theme, scope_id: str, note: str = "") {
+priv fn scope_tile(mut v: ui.View<Msg>, key: str, label: str, total: u64, active: bool, t: bloodlineui.Theme, scope_id: str, note: str = "", known: bool = true) {
     let st = v.style(ui.Style {
         overlay: true, radius: 10.0, squircle: true, corners: .Squircle
         focus_for: v.scope_id().child(key), bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
         hover_bg: .Some(if active { glass_accent_fill(t) } else { glass_hover_bg(t) })
         border_w: if active { 0.75 } else { 0.0 }, border: .Some(glass_accent_border(t))
     })
-    let digits = token_number(total)
+    let digits = if known { token_number(total) } else { "—" }
     let font = tabular_font(14.0, true)
     let room = (context_monitor_card_width(v.width()) - 28.0 - 12.0) / 3.0 - 20.0
     let fits = v.measure_text(digits, font) <= room
@@ -226,10 +236,10 @@ priv fn scope_tile(mut v: ui.View<Msg>, key: str, label: str, total: u64, active
     v.on_key(.Left, ui.Mods {}, control(.SelectContextScope { scope: prev }))
     v.on_key(.Right, ui.Mods {}, control(.SelectContextScope { scope: next }))
     context_tabs(mut v, .Close, .Compact)
-    let exact = "$label $digits tokens$note"
+    let exact = if known { "$label $digits tokens$note" } else { "$label 暂无数据" }
     v.describe_label(exact)
     v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), exact)
-    if !fits || !note.is_empty() { hint_for(mut v, exact, t, key) }
+    if !fits || (known && !note.is_empty()) { hint_for(mut v, exact, t, key) }
 }
 
 priv fn ratio_stack_bar(mut v: ui.View<Msg>, key: str, width: f32,
@@ -255,6 +265,22 @@ priv fn ratio_stack_bar(mut v: ui.View<Msg>, key: str, width: f32,
 
 priv fn context_monitor_card_width(vw: f32) -> f32 {
     std.f32.min(428.0, std.f32.max(310.0, vw - 24.0))
+}
+
+priv fn speed_label(tenths: u64) -> str {
+    "${tenths / 10}.${tenths % 10} tok/s"
+}
+
+priv fn context_rate_label(mon: ContextMonitorState) -> str {
+    if mon.session_rate_duration_ms > 0 && mon.session_rate_output > 0 {
+        let rate = mon.session_rate_output.saturating_mul(10_000) / mon.session_rate_duration_ms
+        return "会话均值 ${speed_label(rate)}"
+    }
+    let recent = mon.metrics.recent_tps_tenths
+    if recent.is_empty() { return "全局 ${format_tokens_compact(mon.global_tokens)}" }
+    let sum = 0u64
+    for sample in recent { sum = sum.saturating_add(sample) }
+    "近期均值 ${speed_label(sum / recent.len())}"
 }
 
 priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
@@ -341,7 +367,8 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
             }
             v.row("meta", ui.Box { align: .Center }) { mut v =>
                 let source = if mon.sampled { "已用" } else { "估算" }
-                v.text_box("ctx", "$source ${token_number(m.context_tokens)} / ${token_number(m.context_window)}",
+                let used = if mon.context_known { "$source ${token_number(m.context_tokens)}" } else { "暂无数据" }
+                v.text_box("ctx", "$used / ${token_number(m.context_window)}",
                     .Fill, .Hug, v.style(ui.Style {
                         overlay: true, font: tabular_font(11.5, false)
                         color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
@@ -403,9 +430,9 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
             let turn_total = m.turn_input.saturating_add(m.turn_output)
             let sess_total = m.session_input.saturating_add(m.session_output)
             v.row("scopes", ui.Box { gap: 6.0 }) { mut v =>
-                scope_tile(mut v, "sc:context", "上下文占用", m.context_tokens, scope == "context", t, "context")
+                scope_tile(mut v, "sc:context", "上下文占用", m.context_tokens, scope == "context", t, "context", "", mon.context_known)
                 let note = if sess.has_plugin_usage { " · 不含未关联轮次的插件记录" } else { "" }
-                scope_tile(mut v, "sc:turn", "本轮用量", turn_total, scope == "turn", t, "turn", note)
+                scope_tile(mut v, "sc:turn", "本轮用量", turn_total, scope == "turn", t, "turn", note, mon.turn_known)
                 scope_tile(mut v, "sc:session", "会话累计", sess_total, scope == "session", t, "session")
             }
             // Context is a single occupancy snapshot, not a billable turn.
@@ -417,7 +444,13 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                 } else {
                     (m.session_cache_read, m.session_cache_write, m.session_input, m.session_output, sess_total, sess)
                 }
-                if scope == "context" {
+                if (scope == "context" && !mon.context_known) || (scope == "turn" && !mon.turn_known) {
+                    let text = if scope == "context" { "当前分支暂无可用的上下文记录。" } else { "当前分支暂无可核对的本轮用量。" }
+                    v.spacer("above", .Fill, .Fill)
+                    line(mut v, "unavailable", text, t.muted, 12.0, false)
+                    if scope == "context" { context_capacity_row(mut v, "window", "窗口上限", m.context_window, t) }
+                    v.spacer("below", .Fill, .Fill)
+                } else if scope == "context" {
                     let remaining = m.context_window.saturating_sub(m.context_tokens)
                     context_capacity_row(mut v, "occupied", if mon.sampled { "当前占用" } else { "估算占用" }, m.context_tokens, t)
                     context_capacity_row(mut v, "remaining", "剩余空间", remaining, t)
@@ -470,13 +503,8 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
             // 6. 7-bar generation speed sparkline + global summary
             let count = m.recent_tps_tenths.len()
             let last = if count > 0 { m.recent_tps_tenths[count - 1] } else { 0u64 }
-            let sum_tps = 0u64
             let max_tps = 900u64
-            for v_tps in m.recent_tps_tenths {
-                sum_tps += v_tps
-                if v_tps > max_tps { max_tps = v_tps }
-            }
-            let avg = if count > 0 { sum_tps / count } else { 0u64 }
+            for sample in m.recent_tps_tenths { max_tps = std.num.max(max_tps, sample) }
             v.row("rate-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 bloodlineui.text(mut v, "lbl", "速率", t, bloodlineui.Text { size: 11.5, muted: true })
                 v.row("spark", ui.Box { w: .Hug, gap: 3.0, align: .End, h: .Fixed { pt: 18.0 } }) { mut v =>
@@ -500,21 +528,29 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                                     bg: .Some(bloodlineui.color(if slow { t.warning } else { t.accent }))
                                 })
                             }) { mut _v => {} }
+                            let place = if idx == 6 { "最近一次" } else { "倒数第 ${7 - idx} 次" }
+                            let sample = "$place · ${speed_label(val)}"
+                            v.describe_label(sample)
+                            hint_for(mut v, sample, t, "s:$idx")
                         }
                     }
                 }
                 let slow_last = last > 0 && last < 500
-                v.text_box("last", if count == 0 { "—" } else { "${last / 10}.${last % 10} tok/s" }, .Hug, .Hug, v.style(ui.Style {
+                v.text_box("last", if count == 0 { "—" } else { speed_label(last) }, .Hug, .Hug, v.style(ui.Style {
                     overlay: true, font: tabular_font(12.0, true)
                     color: .Some(bloodlineui.color(if count == 0 { t.muted } else if slow_last { t.warning } else { t.text })), text_trim: .Cap
                 }))
                 v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-                let right_meta = if count > 0 { "均值 ${avg / 10}.${avg % 10} tok/s" } else { "全局 ${format_tokens_compact(mon.global_tokens)}" }
+                let right_meta = context_rate_label(mon)
                 v.text_box("avg", right_meta, .Hug, .Hug, v.style(ui.Style {
                     overlay: true, font: tabular_font(11.5, false)
                     color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                 }))
-                if count == 0 {
+                if mon.session_rate_duration_ms > 0 && mon.session_rate_output > 0 {
+                    let exact = "会话及子智能体 · 输出 ${token_number(mon.session_rate_output)} tokens / ${token_number(mon.session_rate_duration_ms)} ms"
+                    v.describe_label("$right_meta · $exact")
+                    hint_for(mut v, exact, t, "avg")
+                } else if count == 0 {
                     let exact = "全部会话累计 ${token_number(mon.global_tokens)} tokens"
                     v.describe_label(exact)
                     hint_for(mut v, exact, t)

@@ -1,0 +1,96 @@
+namespace desktop
+
+priv fn usage_visible(s: State) -> bool {
+    s.context_monitor.open || s.book.right_pane == "activity" || (in_settings(s) && s.controls.settings_tab == "usage")
+}
+
+priv fn request_usage_detail(mut s: State, seq: u64 = 0) {
+    if s.book.session.is_empty() { return }
+    let sid = s.book.session.clone()
+    let branch = s.book.branch.clone()
+    let after = seq
+    if after == 0 && s.conversation.view is .Some(c) && c.id == sid && c.branch == branch { after = c.seq }
+    // Keep only the newest read. An earlier reply cannot consume its replacement.
+    s.controls.pending_rpc.retain(|q: agent.Request| -> bool {
+        q.op != "usage_detail" || (q.session == sid && q.branch == branch && q.after == after)
+    })
+    enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: sid, branch, after })
+}
+
+priv fn stale_usage(s: State, req: agent.Request, reply: agent.Reply) -> bool {
+    if req.session != s.book.session || (!req.branch.is_empty() && req.branch != s.book.branch) { return true }
+    if reply.usage_detail is .Some(d) && !d.branch.is_empty() {
+        if d.branch != s.book.branch || reply.seq < req.after { return true }
+        if s.conversation.view is .Some(c) && reply.seq < c.seq { return true }
+    } else if req.after > 0 && s.conversation.view is .Some(c) && req.after < c.seq { return true }
+    false
+}
+
+priv fn discard_usage(mut s: State, req: agent.Request) {
+    pop_matching_rpc(mut s, req)
+    if req.session != s.book.session || req.branch != s.book.branch { return }
+    if s.conversation.view is .Some(c) && req.after < c.seq && usage_visible(s) {
+        request_usage_detail(mut s, c.seq)
+    }
+}
+
+priv fn sync_usage(mut s: State, c: agent.Session) {
+    let entering = !(s.conversation.view is .Some(old) && old.id == c.id && old.branch == c.branch)
+    if s.conversation.view is .Some(prev) && (prev.id != c.id || prev.branch != c.branch ||
+        prev.input != c.input || prev.output != c.output || prev.run != c.run ||
+        prev.used != c.used || prev.context_bytes != c.context_bytes || prev.context_note != c.context_note) {
+        clear_usage_detail(mut s.context_monitor, s.context_monitor.metrics.context_window)
+        if usage_visible(s) { request_usage_detail(mut s, c.seq) }
+    }
+    if !s.context_monitor.sampled {
+        // A resumed branch may inherit the last completion even though it has
+        // no active run. Read once on entry, never on recurring view updates.
+        if entering && c.run.is_empty() && (c.input > 0 || c.output > 0) &&
+            ext_enabled(s, "amazme.context-monitor") { request_usage_detail(mut s, c.seq) }
+        // Session totals span branches. The run budget resets on a fork,
+        // handoff or switch and must never imply an empty context there.
+        let clean = c.input == 0 && c.output == 0 && c.branch == "main" && c.run.is_empty()
+        s.context_monitor.context_known = c.used > 0 || clean
+        s.context_monitor.metrics.session_input = c.input
+        s.context_monitor.metrics.session_output = c.output
+        s.context_monitor.metrics.context_tokens = c.used
+    }
+    recompute_context_window(mut s)
+}
+
+priv fn read_usage(mut s: State, reply: agent.Reply) {
+    let .Some(ud) = reply.usage_detail else { return }
+    let win = active_model_spec(s.model_picker).context_window
+    let ctx_win = if ud.context_window > 0 { ud.context_window } else if win > 0 { win } else { 128_000u64 }
+    let legacy = ud.branch.is_empty()
+    let known = legacy || ud.context_known
+    let ctx = if known { ud.context_tokens.saturating_add(ud.context_prefix) } else { 0u64 }
+    let input = ud.session_input.saturating_add(ud.session_cost.cache_prefix)
+    let fill = std.num.min(ctx.saturating_mul(10_000) / ctx_win, 10_000)
+    let hit = if input > 0 { std.num.min(ud.session_cache_read.saturating_mul(10_000) / input, 10_000) } else { 0u64 }
+    let metrics = providers.ContextMetrics {
+        context_tokens: ctx, context_window: ctx_win, fill_bps: fill, warning: fill >= 8000
+        session_input: input, session_output: ud.session_output
+        session_cache_read: ud.session_cache_read, session_cache_write: ud.session_cache_write
+        session_cost_micros: ud.session_cost_micros, cache_hit_bps: hit
+        recent_tps_tenths: ud.recent_tps_tenths.clone()
+    }
+    s.context_monitor.sampled = true
+    s.context_monitor.context_known = known
+    s.context_monitor.turn_known = legacy || ud.turn_known
+    s.context_monitor.session_rate_output = ud.session_rate_output
+    s.context_monitor.session_rate_duration_ms = ud.session_rate_duration_ms
+    s.context_monitor.session_cost = ud.session_cost
+    // Older services only included the recorded session amount.
+    s.context_monitor.session_cost.reported_micros = std.num.max(ud.session_cost_micros, ud.session_cost.reported_micros)
+    if s.context_monitor.turn_known {
+        s.context_monitor.turn_cost = ud.turn_cost
+        metrics.turn_input = ud.turn_input.saturating_add(ud.turn_cost.cache_prefix)
+        metrics.turn_output = ud.turn_output
+        metrics.turn_cache_read = ud.turn_cache_read
+        metrics.turn_cache_write = ud.turn_cache_write
+    } else { s.context_monitor.turn_cost = agent.UsageCost {} }
+    s.context_monitor.metrics = move metrics
+    s.context_monitor.global_tokens = ud.global_tokens
+    sync_plugin_state_broadcasts(mut s)
+}

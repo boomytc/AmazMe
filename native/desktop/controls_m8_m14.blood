@@ -613,7 +613,8 @@ priv fn load_right_pane(mut s: State) {
     } else if s.book.right_pane == "changes" {
         s.controls.right_git_pending = true
     } else if s.book.right_pane == "activity" {
-        for op in ["usage_detail", "bg_jobs", "swarm_list"] {
+        request_usage_detail(mut s)
+        for op in ["bg_jobs", "swarm_list"] {
             enqueue_control_rpc(mut s, agent.Request { op: op.clone(), session: s.book.session.clone() })
         }
     }
@@ -696,6 +697,7 @@ priv fn pending_model_switch(s: State) -> bool {
 }
 
 priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent.Reply) {
+    if req.op == "usage_detail" && stale_usage(s, req, reply) { discard_usage(mut s, req); return }
     if req.op == "plugin_state_push" { pop_plugin_state_push(mut s, req) }
     if req.op == "plugin_commands_load" || req.op == "plugin_command_run" {
         if !s.controls.pending_rpc.contains(req) { return }
@@ -921,38 +923,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         "attach_image" => {
             s.controls.status_line = "已附带媒体文件 (${s.media_preview.items.len()})"
         }
-        "usage_detail" => {
-            if reply.usage_detail is .Some(ud) {
-                let win = active_model_spec(s.model_picker).context_window
-                let ctx_win = if ud.context_window > 0 { ud.context_window } else if win > 0 { win } else { 128_000u64 }
-                let ctx = ud.context_tokens.saturating_add(ud.context_prefix)
-                let input = ud.session_input.saturating_add(ud.session_cost.cache_prefix)
-                let fill = std.num.min(ctx.saturating_mul(10_000) / ctx_win, 10_000)
-                let hit_bps = if input > 0 { std.num.min(ud.session_cache_read.saturating_mul(10_000) / input, 10_000) } else { 0 }
-                s.context_monitor.sampled = true
-                s.context_monitor.session_cost = ud.session_cost
-                // Older services only included the recorded session amount.
-                s.context_monitor.session_cost.reported_micros = std.num.max(ud.session_cost_micros, ud.session_cost.reported_micros)
-                s.context_monitor.turn_cost = ud.turn_cost
-                s.context_monitor.metrics.context_tokens = ctx
-                s.context_monitor.metrics.context_window = ctx_win
-                s.context_monitor.metrics.fill_bps = fill
-                s.context_monitor.metrics.warning = fill >= 8000
-                s.context_monitor.metrics.turn_input = ud.turn_input.saturating_add(ud.turn_cost.cache_prefix)
-                s.context_monitor.metrics.turn_output = ud.turn_output
-                s.context_monitor.metrics.turn_cache_read = ud.turn_cache_read
-                s.context_monitor.metrics.turn_cache_write = ud.turn_cache_write
-                s.context_monitor.metrics.session_input = input
-                s.context_monitor.metrics.session_output = ud.session_output
-                s.context_monitor.metrics.session_cache_read = ud.session_cache_read
-                s.context_monitor.metrics.session_cache_write = ud.session_cache_write
-                s.context_monitor.metrics.session_cost_micros = ud.session_cost_micros
-                s.context_monitor.metrics.cache_hit_bps = hit_bps
-                s.context_monitor.metrics.recent_tps_tenths = ud.recent_tps_tenths.clone()
-                s.context_monitor.global_tokens = ud.global_tokens
-                sync_plugin_state_broadcasts(mut s)
-            }
-        }
+        "usage_detail" => read_usage(mut s, reply)
         "policy" | "set_policy" | "revoke_policy" => {
             if decode_opt<policy.PolicyGrant>(reply.content) is .Some(g) {
                 s.controls.policy_grant = move g
@@ -1351,20 +1322,7 @@ priv fn sync_controls_with_session(mut s: State, c: agent.Session) {
     if s.dismissed_question is .Some(old) && !(c.question is .Some(q) && old == question_target(c, q)) {
         s.dismissed_question = .None
     }
-    if s.conversation.view is .Some(previous) &&
-        (previous.input != c.input || previous.output != c.output || previous.run != c.run || previous.branch != c.branch) {
-        clear_usage_detail(mut s.context_monitor, s.context_monitor.metrics.context_window)
-        if !c.id.is_empty() && (s.context_monitor.open || s.book.right_pane == "activity" ||
-            (in_settings(s) && s.controls.settings_tab == "usage")) {
-            enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: c.id.clone() })
-        }
-    }
-    if !s.context_monitor.sampled {
-        s.context_monitor.metrics.session_input = c.input
-        s.context_monitor.metrics.session_output = c.output
-        s.context_monitor.metrics.context_tokens = c.used
-    }
-    recompute_context_window(mut s)
+    sync_usage(mut s, c)
     if !c.id.is_empty() && s.controls.synced_session != c.id {
         s.controls.synced_session = c.id.clone()
         load_right_pane(mut s)
@@ -2128,9 +2086,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             if opening && ext_enabled(s, "amazme.context-monitor") {
                 toggle_context_monitor(mut s.context_monitor)
                 recompute_context_window(mut s)
-                if !s.book.session.is_empty() {
-                    enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: s.book.session.clone() })
-                }
+                request_usage_detail(mut s)
                 let prov = s.model_picker.selected_provider.clone()
                 if providers.balance_endpoint(prov).is_some() && provider_is_configured(s, prov) {
                     enqueue_control_rpc(mut s, agent.Request { op: "fetch_balance", model: prov })
@@ -2141,9 +2097,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             s.context_monitor.scope = scope.clone()
         }
         .RefreshContext => {
-            if !s.book.session.is_empty() {
-                enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: s.book.session.clone() })
-            }
+            request_usage_detail(mut s)
             let prov = s.model_picker.selected_provider.clone()
             if providers.balance_endpoint(prov).is_some() && provider_is_configured(s, prov) {
                 enqueue_control_rpc(mut s, agent.Request { op: "fetch_balance", model: prov })

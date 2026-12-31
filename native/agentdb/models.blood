@@ -200,7 +200,7 @@ priv fn usage_owners(mut db: bsqlite.Database, sid: str)
 // Only the current session can supply a context or throughput sample.
 // Page by the ledger key so a long tail of plugin records is never read.
 priv fn usage_samples(mut db: bsqlite.Database, sid: str, catalog: [providers.ModelSpec],
-    context: Option<u64>, last: u64, count: u64, mut detail: agent.UsageDetail)
+    scope: UsageScope, context: Option<u64>, last: u64, count: u64, mut detail: agent.UsageDetail)
     needs { std.sys.Fs } fails { bsqlite.Error } {
     if context is .Some(seq) {
         let row = db.query_params("""
@@ -213,16 +213,35 @@ priv fn usage_samples(mut db: bsqlite.Database, sid: str, catalog: [providers.Mo
         detail.context_tokens = if comp || ctx > 0 { ctx } else { used }
         if !comp && detail.context_tokens == used { detail.context_prefix = quote_group(catalog, row, 0)?.cache_prefix }
     }
+    if !scope.valid || count == 0 { return }
+    let visible = visible_rate_keys(mut db,sid,scope)?
+    let cursor = visible.len()
     let needed = std.num.min(7u64, count)
     let upper = last
     while detail.recent_tps_tenths.len() < needed {
+        if scope.multiple {
+            while cursor > 0 && visible[cursor - 1] > upper { cursor -= 1 }
+            if cursor == 0 { break }
+            upper = visible[cursor - 1]
+        }
+        // Limiting the inner query avoids joining every historical row.
         let rows = db.query_params("""
-            SELECT seq,output_tokens,duration_ms,run FROM usage_ledger
-            WHERE sid=? AND seq<=? ORDER BY seq DESC LIMIT 16
+            SELECT u.seq,u.output_tokens,u.duration_ms,u.run,COALESCE(a.branch,'') FROM (
+                SELECT sid,seq,run,input_tokens,output_tokens,duration_ms FROM usage_ledger
+                WHERE sid=? AND seq<=? ORDER BY seq DESC LIMIT 16
+            ) u LEFT JOIN attempts a ON a.sid=u.sid AND a.attempt=u.seq AND a.run=u.run
+                AND a.input=u.input_tokens AND a.output=u.output_tokens AND a.billed=1
+                AND a.phase IN ('settled','done') AND a.kind IN ('model','compact')
+            ORDER BY u.seq DESC
             """, [text(sid),num(upper)])?
         for i in 0..rows.len() {
             let seq = integer(rows, i, 0)?
             upper = seq.saturating_sub(1)
+            if scope.multiple {
+                while cursor > 0 && visible[cursor - 1] > seq { cursor -= 1 }
+                if cursor == 0 || visible[cursor-1] != seq { continue }
+            }
+            if seq > (scope.through.lookup(cell(rows,i,4)?) ?? 0u64) { continue }
             let out = integer(rows, i, 1)?
             let ms = integer(rows, i, 2)?
             if ms == 0 || out == 0 || (seq >= 1_000_000_000 && cell(rows, i, 3)? == "plugin-${seq - 1_000_000_000}") { continue }
@@ -237,37 +256,45 @@ priv fn usage_detail(mut db: bsqlite.Database, req: agent.Request)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     let state = load(mut db, req.session)?
     if state.view.seq == 0 { return refusal("missing") }
-    let detail = agent.UsageDetail { context_window: 0 }
-    let marks = db.query_params("SELECT seq FROM context_marks WHERE sid=? AND role='user' ORDER BY seq DESC LIMIT 1", [text(req.session)])?
-    let latest = if !marks.is_empty() { integer(marks, 0, 0)? } else { 0u64 }
+    if !req.branch.is_empty() && req.branch != state.view.branch {
+        return agent.Reply { status: "conflict", seq: state.view.seq }
+    }
+    let .Some(scope) = usage_scope(mut db, state.view)? else {
+        return agent.Reply { status: "conflict", seq: state.view.seq }
+    }
+    let detail = agent.UsageDetail {
+        branch: state.view.branch.clone(), context_window: 0, turn_known: scope.valid && scope.user != 0
+    }
     let owners = usage_owners(mut db, req.session)?
     let catalog = providers.builtin_catalog()
-    let context = Option.None<u64>
+    let fallback = Option.None<u64>
+    let own_records = false
     let samples = 0u64
     let last = 0u64
     for owner in owners.keys_view() {
         let joined = owners.lookup(owner) ?? 0u64
+        let current = current_usage_member(mut db,req.session,scope,joined,mut detail)?
         // Preserve all non-linear pricing cases (including missing rates)
         // and turn membership, while avoiding one materialized row per call.
         let rows = db.query_params("""
             SELECT provider,model,SUM(input_tokens),SUM(output_tokens),SUM(cache_read),SUM(cache_write),SUM(cost_micros),
-                   seq>=?,seq>=1000000000 AND run='plugin-'||(seq-1000000000),role,MAX(seq),
-                   SUM(CASE WHEN duration_ms>0 AND output_tokens>0 THEN 1 ELSE 0 END)
+                   seq>=1000000000 AND run='plugin-'||(seq-1000000000),role,MAX(seq),
+                   duration_ms>0,COUNT(*),SUM(duration_ms)
             FROM usage_ledger WHERE sid=?
             GROUP BY provider,model,cost_micros>0,cache_read>0,cache_write>0,input_tokens>0,output_tokens>0,
-                     input_tokens>cache_read+cache_write,input_tokens<cache_read+cache_write,8,9,role
+                     input_tokens>cache_read+cache_write,input_tokens<cache_read+cache_write,8,role,11
             UNION ALL
-            SELECT '','',SUM(a.input),SUM(a.output),0,0,0,a.attempt>=?,0,'legacy',0,0
+            SELECT '','',SUM(a.input),SUM(a.output),0,0,0,0,'legacy',0,0,0,0
             FROM attempts a LEFT JOIN usage_ledger u ON u.sid=a.sid AND u.seq=a.attempt
             WHERE a.sid=? AND a.billed=1 AND a.kind IN ('model','compact') AND u.seq IS NULL
-            GROUP BY 8
-            """, [num(latest),text(owner),num(latest),text(owner)])?
+            GROUP BY a.sid
+            """, [text(owner),text(owner)])?
         for i in 0..rows.len() {
             let inp = integer(rows, i, 2)?
             let outp = integer(rows, i, 3)?
             let cr = integer(rows, i, 4)?
             let cw = integer(rows, i, 5)?
-            let plugin = integer(rows, i, 8)? != 0
+            let plugin = integer(rows, i, 7)? != 0
             let quote = if plugin { providers.plugin_cost(inp, outp, cr, cw, integer(rows, i, 6)?) }
                 else { quote_group(catalog.view_of(), rows, i)? }
             providers.add_cost(mut detail.session_cost, quote)
@@ -276,7 +303,11 @@ priv fn usage_detail(mut db: bsqlite.Database, req: agent.Request)
             detail.session_cache_read += cr
             detail.session_cache_write += cw
             if plugin { continue }
-            let current = if joined == 0 { integer(rows, i, 7)? != 0 } else { joined >= latest }
+            if outp > 0 && integer(rows,i,10)? != 0 {
+                detail.session_rate_output += outp
+                detail.session_rate_duration_ms += integer(rows,i,12)?
+                if joined == 0 { samples += integer(rows,i,11)? }
+            }
             if current {
                 providers.add_cost(mut detail.turn_cost, quote)
                 detail.turn_input += inp
@@ -285,19 +316,30 @@ priv fn usage_detail(mut db: bsqlite.Database, req: agent.Request)
                 detail.turn_cache_write += cw
             }
             if joined != 0 { continue }
-            let seq = integer(rows, i, 10)?
-            let role = cell(rows, i, 9)?
+            own_records = true
+            let seq = integer(rows, i, 9)?
+            let role = cell(rows, i, 8)?
             if role == "main" || (state.view.readonly && role == "subagent") {
-                context = .Some(std.num.max(context ?? 0u64, seq))
+                fallback = .Some(std.num.max(fallback ?? 0u64, seq))
             }
-            samples += integer(rows, i, 11)?
             last = std.num.max(last, seq)
         }
+        let failed = exclude_failed_rates(mut db, owner, mut detail)?
+        if joined == 0 { samples = samples.saturating_sub(failed) }
     }
-    usage_samples(mut db, req.session, catalog.view_of(), context, last, samples, mut detail)?
+    let context = visible_turn(mut db, state.view, scope, catalog.view_of(), mut detail)?
+    detail.context_known = scope.valid && (context.is_some() || (scope.head == 0 && scope.user == 0))
+    // A pre-history ledger can retain its last recorded context value, but
+    // provides no proof that it is current. Never guess across a fork.
+    if !scope.multiple && scope.head == 0 && own_records {
+        if scope.user == 0 { context = fallback }
+        detail.context_known = false
+        detail.turn_known = false
+    }
+    usage_samples(mut db, req.session, catalog.view_of(), scope, context, last, samples, mut detail)?
     detail.session_cost_micros = detail.session_cost.reported_micros
     detail.global_tokens = global_usage_tokens(mut db, catalog.view_of())?
-    agent.Reply { status: "ok", usage_detail: .Some(move detail) }
+    agent.Reply { status: "ok", seq: state.view.seq, usage_detail: .Some(move detail) }
 }
 
 priv fn global_usage_tokens(mut db: bsqlite.Database, catalog: [providers.ModelSpec])
