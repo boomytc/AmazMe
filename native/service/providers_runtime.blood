@@ -234,8 +234,20 @@ priv fn build_provider_registry(mut a: Assistant) -> (providers.ProviderRegistry
     (move reg, move mj_errs)
 }
 
-/// Resolves an AuthorizeSpec (literal / $ENV / !command / vault Keychain API key / vault OAuth).
-priv fn resolve_provider_auth(contract: providers.ProviderContract, override_base_url: str = "") -> providers.AuthorizedRequest
+priv fn write_oauth_wire_object(mut f: std.json.Writer, cred: vault.OAuthCredential) {
+    f.field_str("access", cred.access_token)
+    f.field_str("refresh", cred.refresh_token)
+    f.field_u64("expires", cred.expires_at_ms)
+    let ex = cred.extra_json.trim()
+    if !ex.is_empty() && ex.starts_with("{") {
+        let _ = f.field_raw("extra", ex) catch { std.json.Bad { .. } => { f.field_object("extra") { _ => () } } }
+    }
+}
+
+priv fn resolve_provider_auth_with_meta(
+    contract: providers.ProviderContract,
+    override_base_url: str = "",
+) -> (providers.AuthorizedRequest, Option<vault.OAuthCredential>)
     needs { std.sys.Env, std.sys.Process }
 {
     let pid = providers.canonical_provider_id(contract.info.id)
@@ -250,9 +262,9 @@ priv fn resolve_provider_auth(contract: providers.ProviderContract, override_bas
                 let cmd = std.sys.command("/bin/sh")
                 cmd.args = ["-c", cmd_line]
                 cmd.timeout_ns = 5_000_000_000
-                let res = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return providers.AuthorizedRequest {
+                let res = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return (providers.AuthorizedRequest {
                     ok: false, error: "凭据命令执行失败。"
-                } }
+                }, .None) }
                 if !res.timed_out && (res.status is .Code { code: 0 }) {
                     let val = res.stdout.trim()
                     if val.is_empty() { .None } else { .Some(move val) }
@@ -261,6 +273,7 @@ priv fn resolve_provider_auth(contract: providers.ProviderContract, override_bas
         }
         _ => .None
     }
+    let oauth_cred = Option.None<vault.OAuthCredential>
     let keychain_key: Option<str> = if contract.info.auth_kind == "none_local" || contract.authorize.kind == "none" {
         .None
     } else {
@@ -268,12 +281,108 @@ priv fn resolve_provider_auth(contract: providers.ProviderContract, override_bas
             .Some(k) => .Some(move k)
             .None => {
                 if vault.read_oauth(pid) is .Some(oc) && !oc.access_token.is_empty() {
-                    .Some(oc.access_token.clone())
+                    let tok = if !oc.api_key.is_empty() { oc.api_key.clone() } else { oc.access_token.clone() }
+                    oauth_cred = .Some(move oc)
+                    .Some(move tok)
                 } else { .None }
             }
         }
     }
-    providers.resolve_authorize(contract, keychain_key, resolved_ext, override_base_url)
+    let auth = providers.resolve_authorize(contract, keychain_key, resolved_ext, override_base_url)
+    (move auth, move oauth_cred)
+}
+
+/// Resolves an AuthorizeSpec (literal / $ENV / !command / vault Keychain API key / vault OAuth).
+priv fn resolve_provider_auth(contract: providers.ProviderContract, override_base_url: str = "") -> providers.AuthorizedRequest
+    needs { std.sys.Env, std.sys.Process }
+{
+    let (auth, _) = resolve_provider_auth_with_meta(contract, override_base_url)
+    move auth
+}
+
+/// Full runtime authorization for live model/probe/refresh calls:
+/// - Auto-refreshes expired/near-expiry OAuth credentials via `provider.oauth_refresh` and persists to Keychain.
+/// - Invokes plugin `provider.authorize` hook for plugin-owned providers (applying derived apiKey, headers, baseUrl).
+priv fn resolve_provider_auth_live(
+    mut a: Assistant,
+    contract: providers.ProviderContract,
+    override_base_url: str = "",
+) -> providers.AuthorizedRequest needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
+    let pid = providers.canonical_provider_id(contract.info.id)
+    let (auth, oauth_opt) = resolve_provider_auth_with_meta(contract, override_base_url)
+
+    // 1. Auto-refresh OAuth credential when expired or within 60 seconds of expiry.
+    if oauth_opt is .Some(oc) {
+        let now_ms = wall()
+        if oc.expires_at_ms > 0 && now_ms + 60_000 >= oc.expires_at_ms && !oc.refresh_token.is_empty() {
+            let owner = a.plugins.provider_owners.lookup(pid) ?? ""
+            if owner.is_empty() && ensure_picompat_service(mut a)? {
+                owner = "amazme.pi-compat"
+            }
+            if !owner.is_empty() {
+                let rw = std.json.Writer.new()
+                rw.begin_object()
+                rw.field_str("provider", pid)
+                rw.field_object("credentials") { mut f => write_oauth_wire_object(mut f, oc) }
+                rw.end_object()
+                if (try a.plugins.sup.call_service(owner, "provider.oauth_refresh", std.json.Writer.finish(move rw), 25_000_000_000)) is .Ok(raw_res) {
+                    flush_plugin_host_mutations(mut a)?
+                    if parse_oauth_result_cred(raw_res) is .Ok(refreshed) {
+                        if vault.save_oauth(pid, refreshed) {
+                            a.providers_status_cache_ns = 0
+                            let tok = if !refreshed.api_key.is_empty() { refreshed.api_key.clone() } else { refreshed.access_token.clone() }
+                            auth.api_key = tok
+                            auth.ok = true
+                            oauth_opt = .Some(move refreshed)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Invoke plugin `provider.authorize` for plugin-owned providers so plugins can derive
+    //    custom headers, baseUrl, or OAuth->API-key transformations.
+    if a.plugins.provider_owners.lookup(pid) is .Some(owner) {
+        let aw = std.json.Writer.new()
+        aw.begin_object()
+        aw.field_str("provider", pid)
+        aw.field_object("credentials") { mut cf =>
+            if !auth.api_key.is_empty() { cf.field_str("apiKey", auth.api_key) }
+            if oauth_opt is .Some(oc2) {
+                cf.field_object("oauth") { mut of => write_oauth_wire_object(mut of, oc2) }
+            }
+        }
+        aw.end_object()
+        if (try a.plugins.sup.call_service(owner, "provider.authorize", std.json.Writer.finish(move aw), 10_000_000_000)) is .Ok(raw_auth) {
+            flush_plugin_host_mutations(mut a)?
+            let doc = std.json.Cursor.new(raw_auth)
+            if (try doc.kind()) is .Ok(.Object) {
+                if (try doc.opt_str("apiKey")) is .Ok(.Some(ak)) && !ak.is_empty() {
+                    auth.api_key = move ak
+                    auth.ok = true
+                }
+                if override_base_url.trim().is_empty() {
+                    if (try doc.opt_str("baseUrl")) is .Ok(.Some(bu)) && !bu.is_empty() {
+                        auth.base_url = move bu
+                    }
+                }
+                if (try doc.get_field("headers")) is .Ok(.Some(hobj)) {
+                    if (try hobj.kind()) is .Ok(.Object) {
+                        let iter = hobj
+                        while (try iter.next_field()) is .Ok(.Some(hf)) {
+                            if (try hf.key_str()) is .Ok(hk) {
+                                if (try hf.value.as_str()) is .Ok(hv) {
+                                    providers.set_pair(mut auth.headers, hk, hv)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    move auth
 }
 
 priv fn parse_semver_triplet(raw: str) -> Option<(u64, u64, u64)> {
@@ -475,6 +584,7 @@ priv fn handle_provider_models_json(mut a: Assistant, req: agent.Request) -> age
                     action: "op:provider_models_json:set", decision: "allow"
                     reason: "清空实例 models.json 配置", at: wall()
                 })?
+                a.providers_status_cache_ns = 0
                 a.notices.push(wire.Notice { kind: "agent", list: true })
                 return agent.Reply {
                     status: "ok"
@@ -509,6 +619,7 @@ priv fn handle_provider_models_json(mut a: Assistant, req: agent.Request) -> age
                 action: "op:provider_models_json:set", decision: "allow"
                 reason: "更新实例 models.json (${parsed.config.providers.len()} 个供应商)", at: wall()
             })?
+            a.providers_status_cache_ns = 0
             a.notices.push(wire.Notice { kind: "agent", list: true })
             agent.Reply {
                 status: "ok"
@@ -579,7 +690,7 @@ priv fn handle_provider_refresh_models(mut a: Assistant, req: agent.Request) -> 
     // 1. If owned by a service plugin (e.g. reference_plugin or pi-compat extension), invoke provider.refresh_models RPC!
     if a.plugins.provider_owners.lookup(prov) is .Some(owner_plugin) {
         let auth = if contract_opt is .Some(c) {
-            resolve_provider_auth(c, p.base_url)
+            resolve_provider_auth_live(mut a, c, p.base_url)?
         } else { providers.AuthorizedRequest { ok: true } }
         let w = std.json.Writer.new()
         w.begin_object()
@@ -625,33 +736,64 @@ priv fn handle_provider_refresh_models(mut a: Assistant, req: agent.Request) -> 
     }
 }
 
-priv fn save_oauth_result_to_keychain(prov: str, result_json: str) -> (bool, u64, str)
-    needs { std.sys.Process }
-{
+priv fn parse_oauth_result_cred(result_json: str) -> Result<vault.OAuthCredential, str> {
     let doc = std.json.Cursor.new(result_json)
-    if !((try doc.kind()) is .Ok(.Object)) { return (false, 0, "无效的 OAuth 返回载荷。") }
+    if !((try doc.kind()) is .Ok(.Object)) { return .Err("无效的 OAuth 返回载荷。") }
     if ((try doc.bool_or("cancelled", false)).ok() ?? false) {
-        return (false, 0, "用户已取消 OAuth 登录。")
+        return .Err("用户已取消 OAuth 登录。")
     }
     let .Ok(.Some(creds)) = try doc.get_field("credentials") else {
-        return (false, 0, "OAuth 流程未返回凭据。")
+        return .Err("OAuth 流程未返回凭据。")
     }
     let access = (try creds.str_or("access", "")).ok() ?? ""
     let refresh = (try creds.str_or("refresh", "")).ok() ?? ""
     let expires = ((try creds.opt_u64("expires")).ok() ?? .None) ?? 0u64
+    let api_key = (try doc.str_or("apiKey", "")).ok() ?? ""
     let scope = ""
+    let account_id = ""
+    let extra_json = ""
     if (try creds.get_field("extra")) is .Ok(.Some(ex)) {
-        scope = (try ex.str_or("scope", "")).ok() ?? ""
+        if (try ex.kind()) is .Ok(.Object) {
+            scope = (try ex.str_or("scope", "")).ok() ?? ""
+            account_id = (try ex.str_or("accountId", "")).ok() ?? ""
+            if account_id.is_empty() {
+                account_id = (try ex.str_or("account_id", "")).ok() ?? ""
+            }
+            if (try ex.raw()) is .Ok(bytes) {
+                if (try std.text.from_utf8_slice(bytes)) is .Ok(raw_s) {
+                    extra_json = raw_s.replace("\r", "").replace("\n", "")
+                }
+            }
+        }
     }
-    if access.is_empty() { return (false, 0, "OAuth 凭据缺少 access token。") }
-    let cred = vault.OAuthCredential {
+    if access.is_empty() { return .Err("OAuth 凭据缺少 access token。") }
+    .Ok(vault.OAuthCredential {
         access_token: move access, refresh_token: move refresh, expires_at_ms: expires
-        token_type: "Bearer", scope: move scope
+        token_type: "Bearer", scope: move scope, account_id: move account_id
+        api_key: move api_key, extra_json: move extra_json
+    })
+}
+
+priv fn save_oauth_result_to_keychain(prov: str, result_json: str) -> (bool, u64, str)
+    needs { std.sys.Process }
+{
+    let cred = match parse_oauth_result_cred(result_json) {
+        .Ok(c) => move c
+        .Err(msg) => return (false, 0, move msg)
     }
+    let expires = cred.expires_at_ms
     if !vault.save_oauth(prov, cred) {
         return (false, expires, "无法将 OAuth 凭据写入系统钥匙串。")
     }
     (true, expires, "")
+}
+
+priv fn cancel_active_oauth_flow(mut a: Assistant) needs { std.sys.Process, std.sys.Clock } {
+    if a.plugins.active_oauth.take() is .Some(f) {
+        if f.rpc.take() is .Some(r) {
+            a.plugins.sup.cancel_call(mut r)
+        }
+    }
 }
 
 priv fn handle_provider_oauth_login(mut a: Assistant, req: agent.Request) -> agent.Reply
@@ -675,17 +817,22 @@ priv fn handle_provider_oauth_login(mut a: Assistant, req: agent.Request) -> age
                 })
             }
         }
+        if a.plugins.last_oauth_outcome is .Some(last) {
+            if prov.is_empty() || last.provider == prov {
+                return agent.Reply {
+                    status: "ok"
+                    content: std.json.encode(last)
+                }
+            }
+        }
         return agent.Reply {
             status: "ok"
             content: std.json.encode(OAuthLoginResp { provider: prov, ok: true, status: "idle" })
         }
     }
     if p.action == "cancel" {
-        if a.plugins.active_oauth.take() is .Some(f) {
-            if f.rpc.take() is .Some(r) {
-                let _ = a.plugins.sup.answer_dialog(mut r, plugins.UiDialogResult { cancelled: true })
-            }
-        }
+        cancel_active_oauth_flow(mut a)
+        a.plugins.last_oauth_outcome = .None
         return agent.Reply {
             status: "ok"
             content: std.json.encode(OAuthLoginResp { provider: prov, ok: true, status: "cancelled" })
@@ -694,6 +841,10 @@ priv fn handle_provider_oauth_login(mut a: Assistant, req: agent.Request) -> age
     if prov.is_empty() || !vault.valid_provider(prov) {
         return agent.Reply { status: "invalid", message: "无效的 OAuth 供应商标识。" }
     }
+
+    // Cancel any existing in-flight OAuth flow and its parked dialogs cleanly before starting a new one!
+    cancel_active_oauth_flow(mut a)
+    a.plugins.last_oauth_outcome = .None
 
     ensure_enabled_service_plugins(mut a)?
     let owner = a.plugins.provider_owners.lookup(prov) ?? ""
@@ -738,6 +889,9 @@ priv fn handle_provider_oauth_login(mut a: Assistant, req: agent.Request) -> age
         instructions: flow.instructions.clone(), stored_in_keychain: flow.stored_in_keychain
         error: flow.error.clone()
     }
+    if flow.status == "completed" {
+        a.providers_status_cache_ns = 0
+    }
     if flow.status == "completed" || flow.status == "error" {
         a.plugins.active_oauth = .None
     } else {
@@ -779,11 +933,7 @@ priv fn handle_provider_oauth_refresh(mut a: Assistant, req: agent.Request) -> a
     let w = std.json.Writer.new()
     w.begin_object()
     w.field_str("provider", prov)
-    w.field_object("credentials") { mut f =>
-        f.field_str("access", existing.access_token)
-        f.field_str("refresh", existing.refresh_token)
-        f.field_u64("expires", existing.expires_at_ms)
-    }
+    w.field_object("credentials") { mut f => write_oauth_wire_object(mut f, existing) }
     w.end_object()
     let .Ok(raw_res) = try a.plugins.sup.call_service(owner, "provider.oauth_refresh", std.json.Writer.finish(move w), 30_000_000_000) else {
         return agent.Reply {
@@ -793,6 +943,7 @@ priv fn handle_provider_oauth_refresh(mut a: Assistant, req: agent.Request) -> a
     }
     flush_plugin_host_mutations(mut a)?
     let (saved, expires, err) = save_oauth_result_to_keychain(prov, raw_res)
+    if saved { a.providers_status_cache_ns = 0 }
     agent.Reply {
         status: "ok"
         content: std.json.encode(OAuthRefreshResp {

@@ -225,6 +225,38 @@ priv fn parse_thinking_level_map(cur: std.json.Cursor, path: str, mut errors: Ve
     move out
 }
 
+priv fn valid_url_port(port_str: str) -> bool {
+    if port_str.is_empty() || port_str.len() > 5 { return false }
+    for b in std.bytes.of_str(port_str) {
+        if b < '0' || b > '9' { return false }
+    }
+    let port = std.num.parse_u64(port_str) catch { std.Malformed { .. } | std.Overflow {} => return false }
+    port >= 1 && port <= 65535
+}
+
+/// Returns true iff `url` is a validated loopback `http://127.0.0.1[:port]` or
+/// `http://localhost[:port]` URL with no userinfo (`@`) or control characters.
+pub fn is_loopback_http_url(url: str) -> bool {
+    let u = url.trim()
+    if u.is_empty() || u.len() > 512 { return false }
+    for b in std.bytes.of_str(u) {
+        if b <= 32 || b == 127 || b == '\\' { return false }
+    }
+    if !u.starts_with("http://") { return false }
+    let after = u[7..u.len()]
+    let path_at = after.find("/") catch { std.NotFound {} => after.len() }
+    let authority = after[0..path_at]
+    if authority.is_empty() || authority.contains("@") { return false }
+    if authority == "127.0.0.1" || authority == "localhost" { return true }
+    if authority.starts_with("127.0.0.1:") {
+        return valid_url_port(authority[10..authority.len()])
+    }
+    if authority.starts_with("localhost:") {
+        return valid_url_port(authority[10..authority.len()])
+    }
+    false
+}
+
 priv fn valid_base_url(url: str) -> bool {
     let u = url.trim()
     if u.is_empty() || u.len() > 512 { return false }
@@ -239,8 +271,7 @@ priv fn valid_base_url(url: str) -> bool {
     if authority.is_empty() || authority.contains("@") { return false }
     if scheme == "https" { return true }
     if scheme == "http" {
-        return authority == "127.0.0.1" || authority == "localhost" ||
-            authority.starts_with("127.0.0.1:") || authority.starts_with("localhost:")
+        return is_loopback_http_url(u)
     }
     false
 }

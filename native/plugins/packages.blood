@@ -182,7 +182,7 @@ priv fn split_trailing_ref(spec: str) -> (str, str) {
     (spec.clone(), "")
 }
 
-pub fn parse_package_source(raw: str) -> ParsedPackageSource fails { PackageError } {
+pub fn parse_package_source(raw: str, home_dir: str = "") -> ParsedPackageSource fails { PackageError } {
     let trimmed = raw.trim()
     if trimmed.is_empty() || trimmed.len() > 2048 || has_control_or_nul(trimmed) {
         fail .InvalidSource
@@ -262,9 +262,16 @@ pub fn parse_package_source(raw: str) -> ParsedPackageSource fails { PackageErro
         fail .UnsafeUrl
     }
 
-    // Local filesystem path
+    // Local filesystem path (with optional leading `~/` expansion)
     if trimmed.starts_with("/") || trimmed.starts_with("./") || trimmed.starts_with("../") || trimmed.starts_with("~/") {
-        let norm = std.path.normalize(trimmed)
+        let resolved_path = if trimmed.starts_with("~/") {
+            let h = home_dir.trim()
+            if h.is_empty() || !h.starts_with("/") { fail .InvalidSource }
+            std.path.join(h, trimmed[2..trimmed.len()].clone())
+        } else {
+            trimmed.clone()
+        }
+        let norm = std.path.normalize(resolved_path)
         let parts = norm.split("/")
         let tail = ""
         for p in parts {
@@ -275,13 +282,18 @@ pub fn parse_package_source(raw: str) -> ParsedPackageSource fails { PackageErro
             raw: trimmed.clone()
             kind: .Local
             slug: sanitize_slug(tail)
-            specifier: trimmed.clone()
+            specifier: resolved_path.clone()
             version_or_ref: "local"
-            url_or_path: trimmed
+            url_or_path: move resolved_path
         }
     }
 
     fail .InvalidSource
+}
+
+pub fn parse_package_source_env(raw: str) -> ParsedPackageSource needs { std.sys.Env } fails { PackageError } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    parse_package_source(raw, home)?
 }
 
 // ============================================================================
@@ -312,8 +324,8 @@ pub fn assert_under_pi_packages(instance_home: str, target_path: str) fails { Pa
     }
 }
 
-pub fn preview_install(instance_home: str, raw_source: str) -> InstallPreview fails { PackageError } {
-    let parsed = parse_package_source(raw_source)?
+pub fn preview_install(instance_home: str, raw_source: str, home_dir: str = "") -> InstallPreview fails { PackageError } {
+    let parsed = parse_package_source(raw_source, home_dir)?
     let target_dir = std.path.join(pi_packages_root(instance_home), parsed.slug)
     assert_under_pi_packages(instance_home, target_dir)?
     InstallPreview {
@@ -502,22 +514,116 @@ priv fn copy_tree(src: str, dst: str, depth: u64) needs { std.sys.Fs } fails { P
     }
 }
 
+/// Resolves the `npm` executable cleanly even inside `AmazMe.app` where PATH is minimal:
+/// prefers the sibling `npm` next to the configured/detected `node` binary, then PATH, then Homebrew/system paths.
+pub fn resolve_npm_executable(node_path_hint: str = "") -> str needs { std.sys.Env, std.sys.Fs } {
+    let candidates = Vec.new<str>()
+    let hint = node_path_hint.trim()
+    if !hint.is_empty() {
+        if (try std.path.parent(hint)) is .Ok(dir) && !dir.is_empty() {
+            candidates.push(std.path.join(dir, "npm"))
+        }
+    }
+    if std.sys.Env.var_non_empty("AMAZME_NODE_PATH") is .Some(env_node) {
+        if (try std.path.parent(env_node.trim())) is .Ok(dir) && !dir.is_empty() {
+            let cand = std.path.join(dir, "npm")
+            if !candidates.contains(cand) { candidates.push(move cand) }
+        }
+    }
+    if std.sys.Env.var_non_empty("PATH") is .Some(path_env) {
+        for dir in path_env.split(":") {
+            if dir.trim().is_empty() { continue }
+            let cand = std.path.join(dir.trim(), "npm")
+            if !candidates.contains(cand) { candidates.push(move cand) }
+        }
+    }
+    for fallback in [
+        "/opt/homebrew/opt/node@22/bin/npm",
+        "/opt/homebrew/bin/npm",
+        "/usr/local/opt/node@22/bin/npm",
+        "/usr/local/bin/npm",
+        "/usr/bin/npm",
+    ] {
+        if !candidates.contains(fallback) { candidates.push(fallback.clone()) }
+    }
+    for cand in candidates {
+        if std.sys.Fs.exists(cand) catch { std.sys.IoError { .. } => false } {
+            return cand.clone()
+        }
+    }
+    "npm"
+}
+
+priv fn resolve_git_executable() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var_non_empty("PATH") is .Some(path_env) {
+        for dir in path_env.split(":") {
+            if dir.trim().is_empty() { continue }
+            let cand = std.path.join(dir.trim(), "git")
+            if std.sys.Fs.exists(cand) catch { std.sys.IoError { .. } => false } {
+                return move cand
+            }
+        }
+    }
+    for fallback in ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"] {
+        if std.sys.Fs.exists(fallback) catch { std.sys.IoError { .. } => false } {
+            return fallback.clone()
+        }
+    }
+    "git"
+}
+
+/// Preserves essential runtime/proxy/TLS environment variables for `git` / `npm` child processes
+/// while ensuring non-interactive execution and sibling `node` visibility on PATH.
+pub fn build_package_tool_env(tool_bin: str, is_git: bool) -> Vec<str> needs { std.sys.Env } {
+    let out = Vec.new<str>()
+    let base_path = std.sys.Env.var_non_empty("PATH") ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+    let extra_dir = if tool_bin.starts_with("/") {
+        (try std.path.parent(tool_bin)).ok() ?? ""
+    } else { "" }
+    let eff_path = if !extra_dir.is_empty() && !base_path.contains(extra_dir) {
+        "$extra_dir:$base_path"
+    } else {
+        base_path
+    }
+    out.push("PATH=$eff_path")
+    for key in [
+        "HOME", "TMPDIR", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+        "http_proxy", "https_proxy", "no_proxy",
+        "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "NPM_CONFIG_REGISTRY",
+    ] {
+        if std.sys.Env.var_non_empty(key) is .Some(v) {
+            out.push("$key=$v")
+        }
+    }
+    if is_git {
+        out.push("GIT_TERMINAL_PROMPT=0")
+        out.push("LC_ALL=C")
+    }
+    move out
+}
+
 /// Builds the non-interactive command and arguments for remote `npm:`, `git:`, or `https://` installation.
-pub fn build_install_command(parsed: ParsedPackageSource, target_dir: str) -> std.sys.Command
-    fails { PackageError }
-{
+pub fn build_install_command(
+    parsed: ParsedPackageSource,
+    target_dir: str,
+    npm_bin: str = "npm",
+    git_bin: str = "git",
+    env_override: Option<Vec<str>> = .None,
+) -> std.sys.Command fails { PackageError } {
     match parsed.kind {
         .Npm => {
             if parsed.specifier.starts_with("-") || parsed.version_or_ref.starts_with("-") {
                 fail .InvalidSource
             }
-            let cmd = std.sys.command("npm")
+            let exe = if npm_bin.trim().is_empty() { "npm" } else { npm_bin.trim() }
+            let cmd = std.sys.command(exe)
             let pkg_arg = if parsed.version_or_ref.is_empty() {
                 parsed.specifier.clone()
             } else {
                 "${parsed.specifier}@${parsed.version_or_ref}"
             }
             cmd.args = ["install", "--no-audit", "--no-fund", "--prefix", target_dir.clone(), "--", pkg_arg]
+            if env_override is .Some(ev) { cmd.env = .Some(ev.clone()) }
             cmd.timeout_ns = 120_000_000_000
             move cmd
         }
@@ -525,7 +631,8 @@ pub fn build_install_command(parsed: ParsedPackageSource, target_dir: str) -> st
             if parsed.url_or_path.starts_with("-") || parsed.version_or_ref.starts_with("-") {
                 fail .InvalidSource
             }
-            let cmd = std.sys.command("git")
+            let exe = if git_bin.trim().is_empty() { "git" } else { git_bin.trim() }
+            let cmd = std.sys.command(exe)
             cmd.args = ["clone", "--depth", "1"]
             if !parsed.version_or_ref.is_empty() {
                 cmd.args.push("--branch")
@@ -534,12 +641,78 @@ pub fn build_install_command(parsed: ParsedPackageSource, target_dir: str) -> st
             cmd.args.push("--")
             cmd.args.push(parsed.url_or_path.clone())
             cmd.args.push(target_dir.clone())
-            cmd.env = .Some(["GIT_TERMINAL_PROMPT=0", "LC_ALL=C"])
+            if env_override is .Some(ev) {
+                cmd.env = .Some(ev.clone())
+            } else {
+                cmd.env = .Some(["GIT_TERMINAL_PROMPT=0", "LC_ALL=C"])
+            }
             cmd.timeout_ns = 120_000_000_000
             move cmd
         }
         .Local => fail .InvalidSource
     }
+}
+
+priv struct StageSwapTarget {
+    instance_home: str
+    staging_dir: str
+    target_dir: str
+    slug: str
+}
+
+priv fn swap_staged_package_dir(
+    swap: StageSwapTarget,
+    now_ms: u64,
+) needs { std.sys.Fs } fails { PackageError } {
+    assert_under_pi_packages(swap.instance_home, swap.staging_dir)?
+    assert_under_pi_packages(swap.instance_home, swap.target_dir)?
+    let target_exists = std.sys.Fs.exists(swap.target_dir) catch { std.sys.IoError { .. } => false }
+    if !target_exists {
+        std.sys.Fs.rename(swap.staging_dir, swap.target_dir) catch {
+            std.sys.IoError { .. } => {
+                let _rm = (try std.sys.Fs.remove_tree(swap.staging_dir)).is_ok()
+                fail .IoError
+            }
+        }
+        return
+    }
+    let backup_dir = std.path.join(pi_packages_root(swap.instance_home), ".backup-${swap.slug}-$now_ms")
+    assert_under_pi_packages(swap.instance_home, backup_dir)?
+    let _rm_old = (try std.sys.Fs.remove_tree(backup_dir)).is_ok()
+    std.sys.Fs.rename(swap.target_dir, backup_dir) catch {
+        std.sys.IoError { .. } => {
+            let _rm = (try std.sys.Fs.remove_tree(swap.staging_dir)).is_ok()
+            fail .IoError
+        }
+    }
+    std.sys.Fs.rename(swap.staging_dir, swap.target_dir) catch {
+        std.sys.IoError { .. } => {
+            let _restore = (try std.sys.Fs.rename(backup_dir, swap.target_dir)).is_ok()
+            let _rm = (try std.sys.Fs.remove_tree(swap.staging_dir)).is_ok()
+            fail .IoError
+        }
+    }
+    let _cleanup = (try std.sys.Fs.remove_tree(backup_dir)).is_ok()
+}
+
+/// Safely deletes an installed package directory strictly under `<instance_home>/pi-packages/`.
+/// For nested `npm:` installs (`<root>/<slug>/node_modules/<pkg>`), removes the owning `<root>/<slug>` directory.
+/// Never touches external local directories outside `<instance_home>/pi-packages/`.
+pub fn remove_package_dir_safe(instance_home: str, install_dir: str) -> bool needs { std.sys.Fs } {
+    if install_dir.trim().is_empty() { return false }
+    if !(try assert_under_pi_packages(instance_home, install_dir)).is_ok() { return false }
+    let root = std.path.normalize(pi_packages_root(instance_home))
+    let norm = std.path.normalize(install_dir)
+    if norm == root || !norm.starts_with("$root/") { return false }
+    let rel = norm[root.len() + 1..norm.len()].clone()
+    let slash = rel.find("/") catch { std.NotFound {} => rel.len() }
+    let top_slug = rel[0..slash].clone()
+    if top_slug.is_empty() || top_slug == "." || top_slug == ".." { return false }
+    let top_dir = std.path.join(root, top_slug)
+    if !(try assert_under_pi_packages(instance_home, top_dir)).is_ok() { return false }
+    let exists = std.sys.Fs.exists(top_dir) catch { std.sys.IoError { .. } => false }
+    if !exists { return false }
+    (try std.sys.Fs.remove_tree(top_dir)).is_ok()
 }
 
 /// Installs a local Pi package directory into `<instance_home>/pi-packages/<slug>` (never touches `~/.pi`).
@@ -549,14 +722,28 @@ pub fn install_local_package(
     source_dir: str,
     raw_source: str,
     now_ms: u64,
+    home_dir: str = "",
 ) -> InstalledPackage needs { std.sys.Fs } fails { PackageError } {
-    let parsed = parse_package_source(if raw_source.is_empty() { source_dir } else { raw_source })?
+    let parsed = parse_package_source(if raw_source.is_empty() { source_dir } else { raw_source }, home_dir)?
+    let eff_src = if parsed.kind is .Local && !parsed.url_or_path.is_empty() { parsed.url_or_path.clone() } else { source_dir.clone() }
     let target_dir = std.path.join(pi_packages_root(instance_home), parsed.slug)
     assert_under_pi_packages(instance_home, target_dir)?
-    let exists = std.sys.Fs.exists(source_dir) catch { std.sys.IoError { .. } => false }
+    let exists = std.sys.Fs.exists(eff_src) catch { std.sys.IoError { .. } => false }
     if !exists { fail .NotFound }
 
-    copy_tree(source_dir, target_dir, 0)?
+    std.sys.Fs.make_dir_all(pi_packages_root(instance_home)) catch { std.sys.IoError { .. } => fail .IoError }
+    let staging_dir = std.path.join(pi_packages_root(instance_home), ".staging-${parsed.slug}-$now_ms")
+    assert_under_pi_packages(instance_home, staging_dir)?
+    let _rm_stale = (try std.sys.Fs.remove_tree(staging_dir)).is_ok()
+    copy_tree(eff_src, staging_dir, 0) catch {
+        e => {
+            let _rm = (try std.sys.Fs.remove_tree(staging_dir)).is_ok()
+            fail e
+        }
+    }
+    swap_staged_package_dir(StageSwapTarget {
+        instance_home: instance_home.clone(), staging_dir: move staging_dir, target_dir: target_dir.clone(), slug: parsed.slug.clone()
+    }, now_ms)?
     let manifest = discover_package_resources(target_dir)?
 
     let pkg = InstalledPackage {
@@ -586,39 +773,56 @@ pub fn install_local_package(
     move pkg
 }
 
-/// Installs any package source (`npm:`, `git:`, `https://`, or local path) into `<instance_home>/pi-packages/`.
+/// Installs any package source (`npm:`, `git:`, `https://`, or local path) into `<instance_home>/pi-packages/`
+/// via an atomic sibling staging directory swap so updates/reinstalls succeed cleanly even on existing directories.
 pub fn install_package(
     instance_home: str,
     raw_source: str,
     now_ms: u64,
-) -> InstalledPackage needs { std.sys.Fs, std.sys.Process } fails { PackageError } {
-    let parsed = parse_package_source(raw_source)?
+    node_path_hint: str = "",
+) -> InstalledPackage needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { PackageError } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let parsed = parse_package_source(raw_source, home)?
     if parsed.kind is .Local {
-        return install_local_package(instance_home, parsed.url_or_path, parsed.raw, now_ms)?
+        return install_local_package(instance_home, parsed.url_or_path, parsed.raw, now_ms, home)?
     }
-    let target_dir = std.path.join(pi_packages_root(instance_home), parsed.slug)
+    let root = pi_packages_root(instance_home)
+    let target_dir = std.path.join(root, parsed.slug)
     assert_under_pi_packages(instance_home, target_dir)?
-    std.sys.Fs.make_dir_all(pi_packages_root(instance_home)) catch { std.sys.IoError { .. } => fail .IoError }
+    std.sys.Fs.make_dir_all(root) catch { std.sys.IoError { .. } => fail .IoError }
+
+    let staging_dir = std.path.join(root, ".staging-${parsed.slug}-$now_ms")
+    assert_under_pi_packages(instance_home, staging_dir)?
+    let _rm_stale = (try std.sys.Fs.remove_tree(staging_dir)).is_ok()
     if parsed.kind is .Npm {
-        std.sys.Fs.make_dir_all(target_dir) catch { std.sys.IoError { .. } => fail .IoError }
+        std.sys.Fs.make_dir_all(staging_dir) catch { std.sys.IoError { .. } => fail .IoError }
     }
-    let cmd = build_install_command(parsed, target_dir)?
+    let npm_bin = if parsed.kind is .Npm { resolve_npm_executable(node_path_hint) } else { "npm" }
+    let git_bin = if parsed.kind is .Npm { "git" } else { resolve_git_executable() }
+    let tool_env = build_package_tool_env(if parsed.kind is .Npm { npm_bin } else { git_bin }, !(parsed.kind is .Npm))
+    let cmd = build_install_command(parsed, staging_dir, npm_bin, git_bin, .Some(move tool_env))?
     let _ = std.sys.Process.run(cmd) catch {
-        std.sys.IoError { .. } | std.sys.Nonzero { .. } => fail .InstallFailed
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } => {
+            let _rm = (try std.sys.Fs.remove_tree(staging_dir)).is_ok()
+            fail .InstallFailed
+        }
     }
-    let scan_dir = if parsed.kind is .Npm {
+    swap_staged_package_dir(StageSwapTarget {
+        instance_home: instance_home.clone(), staging_dir: move staging_dir, target_dir: target_dir.clone(), slug: parsed.slug.clone()
+    }, now_ms)?
+    let final_install_dir = if parsed.kind is .Npm {
         let nm = std.path.join(std.path.join(target_dir, "node_modules"), parsed.specifier)
         if std.sys.Fs.exists(nm) catch { std.sys.IoError { .. } => false } { nm } else { target_dir.clone() }
     } else {
         target_dir.clone()
     }
-    let manifest = discover_package_resources(scan_dir)?
+    let manifest = discover_package_resources(final_install_dir)?
     let pkg = InstalledPackage {
         id: if manifest.name.is_empty() { parsed.slug.clone() } else { manifest.name.clone() }
         source: parsed.raw
         kind: source_kind_str(parsed.kind)
         version: if manifest.version == "0.0.0" && !parsed.version_or_ref.is_empty() { parsed.version_or_ref } else { manifest.version }
-        install_dir: target_dir
+        install_dir: move final_install_dir
         enabled: true
         trusted: true
         extensions: manifest.extensions
@@ -654,21 +858,35 @@ pub fn set_package_enabled(instance_home: str, package_id: str, enabled: bool) -
     found
 }
 
-pub fn remove_package(instance_home: str, package_id: str) -> bool
+pub fn remove_package(instance_home: str, package_id: str, extra_install_dir: str = "") -> bool
     needs { std.sys.Fs } fails { PackageError }
 {
     let reg = load_package_registry(instance_home)
     let kept = Vec.new<InstalledPackage>()
+    let removed_dirs = Vec.new<str>()
     let found = false
     for item in reg {
-        if item.id == package_id {
+        let dir_match = !extra_install_dir.is_empty() && item.install_dir == extra_install_dir
+        if item.id == package_id || dir_match {
             found = true
+            if !item.install_dir.is_empty() && !removed_dirs.contains(item.install_dir) {
+                removed_dirs.push(item.install_dir.clone())
+            }
         } else {
             kept.push(item.clone())
         }
     }
+    if !extra_install_dir.is_empty() && !removed_dirs.contains(extra_install_dir) {
+        removed_dirs.push(extra_install_dir.clone())
+    }
     if found { save_package_registry(instance_home, kept)? }
-    found
+    let deleted_dir = false
+    for d in removed_dirs {
+        if remove_package_dir_safe(instance_home, d) {
+            deleted_dir = true
+        }
+    }
+    found || deleted_dir
 }
 
 // ============================================================================
@@ -702,7 +920,7 @@ pub fn parse_pi_settings_package_sources(settings_json: str) -> Vec<str> fails {
 }
 
 pub fn preview_import_from_pi(instance_home: str, pi_settings_path: str) -> PiImportPreview
-    needs { std.sys.Fs } fails { PackageError }
+    needs { std.sys.Env, std.sys.Fs } fails { PackageError }
 {
     let exists = std.sys.Fs.exists(pi_settings_path) catch { std.sys.IoError { .. } => false }
     if !exists {
@@ -718,9 +936,10 @@ pub fn preview_import_from_pi(instance_home: str, pi_settings_path: str) -> PiIm
     }
     let sources = parse_pi_settings_package_sources(raw)?
     let installed = load_package_registry(instance_home)
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
     let candidates = Vec.new<PiImportCandidate>()
     for src in sources {
-        let .Ok(parsed) = try parse_package_source(src) else { continue }
+        let .Ok(parsed) = try parse_package_source(src, home) else { continue }
         let already = for inst in installed {
             if inst.source == parsed.raw { break true }
         } else {
@@ -747,13 +966,14 @@ pub fn confirm_import_from_pi(
     pi_settings_path: str,
     user_confirmed: bool,
     now_ms: u64,
-) -> Vec<InstalledPackage> needs { std.sys.Fs, std.sys.Process } fails { PackageError } {
+    node_path_hint: str = "",
+) -> Vec<InstalledPackage> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { PackageError } {
     if !user_confirmed { fail .ImportNotConfirmed }
     let preview = preview_import_from_pi(instance_home, pi_settings_path)?
     let imported = Vec.new<InstalledPackage>()
     for cand in preview.candidates {
         if cand.already_installed { continue }
-        let pkg = install_package(instance_home, cand.source, now_ms)?
+        let pkg = install_package(instance_home, cand.source, now_ms, node_path_hint)?
         imported.push(move pkg)
     }
     move imported

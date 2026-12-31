@@ -17,6 +17,8 @@ pub struct OAuthCredential {
     pub token_type: str = "Bearer"
     pub scope: str = ""
     pub account_id: str = ""
+    pub api_key: str = ""
+    pub extra_json: str = ""
 }
 
 priv fn command() -> std.sys.Command {
@@ -90,11 +92,15 @@ pub fn valid(key: str) -> bool {
 pub fn valid_oauth(cred: OAuthCredential) -> bool {
     if cred.access_token.is_empty() || cred.access_token.len() > 4096 { return false }
     if cred.refresh_token.len() > 4096 || cred.scope.len() > 512 || cred.account_id.len() > 256 { return false }
+    if cred.api_key.len() > 4096 || cred.extra_json.len() > 8192 { return false }
     if cred.token_type.len() > 64 { return false }
     for b in std.bytes.of_str(cred.access_token) {
         if b <= 32 || b == 127 { return false }
     }
     for b in std.bytes.of_str(cred.refresh_token) {
+        if b <= 32 || b == 127 { return false }
+    }
+    for b in std.bytes.of_str(cred.api_key) {
         if b <= 32 || b == 127 { return false }
     }
     true
@@ -283,10 +289,12 @@ test "canonical provider aliases and OAuth credential hex encoding stay safe and
     let cred = OAuthCredential {
         access_token: "ya29.a0AfH6SMB_token", refresh_token: "1//0gRefresh"
         expires_at_ms: 1_900_000_000_000, scope: "openid email", account_id: "acct-1"
+        api_key: "sk-derived-123456", extra_json: "{\"projectId\":\"proj-42\",\"enterpriseUrl\":\"https://ent.example.com\"}"
     }
     assert valid_oauth(cred)
     assert !valid_oauth(OAuthCredential { access_token: "" })
     assert !valid_oauth(OAuthCredential { access_token: "bad\ntoken" })
+    assert !valid_oauth(OAuthCredential { access_token: "ya29.ok", api_key: "bad\nkey" })
     let .Some(encoded) = encode_hex(std.json.encode(cred)) else { assert false; return }
     // Strictly hex characters — safe for security -i pipe.
     for b in std.bytes.of_str(encoded) {
@@ -295,4 +303,10 @@ test "canonical provider aliases and OAuth credential hex encoding stay safe and
     let .Some(raw_json) = decode_hex(encoded) else { assert false; return }
     let decoded = std.json.decode<OAuthCredential>(raw_json)?
     assert decoded == cred
+    assert decoded.extra_json.contains("proj-42") && decoded.extra_json.contains("enterpriseUrl")
+    assert decoded.api_key == "sk-derived-123456"
+    // Backward compatibility: older Keychain entries without `api_key` / `extra_json` still decode cleanly.
+    let legacy_json = "{\"access_token\":\"ya29.legacy\",\"refresh_token\":\"r1\",\"expires_at_ms\":123,\"token_type\":\"Bearer\",\"scope\":\"\",\"account_id\":\"\"}"
+    let legacy_dec = std.json.decode<OAuthCredential>(legacy_json)?
+    assert legacy_dec.access_token == "ya29.legacy" && legacy_dec.extra_json.is_empty() && legacy_dec.api_key.is_empty()
 }

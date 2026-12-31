@@ -30,6 +30,8 @@ pub struct OAuthCredential {
     pub token_type: str = "Bearer"
     pub scope: str = ""
     pub account_id: str = ""
+    pub api_key: str = ""
+    pub extra_json: str = ""
 }
 pub fn read() -> Option<str> needs { std.sys.Process } { .None }
 pub fn read_provider(_provider: str) -> Option<str> needs { std.sys.Process } { .None }

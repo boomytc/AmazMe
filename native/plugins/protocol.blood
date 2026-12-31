@@ -405,14 +405,33 @@ pub fn required_capability_for_callback(method: str) -> Option<str> {
     }
 }
 
+/// Normalizes capability aliases into canonical capability names matching
+/// `providers.canonical_capability` so manifest validation and runtime enforcement agree.
+pub fn normalize_capability(cap: str) -> str {
+    let c = cap.trim()
+    match c {
+        "ui:dialog" => "ui:dialogs"
+        "ui:slots" => "ui:views"
+        "storage:kv" | "storage:tables" => "storage:rw"
+        "process:exec" => "host:exec"
+        "contracts:import" => "contracts:call"
+        "network:*" => "network:hosts"
+        _ => move c
+    }
+}
+
 /// Checks whether a set of granted capabilities satisfies a required capability.
 pub fn has_capability(granted: Vec<str>, required: str) -> bool {
-    for cap in granted {
-        if cap == required { return true }
-        if required == "ui:notify" && cap == "ui:dialogs" { return true }
-        if required == "storage:read" && cap == "storage:rw" { return true }
-        if required.starts_with("secrets:provider/") && cap == "secrets:provider/*" { return true }
-        if required.starts_with("network:") && (cap == "network:hosts" || cap == "network:*") { return true }
+    let req = normalize_capability(required)
+    if req.is_empty() { return false }
+    for raw in granted {
+        let cap = normalize_capability(raw)
+        if cap == req { return true }
+        if req == "ui:notify" && cap == "ui:dialogs" { return true }
+        if req == "storage:read" && cap == "storage:rw" { return true }
+        if req.starts_with("state:read:") && cap == "state:read" { return true }
+        if req.starts_with("secrets:provider/") && cap == "secrets:provider/*" { return true }
+        if (req.starts_with("network:") || req.starts_with("network:hosts:")) && cap == "network:hosts" { return true }
     }
     false
 }

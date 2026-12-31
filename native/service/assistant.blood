@@ -131,6 +131,8 @@ priv struct Assistant {
     bin: str
     wake: bool = true
     check: bool = false
+    providers_status_cache_ns: u64 = 0
+    providers_status_cache_json: str = ""
 }
 
 priv fn dispose_runner(move runners: Vec<std.sys.IoChild>) needs { std.sys.Process } {
@@ -504,6 +506,13 @@ priv fn default_provider_from_prefs(prefs: providers.ModelPrefs) -> str {
 priv fn handle_providers_status(mut a: Assistant, req: agent.Request) -> agent.Reply
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
 {
+    let force_refresh = req.expected == "refresh"
+    let now_ns = std.sys.Clock.now()
+    if !force_refresh && req.model.is_empty() && !a.providers_status_cache_json.is_empty() &&
+        a.providers_status_cache_ns > 0 && now_ns.saturating_sub(a.providers_status_cache_ns) < 15_000_000_000
+    {
+        return agent.Reply { status: "ok", content: a.providers_status_cache_json.clone() }
+    }
     ensure_enabled_service_plugins(mut a)?
     let (reg, _) = build_provider_registry(mut a)?
     let contracts = providers.resolve_provider_contracts(reg)
@@ -519,17 +528,22 @@ priv fn handle_providers_status(mut a: Assistant, req: agent.Request) -> agent.R
     for c in contracts {
         let id = providers.canonical_provider_id(c.info.id)
         if !filter_ids.is_empty() && !filter_ids.contains(id) { continue }
-        let local = c.info.auth_kind == "none_local" || providers.is_local_provider(id)
-        let auth = resolve_provider_auth(c)
+        let local = c.info.auth_kind == "none_local" || providers.is_local_provider(id) || providers.is_loopback_http_url(c.info.default_base_url)
+        let (auth, oauth_opt) = resolve_provider_auth_with_meta(c)
         let configured = local || auth.ok
         let auth_kind = if local { "none_local" }
-            else if vault.valid_provider(id) && vault.read_oauth(id).is_some() { "oauth" }
+            else if oauth_opt.is_some() { "oauth" }
             else if c.authorize.kind == "env" || c.authorize.kind == "command" || c.authorize.kind == "literal" { c.authorize.kind.clone() }
             else { c.info.auth_kind.clone() }
         out.providers.push(ProviderKeyStatus { id: id.clone(), configured, auth_kind })
         out.status.insert(id, configured)
     }
-    agent.Reply { status: "ok", content: std.json.encode(out) }
+    let encoded = std.json.encode(out)
+    if filter_ids.is_empty() {
+        a.providers_status_cache_ns = std.sys.Clock.now()
+        a.providers_status_cache_json = encoded.clone()
+    }
+    agent.Reply { status: "ok", content: move encoded }
 }
 
 priv fn register_installed_packages_into(mut a: Assistant, mut reg: providers.PluginRegistry)
@@ -744,7 +758,7 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
         let prov = providers.canonical_provider_id(if req.model.is_empty() { fallback_prov } else { req.model.clone() })
         let (reg, _) = build_provider_registry(mut a)?
         let ready = if providers.lookup_provider_contract(reg, prov) is .Some(c) {
-            c.info.auth_kind == "none_local" || resolve_provider_auth(c).ok
+            c.info.auth_kind == "none_local" || providers.is_loopback_http_url(c.info.default_base_url) || resolve_provider_auth(c).ok
         } else if providers.is_local_provider(prov) {
             true
         } else {
@@ -869,18 +883,38 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
                 let _ = a.plugins.sup.stop_plugin(plugins.session_key(pid, effective_req.session), "session_close")
             }
             let _ = a.plugins.session_plugins.remove(effective_req.session)
+            let _ = a.plugins.session_pi_exts_fp.remove(effective_req.session)
+            let _ = a.plugins.session_active_tools.remove(effective_req.session)
         } else if effective_req.op == "set_prefs" && effective_req.expected == "extensions" {
-            // Stop any disabled plugins immediately so built-in overrides restore cleanly!
+            // Stop any disabled plugins immediately and reload amazme.pi-compat whenever any Pi package
+            // or amazme.pi-compat itself is toggled so built-in overrides & provider caches clear cleanly!
             let ext_prefs = std.json.decode<providers.ExtensionPrefs>(effective_req.text) catch { std.json.Bad { .. } => providers.ExtensionPrefs {} }
+            let stopped_pids = Vec.new<str>()
             for key in a.plugins.sup.list_running_keys() {
                 let parts = key.split(":")
                 if parts.len() >= 2 {
                     let pid = parts[1]
-                    if !providers.is_extension_enabled(ext_prefs, pid) {
-                        let _ = a.plugins.sup.stop_plugin(key, "disable")
+                    if !providers.is_extension_enabled(ext_prefs, pid) && !stopped_pids.contains(pid) {
+                        stopped_pids.push(pid.clone())
                     }
                 }
             }
+            for pid in stopped_pids {
+                reload_plugin_facets(mut a, pid, pid == "amazme.pi-compat")?
+            }
+            let next_pi_fp = pi_exts_fingerprint(collect_enabled_pi_extensions(mut a, "")?)
+            if next_pi_fp != a.plugins.service_pi_exts_fp || !providers.is_extension_enabled(ext_prefs, "amazme.pi-compat") {
+                reload_plugin_facets(mut a, "", true)?
+            }
+            a.providers_status_cache_ns = 0
+        }
+    }
+
+    // Refresh projected SessionSnapshot after any committed session mutation when session plugins exist.
+    if agent.mutates(effective_req.op) && reply.status == "ok" {
+        let mut_sid = if reply.view is .Some(v) { v.id.clone() } else { effective_req.session.clone() }
+        if !mut_sid.is_empty() && a.plugins.session_plugins.lookup(mut_sid).is_some() {
+            let _ = project_session_snapshot_json(mut a, mut_sid)?
         }
     }
 
@@ -1009,8 +1043,8 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
         let prov = providers.canonical_provider_id(if w.provider.is_empty() { fallback_prov } else { w.provider.clone() })
         let (contract, spec, allow_custom_https) = model_spec_from_registry(reg, prov, w.model)
         let zdr_req = w.zdr || contract.request_params.zdr_required
-        let auth = resolve_provider_auth(contract)
-        let is_local = contract.info.auth_kind == "none_local" || providers.is_local_provider(prov)
+        let auth = resolve_provider_auth_live(mut a, contract)?
+        let is_local = contract.info.auth_kind == "none_local" || providers.is_local_provider(prov) || providers.is_loopback_http_url(auth.base_url)
         if !auth.ok && !is_local {
             let err_msg = if !auth.error.is_empty() { auth.error } else { "未配置供应商 $prov 的凭据，请在设置中保存密钥后重试。" }
             let _ = agentdb.complete(mut a.db, w, local_failure(err_msg), wall())?
@@ -1402,6 +1436,9 @@ priv fn poll_steps(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.
                 run_model_post_hooks(mut a, w, final_r)?
             }
             let _ = agentdb.complete(mut a.db, w, final_r, now_ms)?
+            if !w.session.is_empty() && a.plugins.session_plugins.lookup(w.session).is_some() {
+                let _ = project_session_snapshot_json(mut a, w.session)?
+            }
             if w.kind == "prepare" && plugin_auto_approve && !final_r.failed {
                 let _ = agentdb.plugin_auto_approve_pending(mut a.db, agentdb.PluginPendingDecision {
                     sid: w.session.clone(), run: w.run.clone(), plugin_id: move plugin_approve_id

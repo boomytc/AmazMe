@@ -13,6 +13,9 @@ import time
 from service_test import until, terminate
 
 
+MACHO_MAGICS = (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
+
+
 def verify_picompat_resources(picompat: Path):
     assert picompat.is_dir(), "missing Contents/Resources/picompat"
     manifest = json.loads((picompat / "amazme-plugin.json").read_text(encoding="utf-8"))
@@ -30,8 +33,12 @@ def verify_picompat_resources(picompat: Path):
     ]
     for entry in picompat.rglob("*"):
         assert not entry.is_symlink(), f"unexpected symlink in picompat: {entry}"
-        assert entry.name != ".DS_Store" and not entry.name.endswith(".log"), f"unexpected artifact: {entry}"
+        assert entry.name not in {".DS_Store", ".bin", ".package-lock.json"} and not entry.name.endswith((".log", ".bak")), f"unexpected artifact: {entry}"
         assert not entry.name.endswith(".node"), f"unexpected native addon in picompat: {entry}"
+        if entry.is_file():
+            with entry.open("rb") as fh:
+                head = fh.read(4)
+            assert head not in MACHO_MAGICS, f"unexpected Mach-O binary in picompat: {entry}"
     for text_file in [picompat / "amazme-plugin.json", picompat / "package.json", picompat / "package-lock.json", *(picompat / "src").rglob("*")]:
         if text_file.is_file():
             content = text_file.read_text(encoding="utf-8", errors="ignore")

@@ -95,6 +95,38 @@ pub struct SessionNameMutation {
     pub name: str = ""
 }
 
+@derive(Eq)
+pub struct SessionModelMutation {
+    pub session_id: str = ""
+    pub provider: str = ""
+    pub model: str = ""
+}
+
+@derive(Eq)
+pub struct SessionThinkingMutation {
+    pub session_id: str = ""
+    pub level: str = ""
+}
+
+@derive(Eq)
+pub struct SessionActiveToolsMutation {
+    pub session_id: str = ""
+    pub tools: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct SessionMessageMutation {
+    pub method: str = ""
+    pub params_json: str = ""
+}
+
+@derive(Eq)
+pub struct DynamicProviderMutation {
+    pub plugin_id: str = ""
+    pub provider_id: str = ""
+    pub raw_json: str = ""
+}
+
 @derive(std.Json, Eq)
 pub struct PendingUiDialog {
     pub dialog_id: str = ""
@@ -183,6 +215,12 @@ pub struct HostRuntime {
     pub dirty_labels: Vec<SessionLabelMutation> = []
     pub dirty_names: Vec<SessionNameMutation> = []
     pub dirty_editor_actions: Vec<EditorActionEvent> = []
+    pub dirty_session_models: Vec<SessionModelMutation> = []
+    pub dirty_session_thinking: Vec<SessionThinkingMutation> = []
+    pub dirty_active_tools: Vec<SessionActiveToolsMutation> = []
+    pub dirty_session_messages: Vec<SessionMessageMutation> = []
+    pub dirty_session_usage: Vec<str> = []
+    pub dirty_dynamic_providers: Vec<DynamicProviderMutation> = []
     pub ui_dirty: bool = false
 }
 
@@ -264,12 +302,16 @@ pub fn HostRuntime.dispatch_callback(
         "session.append_entry" => rt.handle_session_append_entry(doc)
         "session.append_usage" => {
             rt.session_usage_records.push(params_json.clone())
+            rt.dirty_session_usage.push(params_json.clone())
             .Ok("{\"ok\":true}")
         }
         "session.set_label" => rt.handle_session_set_label(doc)
         "session.set_name" => rt.handle_session_set_name(doc)
         "session.send_message" | "session.send_user_message" => {
             rt.session_messages.push(params_json.clone())
+            rt.dirty_session_messages.push(SessionMessageMutation {
+                method: method.clone(), params_json: params_json.clone()
+            })
             .Ok("{\"ok\":true}")
         }
         "session.get_active_tools" => rt.handle_session_get_active_tools(doc)
@@ -277,7 +319,7 @@ pub fn HostRuntime.dispatch_callback(
         "session.set_model" => rt.handle_session_set_model(doc)
         "session.set_thinking_level" => rt.handle_session_set_thinking_level(doc)
         "host.exec" => rt.handle_host_exec(doc)
-        "provider.register" => rt.handle_provider_register(doc)
+        "provider.register" => rt.handle_provider_register(plugin_id, doc)
         "provider.unregister" => rt.handle_provider_unregister(doc)
         _ => .Err((ERR_METHOD_NOT_FOUND, "unhandled callback: $method"))
     }
@@ -616,7 +658,8 @@ priv fn HostRuntime.handle_session_set_active_tools(mut rt: HostRuntime, doc: st
         let name = t.as_str() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "tool name must be str")) }
         tools.push(move name)
     }
-    rt.session_active_tools.insert(sid, tools.clone())
+    rt.session_active_tools.insert(sid.clone(), tools.clone())
+    rt.dirty_active_tools.push(SessionActiveToolsMutation { session_id: sid, tools: tools.clone() })
     let w = std.json.Writer.new()
     w.begin_object()
     w.key("tools")
@@ -632,7 +675,8 @@ priv fn HostRuntime.handle_session_set_model(mut rt: HostRuntime, doc: std.json.
     let prov = doc.str_or("provider", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad provider")) }
     let model = doc.str_or("model", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad model")) }
     if prov.is_empty() || model.is_empty() { return .Err((ERR_INVALID_PARAMS, "provider and model required")) }
-    rt.session_models.insert(sid, "$prov/$model")
+    rt.session_models.insert(sid.clone(), "$prov/$model")
+    rt.dirty_session_models.push(SessionModelMutation { session_id: sid, provider: prov, model })
     .Ok("{\"ok\":true}")
 }
 
@@ -640,7 +684,8 @@ priv fn HostRuntime.handle_session_set_thinking_level(mut rt: HostRuntime, doc: 
     let sid = doc.str_or("sessionId", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad sessionId")) }
     let level = doc.str_or("level", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad level")) }
     if level.is_empty() { return .Err((ERR_INVALID_PARAMS, "level required")) }
-    rt.session_thinking_levels.insert(sid, move level)
+    rt.session_thinking_levels.insert(sid.clone(), level.clone())
+    rt.dirty_session_thinking.push(SessionThinkingMutation { session_id: sid, level })
     .Ok("{\"ok\":true}")
 }
 
@@ -679,14 +724,18 @@ priv fn HostRuntime.handle_host_exec(rt: HostRuntime, doc: std.json.Cursor) -> R
     .Ok(std.json.encode(HostExecResult { stdout: out.stdout, stderr: out.stderr, code: 0, killed: false }))
 }
 
-priv fn HostRuntime.handle_provider_register(mut rt: HostRuntime, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+priv fn HostRuntime.handle_provider_register(mut rt: HostRuntime, plugin_id: str, doc: std.json.Cursor) -> Result<str, (i64, str)> {
     let p_opt = doc.get_field("provider") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad provider")) }
     let .Some(p) = p_opt else { return .Err((ERR_INVALID_PARAMS, "missing provider")) }
     let id = p.str_or("id", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad provider id")) }
     if id.is_empty() { return .Err((ERR_INVALID_PARAMS, "missing provider id")) }
     let bytes = p.raw() catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad provider raw")) }
     let raw_str = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => "{}" }
-    rt.dynamic_providers.insert(id, raw_str.replace("\r", "").replace("\n", ""))
+    let compact = raw_str.replace("\r", "").replace("\n", "")
+    rt.dynamic_providers.insert(id.clone(), compact.clone())
+    rt.dirty_dynamic_providers.push(DynamicProviderMutation {
+        plugin_id: plugin_id.clone(), provider_id: id, raw_json: move compact
+    })
     .Ok("{\"ok\":true}")
 }
 
@@ -1230,8 +1279,24 @@ priv fn PluginSupervisor.pump_process(
                         q.push(move parsed.params_json)
                         rt.processes[idx].tool_update_queues.insert(move tcid, move q)
                     }
-                } else if parsed.method == "ui.view_update" {
-                    rt.host.notifications.push(move parsed)
+                } else if parsed.method == "ui.view_update" || parsed.method == "ui.status" ||
+                    parsed.method == "ui.title" || parsed.method == "ui.notify"
+                {
+                    let plugin_id = rt.processes.view_linear()[idx].plugin_id.clone()
+                    let data_owner = rt.processes.view_linear()[idx].data_owner.clone()
+                    let granted = rt.processes.view_linear()[idx].granted_capabilities.clone()
+                    let _ = rt.host.dispatch_callback(
+                        plugin_id,
+                        data_owner,
+                        key,
+                        granted,
+                        parsed.method,
+                        parsed.params_json,
+                    )
+                    if parsed.method == "ui.view_update" {
+                        rt.host.notifications.push(move parsed)
+                    }
+                    non_stream_frames += 1
                 } else if parsed.method == "oauth.auth_url" {
                     rt.processes[idx].oauth_auth_urls.push(parsed.params_json.clone())
                     rt.host.notifications.push(move parsed)
@@ -1600,6 +1665,22 @@ pub fn PluginSupervisor.reap_idle_sessions(mut rt: PluginSupervisor, now_ns: u64
         }
     }
     move reaped
+}
+
+/// Non-blockingly pumps available stdout frames from all running plugin processes
+/// so background notifications (`ui.view_update`, `ui.status`, `ui.notify`) and
+/// unexpected stdout EOFs are processed even when zero RPCs are in flight.
+pub fn PluginSupervisor.pump_all_idle(mut rt: PluginSupervisor, now_ms: u64) -> u64
+    needs { std.sys.Process, std.sys.Clock }
+{
+    let keys = rt.list_running_keys()
+    let total = 0u64
+    for key in keys {
+        if (try rt.pump_process(key, now_ms, 0, true, "", 128)) is .Ok(n) {
+            total += n
+        }
+    }
+    total
 }
 
 /// Polls all running processes via `try_wait()` and isolates any that exited unexpectedly.

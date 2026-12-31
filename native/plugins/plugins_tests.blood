@@ -658,3 +658,67 @@ test "handshake rejects plugin spoofing another id or data_owner" {
         }?
     }
 }
+
+test "capability aliases normalize identically in runtime enforcement" {
+    assert has_capability(["ui:dialog"], "ui:dialogs")
+    assert has_capability(["ui:dialog"], "ui:notify")
+    assert has_capability(["ui:slots"], "ui:views")
+    assert has_capability(["storage:kv"], "storage:rw")
+    assert has_capability(["storage:kv"], "storage:read")
+    assert has_capability(["storage:tables"], "storage:rw")
+    assert has_capability(["storage:tables"], "storage:read")
+    assert has_capability(["process:exec"], "host:exec")
+    assert has_capability(["contracts:import"], "contracts:call")
+    assert has_capability(["network:*"], "network:api.example.com")
+    assert has_capability(["state:read"], "state:read:theme")
+    assert !has_capability(["storage:read"], "storage:rw")
+    assert !has_capability(["ui:notify"], "ui:dialogs")
+}
+
+test "package manager handles tilde expansion, atomic reinstall swap, npm nested dir cleanup, and preserves external local dir" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        // 1. Tilde expansion
+        let p_tilde = parse_package_source("~/plugins/demo-ext", "/Users/alice")?
+        assert p_tilde.kind is .Local && p_tilde.url_or_path == "/Users/alice/plugins/demo-ext" && p_tilde.slug == "demo-ext"
+        let p_tilde_no_home: Option<ParsedPackageSource> = try parse_package_source("~/plugins/demo-ext", "")
+        assert p_tilde_no_home.is_none()
+
+        std.test.with_temp_dir("plugins-pkg-p1") { base =>
+            let inst = "$base/instance"
+            let ext_src = "$base/external-src"
+            std.sys.Fs.make_dir_all("$ext_src/extensions")?
+            std.sys.write_text("$ext_src/package.json", "{\"name\":\"ext-local\",\"version\":\"1.0.0\"}")?
+            std.sys.write_text("$ext_src/extensions/a.mjs", "export default function(){}\n")?
+
+            // 2. Install + atomic reinstall/update (v1 -> v2 with old file removed!)
+            let p1 = install_local_package(inst, ext_src, ext_src, 1000)?
+            assert p1.version == "1.0.0" && std.sys.Fs.exists("${p1.install_dir}/extensions/a.mjs")?
+            std.sys.write_text("$ext_src/package.json", "{\"name\":\"ext-local\",\"version\":\"2.0.0\"}")?
+            std.sys.Fs.remove("$ext_src/extensions/a.mjs")?
+            std.sys.write_text("$ext_src/extensions/b.mjs", "export default function(){}\n")?
+            let p2 = install_local_package(inst, ext_src, ext_src, 2000)?
+            assert p2.version == "2.0.0"
+            assert !std.sys.Fs.exists("${p2.install_dir}/extensions/a.mjs")?
+            assert std.sys.Fs.exists("${p2.install_dir}/extensions/b.mjs")?
+
+            // 3. remove_package deletes `<instance>/pi-packages/<slug>` on disk AND never touches external source dir!
+            assert remove_package(inst, "ext-local")?
+            assert !std.sys.Fs.exists(p2.install_dir)?
+            assert std.sys.Fs.exists("$ext_src/extensions/b.mjs")?
+            // remove_package_dir_safe refuses paths outside pi-packages
+            assert !remove_package_dir_safe(inst, ext_src)
+            assert std.sys.Fs.exists("$ext_src/extensions/b.mjs")?
+
+            // 4. Nested npm install dir (`<root>/<slug>/node_modules/@acme/pkg`) discovers manifest and cleans top `<slug>` dir
+            let npm_slug_dir = std.path.join(pi_packages_root(inst), "acme__demo")
+            let npm_pkg_dir = "$npm_slug_dir/node_modules/@acme/demo"
+            std.sys.Fs.make_dir_all("$npm_pkg_dir/extensions")?
+            std.sys.write_text("$npm_pkg_dir/package.json", "{\"name\":\"@acme/demo\",\"version\":\"1.2.3\"}")?
+            std.sys.write_text("$npm_pkg_dir/extensions/index.mjs", "export default function(){}\n")?
+            let disc = discover_package_resources(npm_pkg_dir)?
+            assert disc.name == "@acme/demo" && disc.extensions.len() == 1
+            assert remove_package_dir_safe(inst, npm_pkg_dir)
+            assert !std.sys.Fs.exists(npm_slug_dir)?
+        }?
+    }
+}

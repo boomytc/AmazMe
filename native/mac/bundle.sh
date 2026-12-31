@@ -109,7 +109,7 @@ PY
         (cd "$dst" && "$npm_bin" "${npm_args[@]}")
         find "$dst/node_modules" -name '.bin' -type d -prune -exec rm -rf {} +
         rm -f "$dst/node_modules/.package-lock.json"
-        find "$dst" -name '.DS_Store' -delete
+        find "$dst" \( -type l -o -name '*.node' -o -name '.DS_Store' -o -name '*.log' -o -name '*.bak' -o -name '.gitignore' \) -delete
     fi
 }
 
@@ -123,10 +123,26 @@ verify_picompat() {
         echo "Unexpected dev/test files in $dir" >&2
         exit 1
     }
-    if find "$dir" \( -name '.DS_Store' -o -name '*.log' -o -type l \) -print -quit | grep -q .; then
-        echo "Unexpected .DS_Store, log, or symlink in $dir" >&2
+    if find "$dir" \( -name '.DS_Store' -o -name '*.log' -o -name '*.bak' -o -name '*.node' -o -name '.bin' -o -name '.package-lock.json' -o -type l \) -print -quit | grep -q .; then
+        echo "Unexpected .DS_Store, log, .node, .bin, lockfile, or symlink in $dir" >&2
         exit 1
     fi
+    /usr/bin/python3 -B - "$dir" <<'PY'
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1]).resolve()
+MACHO_MAGICS = (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca")
+for entry in root.rglob("*"):
+    if entry.is_symlink():
+        raise SystemExit(f"Unexpected symlink in picompat resources: {entry}")
+    if entry.name.endswith(".node"):
+        raise SystemExit(f"Unexpected .node addon in picompat resources: {entry}")
+    if entry.is_file():
+        with entry.open("rb") as fh:
+            if fh.read(4) in MACHO_MAGICS:
+                raise SystemExit(f"Unexpected Mach-O binary in picompat resources: {entry}")
+PY
     if grep -rnE '(/Users/|/home/)' "$dir/amazme-plugin.json" "$dir/package.json" "$dir/package-lock.json" "$dir/src" >/dev/null 2>&1; then
         echo "Machine path leaked into $dir" >&2
         exit 1
@@ -150,6 +166,10 @@ sign_opts=(--force --sign "$sign_id")
 if [[ "$sign_id" == "-" ]]; then
     sign_opts+=(--timestamp=none)
 else
+    if [[ ! -d "$res/picompat/node_modules" && "${AMAZME_ALLOW_MISSING_PICOMPAT_DEPS:-0}" != "1" ]]; then
+        echo "Release signing requires Contents/Resources/picompat/node_modules (set AMAZME_PICOMPAT_STAGE_DEPS=1 or pre-install native/picompat/node_modules)" >&2
+        exit 1
+    fi
     sign_opts+=(--options runtime --timestamp --entitlements "$here/entitlements.plist")
 fi
 

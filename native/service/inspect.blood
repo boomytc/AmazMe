@@ -64,8 +64,9 @@ priv fn begin_probe(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>
             content: std.json.encode(TestProviderResult { provider: prov, ok: false, error: "请先配置有效的 Base URL。" })
         }
     }
-    let auth = resolve_provider_auth(contract.clone(), base_url)
-    let is_local = contract.info.auth_kind == "none_local" || providers.is_local_provider(prov)
+    let auth = resolve_provider_auth_live(mut a, contract.clone(), base_url)?
+    let is_local = contract.info.auth_kind == "none_local" || providers.is_local_provider(prov) ||
+        providers.is_loopback_http_url(auth.base_url) || providers.is_loopback_http_url(probe_url)
     if !auth.ok && !is_local {
         return agent.Reply {
             status: "ok"
@@ -105,7 +106,7 @@ priv fn begin_balance(mut a: Assistant, q: agent.Request, mut reader: Vec<Attemp
 
     // Check if owned by a service plugin with provider.usage support first
     if a.plugins.provider_owners.lookup(prov) is .Some(owner) {
-        let auth = if contract_opt is .Some(c) { resolve_provider_auth(c) } else { providers.AuthorizedRequest { ok: true } }
+        let auth = if contract_opt is .Some(c) { resolve_provider_auth_live(mut a, c)? } else { providers.AuthorizedRequest { ok: true } }
         let uw = std.json.Writer.new()
         uw.begin_object()
         uw.field_str("provider", prov)
@@ -145,7 +146,7 @@ priv fn begin_balance(mut a: Assistant, q: agent.Request, mut reader: Vec<Attemp
         }
     }
     let contract = contract_opt ?? providers.ProviderContract { info: providers.ProviderInfo { id: prov.clone(), api: "openai-completions", protocol: "openai_compat" } }
-    let auth = resolve_provider_auth(contract.clone())
+    let auth = resolve_provider_auth_live(mut a, contract.clone())?
     if !auth.ok {
         return agent.Reply {
             status: "ok"

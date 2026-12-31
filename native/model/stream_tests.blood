@@ -173,6 +173,10 @@ test "allowed_url uses generated Pi 1.12.0 allowlist, local loopback, and opt-in
     assert allowed_url("http://127.0.0.1:11434/v1/models", "local")
     assert allowed_url("http://localhost:1234/v1/chat/completions", "local")
     assert allowed_url("http://127.0.0.1:11434/v1/chat/completions", "openai-completions", false, true)
+    assert allowed_url("http://localhost:8000/v1/chat/completions", "openai-completions", false, true)
+    assert allowed_url("http://127.0.0.1/v1/chat/completions", "openai-completions", false, true)
+    assert allowed_url("http://localhost/v1/chat/completions", "openai-completions", false, true)
+    assert !allowed_url("http://user@127.0.0.1:8000/v1/chat/completions", "openai-completions", false, true)
     assert !allowed_url("http://localhost:1234/v1/chat/completions", "openai-completions")
     assert !allowed_url("http://127.0.0.1:11434/v1/models", "custom", true)
 

@@ -25,6 +25,7 @@ Covers:
     built-in `read` tool override + clean restore after `packages_remove`!
 """
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -1148,7 +1149,366 @@ def run_e2e(bindir: Path):
             assert not any("[pi-override-read]" in m["text"] for m in sh_restored["messages"]), sh_restored["messages"]
             print("[e2e] 5e. Real picompat built-in read override & LIVE native read restore passed")
 
+            # =====================================================================
+            # 6. P1 Regression Scenarios (#8, #12, #13, #15, #17)
+            # =====================================================================
+
+            # 6a. P1 #17: Custom loopback HTTP providers in `<instance>/models.json` (both no-auth & optional bearer)
+            #     pass all the way through service -> `model` worker -> local HTTP server!
+            seen_http_reqs = []
+
+            class LoopbackMockHandler(BaseHTTPRequestHandler):
+                def log_message(self, fmt, *args):
+                    pass
+
+                def do_GET(self):
+                    seen_http_reqs.append(("GET", self.path, dict(self.headers)))
+                    body = json.dumps({"object": "list", "data": [{"id": "mock-local-1"}]}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+                def do_POST(self):
+                    length = int(self.headers.get("Content-Length", "0"))
+                    raw_body = self.rfile.read(length).decode("utf-8", errors="ignore")
+                    seen_http_reqs.append(("POST", self.path, dict(self.headers), raw_body))
+                    req_obj = json.loads(raw_body)
+                    tool_names = [t.get("function", {}).get("name") for t in req_obj.get("tools", [])]
+                    auth_hdr = self.headers.get("Authorization", "")
+                    plug_hdr = self.headers.get("X-Plugin-Auth", "")
+                    reply_txt = f"LOOPBACK_OK auth={auth_hdr or 'none'} plug={plug_hdr or 'none'} tools={','.join(tool_names)}"
+                    sse = (
+                        f'data: {json.dumps({"choices": [{"delta": {"content": reply_txt}, "finish_reason": None}]})}\n\n'
+                        f'data: {json.dumps({"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 5, "completion_tokens": 7}})}\n\n'
+                        "data: [DONE]\n\n"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Content-Length", str(len(sse)))
+                    self.end_headers()
+                    self.wfile.write(sse)
+
+            mock_srv = ThreadingHTTPServer(("127.0.0.1", 0), LoopbackMockHandler)
+            mock_port = mock_srv.server_address[1]
+            mock_thread = threading.Thread(target=mock_srv.serve_forever, daemon=True)
+            mock_thread.start()
+            try:
+                mj_loopback = {
+                    "providers": {
+                        "loopback-noauth": {
+                            "name": "Loopback NoAuth",
+                            "baseUrl": f"http://127.0.0.1:{mock_port}/v1",
+                            "api": "openai-completions",
+                            "models": [{"id": "mock-local-1", "name": "Mock Local 1"}],
+                        },
+                        "loopback-auth": {
+                            "name": "Loopback Authed",
+                            "baseUrl": f"http://localhost:{mock_port}/v1",
+                            "api": "openai-completions",
+                            "apiKey": "sk-loopback-ok-12345",
+                            "models": [{"id": "mock-local-2", "name": "Mock Local 2"}],
+                        },
+                    }
+                }
+                mj_set = json.loads(
+                    client.agent("provider_models_json", id="mj-lb", text=json.dumps({"action": "set", "raw": json.dumps(mj_loopback)}))["content"]
+                )
+                assert mj_set["ok"] is True and mj_set["saved"] is True, mj_set
+
+                # Probe & live turn without apiKey (`none_local`)
+                probe_lb = json.loads(client.agent("test_provider", model="loopback-noauth")["content"])
+                assert probe_lb["ok"] is True, probe_lb
+                s_lb1 = "e2e-loopback-noauth"
+                assert client.agent("create", id="cr-lb1", session=s_lb1, folder=str(workspace), title="LB NoAuth")["status"] == "ok"
+                assert client.agent("set_model", id="sm-lb1", session=s_lb1, model="loopback-noauth:mock-local-1", expected="off")["status"] == "ok"
+                assert client.agent("send", id="snd-lb1", session=s_lb1, text="ping local noauth")["status"] == "ok"
+                sh_lb1 = wait_session_idle(client, s_lb1, "loopback noauth turn")
+                assert sh_lb1["view"]["phase"] == "done", sh_lb1["view"]
+                assert any("LOOPBACK_OK auth=none" in m["text"] for m in sh_lb1["messages"]), sh_lb1["messages"]
+
+                # Live turn with optional apiKey on http://localhost:<port>/v1
+                s_lb2 = "e2e-loopback-auth"
+                assert client.agent("create", id="cr-lb2", session=s_lb2, folder=str(workspace), title="LB Auth")["status"] == "ok"
+                assert client.agent("set_model", id="sm-lb2", session=s_lb2, model="loopback-auth:mock-local-2", expected="off")["status"] == "ok"
+                assert client.agent("send", id="snd-lb2", session=s_lb2, text="ping local authed")["status"] == "ok"
+                sh_lb2 = wait_session_idle(client, s_lb2, "loopback auth turn")
+                assert sh_lb2["view"]["phase"] == "done", sh_lb2["view"]
+                assert any("LOOPBACK_OK auth=Bearer sk-loopback-ok-12345" in m["text"] for m in sh_lb2["messages"]), sh_lb2["messages"]
+                print("[e2e] 6a. P1 #17 custom loopback HTTP providers (no-auth & optional bearer) via model worker passed")
+
+                # 6b. P1 #12: Plugin session mutations (set_model, set_thinking_level, set_active_tools filtering,
+                #     send_message, append_usage) + multi-turn session.snapshot freshness!
+                p12_dir = root / "p12-session-mut-plugin"
+                p12_dir.mkdir(parents=True, exist_ok=True)
+                p12_script = p12_dir / "plugin.py"
+                p12_script.write_text(
+                    "import json, sys, threading, time\n"
+                    "req_seq = 100\n"
+                    "def send(obj):\n"
+                    "    sys.stdout.write(json.dumps(obj) + '\\n')\n"
+                    "    sys.stdout.flush()\n"
+                    "def call_host(method, params):\n"
+                    "    global req_seq\n"
+                    "    req_seq += 1\n"
+                    "    cid = f'cb-{req_seq}'\n"
+                    "    send({'jsonrpc':'2.0','id':cid,'method':method,'params':params})\n"
+                    "    while True:\n"
+                    "        line = sys.stdin.readline()\n"
+                    "        if not line: return None\n"
+                    "        msg = json.loads(line)\n"
+                    "        if msg.get('id') == cid:\n"
+                    "            return msg.get('result')\n"
+                    "mode = sys.argv[1] if len(sys.argv) > 1 else 'service'\n"
+                    "mock_port = int(sys.argv[2]) if len(sys.argv) > 2 else 0\n"
+                    "for line in sys.stdin:\n"
+                    "    f = json.loads(line)\n"
+                    "    m = f.get('method')\n"
+                    "    rid = f.get('id')\n"
+                    "    p = f.get('params') or {}\n"
+                    "    if m == 'plugin.init':\n"
+                    "        send({'jsonrpc':'2.0','id':rid,'result':{'protocolVersion':'1.0','id':'p12.mut','version':'1.0.0','engines':{'amazme':'>=0.1.0'},'data_owner':'p12.mut','facet':mode}})\n"
+                    "        if mode == 'service':\n"
+                    "            def bg_emit():\n"
+                    "                time.sleep(0.25)\n"
+                    "                send({'jsonrpc':'2.0','method':'ui.view_update','params':{'slot':'composer.footer','viewId':'bg-tick','node':{'kind':'badge','id':'b1','text':'BG_TICK_OK'}}})\n"
+                    "                send({'jsonrpc':'2.0','method':'ui.status','params':{'key':'bg-status','text':'BG_STATUS_OK'}})\n"
+                    "            threading.Thread(target=bg_emit, daemon=True).start()\n"
+                    "    elif m == 'provider.list':\n"
+                    "        send({'jsonrpc':'2.0','id':rid,'result':{'providers':[{'id':'p12-auth-prov','name':'P12 Auth Prov','api':'openai-completions','baseUrl':f'http://127.0.0.1:{mock_port}/v1','hasCustomStream':False,'models':[{'id':'p12-m1','name':'P12 M1'}]}]}})\n"
+                    "    elif m == 'provider.authorize':\n"
+                    "        send({'jsonrpc':'2.0','id':rid,'result':{'apiKey':'sk-derived-p12-ok','headers':{'X-Plugin-Auth':'derived-ok'}}})\n"
+                    "    elif m == 'provider.oauth_login':\n"
+                    "        # Park a ui.dialog so duplicate start cleanup can be verified\n"
+                    "        res = call_host('ui.dialog', {'kind':'confirm','title':'OAuth Dup Dialog','message':'Confirm?'})\n"
+                    "        send({'jsonrpc':'2.0','id':rid,'result':{'cancelled':True}})\n"
+                    "    elif m == 'session.init':\n"
+                    "        send({'jsonrpc':'2.0','id':rid,'result':{'tools':[],'commands':[{'name':'p12-mutate','description':'mutate'},{'name':'p12-snap','description':'snap'}],'shortcuts':[],'hooks':[],'messageRenderers':[],'providers':[]}})\n"
+                    "    elif m == 'command.execute':\n"
+                    "        sid = p.get('sessionId','')\n"
+                    "        cname = p.get('name','')\n"
+                    "        if cname == 'p12-mutate':\n"
+                    "            call_host('session.set_model', {'sessionId':sid,'provider':'loopback-noauth','model':'mock-local-1'})\n"
+                    "            call_host('session.set_thinking_level', {'sessionId':sid,'level':'high'})\n"
+                    "            call_host('session.set_active_tools', {'sessionId':sid,'tools':['read']})\n"
+                    "            call_host('session.send_message', {'sessionId':sid,'message':{'customType':'p12_note','content':'hello-from-plugin'},'options':{'triggerTurn':False}})\n"
+                    "            call_host('session.append_usage', {'sessionId':sid,'record':{'kind':'plugin','provider':'loopback-noauth','model':'mock-local-1','usage':{'input':11,'output':22}}})\n"
+                    "            send({'jsonrpc':'2.0','id':rid,'result':{'ok':True}})\n"
+                    "        elif cname == 'p12-snap':\n"
+                    "            snap = call_host('session.snapshot', {'sessionId':sid})\n"
+                    "            call_host('session.append_entry', {'sessionId':sid,'customType':'p12_snap_check','data':{'entriesCount':len(snap.get('entries',[])),'raw':json.dumps(snap)}})\n"
+                    "            send({'jsonrpc':'2.0','id':rid,'result':{'ok':True}})\n"
+                    "    elif m == 'plugin.shutdown':\n"
+                    "        send({'jsonrpc':'2.0','id':rid,'result':{'ok':True}})\n"
+                    "        break\n",
+                    encoding="utf-8",
+                )
+                (p12_dir / "amazme-plugin.json").write_text(
+                    json.dumps({
+                        "schemaVersion": 1,
+                        "id": "p12.mut",
+                        "title": "P12 Session Mutator",
+                        "version": "1.0.0",
+                        "engines": {"amazme": ">=0.1.0"},
+                        "data_owner": "p12.mut",
+                        "capabilities": ["providers:register", "ui:views", "ui:dialogs", "session:read", "session:write"],
+                        "facets": {
+                            "service": {"command": sys.executable, "args": ["-u", str(p12_script), "service", str(mock_port)]},
+                            "session": {"command": sys.executable, "args": ["-u", str(p12_script), "session", str(mock_port)]},
+                        },
+                    }),
+                    encoding="utf-8",
+                )
+                p12_inst = json.loads(
+                    client.agent("packages_install", id="p12-inst", text=json.dumps({"source": str(p12_dir), "confirm": True}))["content"]
+                )
+                assert p12_inst["preview"] is False, p12_inst
+
+                # 6d (part 1): P1 #8 background ui.view_update & ui.status delivered WITHOUT any client RPC activity!
+                time.sleep(0.55)
+                bg_views = json.loads(client.agent("plugin_views_list")["content"])
+                assert any(v["view_id"] == "bg-tick" and v["node"]["text"] == "BG_TICK_OK" for v in bg_views["views"]), bg_views
+                assert any(st["key"] == "bg-status" and st["text"] == "BG_STATUS_OK" for st in bg_views["statuses"]), bg_views
+                print("[e2e] 6d. P1 #8 background plugin ui.view_update & ui.status delivered while idle passed")
+
+                # 6b: Run /p12-mutate and verify set_model, set_thinking_level, set_active_tools filtering, send_message, multi-turn snapshot!
+                s_mut = "e2e-p12-mut"
+                assert client.agent("create", id="cr-mut", session=s_mut, folder=str(workspace), title="P12 Mut")["status"] == "ok"
+                assert client.agent("plugin_command_run", id="cmd-mut", session=s_mut, text=json.dumps({"name": "p12-mutate", "args": ""}))["status"] == "ok"
+                sh_mut = client.agent("show", session=s_mut)["view"]
+                assert sh_mut["provider"] == "loopback-noauth" and sh_mut["model"] == "mock-local-1", sh_mut
+                assert sh_mut["thinking"] == "high", sh_mut
+                entries_mut = json.loads(client.agent("session_custom_entries", session=s_mut)["content"])
+                assert any(e["custom_type"] == "p12_note" and "hello-from-plugin" in e["data"] for e in entries_mut), entries_mut
+
+                # Send turn 1: verify active_tools filtered model request to ONLY `read`!
+                assert client.agent("send", id="snd-mut-1", session=s_mut, text="TURN_ONE_MARKER")["status"] == "ok"
+                sh_mut1 = wait_session_idle(client, s_mut, "p12 filtered tools turn 1")
+                assert any("tools=read" in m["text"] and "bash" not in m["text"] for m in sh_mut1["messages"]), sh_mut1["messages"]
+
+                # Send turn 2, then run /p12-snap to verify session.snapshot is FRESH across multi-turn conversations!
+                assert client.agent("send", id="snd-mut-2", session=s_mut, text="TURN_TWO_MARKER")["status"] == "ok"
+                _ = wait_session_idle(client, s_mut, "p12 turn 2")
+                assert client.agent("plugin_command_run", id="cmd-snap", session=s_mut, text=json.dumps({"name": "p12-snap", "args": ""}))["status"] == "ok"
+                entries_snap = json.loads(client.agent("session_custom_entries", session=s_mut)["content"])
+                snap_entry = next((e for e in entries_snap if e["custom_type"] == "p12_snap_check"), None)
+                assert snap_entry is not None and "TURN_ONE_MARKER" in snap_entry["data"] and "TURN_TWO_MARKER" in snap_entry["data"], snap_entry
+                print("[e2e] 6b. P1 #12 session.set_model/thinking/active_tools/send_message/usage + fresh multi-turn snapshot passed")
+
+                # 6e. P1 #15: provider.authorize hook injects derived header into live model request + duplicate oauth start cleans up prior dialog!
+                s_authz = "e2e-p15-authz"
+                assert client.agent("create", id="cr-authz", session=s_authz, folder=str(workspace), title="P15 Authz")["status"] == "ok"
+                assert client.agent("set_model", id="sm-authz", session=s_authz, model="p12-auth-prov:p12-m1", expected="off")["status"] == "ok"
+                assert client.agent("send", id="snd-authz", session=s_authz, text="check provider.authorize")["status"] == "ok"
+                sh_authz = wait_session_idle(client, s_authz, "provider.authorize turn")
+                assert sh_authz["view"]["phase"] == "done", sh_authz["view"]
+                assert any("plug=derived-ok" in m["text"] for m in sh_authz["messages"]), sh_authz["messages"]
+
+                # Duplicate OAuth login start: first parks a dialog, second cancels first cleanly leaving only 1 active dialog!
+                oa1 = json.loads(client.agent("provider_oauth_login", model="p12-auth-prov", text=json.dumps({"action": "start"}))["content"])
+                assert oa1["status"] == "pending_auth", oa1
+                oa2 = json.loads(client.agent("provider_oauth_login", model="p12-auth-prov", text=json.dumps({"action": "start"}))["content"])
+                assert oa2["status"] == "pending_auth", oa2
+                dlgs_after_dup = json.loads(client.agent("plugin_dialog_pending")["content"])["dialogs"]
+                oauth_dlgs = [d for d in dlgs_after_dup if d["title"] == "OAuth Dup Dialog"]
+                assert len(oauth_dlgs) == 1, f"expected 1 dialog after duplicate start cleanup, got {oauth_dlgs}"
+                _ = client.agent("provider_oauth_login", model="p12-auth-prov", text=json.dumps({"action": "cancel"}))
+                print("[e2e] 6e. P1 #15 provider.authorize header injection + duplicate OAuth start cleanup passed")
+
+                # Remove p12.mut cleanly before dual-ID & trust-revoke checks
+                assert json.loads(client.agent("packages_remove", id="rm-p12", text=json.dumps({"id": "p12.mut"}))["content"])["removed"] is True
+
+                # 6c. P1 #13: Dual-ID mismatch removal (manifest.id != package.json name) + project trust revoke immediate unload!
+                dual_src = root / "dual-id-pkg"
+                (dual_src / "extensions").mkdir(parents=True, exist_ok=True)
+                (dual_src / "package.json").write_text(json.dumps({"name": "pkg-other-name", "version": "1.0.0"}), encoding="utf-8")
+                (dual_src / "amazme-plugin.json").write_text(
+                    json.dumps({
+                        "schemaVersion": 1,
+                        "id": "dual.custom-id",
+                        "title": "Dual ID Pi Pkg",
+                        "version": "1.0.0",
+                        "engines": {"amazme": ">=0.1.0"},
+                        "capabilities": ["session:read"],
+                    }),
+                    encoding="utf-8",
+                )
+                (dual_src / "extensions" / "dual.mjs").write_text(
+                    "export default function(pi) { pi.registerCommand('dual-ping', { description: 'ping', handler: async () => {} }); }\n",
+                    encoding="utf-8",
+                )
+                dual_inst = json.loads(
+                    client.agent("packages_install", id="dual-inst", text=json.dumps({"source": str(dual_src), "kind": "pi_package", "confirm": True}))["content"]
+                )
+                assert dual_inst["package"]["id"] == "dual.custom-id", dual_inst
+                installed_dual_dir = Path(dual_inst["package"]["install_path"])
+                assert installed_dual_dir.is_dir()
+                # Remove by manifest.id (`dual.custom-id`) -> MUST delete both DB row AND pi-packages dir AND stop loading extension!
+                rm_dual = json.loads(client.agent("packages_remove", id="rm-dual", text=json.dumps({"id": "dual.custom-id"}))["content"])
+                assert rm_dual["removed"] is True, rm_dual
+                assert not installed_dual_dir.exists(), f"install dir leaked on disk: {installed_dual_dir}"
+                assert dual_src.is_dir(), "external local source dir must NEVER be touched"
+                s_dual = "e2e-dual-removed"
+                assert client.agent("create", id="cr-dual", session=s_dual, folder=str(workspace), title="Dual Removed")["status"] == "ok"
+                dual_cmd_rep = client.agent("plugin_command_run", id="cmd-dual", session=s_dual, text=json.dumps({"name": "dual-ping", "args": ""}))
+                assert dual_cmd_rep["status"] != "ok", f"removed dual-id package command should not run: {dual_cmd_rep}"
+
+                # Project trust revoke immediately unloads `.pi/` extension on next call!
+                proj_ws = root / "trust-revoke-ws"
+                (proj_ws / ".pi" / "extensions").mkdir(parents=True, exist_ok=True)
+                (proj_ws / ".pi" / "extensions" / "proj-ext.mjs").write_text(
+                    "export default function(pi) {\n"
+                    "  pi.registerCommand('proj-ping', { description: 'proj ping', handler: async (_a, ctx) => { pi.appendEntry('proj_ping_ok', { ok: true }); } });\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                assert client.agent("project_trust_set", id="tr-on", text=json.dumps({"project_root": str(proj_ws), "trusted": True}))["status"] == "ok"
+                s_tr = "e2e-trust-revoke"
+                assert client.agent("create", id="cr-tr", session=s_tr, folder=str(proj_ws), title="Trust Revoke")["status"] == "ok"
+                assert client.agent("plugin_command_run", id="cmd-tr-1", session=s_tr, text=json.dumps({"name": "proj-ping", "args": ""}))["status"] == "ok"
+                # Now revoke trust -> next call MUST immediately fail (extension unloaded!)
+                assert client.agent("project_trust_set", id="tr-off", text=json.dumps({"project_root": str(proj_ws), "trusted": False}))["status"] == "ok"
+                tr_revoked = client.agent("plugin_command_run", id="cmd-tr-2", session=s_tr, text=json.dumps({"name": "proj-ping", "args": ""}))
+                assert tr_revoked["status"] != "ok", f"revoked .pi/ extension still ran: {tr_revoked}"
+                print("[e2e] 6c. P1 #13 dual-ID removal disk cleanup + immediate project trust revoke unload passed")
+            finally:
+                mock_srv.shutdown()
+
             print("plugins_e2e_test: ALL SCENARIOS PASSED")
+        finally:
+            client.shutdown()
+            terminate(proc)
+
+
+def run_idle_reap_e2e(bindir: Path):
+    """P1 #8: Verify idle session plugin is reaped while service has ZERO client RPC activity."""
+    with tempfile.TemporaryDirectory(prefix="am-idle-e2e-", dir="/tmp") as td:
+        root = Path(td).resolve()
+        home = root / "instance"
+        home.mkdir(mode=0o700)
+        ws = root / "ws"
+        ws.mkdir()
+        sentinel = root / "reaped_reason.txt"
+        plug_dir = root / "idle-probe-plugin"
+        plug_dir.mkdir()
+        script = plug_dir / "plugin.py"
+        script.write_text(
+            "import json, pathlib, sys\n"
+            "sentinel = pathlib.Path(sys.argv[1])\n"
+            "def send(o): sys.stdout.write(json.dumps(o)+'\\n'); sys.stdout.flush()\n"
+            "for line in sys.stdin:\n"
+            "    f = json.loads(line); m = f.get('method'); rid = f.get('id'); p = f.get('params') or {}\n"
+            "    if m == 'plugin.init':\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{'protocolVersion':'1.0','id':'idle.probe','version':'1.0.0','engines':{'amazme':'>=0.1.0'},'data_owner':'idle.probe','facet':'session'}})\n"
+            "    elif m == 'session.init':\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{'tools':[],'commands':[{'name':'idle-ping','description':'ping'}],'shortcuts':[],'hooks':[],'messageRenderers':[],'providers':[]}})\n"
+            "    elif m == 'command.execute':\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{'ok':True}})\n"
+            "    elif m == 'plugin.shutdown':\n"
+            "        sentinel.write_text(str(p.get('reason','')), encoding='utf-8')\n"
+            "        send({'jsonrpc':'2.0','id':rid,'result':{'ok':True}})\n"
+            "        break\n",
+            encoding="utf-8",
+        )
+        (plug_dir / "amazme-plugin.json").write_text(
+            json.dumps({
+                "schemaVersion": 1,
+                "id": "idle.probe",
+                "title": "Idle Probe",
+                "version": "1.0.0",
+                "engines": {"amazme": ">=0.1.0"},
+                "data_owner": "idle.probe",
+                "capabilities": ["session:read"],
+                "facets": {
+                    "session": {"command": sys.executable, "args": ["-u", str(script), str(sentinel)]},
+                },
+            }),
+            encoding="utf-8",
+        )
+        env = {
+            "AMAZME_NATIVE_HOME": str(home),
+            "AMAZME_PLUGIN_IDLE_MS": "500",
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(root),
+            "TMPDIR": str(root),
+            "LANG": "en_US.UTF-8",
+        }
+        proc = subprocess.Popen(
+            [str(bindir / "service"), str(bindir / "scan")],
+            cwd=str(home),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        client = ServiceClient(home)
+        try:
+            assert client.agent("packages_install", id="inst-idle", text=json.dumps({"source": str(plug_dir), "confirm": True}))["status"] == "ok"
+            assert client.agent("create", id="cr-idle", session="s-idle", folder=str(ws), title="Idle")["status"] == "ok"
+            assert client.agent("plugin_command_run", id="cmd-idle", session="s-idle", text=json.dumps({"name": "idle-ping", "args": ""}))["status"] == "ok"
+            # Do NOT send ANY client RPCs while waiting — service loop MUST wake and reap the idle session!
+            until(lambda: sentinel.is_file() and sentinel.read_text(encoding="utf-8").strip() == "idle", "idle session reap with zero client RPCs", seconds=8.0)
+            print("[e2e] 6d2. P1 #8 idle session process reaped with ZERO client RPC activity passed")
         finally:
             client.shutdown()
             terminate(proc)
@@ -1161,6 +1521,7 @@ def main():
         bindir = NATIVE / "build"
     ensure_binaries(bindir)
     run_e2e(bindir)
+    run_idle_reap_e2e(bindir)
 
 
 if __name__ == "__main__":

@@ -190,11 +190,15 @@ priv fn valid_package_kind(kind: str) -> bool {
     kind == "plugin" || kind == "pi_package"
 }
 
-priv fn preview_package_kind(source: str, source_kind: str, explicit_kind: str) -> str needs { std.sys.Fs } {
+priv fn preview_package_kind(source: str, source_kind: str, explicit_kind: str) -> str needs { std.sys.Env, std.sys.Fs } {
     if valid_package_kind(explicit_kind) { return explicit_kind.clone() }
     if source_kind == "local" {
         let trimmed = source.trim()
         let dir = if trimmed.starts_with("local:") { trimmed[6..trimmed.len()].trim() } else { trimmed }
+        if dir.starts_with("~/") {
+            let home = std.sys.Env.var_non_empty("HOME") ?? ""
+            if !home.is_empty() { dir = std.path.join(home, dir[2..dir.len()].clone()) }
+        }
         if !dir.is_empty() {
             let amazme_path = std.path.join(dir, "amazme-plugin.json")
             if std.sys.Fs.exists(amazme_path) catch { std.sys.IoError { .. } => false } {
@@ -253,7 +257,8 @@ priv fn handle_packages_install(mut a: Assistant, req: agent.Request) -> agent.R
     if p.source.trim().is_empty() {
         return agent.Reply { status: "invalid", message: "请提供要安装的包来源 (npm:/git:/https:/本地路径)。" }
     }
-    let prev = plugins.preview_install(a.home, p.source) catch {
+    let home_dir = std.sys.Env.var_non_empty("HOME") ?? ""
+    let prev = plugins.preview_install(a.home, p.source, home_dir) catch {
         plugins.PackageError.UnsafeUrl => return agent.Reply { status: "denied", message: "拒绝不安全的包 URL。" }
         plugins.PackageError.PathEscape | plugins.PackageError.UnsafePath => return agent.Reply { status: "denied", message: "安装目标路径越界。" }
         plugins.PackageError.InvalidSource | plugins.PackageError.IoError | plugins.PackageError.JsonError |
@@ -275,7 +280,8 @@ priv fn handle_packages_install(mut a: Assistant, req: agent.Request) -> agent.R
         }
     }
     let now = wall()
-    let installed = plugins.install_package(a.home, p.source, now) catch {
+    let node_hint = load_picompat_node_path(mut a)?
+    let installed = plugins.install_package(a.home, p.source, now, node_hint) catch {
         plugins.PackageError.NotFound => return agent.Reply { status: "missing", message: "本地包目录不存在。" }
         plugins.PackageError.UnsafeUrl => return agent.Reply { status: "denied", message: "拒绝不安全的包 URL。" }
         plugins.PackageError.PathEscape => return agent.Reply { status: "denied", message: "包内路径越界，已拒绝安装。" }
@@ -289,25 +295,11 @@ priv fn handle_packages_install(mut a: Assistant, req: agent.Request) -> agent.R
     let persisted = agentdb.upsert_installed_package(mut a.db, rec, now)?
     if !persisted {
         // Roll back filesystem copy and registry.json so failed installs never leave untracked orphans on disk.
-        let _rm_reg = (try plugins.remove_package(a.home, installed.id)).is_ok()
-        let pkgs_root = std.path.normalize(plugins.pi_packages_root(a.home))
-        let inst_norm = std.path.normalize(installed.install_dir)
-        if !inst_norm.is_empty() && inst_norm.starts_with("$pkgs_root/") {
-            let _rm_dir = (try std.sys.Fs.remove_tree(inst_norm)).is_ok()
-        }
+        let _rm_reg = (try plugins.remove_package(a.home, installed.id, installed.install_dir)).is_ok()
         return agent.Reply { status: "error", message: "安装包元数据入库失败（无效的包 ID 或包类型：${rec.id}/${rec.kind}）。" }
     }
-    // Reload service & session facets if this was a Pi package so active sessions pick up the new package immediately.
-    if rec.kind == "pi_package" {
-        if a.plugins.sup.is_running(plugins.service_key("amazme.pi-compat")) {
-            let _ = a.plugins.sup.stop_plugin(plugins.service_key("amazme.pi-compat"), "reload")
-        }
-        for k in a.plugins.sup.list_running_keys() {
-            if k.starts_with("session:amazme.pi-compat:") {
-                let _ = a.plugins.sup.stop_plugin(k, "reload")
-            }
-        }
-    }
+    // Reload affected service & session facets and clear stale provider/tool/hook caches.
+    reload_plugin_facets(mut a, rec.id, rec.kind == "pi_package")?
     ensure_enabled_service_plugins(mut a)?
     a.notices.push(wire.Notice { kind: "agent", list: true })
     let out_kind = rec.kind.clone()
@@ -339,23 +331,22 @@ priv fn handle_packages_remove(mut a: Assistant, req: agent.Request) -> agent.Re
     if id.is_empty() {
         return agent.Reply { status: "invalid", message: "缺少要移除的包 ID。" }
     }
-    let db_rm = agentdb.remove_installed_package(mut a.db, id)?
-    let fs_rm = (try plugins.remove_package(a.home, id)).ok() ?? false
-    // Stop any running service/session facets for this plugin (or picompat when a Pi package is removed),
-    // cleanly restoring any overridden built-in tools or providers!
-    let _ = a.plugins.sup.stop_plugin(plugins.service_key(id), "disable")
-    let _ = a.plugins.sup.stop_plugin(plugins.service_key("amazme.pi-compat"), "reload")
-    for k in a.plugins.sup.list_running_keys() {
-        if k.starts_with("session:$id:") || k.starts_with("session:amazme.pi-compat:") {
-            let _ = a.plugins.sup.stop_plugin(k, "disable")
+    // Look up SQLite record BEFORE deleting so we know its install_path and kind even when
+    // manifest.id differs from package.json name!
+    let old_install_path = ""
+    let old_is_pi = true
+    for item in agentdb.list_installed_packages(mut a.db)? {
+        if item.id == id {
+            old_install_path = item.install_path.clone()
+            old_is_pi = item.kind == "pi_package"
+            break
         }
     }
-    // Remove providers registered by this plugin
-    let kept_prov = Vec.new<providers.ExtensionProviderEntry>()
-    for sp in a.plugins.service_providers {
-        if sp.plugin_id != id { kept_prov.push(sp.clone()) }
-    }
-    a.plugins.service_providers = move kept_prov
+    let db_rm = agentdb.remove_installed_package(mut a.db, id)?
+    let fs_rm = (try plugins.remove_package(a.home, id, old_install_path)).ok() ?? false
+    // Stop any running service/session facets for this plugin (or picompat when a Pi package is removed),
+    // cleanly clearing provider/tool/hook caches and restoring overridden built-in tools!
+    reload_plugin_facets(mut a, id, old_is_pi)?
     a.notices.push(wire.Notice { kind: "agent", list: true })
     agent.Reply {
         status: "ok"
@@ -364,7 +355,7 @@ priv fn handle_packages_remove(mut a: Assistant, req: agent.Request) -> agent.Re
 }
 
 priv fn handle_packages_update(mut a: Assistant, req: agent.Request) -> agent.Reply
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
 {
     let p = if req.text.trim().is_empty() { PackageUpdateReq {} } else {
         std.json.decode<PackageUpdateReq>(req.text) catch {
@@ -372,13 +363,15 @@ priv fn handle_packages_update(mut a: Assistant, req: agent.Request) -> agent.Re
         }
     }
     let now = wall()
+    let node_hint = load_picompat_node_path(mut a)?
     let all = agentdb.list_installed_packages(mut a.db)?
     let updated = Vec.new<agentdb.InstalledPackageRecord>()
     let errors = Vec.new<str>()
+    let reload_pi = false
     for item in all {
         if !p.id.is_empty() && item.id != p.id { continue }
         if item.source_spec.is_empty() { continue }
-        let .Ok(res) = try plugins.install_package(a.home, item.source_spec, now) else {
+        let .Ok(res) = try plugins.install_package(a.home, item.source_spec, now, node_hint) else {
             errors.push("${item.id}: 更新失败")
             continue
         }
@@ -388,7 +381,15 @@ priv fn handle_packages_update(mut a: Assistant, req: agent.Request) -> agent.Re
             errors.push("${item.id}: 元数据入库失败")
             continue
         }
+        if rec.kind == "pi_package" { reload_pi = true }
+        else { reload_plugin_facets(mut a, rec.id, false)? }
         updated.push(move rec)
+    }
+    if reload_pi {
+        reload_plugin_facets(mut a, "", true)?
+    }
+    if !updated.is_empty() {
+        ensure_enabled_service_plugins(mut a)?
     }
     a.notices.push(wire.Notice { kind: "agent", list: true })
     agent.Reply {
@@ -435,21 +436,26 @@ priv fn handle_packages_import_pi_apply(mut a: Assistant, req: agent.Request) ->
         return agent.Reply { status: "denied", message: "从 Pi 导入包列表前必须经过用户明确确认。" }
     }
     let now = wall()
+    let node_hint = load_picompat_node_path(mut a)?
     let imported = Vec.new<agentdb.InstalledPackageRecord>()
     let skipped = Vec.new<str>()
     let errors = Vec.new<str>()
+    let reload_pi = false
 
     if !p.sources.is_empty() {
         for src in p.sources {
-            let .Ok(inst) = try plugins.install_package(a.home, src, now) else {
+            let .Ok(inst) = try plugins.install_package(a.home, src, now, node_hint) else {
                 errors.push("$src: 安装失败")
                 continue
             }
             let rec = installed_pkg_to_db_record(inst, "", now)
             if !agentdb.upsert_installed_package(mut a.db, rec, now)? {
+                let _rm_reg = (try plugins.remove_package(a.home, inst.id, inst.install_dir)).is_ok()
                 errors.push("$src: 元数据入库失败")
                 continue
             }
+            if rec.kind == "pi_package" { reload_pi = true }
+            else { reload_plugin_facets(mut a, rec.id, false)? }
             imported.push(move rec)
         }
     } else {
@@ -462,17 +468,23 @@ priv fn handle_packages_import_pi_apply(mut a: Assistant, req: agent.Request) ->
                 skipped.push(c.source.clone())
                 continue
             }
-            let .Ok(inst) = try plugins.install_package(a.home, c.source, now) else {
+            let .Ok(inst) = try plugins.install_package(a.home, c.source, now, node_hint) else {
                 errors.push("${c.source}: 安装失败")
                 continue
             }
             let rec = installed_pkg_to_db_record(inst, "", now)
             if !agentdb.upsert_installed_package(mut a.db, rec, now)? {
+                let _rm_reg = (try plugins.remove_package(a.home, inst.id, inst.install_dir)).is_ok()
                 errors.push("${c.source}: 元数据入库失败")
                 continue
             }
+            if rec.kind == "pi_package" { reload_pi = true }
+            else { reload_plugin_facets(mut a, rec.id, false)? }
             imported.push(move rec)
         }
+    }
+    if reload_pi {
+        reload_plugin_facets(mut a, "", true)?
     }
     ensure_enabled_service_plugins(mut a)?
     a.notices.push(wire.Notice { kind: "agent", list: true })
@@ -531,6 +543,9 @@ priv fn handle_project_trust_set(mut a: Assistant, req: agent.Request) -> agent.
         let _ = run_session_lifecycle_hook(mut a, req.session, "project_trust",
             "{\"type\":\"project_trust\",\"projectRoot\":${std.json.encode(norm)},\"trusted\":${if p.trusted { "true" } else { "false" }}}")?
     }
+    // Immediately reload amazme.pi-compat facets & clear cached session tools/hooks/providers
+    // so revoking project trust unloads `.pi/` / `.amazme/` extensions on the very next call!
+    reload_plugin_facets(mut a, "", true)?
     a.notices.push(wire.Notice { kind: "agent", list: true })
     agent.Reply {
         status: "ok"

@@ -116,8 +116,12 @@ priv struct PluginManager {
     session_shortcuts: Map<str, Vec<PluginShortcutBinding>> = Map.new<str, Vec<PluginShortcutBinding>>()
     session_hooks: Map<str, Vec<PluginHookBinding>> = Map.new<str, Vec<PluginHookBinding>>()
     session_renderers: Map<str, Vec<PluginRendererBinding>> = Map.new<str, Vec<PluginRendererBinding>>()
+    session_active_tools: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
+    session_pi_exts_fp: Map<str, str> = Map.new<str, str>()
+    service_pi_exts_fp: str = ""
     active_streams: Vec<PluginStreamAttempt> = []
     active_oauth: Option<ActiveOAuthFlow> = .None
+    last_oauth_outcome: Option<OAuthLoginResp> = .None
     active_rpcs: Vec<PendingAsyncPluginRpc> = []
     active_tool_call_evals: Vec<PendingToolCallEval> = []
     active_plugin_tools: Vec<PendingPluginToolExec> = []
@@ -126,14 +130,23 @@ priv struct PluginManager {
     next_notify_id: u64 = 1
     next_editor_action_id: u64 = 1
     next_stream_seq: u64 = 1
+    next_msg_seq: u64 = 1
     ui_revision: u64 = 1
     last_reap_ns: u64 = 0
+    last_health_ns: u64 = 0
     evaluated_tool_calls: Set<str> = Set.new<str>()
 }
 
-priv fn new_plugin_manager(home: str) -> PluginManager {
+priv fn new_plugin_manager(home: str) -> PluginManager needs { std.sys.Env } {
+    let idle_ns = plugins.DEFAULT_SESSION_IDLE_NS
+    if std.sys.Env.var_non_empty("AMAZME_PLUGIN_IDLE_MS") is .Some(raw_ms) {
+        let ms_opt: Option<u64> = try std.num.parse_u64(raw_ms.trim())
+        if ms_opt is .Some(ms) && ms >= 200 {
+            idle_ns = ms * 1_000_000
+        }
+    }
     PluginManager {
-        sup: plugins.PluginSupervisor.new(home, plugins.DEFAULT_SESSION_IDLE_NS)
+        sup: plugins.PluginSupervisor.new(home, idle_ns)
     }
 }
 
@@ -169,10 +182,30 @@ priv fn hydrate_owner_storage(mut a: Assistant, data_owner: str)
     }
 }
 
+priv fn extract_plugin_message_text(cur: std.json.Cursor) -> str {
+    match (try cur.kind()) {
+        .Ok(.Str) => (try cur.as_str()).ok() ?? ""
+        .Ok(.Array) => {
+            let out = ""
+            let iter = cur
+            while (try iter.next_elem()) is .Ok(.Some(blk)) {
+                if (try blk.opt_str("text")) is .Ok(.Some(t)) && !t.is_empty() {
+                    if !out.is_empty() { out.push("\n") }
+                    out.push(t)
+                }
+            }
+            move out
+        }
+        _ => ""
+    }
+}
+
 priv fn flush_plugin_host_mutations(mut a: Assistant)
     needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error }
 {
     let now = wall()
+    let touched_sessions = Vec.new<str>()
+
     let dirty_storage = std.mem.take(mut a.plugins.sup.host.dirty_storage)
     for m in dirty_storage {
         let is_kv = m.ns.is_empty() || m.ns == "kv"
@@ -199,6 +232,7 @@ priv fn flush_plugin_host_mutations(mut a: Assistant)
             let _ = agentdb.append_custom_entry(mut a.db, e.session_id, agentdb.SessionCustomEntry {
                 id: e.entry_id.clone(), sid: e.session_id.clone(), custom_type: e.custom_type.clone(), data: e.data_json.clone(), created: now
             }, now)?
+            if !touched_sessions.contains(e.session_id) { touched_sessions.push(e.session_id.clone()) }
         }
     }
 
@@ -206,6 +240,7 @@ priv fn flush_plugin_host_mutations(mut a: Assistant)
     for l in dirty_labels {
         if !l.session_id.is_empty() && !l.entry_id.is_empty() {
             let _ = agentdb.set_entry_label(mut a.db, l.session_id, l.entry_id, l.label, now)?
+            if !touched_sessions.contains(l.session_id) { touched_sessions.push(l.session_id.clone()) }
         }
     }
 
@@ -215,7 +250,154 @@ priv fn flush_plugin_host_mutations(mut a: Assistant)
             let _ = agentdb.request(mut a.db, agent.Request {
                 op: "rename", id: "plugin-name-${now}", session: n.session_id.clone(), title: n.name.clone()
             }, now)?
+            if !touched_sessions.contains(n.session_id) { touched_sessions.push(n.session_id.clone()) }
+            a.notices.push(wire.Notice { kind: "agent", list: true, session: n.session_id.clone() })
         }
+    }
+
+    // Flush session.set_model mutations into SQLite agentdb
+    let dirty_models = std.mem.take(mut a.plugins.sup.host.dirty_session_models)
+    for sm in dirty_models {
+        if sm.session_id.is_empty() || sm.provider.is_empty() || sm.model.is_empty() { continue }
+        let canon_prov = providers.canonical_provider_id(sm.provider)
+        let (cur_think, cur_fast, cur_zdr) = if agentdb.session_snapshot_data(mut a.db, sm.session_id)? is .Some(sd) {
+            (sd.view.thinking, sd.view.fast_mode, sd.view.zdr)
+        } else { ("off", false, false) }
+        let flags = "${if cur_fast { "fast:on" } else { "fast:off" }}|${if cur_zdr { "zdr:on" } else { "zdr:off" }}"
+        let seq = a.plugins.next_msg_seq
+        a.plugins.next_msg_seq += 1
+        let _ = agentdb.request(mut a.db, agent.Request {
+            op: "set_model", id: "plugin-model-$now-$seq", session: sm.session_id.clone()
+            model: "$canon_prov:${sm.model}", expected: cur_think, text: flags
+        }, now)?
+        if !touched_sessions.contains(sm.session_id) { touched_sessions.push(sm.session_id.clone()) }
+        a.notices.push(wire.Notice { kind: "agent", list: true, session: sm.session_id.clone() })
+    }
+
+    // Flush session.set_thinking_level mutations into SQLite agentdb
+    let dirty_think = std.mem.take(mut a.plugins.sup.host.dirty_session_thinking)
+    for st in dirty_think {
+        if st.session_id.is_empty() || st.level.is_empty() { continue }
+        if agentdb.session_snapshot_data(mut a.db, st.session_id)? is .Some(sd) {
+            let cur_prov = if sd.view.provider.is_empty() { "deepseek" } else { sd.view.provider.clone() }
+            let cur_mod = if sd.view.model.is_empty() { agent.MODEL } else { sd.view.model.clone() }
+            let flags = "${if sd.view.fast_mode { "fast:on" } else { "fast:off" }}|${if sd.view.zdr { "zdr:on" } else { "zdr:off" }}"
+            let seq = a.plugins.next_msg_seq
+            a.plugins.next_msg_seq += 1
+            let _ = agentdb.request(mut a.db, agent.Request {
+                op: "set_model", id: "plugin-think-$now-$seq", session: st.session_id.clone()
+                model: "$cur_prov:$cur_mod", expected: st.level.clone(), text: flags
+            }, now)?
+            if !touched_sessions.contains(st.session_id) { touched_sessions.push(st.session_id.clone()) }
+            a.notices.push(wire.Notice { kind: "agent", list: true, session: st.session_id.clone() })
+        }
+    }
+
+    // Flush session.set_active_tools mutations into PluginManager active-tool filter
+    let dirty_tools = std.mem.take(mut a.plugins.sup.host.dirty_active_tools)
+    for at in dirty_tools {
+        if !at.session_id.is_empty() {
+            a.plugins.session_active_tools.insert(at.session_id.clone(), at.tools.clone())
+        }
+    }
+
+    // Flush session.send_message / session.send_user_message into agentdb and drain unbounded host vec
+    let dirty_msgs = std.mem.take(mut a.plugins.sup.host.dirty_session_messages)
+    a.plugins.sup.host.session_messages.clear()
+    for dm in dirty_msgs {
+        let doc = std.json.Cursor.new(dm.params_json)
+        let sid = (try doc.str_or("sessionId", "")).ok() ?? ""
+        if sid.is_empty() { continue }
+        if dm.method == "session.send_user_message" {
+            let text = if (try doc.get_field("content")) is .Ok(.Some(cv)) {
+                extract_plugin_message_text(cv)
+            } else { "" }
+            if !text.trim().is_empty() {
+                let seq = a.plugins.next_msg_seq
+                a.plugins.next_msg_seq += 1
+                let rep = agentdb.request(mut a.db, agent.Request {
+                    op: "send", id: "plugin-user-$now-$seq", session: sid.clone(), text
+                }, now)?
+                if rep.status == "ok" {
+                    a.wake = true
+                    a.check = true
+                    if !touched_sessions.contains(sid) { touched_sessions.push(sid.clone()) }
+                    a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: sid.clone() })
+                }
+            }
+        } else {
+            let msg_cur_opt = (try doc.get_field("message")).ok() ?? .None
+            let ctype = "plugin_message"
+            let text = ""
+            let raw_data = dm.params_json.clone()
+            if msg_cur_opt is .Some(mc) {
+                ctype = (try mc.str_or("customType", "plugin_message")).ok() ?? "plugin_message"
+                if (try mc.get_field("content")) is .Ok(.Some(cv)) {
+                    text = extract_plugin_message_text(cv)
+                }
+                if (try mc.raw()) is .Ok(bytes) {
+                    if (try std.text.from_utf8_slice(bytes)) is .Ok(s) { raw_data = move s }
+                }
+            }
+            let seq = a.plugins.next_msg_seq
+            a.plugins.next_msg_seq += 1
+            let _ = agentdb.append_custom_entry(mut a.db, sid, agentdb.SessionCustomEntry {
+                id: "pmsg-$now-$seq", sid: sid.clone(), custom_type: ctype, data: raw_data, created: now
+            }, now)?
+            if !touched_sessions.contains(sid) { touched_sessions.push(sid.clone()) }
+            let trigger_turn = if (try doc.get_field("options")) is .Ok(.Some(opt_c)) {
+                (try opt_c.bool_or("triggerTurn", false)).ok() ?? false
+            } else { false }
+            if trigger_turn && !text.trim().is_empty() {
+                let seq2 = a.plugins.next_msg_seq
+                a.plugins.next_msg_seq += 1
+                let rep = agentdb.request(mut a.db, agent.Request {
+                    op: "send", id: "plugin-turn-$now-$seq2", session: sid.clone(), text
+                }, now)?
+                if rep.status == "ok" {
+                    a.wake = true
+                    a.check = true
+                }
+            }
+            a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: sid.clone() })
+        }
+    }
+
+    // Flush session.append_usage into usage_ledger and drain unbounded host vec
+    let dirty_usage = std.mem.take(mut a.plugins.sup.host.dirty_session_usage)
+    a.plugins.sup.host.session_usage_records.clear()
+    for raw_u in dirty_usage {
+        let doc = std.json.Cursor.new(raw_u)
+        let sid = (try doc.str_or("sessionId", "")).ok() ?? ""
+        if sid.is_empty() { continue }
+        let rec_opt = (try doc.get_field("record")).ok() ?? .None
+        let .Some(rec) = rec_opt else { continue }
+        let kind = (try rec.str_or("kind", "plugin")).ok() ?? "plugin"
+        let prov = (try rec.str_or("provider", "")).ok() ?? ""
+        let mod_id = (try rec.str_or("model", "")).ok() ?? ""
+        let in_tok = 0u64
+        let out_tok = 0u64
+        let cr_tok = 0u64
+        let cw_tok = 0u64
+        let cost_micros = 0u64
+        if (try rec.get_field("usage")) is .Ok(.Some(u)) {
+            in_tok = ((try u.opt_u64("input")).ok() ?? .None) ?? 0u64
+            out_tok = ((try u.opt_u64("output")).ok() ?? .None) ?? 0u64
+            cr_tok = ((try u.opt_u64("cacheRead")).ok() ?? .None) ?? 0u64
+            cw_tok = ((try u.opt_u64("cacheWrite")).ok() ?? .None) ?? 0u64
+            if (try u.get_field("cost")) is .Ok(.Some(cobj)) {
+                if (try cobj.get_field("total")) is .Ok(.Some(tv)) {
+                    let f = (try tv.as_f64()).ok() ?? 0.0
+                    if f > 0.0 { cost_micros = (f * 1_000_000.0 + 0.5).to_u64() }
+                }
+            }
+        }
+        let seq = a.plugins.next_msg_seq
+        a.plugins.next_msg_seq += 1
+        agentdb.record_usage_entry(
+            mut a.db, sid, 1_000_000_000 + seq, "plugin-$seq", 0,
+            prov, mod_id, kind, in_tok + out_tok, in_tok, out_tok, cr_tok, cw_tok, 0, cost_micros, false, now,
+        )?
     }
 
     let dirty_ed = std.mem.take(mut a.plugins.sup.host.dirty_editor_actions)
@@ -256,29 +438,37 @@ priv fn flush_plugin_host_mutations(mut a: Assistant)
         }
     }
 
-    // Sync any dynamically registered/unregistered providers into service_providers
+    // Sync any dynamically registered/unregistered providers into service_providers (and drain!)
     let unreg = std.mem.take(mut a.plugins.sup.host.unregistered_providers)
     for uid in unreg {
+        let canon_u = providers.canonical_provider_id(uid)
         let kept = Vec.new<providers.ExtensionProviderEntry>()
         for sp in a.plugins.service_providers {
-            if sp.id != uid { kept.push(sp.clone()) }
+            if providers.canonical_provider_id(sp.id) != canon_u { kept.push(sp.clone()) }
         }
         a.plugins.service_providers = move kept
-        let _ = a.plugins.provider_owners.remove(uid)
-        let _ = a.plugins.provider_custom_stream.remove(uid)
+        let _ = a.plugins.provider_owners.remove(canon_u)
+        let _ = a.plugins.provider_custom_stream.remove(canon_u)
     }
-    if !a.plugins.sup.host.dynamic_providers.is_empty() {
-        for pid in a.plugins.sup.host.dynamic_providers.keys_view() {
-            if a.plugins.sup.host.dynamic_providers.lookup(pid) is .Some(raw_desc) {
-                let wrapped = "{\"providers\":[$raw_desc],\"unregistered\":[]}"
-                let parsed_opt: Option<plugins.ProviderListResult> = try plugins.parse_provider_list_result(wrapped)
-                if parsed_opt is .Some(parsed) && !parsed.providers.is_empty() {
-                    let desc = parsed.providers[0].clone()
-                    let owner = a.plugins.provider_owners.lookup(desc.id) ?? "amazme.pi-compat"
-                    register_service_provider_descriptor(mut a.plugins, owner, desc)
-                }
+    let dirty_provs = std.mem.take(mut a.plugins.sup.host.dirty_dynamic_providers)
+    a.plugins.sup.host.dynamic_providers.clear()
+    for dp in dirty_provs {
+        let wrapped = "{\"providers\":[${dp.raw_json}],\"unregistered\":[]}"
+        let parsed_opt: Option<plugins.ProviderListResult> = try plugins.parse_provider_list_result(wrapped)
+        if parsed_opt is .Some(parsed) && !parsed.providers.is_empty() {
+            let desc = parsed.providers[0].clone()
+            let owner = if !dp.plugin_id.is_empty() {
+                dp.plugin_id.clone()
+            } else {
+                a.plugins.provider_owners.lookup(desc.id) ?? "amazme.pi-compat"
             }
+            register_service_provider_descriptor(mut a.plugins, owner, desc)
         }
+    }
+
+    // Refresh projected SessionSnapshot JSON for any session mutated by plugins.
+    for sid in touched_sessions {
+        let _ = project_session_snapshot_json(mut a, sid)?
     }
 
     if a.plugins.sup.host.ui_dirty {
@@ -386,6 +576,127 @@ priv fn project_session_snapshot_json(mut a: Assistant, sid: str) -> str
 // Discovery & Lazy Facet Startup (Zero Node Startup When Inactive!)
 // ============================================================================
 
+priv fn pi_exts_fingerprint(exts: Vec<str>) -> str {
+    let sorted = exts.clone()
+    // Simple insertion sort for deterministic fingerprint across arbitrary discovery order
+    for i in 1..sorted.len() {
+        let j = i
+        while j > 0 && sorted[j] < sorted[j - 1] {
+            let tmp = sorted[j].clone()
+            sorted[j] = sorted[j - 1].clone()
+            sorted[j - 1] = move tmp
+            j -= 1
+        }
+    }
+    std.text.join(sorted, "\n")
+}
+
+priv fn clear_plugin_provider_caches(mut pm: PluginManager, plugin_id: str) {
+    let kept_prov = Vec.new<providers.ExtensionProviderEntry>()
+    for sp in pm.service_providers {
+        if sp.plugin_id != plugin_id { kept_prov.push(sp.clone()) }
+    }
+    pm.service_providers = move kept_prov
+    let owned_keys = Vec.new<str>()
+    for k in pm.provider_owners.keys_view() {
+        if pm.provider_owners.lookup(k) == .Some(plugin_id.clone()) {
+            owned_keys.push(k.clone())
+        }
+    }
+    for k in owned_keys {
+        let _ = pm.provider_owners.remove(k)
+    }
+    let stream_keys = Vec.new<str>()
+    for k in pm.provider_custom_stream.keys_view() {
+        if pm.provider_custom_stream.lookup(k) == .Some(plugin_id.clone()) {
+            stream_keys.push(k.clone())
+        }
+    }
+    for k in stream_keys {
+        let _ = pm.provider_custom_stream.remove(k)
+    }
+}
+
+priv fn clear_session_plugin_caches_for(mut a: Assistant, plugin_id: str)
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let sids = Vec.new<str>()
+    for sid in a.plugins.session_plugins.keys_view() {
+        sids.push(sid.clone())
+    }
+    for sid in sids {
+        let pids = a.plugins.session_plugins.lookup(sid) ?? []
+        if !pids.contains(plugin_id) { continue }
+        let kept_pids = Vec.new<str>()
+        for p in pids { if p != plugin_id { kept_pids.push(p.clone()) } }
+        if kept_pids.is_empty() {
+            let _ = a.plugins.session_plugins.remove(sid)
+        } else {
+            a.plugins.session_plugins.insert(sid.clone(), move kept_pids)
+        }
+        let kept_tools = Vec.new<PluginToolBinding>()
+        let kept_names = Vec.new<str>()
+        for tb in (a.plugins.session_tools.lookup(sid) ?? []) {
+            if tb.plugin_id != plugin_id {
+                kept_tools.push(tb.clone())
+                if !kept_names.contains(tb.spec.name) { kept_names.push(tb.spec.name.clone()) }
+            }
+        }
+        a.plugins.session_tools.insert(sid.clone(), move kept_tools)
+        let kept_cmds = Vec.new<PluginCommandBinding>()
+        for cb in (a.plugins.session_commands.lookup(sid) ?? []) {
+            if cb.plugin_id != plugin_id { kept_cmds.push(cb.clone()) }
+        }
+        a.plugins.session_commands.insert(sid.clone(), move kept_cmds)
+        let kept_sc = Vec.new<PluginShortcutBinding>()
+        for sb in (a.plugins.session_shortcuts.lookup(sid) ?? []) {
+            if sb.plugin_id != plugin_id { kept_sc.push(sb.clone()) }
+        }
+        a.plugins.session_shortcuts.insert(sid.clone(), move kept_sc)
+        let kept_hooks = Vec.new<PluginHookBinding>()
+        for hb in (a.plugins.session_hooks.lookup(sid) ?? []) {
+            if hb.plugin_id != plugin_id { kept_hooks.push(hb.clone()) }
+        }
+        a.plugins.session_hooks.insert(sid.clone(), move kept_hooks)
+        let kept_rend = Vec.new<PluginRendererBinding>()
+        for rb in (a.plugins.session_renderers.lookup(sid) ?? []) {
+            if rb.plugin_id != plugin_id { kept_rend.push(rb.clone()) }
+        }
+        a.plugins.session_renderers.insert(sid.clone(), move kept_rend)
+        if plugin_id == "amazme.pi-compat" {
+            let _ = a.plugins.session_pi_exts_fp.remove(sid)
+        }
+        let _ = agentdb.set_session_plugin_tools(mut a.db, sid, kept_names)?
+    }
+}
+
+priv fn reload_plugin_facets(mut a: Assistant, plugin_id: str, reload_picompat: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    a.providers_status_cache_ns = 0
+    if !plugin_id.is_empty() && plugin_id != "amazme.pi-compat" {
+        let _ = a.plugins.sup.stop_plugin(plugins.service_key(plugin_id), "reload")
+        for k in a.plugins.sup.list_running_keys() {
+            if k.starts_with("session:$plugin_id:") {
+                let _ = a.plugins.sup.stop_plugin(k, "reload")
+            }
+        }
+        clear_plugin_provider_caches(mut a.plugins, plugin_id)
+        clear_session_plugin_caches_for(mut a, plugin_id)?
+    }
+    if reload_picompat || plugin_id == "amazme.pi-compat" {
+        let _ = a.plugins.sup.stop_plugin(plugins.service_key("amazme.pi-compat"), "reload")
+        for k in a.plugins.sup.list_running_keys() {
+            if k.starts_with("session:amazme.pi-compat:") {
+                let _ = a.plugins.sup.stop_plugin(k, "reload")
+            }
+        }
+        a.plugins.service_pi_exts_fp = ""
+        clear_plugin_provider_caches(mut a.plugins, "amazme.pi-compat")
+        clear_session_plugin_caches_for(mut a, "amazme.pi-compat")?
+    }
+}
+
 priv fn collect_enabled_pi_extensions(mut a: Assistant, project_dir: str = "") -> Vec<str>
     needs { std.sys.Fs } fails { bsqlite.Error }
 {
@@ -395,7 +706,7 @@ priv fn collect_enabled_pi_extensions(mut a: Assistant, project_dir: str = "") -
     if !providers.is_extension_enabled(ext_prefs, "amazme.pi-compat") {
         return move exts
     }
-    // 1. Installed Pi packages in <instance>/pi-packages/
+    // 1. Installed Pi packages in SQLite `installed_packages` (single source of truth!)
     let pkgs = agentdb.list_installed_packages(mut a.db)?
     for pkg in pkgs {
         if pkg.kind != "pi_package" || !pkg.enabled || !pkg.trusted { continue }
@@ -406,14 +717,6 @@ priv fn collect_enabled_pi_extensions(mut a: Assistant, project_dir: str = "") -
                     if !exts.contains(e) { exts.push(e.clone()) }
                 }
             }
-        }
-    }
-    // Also check registry.json in <instance>/pi-packages/
-    for rpkg in plugins.load_package_registry(a.home) {
-        if !rpkg.enabled || !rpkg.trusted { continue }
-        if !providers.is_extension_enabled(ext_prefs, rpkg.id) { continue }
-        for e in rpkg.extensions {
-            if !exts.contains(e) { exts.push(e.clone()) }
         }
     }
     // 2. Project-local .pi/ and .amazme/ packages ONLY when project is explicitly trusted!
@@ -504,11 +807,17 @@ priv fn ensure_picompat_service(mut a: Assistant) -> bool
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
 {
     let key = plugins.service_key("amazme.pi-compat")
-    if a.plugins.sup.is_running(key) { return true }
     let exts = collect_enabled_pi_extensions(mut a, "")?
+    let fp = pi_exts_fingerprint(exts)
+    if a.plugins.sup.is_running(key) {
+        if a.plugins.service_pi_exts_fp == fp { return true }
+        let _ = a.plugins.sup.stop_plugin(key, "reload")
+        clear_plugin_provider_caches(mut a.plugins, "amazme.pi-compat")
+    }
     let .Some(spec) = picompat_plugin_spec(mut a, "service", exts, a.home)? else { return false }
     hydrate_owner_storage(mut a, "amazme.pi-compat")?
     if !(try a.plugins.sup.start_service(spec, 20_000_000_000)).is_ok() { return false }
+    a.plugins.service_pi_exts_fp = move fp
     flush_plugin_host_mutations(mut a)?
     collect_service_providers_from(mut a, "amazme.pi-compat")?
     true
@@ -640,21 +949,46 @@ priv fn ensure_session_plugins(mut a: Assistant, sid: str, cwd: str)
         }
     }
 
-    // Stop any previously active session plugin that was disabled/removed (restoring built-in tools!).
+    // Stop any previously active session plugin that was disabled/removed (restoring built-in tools!),
+    // and restart amazme.pi-compat whenever the exact set of enabled Pi extension paths changes
+    // (e.g. project trust granted/revoked or Pi package installed/disabled/removed).
     let prev_ids = a.plugins.session_plugins.lookup(sid) ?? []
-    let changed = prev_ids.len() != want_ids.len()
+    let pi_fp = pi_exts_fingerprint(pi_exts)
+    let prev_pi_fp = a.plugins.session_pi_exts_fp.lookup(sid) ?? ""
+    let changed = prev_ids.len() != want_ids.len() || pi_fp != prev_pi_fp
     for prev in prev_ids {
         if !want_ids.contains(prev) {
             let _ = a.plugins.sup.stop_plugin(plugins.session_key(prev, sid), "disable")
             changed = true
         }
     }
+    if pi_fp != prev_pi_fp && a.plugins.sup.is_running(plugins.session_key("amazme.pi-compat", sid)) {
+        let _ = a.plugins.sup.stop_plugin(plugins.session_key("amazme.pi-compat", sid), "reload")
+        changed = true
+    }
     for w_id in want_ids {
         if !a.plugins.sup.is_running(plugins.session_key(w_id, sid)) {
             changed = true
         }
     }
-    if !changed { return }
+    if !changed {
+        // Keep projected SessionSnapshot fresh across multi-turn conversations even when plugins stayed warm!
+        if !want_ids.is_empty() {
+            let _ = project_session_snapshot_json(mut a, sid)?
+        }
+        return
+    }
+    if want_ids.is_empty() {
+        let _ = a.plugins.session_plugins.remove(sid)
+        let _ = a.plugins.session_tools.remove(sid)
+        let _ = a.plugins.session_commands.remove(sid)
+        let _ = a.plugins.session_shortcuts.remove(sid)
+        let _ = a.plugins.session_hooks.remove(sid)
+        let _ = a.plugins.session_renderers.remove(sid)
+        let _ = a.plugins.session_pi_exts_fp.remove(sid)
+        let _ = agentdb.set_session_plugin_tools(mut a.db, sid, [])?
+        return
+    }
 
     let snap_json = project_session_snapshot_json(mut a, sid)?
     let (prov, mod_id, thinking) = if agentdb.session_snapshot_data(mut a.db, sid)? is .Some(sd) {
@@ -728,6 +1062,7 @@ priv fn ensure_session_plugins(mut a: Assistant, sid: str, cwd: str)
     a.plugins.session_shortcuts.insert(sid.clone(), move shortcuts)
     a.plugins.session_hooks.insert(sid.clone(), move hooks)
     a.plugins.session_renderers.insert(sid.clone(), move renderers)
+    a.plugins.session_pi_exts_fp.insert(sid.clone(), move pi_fp)
     let _ = agentdb.set_session_plugin_tools(mut a.db, sid, custom_tool_names)?
 }
 
@@ -1433,6 +1768,15 @@ priv fn effective_tools_for_session(a: Assistant, w: agent.Work, mcp_aliases: [s
         } else { false }
         if !replaced { base.push(move spec) }
     }
+    if a.plugins.session_active_tools.lookup(w.session) is .Some(active_filter) {
+        let filtered = Vec.new<providers.ToolSpec>()
+        for tool in base {
+            if active_filter.contains(tool.name) {
+                filtered.push(tool.clone())
+            }
+        }
+        return move filtered
+    }
     move base
 }
 
@@ -1716,6 +2060,9 @@ priv fn poll_plugins(mut a: Assistant)
                 let res = parse_plugin_stream_result(result_json, item.preview, item.reasoning_preview)
                 run_model_post_hooks(mut a, item.work, res)?
                 let _ = agentdb.complete(mut a.db, item.work, res, now_ms)?
+                if a.plugins.session_plugins.lookup(item.work.session).is_some() {
+                    let _ = project_session_snapshot_json(mut a, item.work.session)?
+                }
                 a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: item.work.session })
                 a.wake = true
                 a.check = true
@@ -1725,6 +2072,9 @@ priv fn poll_plugins(mut a: Assistant)
                 flush_plugin_host_mutations(mut a)?
                 let res = local_failure(if message.is_empty() { "插件供应商流式请求失败。" } else { message })
                 let _ = agentdb.complete(mut a.db, item.work, res, now_ms)?
+                if a.plugins.session_plugins.lookup(item.work.session).is_some() {
+                    let _ = project_session_snapshot_json(mut a, item.work.session)?
+                }
                 a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: item.work.session })
                 a.wake = true
                 a.check = true
@@ -1745,6 +2095,14 @@ priv fn poll_plugins(mut a: Assistant)
         step_active_oauth(mut a, mut f)?
         if f.status != "completed" && f.status != "error" {
             a.plugins.active_oauth = .Some(move f)
+        } else {
+            if f.status == "completed" { a.providers_status_cache_ns = 0 }
+            a.plugins.last_oauth_outcome = .Some(OAuthLoginResp {
+                provider: f.provider.clone(), ok: f.status != "error"
+                status: f.status.clone(), auth_url: f.auth_url.clone()
+                instructions: f.instructions.clone(), stored_in_keychain: f.stored_in_keychain
+                error: f.error.clone()
+            })
         }
     }
 
@@ -1874,6 +2232,9 @@ priv fn poll_plugins(mut a: Assistant)
                 let raw_res = parse_plugin_tool_result(result_json)
                 let final_res = run_tool_result_hooks(mut a, item.work, item.call, raw_res)?
                 let _ = agentdb.complete(mut a.db, item.work, final_res, now_ms)?
+                if a.plugins.session_plugins.lookup(item.work.session).is_some() {
+                    let _ = project_session_snapshot_json(mut a, item.work.session)?
+                }
                 a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: item.work.session })
                 a.wake = true
                 a.check = true
@@ -1896,13 +2257,28 @@ priv fn poll_plugins(mut a: Assistant)
         }
     }
 
-    // 6. Periodic idle session reap & crash health check (only when processes exist)
-    if a.plugins.sup.active_process_count() > 0 && now_ns.saturating_sub(a.plugins.last_reap_ns) >= IDLE_REAP_INTERVAL_NS {
-        a.plugins.last_reap_ns = now_ns
-        let _ = a.plugins.sup.reap_idle_sessions(now_ns)
-        let crashed = a.plugins.sup.check_health()
-        if !crashed.is_empty() {
-            a.notices.push(wire.Notice { kind: "agent", list: true })
+    // 6. Pump idle plugin stdout frames (background setInterval ui.view_update / ui.status / EOF),
+    //    plus periodic idle session reap & crash health check (only when processes exist).
+    if a.plugins.sup.active_process_count() > 0 {
+        let pumped = a.plugins.sup.pump_all_idle(now_ms)
+        if pumped > 0 || a.plugins.sup.host.ui_dirty {
+            flush_plugin_host_mutations(mut a)?
+        }
+        let health_interval = std.num.min(1_000_000_000u64, a.plugins.sup.idle_timeout_ns)
+        if now_ns.saturating_sub(a.plugins.last_health_ns) >= health_interval {
+            a.plugins.last_health_ns = now_ns
+            let crashed = a.plugins.sup.check_health()
+            if !crashed.is_empty() {
+                a.notices.push(wire.Notice { kind: "agent", list: true })
+            }
+        }
+        let reap_interval = std.num.min(IDLE_REAP_INTERVAL_NS, a.plugins.sup.idle_timeout_ns)
+        if now_ns.saturating_sub(a.plugins.last_reap_ns) >= reap_interval {
+            a.plugins.last_reap_ns = now_ns
+            let reaped = a.plugins.sup.reap_idle_sessions(now_ns)
+            if !reaped.is_empty() {
+                a.notices.push(wire.Notice { kind: "agent", list: true })
+            }
         }
     }
 }

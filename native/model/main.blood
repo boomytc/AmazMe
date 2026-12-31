@@ -181,7 +181,12 @@ priv fn allowed_url(url: str, protocol: str = "openai-completions", allow_custom
     let authority = after[0..path_at]
     if authority.is_empty() || authority.contains("@") { return false }
     if valid_loopback_prefix(url, "https://127.0.0.1:") { return true }
-    if (protocol == "local" || allow_local_http) && (valid_loopback_prefix(url, "http://127.0.0.1:") || valid_loopback_prefix(url, "http://localhost:")) {
+    if (protocol == "local" || allow_local_http) && (
+        valid_loopback_prefix(url, "http://127.0.0.1:") ||
+        valid_loopback_prefix(url, "http://localhost:") ||
+        url.starts_with("http://127.0.0.1/") ||
+        url.starts_with("http://localhost/")
+    ) {
         return true
     }
     if generated_builtin_https_host(url) { return true }

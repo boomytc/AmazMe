@@ -42,10 +42,15 @@ priv fn run_loop(listener: std.os.Fd, ep: wire.Endpoint, mut db: journal.Store, 
                 }
             }
         }
+        let has_plugins = a.plugins.sup.active_process_count() > 0
         let idle = !control.schedule && watchers_idle(peers.view_of()) && jobs.is_empty() && !a.wake && !a.check && a.steps.is_empty() && a.bg_waits.is_empty() && !plugins_busy(a.plugins)
-        if idle && due_ms is .Some(target_ms) {
+        if idle && (due_ms.is_some() || has_plugins) {
             let now_ms = wall()
-            let wait_ms = if target_ms <= now_ms { 1i32 } else { std.num.min(target_ms - now_ms, 60_000).to_i32() }
+            let wait_ms = if has_plugins { 100i32 } else { 60_000i32 }
+            if due_ms is .Some(target_ms) {
+                let rem = if target_ms <= now_ms { 1i32 } else { std.num.min(target_ms - now_ms, 60_000).to_i32() }
+                wait_ms = if has_plugins { std.num.min(wait_ms, rem) } else { rem }
+            }
             wait_idle(listener, peers.view_of(), wait_ms)?
             accept_clients(listener, mut peers, false)?
         } else if idle && !peers.is_empty() {

@@ -551,3 +551,57 @@ test "4-layer provider registry merge, models.json parser/validator, authorize s
     assert migrated.cross_provider_grants[0] == "moonshotai-cn->google"
     assert migrated.providers[0].id == "moonshotai-cn"
 }
+
+test "capability aliases and models.json loopback HTTP providers align across parser and registry" {
+    // 1. Every alias accepted by valid_capability is honored by has_capability
+    for alias in ["ui:dialog", "ui:slots", "storage:kv", "storage:tables", "process:exec", "contracts:import", "network:*"] {
+        assert valid_capability(alias)
+    }
+    assert has_capability(["ui:dialog"], "ui:dialogs") && has_capability(["ui:dialog"], "ui:notify")
+    assert has_capability(["ui:slots"], "ui:views")
+    assert has_capability(["storage:kv"], "storage:rw") && has_capability(["storage:kv"], "storage:read")
+    assert has_capability(["storage:tables"], "storage:rw") && has_capability(["storage:tables"], "storage:read")
+    assert has_capability(["process:exec"], "host:exec")
+    assert has_capability(["contracts:import"], "contracts:call")
+    assert has_capability(["network:*"], "network:api.example.com")
+
+    // 2. Loopback HTTP URL validator
+    assert is_loopback_http_url("http://127.0.0.1:8080/v1")
+    assert is_loopback_http_url("http://localhost:11434/v1")
+    assert is_loopback_http_url("http://127.0.0.1/v1")
+    assert is_loopback_http_url("http://localhost/v1")
+    assert !is_loopback_http_url("http://user@127.0.0.1:8080/v1")
+    assert !is_loopback_http_url("http://127.0.0.1:99999/v1")
+    assert !is_loopback_http_url("http://192.168.1.1:8080/v1")
+    assert !is_loopback_http_url("https://127.0.0.1:8080/v1")
+
+    // 3. models.json loopback HTTP provider without apiKey becomes `none_local`; with apiKey preserves bearer auth
+    let parsed = parse_models_json("""
+    {
+      "providers": {
+        "local-vllm": {
+          "baseUrl": "http://127.0.0.1:8000/v1",
+          "api": "openai-completions",
+          "models": [{ "id": "qwen-local" }]
+        },
+        "local-authed": {
+          "baseUrl": "http://localhost:9000/v1",
+          "api": "openai-completions",
+          "apiKey": "sk-local-secret-token",
+          "models": [{ "id": "llama-local" }]
+        }
+      }
+    }
+    """)
+    assert parsed.ok
+    let reg = ProviderRegistry { models_json: parsed.config }
+    let .Some(c1) = lookup_provider_contract(reg, "local-vllm") else { assert false; return }
+    assert c1.info.auth_kind == "none_local" && c1.authorize.kind == "none" && c1.info.group == "local"
+    let auth1 = resolve_authorize(c1, .None, .None)
+    assert auth1.ok && auth1.base_url == "http://127.0.0.1:8000/v1"
+
+    let .Some(c2) = lookup_provider_contract(reg, "local-authed") else { assert false; return }
+    assert c2.authorize.kind == "literal"
+    let auth2 = resolve_authorize(c2, .None, .None)
+    assert auth2.ok && auth2.api_key == "sk-local-secret-token"
+}

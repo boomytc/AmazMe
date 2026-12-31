@@ -218,11 +218,26 @@ priv fn safe_provider_segment(seg: str) -> bool {
     true
 }
 
+/// Normalizes capability aliases into canonical capability names so manifest
+/// validation and runtime enforcement always agree.
+pub fn canonical_capability(cap: str) -> str {
+    let c = cap.trim()
+    match c {
+        "ui:dialog" => "ui:dialogs"
+        "ui:slots" => "ui:views"
+        "storage:kv" | "storage:tables" => "storage:rw"
+        "process:exec" => "host:exec"
+        "contracts:import" => "contracts:call"
+        "network:*" => "network:hosts"
+        _ => move c
+    }
+}
+
 pub fn valid_capability(cap: str) -> bool {
     let c = cap.trim()
     if c.is_empty() { return false }
     match c {
-        "network:hosts" | "fs:project" | "fs:instance" | "fs:read" | "fs:write" |
+        "network:hosts" | "network:*" | "fs:project" | "fs:instance" | "fs:read" | "fs:write" |
         "approve:tools" | "providers:register" |
         "storage:read" | "storage:rw" | "storage:kv" | "storage:tables" |
         "ui:dialogs" | "ui:dialog" | "ui:notify" | "ui:views" | "ui:slots" | "ui:editor" |
@@ -254,23 +269,16 @@ pub fn valid_capability(cap: str) -> bool {
 
 /// Checks whether a plugin's declared capabilities authorize `required`.
 pub fn has_capability(declared: [str], required: str) -> bool {
-    let req = required.trim()
+    let req = canonical_capability(required)
     if req.is_empty() { return false }
     for raw in declared {
-        let cap = raw.trim()
+        let cap = canonical_capability(raw)
         if cap == req { return true }
         if cap == "network:hosts" && (req.starts_with("network:") || req.starts_with("network:hosts:")) { return true }
-        if cap == "storage:rw" && (req == "storage:read" || req == "storage:kv" || req == "storage:tables") { return true }
-        if cap == "ui:dialogs" && (req == "ui:dialog" || req == "ui:notify") { return true }
-        if cap == "ui:dialog" && req == "ui:dialogs" { return true }
-        if cap == "ui:views" && req == "ui:slots" { return true }
-        if cap == "ui:slots" && req == "ui:views" { return true }
+        if cap == "storage:rw" && req == "storage:read" { return true }
+        if cap == "ui:dialogs" && req == "ui:notify" { return true }
         if cap == "state:read" && req.starts_with("state:read:") { return true }
         if cap == "secrets:provider/*" && req.starts_with("secrets:provider/") { return true }
-        if cap == "host:exec" && req == "process:exec" { return true }
-        if cap == "process:exec" && req == "host:exec" { return true }
-        if cap == "contracts:call" && req == "contracts:import" { return true }
-        if cap == "contracts:import" && req == "contracts:call" { return true }
     }
     false
 }
