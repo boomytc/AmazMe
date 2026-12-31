@@ -445,6 +445,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         else if s.confirm.is_some() { confirm_dialog(s, mut v, t) }
         else if s.creation.is_some() { creation_dialog(s, mut v, t) }
         else if has_plugin_dialog(s) { plugin_dialog_overlay(s, mut v, t) }
+        else if s.switcher.open && switch_allowed(s) { switcher_view(s, mut v, t) }
         else if s.feedback is .Some(item) { feedback_overlay(item, mut v, t, s.host_reduced_transparency) }
         else { hint_overlay(s.hint, mut v, t, s.host_reduced_transparency) }
         if s.buffer is .Some(b) { file_page(s, b, mut v, t); return }
@@ -507,7 +508,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
             right_sidebar(s, mut v, t)
         }
     }
-    if s.buffer.is_some() || connection_alert(s) || s.safety.closing || s.confirm.is_some() || s.creation.is_some() || has_plugin_dialog(s) { return }
+    if s.buffer.is_some() || connection_alert(s) || s.safety.closing || s.confirm.is_some() || s.creation.is_some() || has_plugin_dialog(s) || s.switcher.open { return }
     let cmd = ui.Mods { cmd: true }
     v.key(.Char { ch: '\\' }, cmd, .ToggleSidebar)
     if right_pane_available(s, vw) {
@@ -561,12 +562,17 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
             v.key(.Char { ch: '.' }, cmd, command(c, "stop"))
         }
         // Dispatch active session plugin shortcuts (`plugin_shortcut_trigger`)
+        let reserved = false
         if !in_settings(s) && s.plugin_ui.focused_ansi_key.is_empty() && !s.plugin_ui.shortcuts.is_empty() {
             for sc in s.plugin_ui.shortcuts {
                 if parse_plugin_shortcut_spec(sc.key) is .Some((pk, pmods)) {
+                    if pk is .Tab && pmods.opt && !pmods.cmd && !pmods.ctrl && !pmods.shift { reserved = true }
                     v.key(pk, pmods, plugin_ui(.TriggerShortcut { key: sc.key.clone() }))
                 }
             }
+        }
+        if !reserved && can_open_switcher(s) {
+            v.key(.Tab, ui.Mods { opt: true }, switch_msg(s.switcher.token, .Open))
         }
     } else if can_start(s) { v.key(.Enter, cmd, .Start) }
     if !s.book.chat && s.view is .Some(view) && am.active(view) && !composing(s.note) {

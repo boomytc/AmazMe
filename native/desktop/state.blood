@@ -53,6 +53,7 @@ priv struct Book {
 }
 
 priv enum Msg {
+    QuickSwitch { token: u64, action: SwitchAction }
     Projects { action: ProjectAction }
     CreateProject { action: CreateProject }
     Control { action: ControlAction }
@@ -85,6 +86,7 @@ priv enum Msg {
 priv struct State {
     creation: Option<NewProject> = .None
     projects: ProjectMenu = ProjectMenu {}
+    switcher: QuickSwitcher = QuickSwitcher {}
     pending_project: str = ""
     wall_ms: u64 = 0
     tasks_due: u64 = 0
@@ -239,6 +241,10 @@ priv fn navigate(mut s: State, session: str, folder: str) {
     s.navigation.reminder = .None
     if session == s.book.session && folder == s.book.folder { return }
     remember_place(mut s)
+    if s.switcher.open { close_switcher(mut s) }
+    if s.book.chat && !s.book.session.is_empty() && s.book.session != session {
+        s.switcher.previous = s.book.session.clone()
+    }
     s.book.session = session.clone()
     s.book.folder = folder.clone()
     if s.book.chat { reset_conversation(mut s) }
@@ -443,6 +449,9 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 
 priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if s.switcher.open && !switch_allowed(s) { close_switcher(mut s) }
+    if msg is .QuickSwitch { token, action } { switch_action(mut s, token, action, mut cmds); return }
+    if s.switcher.open && !(msg is .Blur | .Release | .CancelMark) { return }
     if s.pick.origin != 0 && !(msg is .Tick | .Hint { .. } | .Chat { cmd: .Scroll { .. } } | .PickText { .. }) { s.pick = ReplyPick {} }
     if msg is .Draft { action } { draft_action(mut s, action); return }
     if s.safety.closing && !finishing_input(msg) { return }
@@ -502,7 +511,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let was_answer = s.book.intent == "answer"
     match msg {
         .CreateProject { .. } | .Draft { .. } | .Confirm { .. } | .PluginUi { .. } | .Connection { .. } | .PickText { .. } | .ContextMenu { .. } => {}
-        .Hint { .. } => {}
+        .Hint { .. } | .QuickSwitch { .. } => {}
         .Control { action } => control_action(mut s, action)
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
         .Usage { period } => load_usage(mut s, period)

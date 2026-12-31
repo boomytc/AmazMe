@@ -1,0 +1,290 @@
+namespace desktop
+
+priv const SWITCH_ROW: f32 = 50.0
+
+priv enum SwitchAction {
+    Open, Close, Accept, Step { down: bool }, Search { query: str }, Choose { id: str }, Scroll { offset: f32 }
+}
+
+// Freeze candidate identities and order for one invocation.
+// A list refresh must never move Return to a different session.
+priv struct SwitchTarget {
+    id: str, folder: str, root: str, branch: str, title: str, updated: u64, previous: bool
+}
+
+priv struct QuickSwitcher {
+    open: bool = false
+    previous: str = ""
+    token: u64 = 0
+    restore: bool = false
+    rows: Vec<SwitchTarget> = []
+    matches: Vec<u64> = []
+    query: str = ""
+    cursor: u64 = 0
+    offset: f32 = 0.0
+}
+
+priv fn switch_msg(token: u64, move action: SwitchAction) -> Msg { .QuickSwitch { token, action: move action } }
+
+priv fn switch_allowed(s: State) -> bool {
+    conversation_page(s) && s.book.intent == "send" && !s.nav && !s.navigation.revealed && !filtering(s) &&
+        !s.conversation.archive && !s.conversation.searching && !s.conversation.search_focused && !s.side_search.focused &&
+        !composing(s.note) && !completing(s) && !inspecting(s) && !finding_text(s) && !blocked(s) &&
+        !s.safety.closing && !connection_alert(s) && s.creation.is_none() && s.confirm.is_none() &&
+        !has_plugin_dialog(s) && !has_open_popover(s) && !s.context_menu.open && s.plugin_ui.focused_ansi_key.is_empty() &&
+        s.voice.phase == .Idle && !s.voice.manual_edit_conflict && !s.picking && s.pending_project.is_empty() &&
+        !s.conversation.stale && s.conversation.reviewing.is_empty() && !s.note.drag && !s.pick.drag
+}
+
+priv fn can_open_switcher(s: State) -> bool {
+    switch_allowed(s) && (s.note.focused || (s.plugin_ui.views.is_empty() && s.plugin_ui.rendered_messages.is_empty()))
+}
+
+priv fn switch_targets(s: State) -> Vec<SwitchTarget> {
+    let seen = Set.new<str>()
+    let rows = Vec.new<SwitchTarget>()
+    for c in s.conversation.archived_sessions { let _ = seen.insert(c.id.clone()) }
+    for items in [s.conversation.sessions.view_of(), s.conversation.pinned.view_of()] {
+        for c in items {
+            if c.id.is_empty() || c.id == s.book.session || !seen.insert(c.id.clone()) || c.archived { continue }
+            if c.root == agent.CHAT_ONLY {
+                if !c.folder.is_empty() { continue }
+            } else if c.root.is_empty() || c.root == "invalid" || !c.folder.starts_with("/") { continue }
+            rows.push(SwitchTarget {
+                id: c.id.clone(), folder: c.folder.clone(), root: c.root.clone(), branch: c.branch.clone()
+                title: visible_name(if c.title.trim().is_empty() { "未命名会话" } else { c.title.trim() })
+                updated: c.updated, previous: c.id == s.switcher.previous
+            })
+        }
+    }
+    rows.sort_by { a, b =>
+        if a.previous != b.previous { if a.previous { .Less } else { .Greater } }
+        else if a.updated > b.updated { .Less } else if a.updated < b.updated { .Greater }
+        else { std.bytes.cmp(a.id, b.id) }
+    }
+    move rows
+}
+
+priv fn switch_live(s: State, target: SwitchTarget) -> Option<agent.Session> {
+    for c in s.conversation.archived_sessions { if c.id == target.id { return .None } }
+    for items in [s.conversation.sessions.view_of(), s.conversation.pinned.view_of()] {
+        for c in items {
+            if c.id != target.id { continue }
+            if c.archived || c.folder != target.folder || c.root != target.root || c.branch != target.branch { return .None }
+            return .Some(c.clone())
+        }
+    }
+    .None
+}
+
+priv fn filter_switcher(mut menu: QuickSwitcher, query: str) {
+    menu.query = query.clone()
+    menu.cursor = 0
+    menu.offset = 0.0
+    menu.matches.clear()
+    let q = std.text.lower(query.trim())
+    let terms = q.replace("　", " ").replace("\t", " ").split(" ")
+    for i in 0..menu.rows.len() {
+        let c = menu.rows[i]
+        if !q.is_empty() {
+            let key = std.text.lower("${c.title} ${c.folder} ${c.branch}")
+            let missing = for term in terms { if !term.is_empty() && !key.contains(term) { break true } } else { false }
+            if missing { continue }
+        }
+        menu.matches.push(i)
+    }
+}
+
+priv fn switch_room(height: f32, count: u64) -> f32 {
+    let max_rows = std.f32.max(1.0, std.f32.min(7.0, (height - 260.0) / SWITCH_ROW)).to_u64()
+    std.num.min(max_rows, count).to_f32() * SWITCH_ROW
+}
+
+priv fn switch_offset(menu: QuickSwitcher, height: f32) -> f32 {
+    let top = menu.cursor.to_f32() * SWITCH_ROW
+    std.f32.max(top + SWITCH_ROW - height, std.f32.min(top, menu.offset))
+}
+
+priv fn close_switcher(mut s: State) {
+    s.switcher = QuickSwitcher { token: s.switcher.token, previous: s.switcher.previous.clone() }
+}
+
+priv fn switch_action(mut s: State, token: u64, action: SwitchAction, mut cmds: ui.Cmds<Msg>) {
+    if token != s.switcher.token { return }
+    if action is .Open {
+        if s.switcher.open || !can_open_switcher(s) { return }
+        s.switcher.rows = switch_targets(s)
+        filter_switcher(mut s.switcher, "")
+        s.switcher.restore = s.note.focused || s.focus_on_open
+        s.switcher.token += 1
+        s.switcher.open = true
+        s.focus_on_open = false
+        s.hint = HintState {}
+        cmds.focus(ui.key("root").child("switcher").child("shade").child("card").child("search").child("query"))
+        return
+    }
+    if !s.switcher.open { return }
+    match action {
+        .Open => {}
+        .Close => {
+            if s.switcher.restore { cmds.focus(ui.key("root").child("body").child("composer").child("note")) }
+            close_switcher(mut s)
+        }
+        .Search { query } => filter_switcher(mut s.switcher, query)
+        .Scroll { offset } => {
+            let count = s.switcher.matches.len()
+            if count == 0 { return }
+            let height = switch_room(s.conversation.viewport_h, count)
+            s.switcher.offset = std.f32.max(0.0, std.f32.min(offset, count.to_f32() * SWITCH_ROW - height))
+            // Keep Return attached to a visible row without undoing the user's scroll.
+            let first = (s.switcher.offset / SWITCH_ROW).ceil().to_u64()
+            let last = ((s.switcher.offset + height) / SWITCH_ROW).to_u64() - 1
+            s.switcher.cursor = std.num.min(last, std.num.max(first, s.switcher.cursor))
+        }
+        .Step { down } => {
+            let count = s.switcher.matches.len()
+            if count == 0 { return }
+            s.switcher.cursor = (s.switcher.cursor + if down { 1u64 } else { count - 1 }) % count
+            s.switcher.offset = switch_offset(s.switcher, switch_room(s.conversation.viewport_h, count))
+        }
+        .Accept | .Choose { .. } => {
+            let matches = s.switcher.matches
+            for i in 0..matches.len() {
+                let row = s.switcher.rows[matches[i]]
+                if action is .Choose { id } { if row.id != id { continue } }
+                else if i != s.switcher.cursor { continue }
+                let .Some(c) = switch_live(s, row) else { return }
+                navigate(mut s, c.id, c.folder)
+                return
+            }
+        }
+    }
+}
+
+priv fn switch_detail(s: State, c: SwitchTarget) -> str {
+    let detail = visible_name(project_title_for(s, c.folder))
+    if !c.branch.is_empty() && !c.folder.is_empty() { detail.push("  ·  ${visible_name(c.branch)}") }
+    for other in s.switcher.rows {
+        if c.id != other.id && c.folder == other.folder && c.title == other.title && c.branch == other.branch {
+            detail.push("  ·  ${ui.tokens.fit(c.id, 9, .Middle)}")
+            break
+        }
+    }
+    move detail
+}
+
+priv fn switch_text(ink: u32, selected: bool, t: bloodlineui.Theme) -> u32 {
+    let surface = if selected { t.accent_soft } else { popover_surface(t) }
+    if ink == t.text || icon_contrast(ink, surface) >= 4.5 { ink } else { t.text }
+}
+
+priv fn switch_option(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: SwitchTarget, room: f32, selected: bool) {
+    let live = switch_live(s, c)
+    let detail = switch_detail(s, c)
+    let status = ""
+    let ink = t.muted
+    if live is .Some(item) {
+        if session_has_draft(s, c.id) { status.push("草稿") }
+        if agent.active(item) || needs_attention(item) {
+            if !status.is_empty() { status.push("  ·  ") }
+            status.push(chat_phase(item))
+            ink = chat_ink(item, t)
+        }
+    } else { status = "已不可用" }
+    let available = room - 70.0 - v.measure_text(status, ui.Font { size_pt: 12.0 })
+    let title = nav_label(mut v, c.title, available, ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD })
+    let subtitle = nav_label(mut v, detail, available, ui.Font { size_pt: 12.0 })
+    let bg = if selected { if live.is_none() { glass_pill_bg(t, true) } else { bloodlineui.color(t.accent_soft) } } else { ui.Color.clear() }
+    v.row("choose", ui.Box { h: .Fixed { pt: SWITCH_ROW - 2.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(11.0, 0.0),
+        style: v.style(ui.Style { radius: 10.0, bg: .Some(bg), hover_bg: .Some(if selected { bg } else { glass_hover_bg(t) }),
+            pressed_bg: .Some(glass_pressed_bg(t)) })
+    }) { mut v =>
+        icons.icon(mut v, "icon", .Chat, 16.0, if selected && live.is_some() { t.accent } else { t.muted })
+        v.col("label", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            line(mut v, "title", title, if live.is_none() { t.muted } else { t.text }, 14.0, true)
+            line(mut v, "detail", subtitle, switch_text(t.muted, selected, t), 12.0, false)
+        }
+        if !status.is_empty() { icon_caption(mut v, "status", status, switch_text(ink, selected, t), 12.0, false) }
+    }
+    if live.is_some() { v.on_click(switch_msg(s.switcher.token, .Choose { id: c.id.clone() })) }
+    v.describe_label(if status.is_empty() { "${c.title}，$detail" } else { "${c.title}，$detail，$status" })
+    v.describe(ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }) | (if live.is_none() { ui.DISABLED } else { 0u8 }), c.folder)
+}
+
+priv fn switcher_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let menu = s.switcher
+    let token = menu.token
+    let matches = menu.matches
+    let height = switch_room(v.height(), matches.len())
+    let room = std.f32.min(520.0, v.width() - 64.0)
+    let top = std.f32.max(46.0, (v.height() - switch_room(v.height(), menu.rows.len()) - 106.0) * 0.36)
+    let host = v.style(ui.Style { overlay: true, transition: .Snap })
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, transition: .Snap,
+        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.36 } else { 0.14 })) })
+    v.col("switcher", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
+        v.col("shade", ui.Box { w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, pad: ui.Insets { top }, style: shade }) { mut v =>
+            v.key(.Escape, ui.Mods {}, switch_msg(token, .Close))
+            v.col("card", ui.Box { w: .Fixed { pt: room }, pad: ui.Insets.all(7.0), style: v.style(solid_popover_style(s, t)) }) { mut v =>
+                v.row("search", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+                    icons.icon(mut v, "icon", .Search, 16.0, t.muted)
+                    v.field("query", "搜索最近会话、项目或分支", menu.query, ui.FieldSpec {
+                        h: .Fixed { pt: 36.0 }, style: v.style(ui.Style { overlay: true, font: ui.Font { size_pt: 15.0 },
+                            color: .Some(bloodlineui.color(if menu.query.is_empty() { t.muted } else { t.text })),
+                            caret_ink: .Some(bloodlineui.color(t.accent)), bg: .Some(ui.Color.clear()) })
+                    }) { move value => switch_msg(token, .Search { query: move value }) }
+                    v.on_input { move ev =>
+                        if ev.kind is .Key { key: .Tab, .. } && !ev.mods.ctrl && !ev.mods.cmd {
+                            return .Send(switch_msg(token, .Step { down: !ev.mods.shift }))
+                        }
+                        if ev.mods.ctrl || ev.mods.shift || ev.mods.cmd || ev.mods.opt { return .Pass }
+                        match ev.kind {
+                            .Key { key: .Up, .. } => .Send(switch_msg(token, .Step { down: false }))
+                            .Key { key: .Down, .. } => .Send(switch_msg(token, .Step { down: true }))
+                            .Key { key: .Enter, repeat: false } => .Send(switch_msg(token, .Accept))
+                            .Key { key: .Escape, .. } => .Send(switch_msg(token, .Close))
+                            _ => .Pass
+                        }
+                    }
+                }
+                bloodlineui.divider(mut v, "line", t, false)
+                v.spacer("head", .Fill, .Fixed { pt: 6.0 })
+                if matches.is_empty() {
+                    v.row("empty", ui.Box { h: .Fixed { pt: 64.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                        line(mut v, "label", if menu.rows.is_empty() { "暂无其他会话" } else { "没有匹配的会话" }, t.muted, 13.0, false)
+                        v.describe_live_polite()
+                    }
+                } else {
+                    let limit = matches.len().to_f32() * SWITCH_ROW - height
+                    let offset = std.f32.min(switch_offset(menu, height), limit)
+                    let at = visible_rows(matches.len(), offset, SWITCH_ROW, height)
+                    v.list("items", ui.Box { h: .Fixed { pt: height } }, at) { mut v =>
+                        for i in at.first..at.end {
+                            let row = menu.rows[matches[i]]
+                            v.col("row:${row.id}", ui.Box { h: .Fixed { pt: SWITCH_ROW }, justify: .Center }) { mut v =>
+                                switch_option(s, mut v, t, row, room - 14.0, i == menu.cursor)
+                            }
+                        }
+                    }
+                    v.on_input { move ev =>
+                        match ev.kind {
+                            .Wheel { dy, .. } => .Send(switch_msg(token, .Scroll { offset: offset + dy }))
+                            _ => .Pass
+                        }
+                    }
+                }
+                v.spacer("tail", .Fill, .Fixed { pt: 6.0 })
+                bloodlineui.divider(mut v, "footer-edge", t, false)
+                v.row("foot", ui.Box { h: .Fixed { pt: 30.0 }, pad: ui.Insets.xy(11.0, 0.0), align: .Center }) { mut v =>
+                    let hint = if matches.is_empty() { "Esc  关闭" }
+                        else if switch_live(s, menu.rows[matches[menu.cursor]]).is_none() { "↑ ↓  选择     Esc  关闭" }
+                        else { "↑ ↓  选择     ↩  切换     Esc  关闭" }
+                    line(mut v, "hint", hint, t.muted, 12.0, false)
+                    if !matches.is_empty() {
+                        icon_caption(mut v, "count", "${menu.cursor + 1} / ${matches.len()}", t.muted, 12.0, false)
+                    }
+                }
+            }
+        }
+        v.on_click(switch_msg(token, .Close))
+    }
+}

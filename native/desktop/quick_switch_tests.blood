@@ -1,0 +1,207 @@
+namespace desktop
+
+priv fn switch_key(mut scene: ui.Scene<Msg>, mut s: State) {
+    scene.input(mut s, .Key { key: .Tab, mods: ui.Mods { opt: true } })
+}
+
+priv fn switch_demo() -> State {
+    let s = seeded_dialogue_chat(agent.Session { id: "a", folder: "/demo", root: "1:1", phase: "done", seq: 3 })
+    let b = agent.Session { id: "b", folder: "/one/web", root: "1:2", title: "调整间距", updated: 30 }
+    s.conversation.sessions = [
+        agent.Session { id: "a", folder: "/demo", root: "1:1" }, b.clone()
+        agent.Session { id: "c", folder: "/two/web", root: "1:3", title: "调整间距", branch: "mobile", phase: "question", updated: 26 }
+        agent.Session { id: "d", folder: "/one/web", root: "1:2", title: "调整间距", updated: 21 }
+    ]
+    s.conversation.pinned = [b.clone(), agent.Session { id: "text", root: agent.CHAT_ONLY, title: "检查 main.blood", updated: 28 }]
+    for i in 0..8u64 { s.conversation.sessions.push(agent.Session { id: "x$i", folder: "/demo", root: "1:1", title: "任务 $i" }) }
+    act(mut s, .Typed { value: "保留原稿" })
+    move s
+}
+
+test "Option Tab keeps focus in the search field while previewing, Escape restores the exact draft and layout" {
+    for width in [600.0f32, 824.0, 1120.0] {
+        let s = switch_demo()
+        s.conversation.viewport = width
+        s.conversation.viewport_h = if width == 600.0 { 520.0 } else if width == 824.0 { 620.0 } else { 760.0 }
+        let scene = ui.Scene.open<Msg>(4096, width, s.conversation.viewport_h)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let root = ui.key("root")
+        let note = root.child("body").child("composer").child("note")
+        let panel = root.child("switcher").child("shade").child("card")
+        let query = panel.child("search").child("query")
+        let items = panel.child("items")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, note)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let saved = std.json.encode(s.book)
+        let at = s.note.selected
+        let original = box(scene, note)
+        switch_key(mut scene, mut s)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.switcher.open && scene.focused() == query && box(scene, note) == original
+        let card = box(scene, panel)
+        assert aligned(card.x * 2.0 + card.w, width) && card.y >= NAV_BAR_HEIGHT && card.y + card.h < original.y
+        assert s.switcher.rows.len() == 12 && s.switcher.rows[0].id == "b" && s.switcher.rows[1].id == "text"
+        assert switch_detail(s, s.switcher.rows[0]) != switch_detail(s, s.switcher.rows[3])
+        assert switch_detail(s, s.switcher.rows[2]).contains("two") && switch_detail(s, s.switcher.rows[2]).contains("mobile")
+        let list = box(scene, items)
+        scene.input(mut s, .Key { key: .Up })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let last = box(scene, items.child("row:x7").child("choose"))
+        assert s.switcher.cursor == 11 && last.y + last.h <= list.y + list.h && last.y >= list.y
+        switch_key(mut scene, mut s)
+        assert s.switcher.cursor == 0
+        scene.input(mut s, .Key { key: .Up })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Wheel { x: list.x + 28.0, y: list.y + 28.0, dy: -999.0 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.switcher.offset == 0.0 && scene.focused() == query
+        assert (s.switcher.cursor + 1).to_f32() * SWITCH_ROW <= list.h
+        scene.input(mut s, .Preedit { text: "jian", cursor_end: 4 })
+        scene.input(mut s, .Commit { text: "间距", composed: true })
+        scene.input(mut s, .Key { key: .Down })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == query && s.switcher.cursor == 1 && s.switcher.matches.len() == 3
+        assert box(scene, panel).y == card.y && s.book.session == "a" && s.note.doc.text() == "保留原稿"
+        scene.input(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
+        assert s.switcher.open && !blocked(s)
+        scene.input(mut s, .Key { key: .Escape })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert !s.switcher.open && scene.focused() == note && std.json.encode(s.book) == saved
+        assert s.note.selected == at && box(scene, note) == original && s.places.is_empty()
+        switch_key(mut scene, mut s)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Commit { text: "调整　TWO/web\tmob" })
+        scene.input(mut s, .Key { key: .Enter })
+        assert !s.switcher.open && s.book.session == "c" && s.book.folder == "/two/web" && !blocked(s)
+    }
+}
+
+test "outside clicks dismiss and a filtered pointer click visits only the named session" {
+    let s = switch_demo()
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let panel = ui.key("root").child("switcher").child("shade").child("card")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    switch_key(mut scene, mut s)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Down { x: 20.0, y: 52.0 })
+    scene.input(mut s, .Up { x: 20.0, y: 52.0 })
+    assert !s.switcher.open && s.book.session == "a" && !blocked(s)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    switch_key(mut scene, mut s)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Commit { text: "MAIN.blood" })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, panel.child("items").child("row:text").child("choose"))
+    assert s.book.session == "text" && s.book.folder.is_empty() && !blocked(s)
+}
+
+test "switching once per invocation reuses navigation and restores the last reading position and draft" {
+    let s = reading_demo()
+    let a = agent.Session { id: "s", folder: "/demo", root: "1:1", seq: 110, phase: "done" }
+    let b = agent.Session { id: "b", folder: "/other", root: "1:2", seq: 108, phase: "done", updated: 50 }
+    s.conversation.sessions = [a.clone(), b.clone(), agent.Session { id: "c", root: agent.CHAT_ONLY, updated: 45 }]
+    act(mut s, .Typed { value: "原始内容" })
+    act(mut s, chat(.Scroll { y: 81.0, bottom: false }))
+    let rev = s.revision
+    act(mut s, switch_msg(0, .Open))
+    let first = s.switcher.token
+    s.conversation.sessions[2].updated = 99
+    act(mut s, switch_msg(first, .Accept))
+    act(mut s, switch_msg(first, .Choose { id: "c" }))
+    assert s.book.session == "b" && s.revision == rev + 1 && !blocked(s) && s.places.len() == 1
+    receive_page(mut s, message_page(b, 85, 16, 0))
+    act(mut s, switch_msg(first, .Open))
+    assert s.switcher.rows[0].id == "s"
+    act(mut s, switch_msg(first, .Accept))
+    assert s.switcher.open && s.book.session == "b"
+    act(mut s, switch_msg(s.switcher.token, .Accept))
+    receive_page(mut s, message_page(a, 85, 16, 0))
+    assert !blocked(s) && s.book.session == "s" && !s.conversation.tail && aligned(s.conversation.scroll, 81.0)
+    assert s.note.doc.text() == "原始内容"
+}
+
+test "empty, archived, removed and rebound results cannot start a new session or redirect Return" {
+    let s = chat_demo()
+    s.conversation.sessions = [
+        agent.Session { id: "archived", root: agent.CHAT_ONLY, archived: true }
+        agent.Session { id: "missing", folder: "/gone", root: "invalid" }
+        agent.Session { id: "unbound", folder: "/lost" }
+        agent.Session { id: "relative", root: "1:2", folder: "wrong" }
+    ]
+    act(mut s, switch_msg(0, .Open))
+    act(mut s, switch_msg(1, .Accept))
+    act(mut s, .New)
+    assert s.switcher.open && s.switcher.rows.is_empty() && s.book.session.is_empty() && !blocked(s) && s.revision == 0
+    for change in ["archive", "remove", "branch", "identity", "folder", "filter"] {
+        let t = switch_demo()
+        act(mut t, switch_msg(0, .Open))
+        match change {
+            "archive" => t.conversation.archived_sessions.push(t.conversation.sessions[1].clone())
+            "remove" => { t.conversation.pinned.clear(); t.conversation.sessions.clear() }
+            "branch" => t.conversation.sessions[1].branch = "other"
+            "identity" => t.conversation.sessions[1].root = "1:9"
+            "folder" => t.conversation.sessions[1].folder = "/moved"
+            _ => act(mut t, switch_msg(1, .Search { query: "no match" }))
+        }
+        act(mut t, switch_msg(1, .Accept))
+        act(mut t, switch_msg(1, .Choose { id: "b" }))
+        assert t.switcher.open && t.book.session == "a" && !blocked(t) && t.note.doc.text() == "保留原稿"
+    }
+}
+
+test "Option Tab yields to composition, review, editors, plugins, terminals and composer popovers" {
+    let s = switch_demo()
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let input = ui.key("root").child("body").child("composer").child("note")
+    scene.input(mut s, .Focus { id: input })
+    scene.input(mut s, .Preedit { text: "zhong", cursor_end: 5 })
+    switch_key(mut scene, mut s)
+    assert !s.switcher.open && composing(s.note) && scene.focused() == input
+    scene.input(mut s, .Commit { text: "中", composed: true })
+    s.plugin_ui.shortcuts.push(PluginShortcutEntry { plugin_id: "ext", key: "alt+tab" })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    switch_key(mut scene, mut s)
+    assert !s.switcher.open && !s.controls.pending_rpc.is_empty()
+    for mode in ["review", "answer", "terminal", "dialog", "side", "picker", "context", "lookup", "completion"] {
+        let t = slash_state()
+        match mode {
+            "review" => t.conversation.panel = "review"
+            "answer" => t.book.intent = "answer"
+            "terminal" => t.plugin_ui.focused_ansi_key = "tty"
+            "dialog" => t.plugin_ui.dialogs.push(PluginDialogRequest { dialog_id: "input" })
+            "side" => t.side_search.focused = true
+            "picker" => t.model_picker.open = true
+            "context" => t.context_menu.open = true
+            "lookup" => act(mut t, lookup(.Open))
+            _ => act(mut t, .Typed { value: "/" })
+        }
+        act(mut t, switch_msg(0, .Open))
+        assert !t.switcher.open
+    }
+}
+
+test "selected and unselected session metadata remains readable in every palette" {
+    let s = chat_demo()
+    for dark in [false, true] {
+        s.book.dark = dark
+        for name in ["native", "ocean", "slate", "forest", "amber", "violet"] {
+            s.theme_studio.palette = name.clone()
+            let t = theme_for(s)
+            for ink in [t.muted, t.success, t.danger, t.accent, t.warning] {
+                assert icon_contrast(switch_text(ink, true, t), t.accent_soft) >= 4.5
+                assert icon_contrast(switch_text(ink, false, t), popover_surface(t)) >= 4.5
+            }
+        }
+    }
+}

@@ -243,7 +243,49 @@ def sidebar_actions(bindir):
             focus(more)
             assert json.loads(ui.book.read_text())["session"] == "home" and ui.drafts() == ["保留输入"]
             assert {row["id"] for row in lab.agent("list")["sessions"]} == {"home", "build", "assets"}
-    print("ok • native project and session menus, keyboard traversal and focus after cancellation")
+        with ui.open("--session", "home", "--width", "600", "--height", "520", "--dark", isolated=True):
+            field = "搜索最近会话、项目或分支"
+            until(lambda: ui.note() == "保留输入", "current draft before switching")
+            ui.act("opt-tab")
+            until(lambda: ui.info().get("focused", {}).get("description") == field, "switcher has keyboard focus")
+            if ui.info().get("inputSource") == "com.apple.inputmethod.SCIM.ITABC":
+                ui.act("keys", "ceshi")
+                ui.evidence("switch-preedit")
+                ui.act("escape")
+                until(lambda: ui.info().get("focused", {}).get("description") == field and not ui.note(),
+                      "Escape cancelled just the IME")
+                ui.act("keys", "ceshi")
+                ui.act("space")
+                until(lambda: any("\u4e00" <= c <= "\u9fff" for c in ui.note()), "switcher Chinese candidate")
+                assert ui.drafts() == ["保留输入"] and json.loads(ui.book.read_text())["session"] == "home"
+                ui.act("select-all")
+                ui.act("type", "project")
+                ui.visible("1 / 2")
+            ui.act("down")
+            ui.visible("2 / 2")
+            ui.act("select-all")
+            ui.act("type", "project 构建")
+            ui.visible("构建检查", "1 / 1")
+            assert "资源排查" not in ui.labels() and ui.drafts() == ["保留输入"]
+            ui.evidence("quick-switch")
+            ui.act("escape")
+            until(lambda: ui.note() == "保留输入", "draft after dismissing switcher")
+            ui.act("opt-tab")
+            until(lambda: ui.info().get("focused", {}).get("description") == field, "switcher reopened")
+            ui.act("type", "构建")
+            ui.act("return")
+            until(lambda: json.loads(ui.book.read_text())["session"] == "build", "other session")
+            until(lambda: ui.info().get("focused", {}).get("description") == "对话输入", "new session focus")
+            ui.act("type", "另一份草稿")
+            until(lambda: ui.note() == "另一份草稿", "independent draft")
+            ui.act("opt-tab")
+            until(lambda: ui.info().get("focused", {}).get("description") == field, "previous session first")
+            ui.evidence("quick-previous")
+            ui.act("return")
+            until(lambda: ui.note() == "保留输入", "returned draft")
+            assert json.loads(ui.book.read_text())["session"] == "home"
+            assert set(ui.drafts()) == {"保留输入", "另一份草稿"}
+    print("ok • native sidebar menus, cancellation, keyboard switcher, independent drafts and recent session")
 
 
 def main(bindir):

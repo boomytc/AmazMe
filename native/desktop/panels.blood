@@ -730,6 +730,7 @@ priv fn all_shortcuts() -> Vec<ShortcutItem> {
         ShortcutItem { category: "nav", title: "打开设置", desc: "进入全窗口 macOS 设置工作区", keys: "⌘ ," }
         ShortcutItem { category: "nav", title: "快捷键速查表", desc: "直接打开本页并检索所有快捷键", keys: "⌘ /" }
         ShortcutItem { category: "nav", title: "搜索侧栏会话", desc: "按标题或项目路径过滤会话列表", keys: "⌘ F" }
+        ShortcutItem { category: "nav", title: "切换最近会话", desc: "按标题、项目路径或分支筛选，回车切换", keys: "⌥ Tab" }
         ShortcutItem { category: "nav", title: "查找对话正文", desc: "在当前会话全部消息中全文检索", keys: "⌘ ⌥ F" }
         ShortcutItem { category: "nav", title: "快速查看待处理", desc: "跳转至等待审批、回答或核实的会话", keys: "⌘ ⇧ A" }
         ShortcutItem { category: "nav", title: "对话分支面板", desc: "查看、切换或创建当前会话分支", keys: "⌘ B" }

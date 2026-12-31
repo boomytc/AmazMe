@@ -437,7 +437,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
             if info.w != s.conversation.viewport { rebuild_feed(mut s, info.w); runner.invalidate_all() }
             if runner.find_slot(ui.app.MAIN) is .Some(ix) && runner.take_slot(ix) is .Some(win) {
                 defer runner.restore_slot(ix, move win)
-                if s.conversation.search_focused || s.side_search.focused { previous_cursor = ui.ImeCursor.inactive() }
+                if s.conversation.search_focused || s.side_search.focused || s.switcher.open { previous_cursor = ui.ImeCursor.inactive() }
                 if s.cancel_ime && win.sh.set_ime_cursor(ui.ImeCursor.inactive()) {
                     s.cancel_ime = false
                     previous_cursor = ui.ImeCursor.inactive()
