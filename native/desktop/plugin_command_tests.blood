@@ -1,0 +1,149 @@
+namespace desktop
+
+test "reading slash suggestions stays passive and starting extensions is a separate explicit action" {
+    let s = slash_state()
+    if s.conversation.view is .Some(c) {
+        let current = c.clone()
+        current.root = "1:2"
+        s.conversation.view = .Some(move current)
+    }
+    act(mut s, .Typed { value: "/plugins" })
+    slash_resource(mut s)
+    assert s.controls.pending_rpc.is_empty() && s.slash.rows.len() == 1 && s.slash.rows[0].name == "/plugins"
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.controls.pending_rpc.len() == 1
+    let req = s.controls.pending_rpc[0]
+    assert req.op == "plugin_commands_load" && req.session == "s" && req.branch == "main" && req.expected == "1:2"
+    assert s.note.doc.text() == "/" && s.slash.loading && completion_request(s).is_none()
+    assert s.conversation.plan.is_none() && s.book.outgoing.is_none()
+}
+
+priv fn command_state() -> State {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", root: "1:2", seq: 3, phase: "done" })
+    s.plugin_ui.commands = [
+        plugins.CommandChoice { name: "inspect-view", description: "目录\n预览", source: "source-a" }
+        plugins.CommandChoice { name: "settings", description: "面板", source: "source-b" }
+    ]
+    move s
+}
+
+priv fn pick_extension(mut s: State) {
+    act(mut s, .Typed { value: "/inspect" })
+    slash_resource(mut s)
+    assert s.slash.rows.len() == 1 && s.slash.rows[0].source == "source-a"
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert !completing(s) && s.note.doc.text() == "/inspect-view " && s.controls.pending_rpc.is_empty()
+}
+
+test "a bound extension command cannot become a model followup if a run starts after completion" {
+    let s = command_state()
+    pick_extension(mut s)
+    act(mut s, .Typed { value: "仅传给扩展" })
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(agent.Session {
+        id: "s", folder: "/demo", root: "1:2", seq: 4, phase: "generating", run: "active", budget: 2000
+    }) })
+    assert draft_command(s) is .Some(choice) && choice.source == "source-a"
+    for steer in [true, false] {
+        act(mut s, chat(.Queue { run: "active", steer }))
+        assert !blocked(s) && s.controls.pending_rpc.is_empty()
+    }
+    let scene = ui.Scene.open<Msg>(4096, 824.0, 520.0)
+    defer scene.close()
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let bar = ui.key("root").child("body").child("composer").child("commands")
+    assert scene.rect_of(bar.child("queue")).is_none() && scene.rect_of(bar.child("steer")).is_none()
+    assert scene.rect_of(bar.child("start")).is_some() && draft_for(s.book) == "/inspect-view 仅传给扩展"
+}
+
+test "plugin completion is undoable and a command removed after selection never becomes a message" {
+    let s = command_state()
+    pick_extension(mut s)
+    assert draft_command(s) is .Some(d) && d.name == "/inspect-view"
+    act(mut s, .Edit { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert s.note.doc.text() == "/inspect" && draft_command(s).is_none()
+    let t = command_state()
+    pick_extension(mut t)
+    act(mut t, .Typed { value: "文件 01" })
+    let roundtrip = new_state(std.json.decode<Book>(std.json.encode(t.book))?)
+    assert draft_command(roundtrip) is .Some(d) && d.source == "source-a"
+    t.plugin_ui.commands.clear()
+    act(mut t, .Start)
+    assert t.conversation.plan.is_none() && t.book.outgoing.is_none()
+    assert t.controls.pending_rpc.len() == 1 && !can_post(t)
+    let req = t.controls.pending_rpc[0].clone()
+    assert req.op == "plugin_command_run" && req.seal == "source-a" && req.expected == "1:2"
+    assert std.json.Cursor.new(req.text).str_or("args", "")? == "文件 01"
+    act(mut t, .Start)
+    assert t.controls.pending_rpc.len() == 1
+    chat_received(mut t, req, t.revision, agent.Reply { status: "missing", message: "未找到扩展命令" }, 0)
+    assert !command_pending(t) && draft_for(t.book) == "/inspect-view 文件 01" && !t.notice.is_empty()
+    assert t.conversation.plan.is_none() && t.book.outgoing.is_none() && draft_command(t).is_some()
+}
+
+test "an extension acknowledgement consumes only its own submitted draft and is never replayed on disconnect" {
+    for outcome in ["ok", "editing", "offline", "composing"] {
+        let s = command_state()
+        pick_extension(mut s)
+        act(mut s, .Start)
+        let req = s.controls.pending_rpc[0].clone()
+        if outcome == "editing" { act(mut s, .Typed { value: "下一个" }) }
+        if outcome == "composing" { act(mut s, .Compose { text: "ni", stamp: 41 }) }
+        let saved = draft_for(s.book)
+        chat_received(mut s, req, s.revision, agent.Reply { status: if outcome == "offline" { "offline" } else { "ok" } }, 0)
+        assert !command_pending(s) && s.conversation.plan.is_none() && s.book.outgoing.is_none()
+        if outcome == "ok" {
+            assert draft_for(s.book).is_empty() && s.note.doc.len() == 0 && draft_command(s).is_none()
+        } else {
+            assert draft_for(s.book) == saved && draft_command(s).is_some()
+            if outcome == "offline" { assert !s.online && s.notice.contains("未自动重试") }
+        }
+    }
+}
+
+test "built-ins win in mixed search and replies cannot switch the command after a session visit" {
+    let s = command_state()
+    act(mut s, .Typed { value: "/settings" })
+    slash_resource(mut s)
+    assert s.slash.rows.len() == 1 && s.slash.rows[0].kind == "命令" && s.slash.rows[0].source.is_empty()
+    let t = command_state()
+    act(mut t, .Typed { value: "/plugins" })
+    slash_resource(mut t)
+    act(mut t, .Edit { key: .Tab, mods: ui.Mods {} })
+    let req = t.controls.pending_rpc[0].clone()
+    let visit = t.revision
+    navigate(mut t, "b", "/demo")
+    assert t.plugin_ui.commands.is_empty() && t.controls.pending_rpc.is_empty()
+    navigate(mut t, "s", "/demo")
+    chat_received(mut t, req, visit, agent.Reply { status: "ok", content: std.json.encode(PluginViewsPayload {
+        commands: [plugins.CommandChoice { name: "settings", source: "stale" }]
+    }) }, 0)
+    assert t.plugin_ui.commands.is_empty() && !completing(t) && !command_pending(t)
+}
+
+test "redo restores only an explicitly chosen extension command and clipboard lookalikes stay plain" {
+    let s = command_state()
+    pick_extension(mut s)
+    let choice = DraftCommand { name: "/inspect-view", source: "source-a" }
+    let undo = Msg.Edit { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } }
+    let redo = Msg.Edit { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true, shift: true } }
+    act(mut s, undo)
+    assert draft_command(s).is_none()
+    act(mut s, redo)
+    assert s.note.doc.text() == "/inspect-view " && draft_command(s) == .Some(choice.clone())
+    act(mut s, .Typed { value: "示例" })
+    let t = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+    assert draft_command(t) == .Some(choice.clone())
+    act(mut s, .Edit { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    act(mut s, .Typed { value: "/inspect-view 粘贴的文字" })
+    assert s.note.doc.text() == "/inspect-view 粘贴的文字" && draft_command(s).is_none()
+    act(mut s, undo)
+    assert draft_command(s) == .Some(choice.clone()) && s.note.doc.text() == "/inspect-view 示例"
+    act(mut s, redo)
+    assert draft_command(s).is_none()
+    act(mut s, undo)
+    s.plugin_ui.commands.clear()
+    act(mut s, .Start)
+    assert s.conversation.plan.is_none() && s.controls.pending_rpc.len() == 1
+    assert s.controls.pending_rpc[0].op == "plugin_command_run" && s.controls.pending_rpc[0].seal == "source-a"
+}

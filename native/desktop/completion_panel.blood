@@ -35,8 +35,14 @@ priv fn completion_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme)
     let count = menu.rows.len()
     let detail = if menu.mention {
         mention_detail_text(s)
+    } else if menu.extensions {
+        if menu.loading { "正在载入已启用的扩展…" } else if menu.failure { "载入失败，按 Esc 返回" }
+        else if count == 0 { if menu.query.is_empty() { "当前会话没有扩展命令" } else { "未找到匹配的扩展命令" } }
+        else { "扩展命令 · 选择后填入草稿" }
     } else if menu.loading { "正在读取技能与模板…" } else if menu.failure { "暂时无法读取技能与模板" }
+        else if offer_commands(s) { "未找到命令或资源" }
         else if count == 0 { if s.book.session.is_empty() { "输入 /skills 浏览技能与模板" } else { "没有匹配项，按 Esc 保留原文" } }
+        else if menu.index < count && !menu.rows[menu.index].source.is_empty() { "扩展命令 · 选择后填入草稿" }
         else if menu.partial { "仅列出部分技能与模板" } else if menu.start > 0 { "技能会移到开头" }
         else if s.book.session.is_empty() { "命令" } else { "命令、技能与模板" }
     line(mut v, "help", detail, t.muted, bloodlineui.META_SIZE, false)
@@ -46,7 +52,10 @@ priv fn completion_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme)
     }
     icon_button(mut v, "dismiss", .Close, "关闭", t, bloodlineui.Action { kind: .Ghost },
         Msg.Complete { generation: s.slash.generation, name: "" }, "Esc")
-    if s.slash.index < s.slash.rows.len() {
+    if offer_commands(s) {
+        icon_pill(mut v, "find-extensions", .Layers, "载入扩展命令", t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
+            Msg.Complete { generation: s.slash.generation, name: "/plugins" }, "在当前会话启动已启用的扩展")
+    } else if s.slash.index < s.slash.rows.len() {
         let row = s.slash.rows[s.slash.index]
         let open = row.kind == "命令"
         let is_session = row.kind == "会话"

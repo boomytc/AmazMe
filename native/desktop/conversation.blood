@@ -161,7 +161,7 @@ priv fn change_mode(mut s: State) {
     reset_conversation(mut s)
     s.view = .None
     clear_page(mut s)
-    s.note = editor(draft_for(s.book))
+    s.note = draft_editor(s.book)
     reset_plugin_session(mut s)
     s.focus_on_open = true
     s.due_list = 0
@@ -183,7 +183,7 @@ priv fn set_intent(mut s: State, name: str, at: u64) {
     if s.book.intent != name || s.book.fork_at != at {
         s.book.intent = name.clone()
         s.book.fork_at = at
-        s.note = editor(draft_for(s.book))
+        s.note = draft_editor(s.book)
         s.dirty = true
     }
     s.focus_on_open = true
@@ -218,6 +218,7 @@ priv fn can_post(s: State) -> bool {
     if s.book.intent == "integrate" {
         return s.conversation.view is .Some(c) && c.origin.is_empty() && c.authors.contains(s.book.author) && source_file(s.note.doc.text())
     }
+    if draft_command(s).is_some() { return !command_pending(s) && attached(s) == 0 }
     if s.book.intent == "send" || s.book.intent == "child" { return model_send_ready(s) }
     !s.book.session.is_empty()
 }
@@ -228,6 +229,7 @@ priv fn start_input(mut s: State) {
         return
     }
     if !can_post(s) { return }
+    if draft_command(s) is .Some(choice) { submit_plugin_command(mut s, choice); return }
     let text = s.note.doc.to_str()
     let session = s.book.session.clone()
     if s.book.intent == "rename" && text.len() > 512 { s.notice = "会话名称最多 512 字节。"; return }
@@ -431,6 +433,7 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
             }
         }
         .Queue { run, steer } => {
+            if draft_command(s).is_some() { return }
             if !writable(s) || s.book.intent != "send" || std.text.trim(s.note.doc.text()).is_empty() { return }
             if s.conversation.view is .Some(c) && c.run == run && c.pause_id.is_empty() && agent.active(c) {
                 s.conversation.submitted_generation = s.book.generation

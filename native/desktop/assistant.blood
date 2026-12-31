@@ -225,14 +225,24 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         return
     }
     let voice = (!compact_bar || (ordinary && !active)) && voice_available(s)
-    let context = ordinary && !in_ime && ext_enabled(s, "amazme.context-monitor")
+    let choice = draft_command(s)
+    let local_command = choice.is_some() && !(s.conversation.view is .Some(c) && c.archived)
+    let context = ordinary && !local_command && !in_ime && ext_enabled(s, "amazme.context-monitor")
     let detach = ordinary && !in_ime && !active && attached(s) > 0
     let followup = ordinary && !in_ime && !pending && active && !s.note.doc.text().trim().is_empty() &&
-        s.conversation.view is .Some(c) && c.pause_id.is_empty() && c.run != c.plan && c.budget > 0
+        choice.is_none() && s.conversation.view is .Some(c) && c.pause_id.is_empty() && c.run != c.plan && c.budget > 0
     let hint = if pending { "等待确认" } else if in_ime { "正在输入" } else { "" }
     if !ordinary {
         icon_button(mut v, "cancel-intent", .Back, "返回对话", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
             chat(.Intent { name: "send" }))
+    } else if local_command {
+        v.spacer("command-inset", .Fixed { pt: 6.0 }, .Hug)
+        icons.icon(mut v, "extension", .Layers, 15.0, t.muted)
+        let label = if command_pending(s) { "正在运行扩展命令…" } else if active { "扩展命令 · 任务结束后可运行" } else { "扩展命令" }
+        v.text_box("extension-label", label, .Hug, .Hug, v.style(ui.Style {
+            color: .Some(bloodlineui.color(t.text)), font: TRIGGER_FONT, text_trim: .Cap
+        }))
+        v.describe_live_polite()
     } else {
         let pol = s.controls.policy_grant
         let pol_label = if pol.revoked { "已撤销" } else { policy_mode_short(pol.mode) }
@@ -314,7 +324,11 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
     } else {
         let action = if active && s.conversation.view is .Some(c) { command(c, "stop") } else { Msg.Start }
         let disabled = if active { pending || in_ime || !s.online } else { !can_post(s) }
-        if active || ordinary {
+        if !active && local_command && choice is .Some(bound) {
+            let shortcut = if s.book.command_enter { "⌘回车" } else { "回车" }
+            icon_button(mut v, "start", .Play, "运行扩展命令 ${bound.name}", t,
+                bloodlineui.Action { kind: .Primary, disabled }, move action, "$shortcut · 运行扩展命令")
+        } else if active || ordinary {
             let shortcut = if active { "⌘." } else if s.book.command_enter { "⌘回车" } else { "回车发送，⇧回车换行" }
             icon_button(mut v, "start", if active { .Stop } else { .ArrowUp }, if active { "停止" } else { "发送" }, t,
                 bloodlineui.Action { kind: if active { .Secondary } else { .Primary }, disabled }, move action, shortcut)

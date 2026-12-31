@@ -1047,7 +1047,8 @@ export default function(pi) {
     });
 }
 """)
-        flow("packages_install", id="install", text=json.dumps(dict(source=str(package), confirm=True)))
+        installed = flow("packages_install", id="install", text=json.dumps(dict(source=str(package), confirm=True)))
+        package_id = json.loads(installed["content"])["package"]["id"]
         flow("create", id="create", session="work", folder=str(lab.folder), title="项目检查")
         ui = Workbench(lab)
 
@@ -1063,6 +1064,29 @@ export default function(pi) {
                 item["key"] == "picked" and item["text"] == result for item in payload["statuses"])
 
         with ui.open("--session", "work", "--width", "600", "--height", "520", isolated=True):
+            ui.act("type", "/inspect-view")
+            ui.visible("载入扩展命令")
+            assert not json.loads(flow("plugin_views_list", session="work")["content"])["commands"]
+            ui.evidence("extension-discovery")
+            ui.act("press", "载入扩展命令")
+            ui.visible("填入", "预览项目目录", "扩展")
+            ui.evidence("extension-command")
+            ui.act("tab")
+            ui.visible("运行扩展命令 /inspect-view")
+            until(lambda: ui.note() == "/inspect-view ", "command filled without execution")
+            assert not json.loads(flow("plugin_views_list", session="work")["content"])["views"]
+            ui.evidence("extension-input")
+            ui.act("cmd-z")
+            until(lambda: ui.note() == "/inspect-view" and "运行扩展命令 /inspect-view" not in ui.labels(),
+                  "undo command binding")
+            ui.act("cmd-shift-z")
+            ui.visible("运行扩展命令 /inspect-view")
+            until(lambda: ui.note() == "/inspect-view ", "redo restores command binding")
+            ui.act("return")
+            ui.visible("关闭扩展交互")
+            ui.act("type", "ui")
+            ui.act("return")
+            until(lambda: finished("已选 ui") and not ui.drafts(), "only command consumed")
             ui.act("type", "保留输入")
             until(lambda: ui.note() == "保留输入", "first draft")
             preview(1)
@@ -1093,6 +1117,17 @@ export default function(pi) {
             until(lambda: finished("已选 xy"), "manual interaction completes the passive view")
             until(lambda: ui.note() == "保留输入继续编辑", "focus after the manual panel closes")
             assert ui.drafts() == ["保留输入继续编辑"]
+            ui.act("select-all")
+            ui.act("type", "/inspect")
+            ui.visible("填入", "扩展")
+            ui.act("return")
+            ui.visible("运行扩展命令 /inspect-view")
+            ui.act("type", "筛选内容")
+            removed = flow("packages_remove", id="remove", text=json.dumps(dict(id=package_id)))
+            assert json.loads(removed["content"])["removed"]
+            ui.act("return")
+            until(lambda: any("未找到插件命令" in t for t in ui.labels()), "stale command refused")
+            assert ui.drafts() == ["/inspect-view 筛选内容"]
             assert flow("show", session="work")["view"]["phase"] == "idle"
     print("ok • Pi overlay input, submit, cancel, reopen and preserved composer focus")
 

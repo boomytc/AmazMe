@@ -842,6 +842,7 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
     if req.op == "plugin_dialog_reply" { return handle_plugin_dialog_reply(mut a, req)? }
     if req.op == "plugin_state_push" { return handle_plugin_state_push(mut a, req) }
     if req.op == "plugin_contract_call" { return handle_plugin_contract_call(mut a, req)? }
+    if req.op == "plugin_commands_load" { return load_plugin_commands(mut a, req)? }
     if req.op == "plugin_command_run" { return handle_plugin_command_run(mut a, req)? }
     if req.op == "plugin_shortcut_trigger" { return handle_plugin_shortcut_trigger(mut a, req)? }
     if req.op == "plugin_render_message" { return handle_plugin_render_message(mut a, req)? }

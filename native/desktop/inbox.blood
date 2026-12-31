@@ -164,7 +164,7 @@ priv fn rollback_recovery(mut s: State, p: Outgoing) -> bool {
     if p.previous.is_empty() { s.book.drafts.retain(|d: Draft| -> bool { d.key != p.key }) }
     if visible {
         let focus = s.note.focused
-        s.note = editor(p.previous)
+        s.note = draft_editor(s.book)
         s.note.focused = focus
     }
     s.book.generation += 1

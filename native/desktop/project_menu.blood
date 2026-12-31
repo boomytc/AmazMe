@@ -280,7 +280,7 @@ priv fn open_project(mut s: State, folder: str) needs { std.sys.Fs } {
     if !source.is_empty() && s.note.doc.text().is_empty() {
         let dest = draft_key(s.book)
         for draft in mut s.book.drafts { if draft.key == source { draft.key = dest.clone() } }
-        s.note = editor(draft_for(s.book))
+        s.note = draft_editor(s.book)
     }
     let recent = Vec.new<str>()
     recent.push(folder.clone())

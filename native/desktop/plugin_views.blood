@@ -66,6 +66,7 @@ priv struct PluginViewsPayload {
     window_title: str = ""
     editor_actions: Vec<PluginEditorAction> = []
     shortcuts: Vec<PluginShortcutEntry> = []
+    commands: Vec<plugins.CommandChoice> = []
     message_renderers: Vec<str> = []
     custom_messages: Vec<PluginCustomMessageEntry> = []
 }
@@ -147,6 +148,7 @@ priv struct PluginUiState {
     notifications: Vec<PluginNotification> = []
     window_title: str = ""
     shortcuts: Vec<PluginShortcutEntry> = []
+    commands: Vec<plugins.CommandChoice> = []
     message_renderers: Vec<str> = []
     custom_messages: Vec<PluginCustomMessageEntry> = []
     rendered_messages: Map<str, plugins.ViewNode> = Map.new<str, plugins.ViewNode>()
@@ -175,7 +177,8 @@ priv fn plugin_ui(move action: PluginUiAction) -> Msg {
 priv fn plugin_session_rpc(op: str) -> bool {
     match op {
         "plugin_views_list" | "plugin_ui_event" | "plugin_dialog_pending" | "plugin_dialog_reply" |
-        "plugin_state_push" | "plugin_shortcut_trigger" | "plugin_render_message" => true
+        "plugin_state_push" | "plugin_shortcut_trigger" | "plugin_render_message" |
+        "plugin_commands_load" | "plugin_command_run" => true
         _ => false
     }
 }
@@ -193,6 +196,7 @@ priv fn reset_plugin_session(mut s: State) {
     s.plugin_ui.terminal = PluginTerminal { ticket: s.plugin_ui.terminal.ticket + 1 }
     s.plugin_ui.ansi_last_size.clear()
     s.plugin_ui.shortcuts.clear()
+    s.plugin_ui.commands.clear()
     s.plugin_ui.message_renderers.clear()
     s.plugin_ui.custom_messages.clear()
     s.plugin_ui.rendered_messages.clear()
@@ -492,6 +496,7 @@ priv fn apply_plugin_views_payload(mut s: State, payload: PluginViewsPayload) {
     s.plugin_ui.statuses = payload.statuses.clone()
     s.plugin_ui.window_title = payload.window_title.clone()
     s.plugin_ui.shortcuts = payload.shortcuts.clone()
+    s.plugin_ui.commands = payload.commands.clone()
     s.plugin_ui.message_renderers = payload.message_renderers.clone()
     let session = s.book.session.clone()
     s.plugin_ui.custom_messages = payload.custom_messages.filter { ce => ce.sid == session }

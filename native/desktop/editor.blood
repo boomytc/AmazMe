@@ -3,6 +3,7 @@ namespace desktop
 /// A composition is provisional. No draft, submission, or undo history includes it.
 priv struct Editor {
     doc: ui.doc.Document
+    commands: CommandHistory = CommandHistory {}
     selected: ui.doc.Selection
     marked: str = ""
     preedit_end: u64 = 0
@@ -27,6 +28,7 @@ priv fn composing(e: Editor) -> bool { !e.marked.is_empty() }
 priv fn apply_edit(mut e: Editor, move change: ui.doc.Edit) {
     let base = e.doc.rev()
     if e.doc.apply(base, change) is .Some(delta) {
+        remap_command(mut e.commands, e.doc, change, delta)
         e.stops.clear()
         e.wrapped.clear()
         e.selected = cursor(ui.doc.boundary(e.doc.text(), delta.at + delta.inserted_len, .After))

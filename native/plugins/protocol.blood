@@ -229,6 +229,25 @@ pub struct CommandSpec {
     pub extensionPath: str = ""
 }
 
+// The desktop can bind a command without receiving a plugin's local entry path.
+@derive(std.Json, Eq)
+pub struct CommandChoice {
+    pub name: str
+    pub source: str
+    pub description: str = ""
+}
+
+pub fn valid_command_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 128 || name.starts_with("skill:") || name.starts_with("prompt:") { return false }
+    for c in std.text.chars(name) {
+        if std.text.is_whitespace(c) || c < 33 || (c >= 127 && c <= 159) || c == 47 || c == 92 ||
+            (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff {
+            return false
+        }
+    }
+    true
+}
+
 @derive(std.Json, Eq)
 pub struct ShortcutSpec {
     pub key: str = ""

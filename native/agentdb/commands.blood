@@ -2,11 +2,13 @@ namespace agentdb
 
 /// An inspector may use only the directory that was bound when the session
 /// was created. The caller still rechecks its identity at the point of use.
-pub fn project(mut store: Store, id: str) -> Option<(str, str)> needs { std.sys.Fs } fails { bsqlite.Error } {
+pub fn project(mut store: Store, id: str, idle_branch: str = "") -> Option<(str, str)> needs { std.sys.Fs } fails { bsqlite.Error } {
     if !agentcore.identifier(id) { return .None }
     let s = load(mut store.db, id)?
     if s.view.seq == 0 || s.view.archived || !s.view.folder.starts_with("/") ||
         s.view.root.is_empty() || s.view.root == "invalid" { return .None }
+    if !idle_branch.is_empty() && (idle_branch != s.view.branch || s.view.readonly || agent.active(s.view) ||
+        s.view.phase == "unknown") { return .None }
     .Some((s.view.folder.clone(), s.view.root.clone()))
 }
 

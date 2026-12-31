@@ -16,6 +16,8 @@ priv struct Slash {
     loading: bool = false
     partial: bool = false
     failure: bool = false
+    extensions: bool = false
+    commands: Vec<plugins.CommandChoice> = []
     catalog: Vec<agent.Inspection> = []
     rows: Vec<Completion> = []
     index: u64 = 0
@@ -27,6 +29,7 @@ priv struct Completion {
     label: str
     kind: str = "命令"
     shortcut: str = ""
+    source: str = ""
     rank: u64 = 0
 }
 
@@ -97,7 +100,7 @@ priv fn relevance(query: str, row: Completion) -> u64 {
 
 priv fn candidates(mut menu: Slash, bound: bool) {
     let list = Vec.new<Completion>()
-    if menu.start == 0 {
+    if menu.start == 0 && !menu.extensions {
         list.push(Completion { name: "/skills", label: if bound { "浏览技能与模板" } else { "建立空会话并浏览技能与模板" } })
         list.push(Completion { name: "/history", label: "搜索会话原文", shortcut: "⌘⌥F" })
         list.push(Completion { name: "/plan", label: "编写只读任务计划" })
@@ -107,6 +110,7 @@ priv fn candidates(mut menu: Slash, bound: bool) {
         list.push(Completion { name: "/new", label: "新建空白对话", shortcut: "⌘N" })
         list.push(Completion { name: "/clear", label: "清空当前草稿" })
         if bound {
+            list.push(Completion { name: "/plugins", label: "载入当前会话的扩展命令" })
             list.push(Completion { name: "/goal", label: "填写目标与验收条件" })
             list.push(Completion { name: "/files", label: "浏览项目文件" })
             list.push(Completion { name: "/changes", label: "查看文件更改" })
@@ -131,6 +135,17 @@ priv fn candidates(mut menu: Slash, bound: bool) {
             list.insert(if skill || first_skill { 1u64 } else { 2u64 }, move result) catch { std.NotFound {} => continue }
             if skill { first_skill = false } else { first_prompt = false }
         } else { list.push(move result) }
+    }
+    if bound && menu.start == 0 {
+        let used = Set.new<str>()
+        for row in list { let _ = used.insert(row.name.clone()) }
+        for item in menu.commands {
+            if !plugins.valid_command_name(item.name) || item.source.is_empty() { continue }
+            let name = "/${item.name}"
+            if !used.insert(name.clone()) { continue }
+            let label = if item.description.trim().is_empty() { "当前会话的扩展" } else { visible_name(item.description.trim()) }
+            list.push(Completion { name: move name, label: move label, kind: "扩展", source: item.source.clone() })
+        }
     }
     menu.rows.clear()
     for row in list {
@@ -159,6 +174,7 @@ priv fn refresh_slash(mut s: State, edit_at: u64) {
         s.slash = Slash {
             ticket: s.book.generation, key: draft_key(s.book), folder: s.book.folder.clone(), revision: s.revision
             start, loading: bound && s.online, failure: bound && !s.online
+            commands: if bound && start == 0 { s.plugin_ui.commands.clone() } else { [] }
         }
     }
     s.slash.generation = s.book.generation
@@ -172,7 +188,7 @@ priv fn refresh_slash(mut s: State, edit_at: u64) {
 priv fn completion_request(s: State, now: u64 = std.u64.MAX) -> Option<agent.Request> {
     if !completing(s) || !s.slash.loading || now < s.slash.due { return .None }
     if s.slash.mention { return mention_request(s) }
-    if s.book.session.is_empty() { return .None }
+    if s.book.session.is_empty() || s.slash.extensions { return .None }
     .Some(agent.Request { op: "resources", session: s.book.session.clone(), after: s.slash.ticket })
 }
 

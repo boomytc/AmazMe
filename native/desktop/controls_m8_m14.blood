@@ -699,6 +699,12 @@ priv fn pending_model_switch(s: State) -> bool {
 
 priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent.Reply) {
     if req.op == "plugin_state_push" { pop_plugin_state_push(mut s, req) }
+    if req.op == "plugin_commands_load" || req.op == "plugin_command_run" {
+        if !s.controls.pending_rpc.contains(req) { return }
+        pop_matching_rpc(mut s, req)
+        command_received(mut s, req, reply)
+        return
+    }
     pop_matching_rpc(mut s, req)
     if !req.session.is_empty() && req.session != s.book.session { return }
     if req.op == "checkpoints" && (!s.rewind.open || req.at != s.rewind.selected_turn ||

@@ -36,7 +36,7 @@ pub fn mutates(op: str) -> bool {
         "packages_install" | "packages_remove" | "packages_update" | "packages_import_pi_apply" |
         "provider_oauth_login" | "provider_oauth_refresh" |
         "plugin_ui_event" | "plugin_dialog_reply" | "plugin_state_push" |
-        "plugin_command_run" | "plugin_shortcut_trigger" => true
+        "plugin_commands_load" | "plugin_command_run" | "plugin_shortcut_trigger" => true
         _ => false
     }
 }

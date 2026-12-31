@@ -1,0 +1,137 @@
+namespace desktop
+
+// Only an explicit completion records this binding. A stale command must
+// never fall through to a model request or to a replacement extension.
+@derive(std.Json, Eq)
+priv struct DraftCommand {
+    name: str
+    source: str
+}
+
+priv struct CommandHistory {
+    active: Option<DraftCommand> = .None
+    undo: Vec<Option<DraftCommand>> = []
+    redo: Vec<Option<DraftCommand>> = []
+}
+
+priv fn command_prefix(text: str, choice: DraftCommand) -> bool {
+    !choice.source.is_empty() && choice.name.len() >= 2 && choice.name.starts_with("/") &&
+        text.starts_with(choice.name) && (text.len() == choice.name.len() ||
+            std.text.is_whitespace(std.text.decode_char(text, choice.name.len()).c))
+}
+
+// A command binding belongs to a document edit. Follow the actual undo
+// stacks, including their byte limit, and never infer a choice from a paste.
+priv fn remap_command(mut h: CommandHistory, doc: ui.doc.Document, edit: ui.doc.Edit, delta: ui.doc.EditDelta) {
+    if h.active.is_none() && h.undo.is_empty() && h.redo.is_empty() { return }
+    match edit {
+        .Undo => {
+            h.redo.push(h.active.take())
+            h.active = h.undo.pop() ?? .None
+        }
+        .Redo => {
+            h.undo.push(h.active.take())
+            h.active = h.redo.pop() ?? .None
+        }
+        .Replace { .. } => {
+            h.redo.clear()
+            if h.undo.is_empty() && h.active.is_none() { return }
+            h.undo.push(h.active.clone())
+            if h.active is .Some(c) && (delta.at < c.name.len() || !command_prefix(doc.text(), c)) { h.active = .None }
+        }
+    }
+    if h.undo.len() > doc.undo_len() { h.undo = h.undo.slice(h.undo.len() - doc.undo_len(), h.undo.len()) }
+    if h.redo.len() > doc.redo_len() { h.redo = h.redo.slice(h.redo.len() - doc.redo_len(), h.redo.len()) }
+}
+
+priv fn draft_command(s: State) -> Option<DraftCommand> {
+    if !s.book.chat || s.book.intent != "send" || s.book.session.is_empty() { return .None }
+    if s.note.commands.active is .Some(c) && command_prefix(s.note.doc.text(), c) { return .Some(c.clone()) }
+    .None
+}
+
+priv fn command_pending(s: State) -> bool {
+    for req in s.controls.pending_rpc { if req.op == "plugin_command_run" { return true } }
+    false
+}
+
+priv fn offer_commands(s: State) -> bool {
+    !s.book.session.is_empty() && s.online && !s.slash.mention && s.slash.start == 0 && !s.slash.loading &&
+        !s.slash.extensions && s.slash.rows.is_empty() && !s.slash.query.is_empty()
+}
+
+priv fn load_command_menu(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let .Some(c) = s.conversation.view else { return }
+    if !completing(s) || s.slash.start != 0 || s.slash.mention || s.slash.extensions || !s.online { return }
+    if s.controls.pending_rpc.len() >= 16 { s.notice = "扩展正忙，请稍后重试。"; return }
+    let root = c.root.clone()
+    let id = next_control_id(mut s, "plugs")
+    let keep = offer_commands(s)
+    let query = if keep { s.slash.query.clone() } else { "" }
+    if !keep {
+        s.note.selected = ui.doc.Selection { anchor: 0, caret: s.slash.caret }
+        insert(mut s.note, "/")
+        remember(mut s)
+    }
+    s.slash = Slash {
+        extensions: true, loading: true, ticket: s.book.generation, key: draft_key(s.book), query
+        folder: s.book.folder.clone(), revision: s.revision, generation: s.book.generation, caret: s.note.selected.caret
+    }
+    enqueue_control_rpc(mut s, agent.Request {
+        op: "plugin_commands_load", id, session: s.book.session.clone(), branch: s.book.branch.clone()
+        expected: move root, after: s.slash.ticket
+    })
+    cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+}
+
+priv fn submit_plugin_command(mut s: State, choice: DraftCommand) {
+    let .Some(c) = s.conversation.view else { return }
+    if choice.source.is_empty() || !choice.name.starts_with("/") || choice.name.len() < 2 {
+        s.notice = "请重新选择扩展命令。"
+        return
+    }
+    if s.controls.pending_rpc.len() >= 16 { s.notice = "扩展正忙，请稍后重试。"; return }
+    let root = c.root.clone()
+    let text = s.note.doc.text()
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("name", choice.name[1..choice.name.len()])
+    w.field_str("args", text[choice.name.len()..text.len()].trim())
+    w.end_object()
+    let id = next_control_id(mut s, "pcmd")
+    enqueue_control_rpc(mut s, agent.Request {
+        op: "plugin_command_run", id, session: s.book.session.clone(), branch: s.book.branch.clone()
+        expected: move root, seal: choice.source.clone(), after: s.book.generation, text: std.json.Writer.finish(move w)
+    })
+}
+
+priv fn command_received(mut s: State, req: agent.Request, reply: agent.Reply) {
+    if req.branch != s.book.branch || req.session != s.book.session { return }
+    s.plugin_ui.views_dirty = true
+    s.plugin_ui.dialogs_dirty = true
+    if req.op == "plugin_commands_load" {
+        if !s.slash.extensions || !same_composer(s) || s.slash.ticket != req.after || !s.slash.loading { return }
+        s.slash.loading = false
+        let payload = decode_opt<PluginViewsPayload>(reply.content)
+        if reply.status == "ok" && payload is .Some(p) {
+            s.plugin_ui.commands = p.commands.clone()
+            s.slash.commands = p.commands.clone()
+            candidates(mut s.slash, true)
+        } else { s.slash.failure = true }
+        return
+    }
+    if reply.status != "ok" {
+        s.notice = if reply.status == "offline" || reply.status == "version" { "扩展未确认执行结果，未自动重试。" }
+            else if reply.message.is_empty() { "扩展命令未完成，草稿已保留。" } else { problem(reply) }
+        return
+    }
+    if s.book.generation != req.after || composing(s.note) { return }
+    let .Some(choice) = draft_command(s) else { return }
+    if choice.source != req.seal { return }
+    let focus = s.note.focused
+    s.note = editor("")
+    s.note.focused = focus
+    s.slash = Slash {}
+    remember(mut s)
+    sync_plugin_state_broadcasts(mut s)
+}

@@ -326,7 +326,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
         s.slash = Slash {}
         if composing(s.note) { s.cancel_ime = true }
         s.book.branch = current.branch.clone()
-        s.note = editor(draft_for(s.book))
+        s.note = draft_editor(s.book)
         s.conversation.prompt_cursor = .None
         s.focus_on_open = true
         s.conversation.tail = true
@@ -422,6 +422,10 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     if reply.status == "offline" || reply.status == "version" {
         if showing_inbox(s) { reset_inbox(mut s) }
         if names || catalog { s.slash = Slash {} }
+        if req.op == "plugin_commands_load" || req.op == "plugin_command_run" {
+            // Extension commands may have side effects and have no replay receipt.
+            control_rpc_received(mut s, req, reply.clone())
+        }
         s.online = false
         s.connection = problem(reply)
         s.backoff = now + 2_500_000_000

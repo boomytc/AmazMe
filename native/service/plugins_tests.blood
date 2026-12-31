@@ -376,3 +376,26 @@ test "resolve_runtime_owner_for_path attributes Pi extension contributions to ma
     assert providers.overrides_affecting_plugin(reg, "provider.openai").len() == 1
     assert providers.overrides_affecting_plugin(reg, "amazme.filesystem").len() == 1
 }
+
+test "command suggestions follow registration order without disclosing local paths or accepting control text" {
+    let first = PluginCommandBinding { plugin_id: "p", spec: plugins.CommandSpec {
+        name: "inspect-view", description: "旧条目", extensionPath: "/ext/one"
+    } }
+    let second = PluginCommandBinding { plugin_id: "p", spec: plugins.CommandSpec {
+        name: "inspect-view", description: "预览项目目录", extensionPath: "/ext/two"
+    } }
+    let items: Vec<PluginCommandBinding> = [first.clone(), second.clone(), PluginCommandBinding {
+        plugin_id: "q", spec: plugins.CommandSpec { name: "无效\n文本" }
+    }]
+    let choices = plugin_command_choices(items.view_of())
+    assert choices.len() == 1 && choices[0].name == "inspect-view" && choices[0].description == "预览项目目录"
+    assert choices[0].source == plugin_command_source(second) && choices[0].source != plugin_command_source(first)
+    assert !std.json.encode(choices).contains("/ext")
+    assert agent.mutates("plugin_commands_load") && plugins.valid_command_name("查看最近-1")
+    for name in ["", "a b", "/new", "path/name", "bad\tflag", "skill:check", "prompt:review"] {
+        assert !plugins.valid_command_name(name)
+    }
+    for scope in ["readonly", "approve", "approve_and_send"] {
+        assert !remote_op_allowed(scope, agent.Request { op: "plugin_commands_load" })
+    }
+}

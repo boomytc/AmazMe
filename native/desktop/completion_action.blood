@@ -7,10 +7,15 @@ priv fn slash_pick(mut s: State, generation: u64, name: str, mut cmds: ui.Cmds<M
         cmds.focus(ui.key("root").child("body").child("composer").child("note"))
         return
     }
-    let hit = for row in s.slash.rows { if row.name == name { break true } } else { false }
-    if !hit { return }
+    if name == "/plugins" && offer_commands(s) { load_command_menu(mut s, mut cmds); return }
+    let target = for row in s.slash.rows { if row.name == name { break Option.Some(row.source.clone()) } } else { Option.None }
+    let .Some(source) = target else { return }
     if s.slash.mention { pick_mention(mut s, name, mut cmds); return }
-    let resource = name.starts_with("/skill:") || name.starts_with("/prompt:")
+    if name == "/plugins" && source.is_empty() {
+        load_command_menu(mut s, mut cmds)
+        return
+    }
+    let resource = !source.is_empty() || name.starts_with("/skill:") || name.starts_with("/prompt:")
     let end = s.slash.caret
     let text = s.note.doc.text()
     // A resource command belongs at byte zero. Replace the existing prefix
@@ -26,6 +31,7 @@ priv fn slash_pick(mut s: State, generation: u64, name: str, mut cmds: ui.Cmds<M
     s.slash = Slash {}
     s.note.selected = ui.doc.Selection { anchor: 0, caret: end }
     insert(mut s.note, prefix)
+    if !source.is_empty() { s.note.commands.active = .Some(DraftCommand { name: name.clone(), source: source.clone() }) }
     remember(mut s)
     let field = ui.key("root").child("body").child("composer").child("note")
     if resource {

@@ -144,6 +144,7 @@ priv struct PluginViewsListResp {
     window_title: str = ""
     editor_actions: Vec<PluginEditorAction> = []
     shortcuts: Vec<PluginShortcutWire> = []
+    commands: Vec<plugins.CommandChoice> = []
     message_renderers: Vec<str> = []
     custom_messages: Vec<agentdb.SessionCustomEntry> = []
 }
@@ -578,6 +579,54 @@ priv fn handle_project_trust_set(mut a: Assistant, req: agent.Request) -> agent.
 // Plugin Declarative Views, UI Events, Dialogs, State & Contracts RPCs
 // ============================================================================
 
+priv fn plugin_command_source(binding: PluginCommandBinding) -> str {
+    let raw = "${binding.plugin_id}\0${binding.spec.extensionPath}\0${binding.spec.name}"
+    std.enc.hex_32(std.crypto.sha256(raw))
+}
+
+// Match dispatch's last-registration-wins rule. Limit the contribution to
+// the snapshot separately from command execution and never publish paths.
+priv fn plugin_command_choices(bindings: [PluginCommandBinding]) -> Vec<plugins.CommandChoice> {
+    let seen = Set.new<str>()
+    let result = Vec.new<plugins.CommandChoice>()
+    let i = bindings.len
+    while i > 0 && result.len() < 256 {
+        i -= 1
+        let item = bindings[i]
+        let name = item.spec.name
+        if !plugins.valid_command_name(name) || !seen.insert(name.clone()) { continue }
+        let text = item.spec.description
+        let desc = if text.len() <= 384 { text.clone() } else { "${text[0..std.text.floor_char_boundary(text, 384)]}…" }
+        result.push(plugins.CommandChoice { name: name.clone(), source: plugin_command_source(item), description: move desc })
+    }
+    result.sort_by { left, right => std.bytes.cmp(left.name, right.name) }
+    move result
+}
+
+priv fn command_folder(mut a: Assistant, req: agent.Request) -> Option<str>
+    needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error }
+{
+    if req.branch.is_empty() || req.expected.is_empty() { return .None }
+    let .Some((folder, root)) = agentdb.project(mut a.db, req.session, req.branch)? else { return .None }
+    if root != req.expected || project.authorize(folder, a.home) != root { return .None }
+    .Some(move folder)
+}
+
+priv fn stale_command() -> agent.Reply {
+    agent.Reply { status: "conflict", message: "项目、会话或扩展已变化，请重新载入命令。" }
+}
+
+// Starting the session facet can run user-installed code. It requires a
+// distinct local action, never a listing, a slash keystroke or a remote read.
+priv fn load_plugin_commands(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error }
+{
+    let .Some(folder) = command_folder(mut a, req)? else { return stale_command() }
+    ensure_enabled_service_plugins(mut a)?
+    ensure_session_plugins(mut a, req.session, folder)?
+    handle_plugin_views_list(mut a, req)?
+}
+
 priv fn handle_plugin_views_list(mut a: Assistant, req: agent.Request) -> agent.Reply
     needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error }
 {
@@ -599,10 +648,14 @@ priv fn handle_plugin_views_list(mut a: Assistant, req: agent.Request) -> agent.
             statuses.push(PluginStatusWire { key: k.clone(), text: v })
         }
     }
+    let commands = Vec.new<plugins.CommandChoice>()
     let shortcuts = Vec.new<PluginShortcutWire>()
     let renderers = Vec.new<str>()
     let custom_messages = Vec.new<agentdb.SessionCustomEntry>()
     if !req.session.is_empty() {
+        if a.plugins.session_commands.lookup(req.session) is .Some(bindings) {
+            commands = plugin_command_choices(bindings.view_of())
+        }
         for sc in a.plugins.session_shortcuts.lookup(req.session) ?? [] {
             if !sc.spec.key.trim().is_empty() {
                 shortcuts.push(PluginShortcutWire {
@@ -637,6 +690,7 @@ priv fn handle_plugin_views_list(mut a: Assistant, req: agent.Request) -> agent.
             notifications: a.plugins.notifications.clone()
             window_title: a.plugins.sup.host.window_title.clone()
             editor_actions: a.plugins.editor_actions.filter { ed => ed.session_id == req.session }
+            commands: move commands
             shortcuts: move shortcuts
             message_renderers: move renderers
             custom_messages: move custom_messages
@@ -985,7 +1039,7 @@ priv fn handle_plugin_contract_call(mut a: Assistant, req: agent.Request) -> age
 }
 
 priv fn handle_plugin_command_run(mut a: Assistant, req: agent.Request) -> agent.Reply
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error }
 {
     let p = std.json.decode<PluginCommandRunReq>(req.text) catch {
         std.json.Bad { .. } => return agent.Reply { status: "invalid", message: "无效的 plugin_command_run 参数。" }
@@ -995,17 +1049,22 @@ priv fn handle_plugin_command_run(mut a: Assistant, req: agent.Request) -> agent
     if cname.is_empty() || req.session.is_empty() {
         return agent.Reply { status: "invalid", message: "plugin_command_run 需要有效的 session 与命令名。" }
     }
-    let cwd = if agentdb.project(mut a.db, req.session)? is .Some(b) { b.0 } else { "" }
+    let cwd = if !req.seal.is_empty() {
+        let .Some(dir) = command_folder(mut a, req)? else { return stale_command() }
+        move dir
+    } else if agentdb.project(mut a.db, req.session)? is .Some(b) { b.0 } else { "" }
     ensure_enabled_service_plugins(mut a)?
     ensure_session_plugins(mut a, req.session, cwd)?
     let cmds = a.plugins.session_commands.lookup(req.session) ?? []
-    let owner = ""
+    let selected: Option<PluginCommandBinding> = .None
     for c in cmds {
-        if c.spec.name == cname { owner = c.plugin_id.clone() }
+        if c.spec.name == cname { selected = .Some(c.clone()) }
     }
-    if owner.is_empty() {
+    let .Some(binding) = selected else {
         return agent.Reply { status: "missing", message: "未找到插件命令：/$cname" }
     }
+    if !req.seal.is_empty() && req.seal != plugin_command_source(binding) { return stale_command() }
+    let owner = binding.plugin_id.clone()
     let pw = std.json.Writer.new()
     pw.begin_object()
     pw.field_str("sessionId", req.session)
