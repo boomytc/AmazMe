@@ -876,6 +876,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 s.ext_manager.prefs.enabled_ids = move enabled
                 s.ext_manager.host_version = if !payload.host_version.is_empty() { payload.host_version } else { providers.AMAZME_ENGINE_VERSION }
                 s.ext_manager.entries = move payload.entries
+                if s.ext_manager.only_errors && !s.ext_manager.entries.any(extension_issue) { s.ext_manager.only_errors = false }
                 s.ext_manager.mcp_config_path = if !payload.mcp_config_path.is_empty() { payload.mcp_config_path } else { reply.message.clone() }
                 s.ext_manager.mcp_config_exists = payload.mcp_config_exists
                 s.ext_manager.plugins_dir = move payload.plugins_dir
@@ -1778,6 +1779,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
         }
         .SearchExtensions { query } => {
             s.ext_manager.query = query.clone()
+            s.ext_manager.expanded = ""
         }
         .ToggleExtension { id } => {
             if id.is_empty() { return }
@@ -2282,8 +2284,16 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
             }
         }
-        .FilterExtSource { source } => s.ext_manager.source_filter = source.clone()
-        .ToggleExtErrors => s.ext_manager.only_errors = !s.ext_manager.only_errors
+        .FilterExtSource { source } => {
+            s.ext_manager.source_filter = source.clone()
+            s.ext_manager.only_errors = false
+            s.ext_manager.expanded = ""
+        }
+        .ToggleExtErrors => {
+            s.ext_manager.only_errors = !s.ext_manager.only_errors
+            s.ext_manager.source_filter = "all"
+            s.ext_manager.expanded = ""
+        }
         .ToggleGatewayPanel => {
             s.gateway.open = !s.gateway.open
             if s.gateway.open && s.gateway.enabled && !s.gateway.admin_token.is_empty() && !s.gateway.busy {

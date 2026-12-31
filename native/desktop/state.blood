@@ -58,6 +58,7 @@ priv enum Msg {
     Projects { action: ProjectAction }
     CreateProject { action: CreateProject }
     Control { action: ControlAction }
+    ExtensionNavigation { action: ExtensionNavigation }
     PluginUi { action: PluginUiAction }
     PluginTerminal { ticket: u64, action: PluginTerminalAction }
     ContextMenu { action: ContextMenuAction }
@@ -544,6 +545,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .CreateProject { .. } | .Draft { .. } | .Confirm { .. } | .PluginUi { .. } | .Connection { .. } | .PickText { .. } | .ContextMenu { .. } => {}
         .Hint { .. } | .QuickSwitch { .. } | .PluginTerminal { .. } => {}
         .Control { action } => control_action(mut s, action)
+        .ExtensionNavigation { action } => navigate_extensions(mut s, action, mut cmds)
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
         .Usage { period } => load_usage(mut s, period)
         .ContextFocus { target } => focus_context(s.context_monitor, target, mut cmds)

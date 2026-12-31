@@ -114,6 +114,7 @@ priv struct ExtensionManagerState {
     source_filter: str = "all"
     only_errors: bool = false
     query: str = ""
+    expanded: str = ""
     host_version: str = providers.AMAZME_ENGINE_VERSION
     mcp_config_path: str = ""
     mcp_config_exists: bool = false
@@ -190,51 +191,148 @@ priv fn ext_point_label(ep: str) -> str {
     }
 }
 
-priv fn override_summary_text(badges: [providers.OverrideBadge], incoming: bool) -> str {
-    if badges.len == 0 { return "" }
-    let first = badges[0]
-    let target = "${first.kind}:${first.target_id}"
-    let extra = if badges.len > 1 { " +${badges.len - 1}" } else { "" }
-    if incoming {
-        let by = if first.by_plugin_title.is_empty() { first.by_plugin_id.clone() } else { first.by_plugin_title.clone() }
-        "已被 $by 覆盖 ($target$extra)"
-    } else {
-        "覆盖内置 ($target$extra)"
+priv fn extension_override(badge: providers.OverrideBadge, incoming: bool) -> str {
+    let target = "${badge.kind}:${badge.target_id}"
+    let plugin = if !incoming { badge.original_plugin_id.clone() }
+        else if badge.by_plugin_title.is_empty() { badge.by_plugin_id.clone() }
+        else { "${badge.by_plugin_title} (${badge.by_plugin_id})" }
+    if plugin.is_empty() { target } else { "$plugin · $target" }
+}
+
+priv fn extension_issue(e: ExtensionEntry) -> bool {
+    !e.healthy || !e.trusted || !e.error.is_empty()
+}
+
+priv fn extension_permission(capability: str) -> str {
+    let cap = providers.canonical_capability(capability)
+    match cap {
+        "approve:tools" => "审批工具"
+        "host:exec" => "执行命令"
+        "fs:project" => "项目文件"
+        "fs:instance" => "实例文件"
+        "fs:read" => "读取文件"
+        "fs:write" => "写入文件"
+        "providers:register" => "注册供应商"
+        "session:read" => "读取会话"
+        "session:write" => "写入会话"
+        "state:read" => "读取状态"
+        "ui:views" => "界面视图"
+        "ui:editor" => "编辑器"
+        "ui:dialogs" => "对话框"
+        "ui:notify" => "通知"
+        "storage:read" => "读取存储"
+        "storage:rw" => "读写存储"
+        "contracts:call" => "调用契约"
+        "contracts:export" => "提供契约"
+        _ => if cap.starts_with("secrets:provider/") { "供应商凭据" }
+            else if cap.starts_with("network:") { "网络访问" }
+            else { capability.clone() }
     }
 }
 
 priv fn capability_summary_text(caps: [str]) -> str {
-    if caps.len == 0 { return "" }
     let shown = Vec.new<str>()
-    let limit = if caps.len > 4 { 4u64 } else { caps.len }
-    for i in 0..limit { shown.push(caps[i].clone()) }
-    let joined = std.text.join(shown, " · ")
-    if caps.len > 4 { "权限：$joined +${caps.len - 4}" } else { "权限：$joined" }
+    // A manifest may list its most consequential permissions last.
+    for priority in [true, false] {
+        for cap in caps {
+            if shown.len() >= 4 { break }
+            let important = cap == "approve:tools" || cap == "host:exec" || cap == "process:exec" ||
+                cap == "fs:write" || cap.starts_with("secrets:")
+            if important != priority { continue }
+            let label = extension_permission(cap)
+            if !shown.contains(label) { shown.push(move label) }
+        }
+    }
+    let text = std.text.join(shown, " · ")
+    if caps.len > shown.len() { text.push(" +${caps.len - shown.len()}") }
+    move text
 }
 
-priv fn entry_matches_query(e: ExtensionEntry, q: str) -> bool {
-    if q.is_empty() { return true }
-    if std.text.lower(e.name).contains(q) || std.text.lower(e.summary).contains(q) ||
-        std.text.lower(e.id).contains(q) || std.text.lower(e.data_owner).contains(q) ||
-        std.text.lower(e.package_source).contains(q) {
-        return true
+priv fn entry_matches_query(e: ExtensionEntry, terms: [str]) -> bool {
+    if terms.len == 0 { return true }
+    let text = "${e.name} ${e.id} ${e.summary} ${e.version} ${e.category} ${e.source} ${ext_source_label(e.source)}"
+    text.push(" ${e.package_source} ${e.origin_path} ${e.data_owner} ${e.error}")
+    if !e.trusted { text.push(" 待信任") }
+    if !e.healthy || !e.error.is_empty() { text.push(" 异常") }
+    for ep in e.extension_points { text.push(" $ep ${ext_point_label(ep)}") }
+    for cap in e.capabilities { text.push(" $cap ${extension_permission(cap)}") }
+    for badge in e.overridden_by { text.push(" ${badge.by_plugin_id} ${badge.by_plugin_title} ${badge.target_id}") }
+    for badge in e.overrides { text.push(" ${badge.original_plugin_id} ${badge.target_id}") }
+    let folded = std.text.lower(text)
+    for term in terms { if !folded.contains(term) { return false } }
+    true
+}
+
+priv const EXTENSION_SCOPES: [str; 7] = ["all", "builtin", "provider", "plugin", "pi_package", "mcp", "skill"]
+
+priv struct ExtensionResults {
+    rows: Vec<u64> = []
+    counts: [u64; 7] = [0; 7]
+    issues: u64 = 0
+    has_issues: bool = false
+}
+
+priv fn extension_results(mgr: ExtensionManagerState) -> ExtensionResults {
+    let results = ExtensionResults {}
+    let terms = std.text.split_whitespace(std.text.lower(mgr.query))
+    for i in 0..mgr.entries.len() {
+        let e = mgr.entries[i]
+        let issue = extension_issue(e)
+        if issue { results.has_issues = true }
+        if !entry_matches_query(e, terms.view_of()) { continue }
+        results.counts[0] += 1
+        for scope in 1..EXTENSION_SCOPES.len {
+            if e.source == EXTENSION_SCOPES[scope] { results.counts[scope] += 1; break }
+        }
+        if issue { results.issues += 1 }
+        if mgr.only_errors {
+            if !issue { continue }
+        } else if mgr.source_filter != "all" && mgr.source_filter != e.source { continue }
+        results.rows.push(i)
     }
-    for cap in e.capabilities {
-        if std.text.lower(cap).contains(q) { return true }
-    }
-    false
+    move results
 }
 
 priv fn filter_extensions(mgr: ExtensionManagerState) -> Vec<ExtensionEntry> {
     let out = Vec.new<ExtensionEntry>()
-    let q = std.text.lower(mgr.query.trim())
-    for e in mgr.entries {
-        if mgr.source_filter != "all" && e.source != mgr.source_filter { continue }
-        if mgr.only_errors && e.healthy && e.trusted { continue }
-        if !entry_matches_query(e, q) { continue }
-        out.push(e.clone())
-    }
+    for i in extension_results(mgr).rows { out.push(mgr.entries[i].clone()) }
     move out
+}
+
+priv enum ExtensionNavigation {
+    Focus { target: ui.Id, reveal: ui.Id = ui.Id.none() }
+    Clear { target: ui.Id }
+    Show { id: str, target: ui.Id }
+    Toggle { id: str }
+    Close { target: ui.Id }
+}
+
+priv fn extension_nav(move action: ExtensionNavigation) -> Msg { .ExtensionNavigation { action: move action } }
+
+priv fn navigate_extensions(mut s: State, action: ExtensionNavigation, mut cmds: ui.Cmds<Msg>) {
+    if !in_settings(s) || s.controls.settings_tab != "extensions" || s.nav { return }
+    let target = match action {
+        .Focus { target, .. } => target
+        .Clear { target } => {
+            control_action(mut s, .SearchExtensions { query: "" })
+            target
+        }
+        .Show { id, target } => {
+            s.ext_manager.expanded = id.clone()
+            target
+        }
+        .Toggle { id } => {
+            s.ext_manager.expanded = if s.ext_manager.expanded == id { "" } else { id.clone() }
+            return
+        }
+        .Close { target } => {
+            s.ext_manager.expanded = ""
+            target
+        }
+    }
+    let visible = if action is .Focus { reveal, .. } && !reveal.is_none() { reveal } else { target }
+    s.pending_reveal = .Some(ScrollTarget { viewport: ui.key("root").child("body").child("settings"), target: visible })
+    cmds.focus(target)
 }
 
 priv fn extension_badge_pill(s: State, mut v: ui.View<Msg>, key: str, label: str, fg: u32, t: bloodlineui.Theme) {
@@ -289,10 +387,10 @@ priv fn pi_package_installer_card(s: State, mgr: ExtensionManagerState, mut v: u
                 })
             }) { mut v =>
                 line(mut v, "title", "确认安装来源与版本", t.text, 13.0, true)
-                line(mut v, "name", "名称：${pv.resolved_name}  ·  版本/引用：${if pv.version_or_ref.is_empty() { "latest" } else { pv.version_or_ref.clone() }}", t.text, 12.0, false)
-                line(mut v, "src", "来源：${pv.source}", t.muted, 11.5, false)
+                extension_value(mut v, "name", "名称：${pv.resolved_name}  ·  版本/引用：${if pv.version_or_ref.is_empty() { "latest" } else { pv.version_or_ref.clone() }}", t.text, 56.0)
+                extension_value(mut v, "src", "来源：${pv.source}", t.muted, 56.0)
                 if !pv.target_dir.is_empty() {
-                    line(mut v, "dir", "安装位置：${pv.target_dir}（仅限当前实例）", t.muted, 11.5, false)
+                    extension_value(mut v, "dir", "安装位置：${pv.target_dir}（仅限当前实例）", t.muted, 56.0)
                 }
                 line(mut v, "trust-note", "安装即视为信任该扩展包在当前实例中运行。", t.warning, 11.5, false)
                 v.row("ops", ui.Box { gap: 6.0, align: .Center }) { mut v =>
@@ -335,7 +433,7 @@ priv fn pi_package_installer_card(s: State, mgr: ExtensionManagerState, mut v: u
                     let status = if cand.already_installed { "已安装" } else { "待导入" }
                     let ink = if cand.already_installed { t.muted } else { t.accent }
                     v.row("cand:$ci", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                        line(mut v, "src", "${cand.resolved_name} (${cand.source})", t.text, 11.5, false)
+                        extension_value(mut v, "src", "${cand.resolved_name} (${cand.source})", t.text, 96.0)
                         v.text_box("st", status, .Hug, .Hug, v.style(ui.Style {
                             font: theme_font(s, 11.0, false), color: .Some(bloodlineui.color(ink)), text_trim: .Cap
                         }))
@@ -364,7 +462,7 @@ priv fn pi_package_installer_card(s: State, mgr: ExtensionManagerState, mut v: u
                     v.col("meta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                         let name = if pkg.title.is_empty() { pkg.id.clone() } else { pkg.title.clone() }
                         line(mut v, "name", "$name ${if pkg.version.is_empty() { "" } else { "v${pkg.version}" }}", t.text, 12.5, true)
-                        line(mut v, "src", pkg.source_spec, t.muted, 11.0, false)
+                        extension_value(mut v, "src", pkg.source_spec, t.muted, 100.0)
                     }
                     icon_button(mut v, "upd", .Refresh, "更新此包", t,
                         bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: mgr.package_busy || !s.online },
@@ -400,6 +498,9 @@ priv fn project_trust_card(s: State, mgr: ExtensionManagerState, mut v: ui.View<
                     !s.online)
             }
         }
+        if !pt.trusted && !pt.blocked_reason.is_empty() {
+            extension_value(mut v, "blocked", pt.blocked_reason, t.warning, 32.0)
+        }
         let total_disc = pt.discovered_extensions.len() + pt.discovered_native_plugins.len()
         if total_disc > 0 {
             line(mut v, "disc", "检测到 $total_disc 个项目扩展（Pi: ${pt.discovered_extensions.len()} · 原生: ${pt.discovered_native_plugins.len()}）", t.muted, 11.5, false)
@@ -426,7 +527,7 @@ priv fn picompat_node_card(s: State, mgr: ExtensionManagerState, mut v: ui.View<
             icons.icon(mut v, "ic", .Terminal, 15.0, badge_ink)
             v.col("info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                 line(mut v, "title", "Pi 兼容运行时 (amazme.pi-compat)", t.text, 13.5, true)
-                line(mut v, "status", badge_txt, badge_ink, 11.5, false)
+                extension_value(mut v, "status", badge_txt, badge_ink, 92.0)
             }
             icon_button(mut v, "refresh-node", .Refresh, "重新检测 Node 路径", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: !s.online },
@@ -445,135 +546,241 @@ priv fn picompat_node_card(s: State, mgr: ExtensionManagerState, mut v: ui.View<
     }
 }
 
+priv fn extension_scope(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, label: str,
+    count: u64, active: bool, move action: Msg, issue: bool = false) {
+    let ink = if issue && count > 0 { t.warning } else if active { t.accent } else { t.text }
+    v.row(key, ui.Box {
+        w: .Hug, h: .Fixed { pt: 28.0 }, gap: 4.0, align: .Center, pad: ui.Insets.xy(7.0, 0.0)
+        style: v.style(ui.Style {
+            radius: 7.0, squircle: true, corners: .Squircle
+            bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
+            hover_bg: .Some(if active { glass_accent_fill(t) } else { glass_hover_bg(t) })
+            pressed_bg: .Some(glass_pressed_bg(t))
+        })
+    }) { mut v =>
+        v.text_box("label", label, .Hug, .Hug, v.style(ui.Style {
+            font: ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM }, text_trim: .Cap, color: .Some(bloodlineui.color(ink))
+        }))
+        v.text_box("count", "$count", .Hug, .Hug, v.style(ui.Style {
+            font: tabular_font(11.5, false), text_trim: .Cap, color: .Some(bloodlineui.color(if active { ink } else { t.muted }))
+        }))
+    }
+    v.on_click(move action)
+    v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "$count")
+    v.describe_label("$label，$count 项")
+}
+
+priv fn extension_toolbar(mgr: ExtensionManagerState, results: ExtensionResults, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let root = v.scope_id()
+    let query = root.child("search-bar").child("search").child("query")
+    v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, extension_nav(.Focus { target: query }))
+    let first = root.child("entries-card").child("ext:0").child("info")
+    let has_results = !results.rows.is_empty()
+    let first_id = if has_results { extension_entry_id(mgr.entries[results.rows[0]]) } else { "" }
+    let empty = mgr.query.is_empty()
+    let active_query = !mgr.query.trim().is_empty()
+    // Leave room for the keyboard focus ring inside the settings scroll clip.
+    v.row("search-bar", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 4.0 } }) { mut v =>
+        v.row("search", ui.Box {
+            h: .Fixed { pt: 34.0 }, gap: 6.0, pad: ui.Insets.xy(9.0, 0.0), align: .Center
+            style: v.style(ui.Style {
+                bg: .Some(bloodlineui.color(t.page)), radius: 9.0, squircle: true, corners: .Squircle, focus_for: query
+                border_w: 0.75, border: .Some(glass_hairline(t)), hover_border: .Some(glass_accent_border(t))
+            })
+        }) { mut v =>
+            icons.icon(mut v, "icon", .Search, 15.0, t.muted)
+            v.field("query", "搜索扩展、技能、ID 或权限", mgr.query, ui.FieldSpec {
+                h: .Fixed { pt: 30.0 }, style: v.style(ui.Style {
+                    font: ui.Font { size_pt: 13.0 }, color: .Some(bloodlineui.color(if empty { t.muted } else { t.text }))
+                    bg: .Some(ui.Color.clear()), caret_ink: .Some(bloodlineui.color(t.accent)), pad: ui.Insets.xy(2.0, 5.0)
+                })
+            }) { move value => control(.SearchExtensions { query: move value }) }
+            v.on_input { move event =>
+                match event.kind {
+                    .Key { .. } if event.mods.cmd || event.mods.opt || event.mods.ctrl || event.mods.shift => .Pass
+                    .Key { key: .Escape, repeat: false } if !empty => .Send(control(.SearchExtensions { query: "" }))
+                    .Key { key: .Down, repeat: false } if has_results => .Send(extension_nav(.Focus { target: first }))
+                    .Key { key: .Enter, repeat: false } if active_query && has_results =>
+                        .Send(extension_nav(.Show { id: first_id.clone(), target: first }))
+                    _ => .Pass
+                }
+            }
+            v.describe_label("搜索扩展与技能")
+            if !empty {
+                icon_button(mut v, "clear", .Close, "清空扩展搜索", t, bloodlineui.Action { kind: .Ghost, height: 22.0 },
+                    extension_nav(.Clear { target: query }), "Esc")
+            }
+        }
+        icon_button(mut v, "refresh", .Refresh, "刷新扩展列表", t,
+            bloodlineui.Action { kind: .Ghost, height: 30.0 }, control(.RefreshExtensions))
+        let installer = root.child("pkg-installer")
+        icon_pill(mut v, "install", .Plus, "安装", t, bloodlineui.Action { kind: .Secondary, height: 30.0 },
+            extension_nav(.Focus { target: installer.child("source-row").child("pkg-source"), reveal: installer }),
+            "前往安装来源")
+    }
+    v.row("filters", ui.Box { gap: 3.0, align: .Center }) { mut v =>
+        for i in 0..EXTENSION_SCOPES.len {
+            let src = EXTENSION_SCOPES[i]
+            let label = if src == "builtin" { "内置" } else if src == "plugin" { "外部" } else { ext_source_label(src) }
+            extension_scope(mut v, t, "src:$src", label, results.counts[i],
+                !mgr.only_errors && mgr.source_filter == src, control(.FilterExtSource { source: src.clone() }))
+        }
+        if results.has_issues {
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+            extension_scope(mut v, t, "only-errors", "异常", results.issues, mgr.only_errors, control(.ToggleExtErrors), true)
+            hint_for(mut v, "查看故障与待信任的扩展", t, "only-errors")
+        }
+    }
+}
+
+priv fn extension_value(mut v: ui.View<Msg>, key: str, value: str, ink: u32, reserved: f32) {
+    let canvas = if v.width() < BREAKPOINT { v.width() } else { v.width() - SIDEBAR_WIDTH - 1.0 }
+    let pad = if v.width() < BREAKPOINT { 14.0f32 } else { centered_padding(v.width(), canvas, 24.0) }
+    let room = std.f32.max(40.0, canvas - pad * 2.0 - reserved)
+    let font = ui.Font { size_pt: 12.0 }
+    v.col(key, ui.Box { gap: 1.0 }) { mut v =>
+        let style = v.style(ui.Style { font, text_trim: .Cap, color: .Some(bloodlineui.color(ink)) })
+        let at = 0u64
+        while at < value.len() {
+            let before = at
+            let columns = std.f32.max(8.0, room / 5.5).to_u64()
+            let part = loop {
+                at = before
+                let text = reading_line(value, columns, mut at)
+                let width = v.measure_text(text, font)
+                if width <= room || columns <= 4 { break move text }
+                columns = std.num.max(4u64, std.num.min(columns - 1, (columns.to_f32() * room / width).to_u64()))
+            }
+            if at <= before { break }
+            v.text_box("line:$before", part, .Fill, .Fixed { pt: 17.0 }, style)
+        }
+    }
+}
+
+priv fn extension_detail(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, label: str, value: str, warning: bool = false) {
+    if value.is_empty() { return }
+    v.row(key, ui.Box { gap: 8.0 }) { mut v =>
+        v.text_box("label", label, .Fixed { pt: 60.0 }, .Fixed { pt: 17.0 }, v.style(ui.Style {
+            font: ui.Font { size_pt: 12.0 }, text_trim: .Cap, color: .Some(bloodlineui.color(t.muted))
+        }))
+        extension_value(mut v, "value", value, if warning { t.warning } else { t.text }, 104.0)
+    }
+}
+
+priv fn extension_details(e: ExtensionEntry, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    v.col("details", ui.Box { gap: 4.0, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 12.0 } }) { mut v =>
+        extension_detail(mut v, t, "name", "名称", e.name)
+        extension_detail(mut v, t, "identity", "标识", extension_entry_id(e))
+        extension_detail(mut v, t, "version", "版本", e.version)
+        extension_detail(mut v, t, "source", "包来源", e.package_source)
+        extension_detail(mut v, t, "origin", "路径", e.origin_path)
+        if !e.trusted { extension_detail(mut v, t, "trust", "信任", "尚未信任，扩展不会加载", true) }
+        extension_detail(mut v, t, "error", "异常", e.error, true)
+        extension_detail(mut v, t, "summary", "说明", e.summary)
+        extension_detail(mut v, t, "permissions", "声明权限", std.text.join(e.capabilities, " · "))
+        let points = Vec.new<str>()
+        for ep in e.extension_points { points.push(ext_point_label(ep)) }
+        extension_detail(mut v, t, "points", "扩展点", std.text.join(points, " · "))
+        extension_detail(mut v, t, "owner", "数据归属", e.data_owner)
+        for i in 0..e.overridden_by.len() {
+            extension_detail(mut v, t, "incoming:$i", "被覆盖", extension_override(e.overridden_by[i], true))
+        }
+        for i in 0..e.overrides.len() {
+            extension_detail(mut v, t, "outgoing:$i", "覆盖", extension_override(e.overrides[i], false))
+        }
+    }
+}
+
+priv fn extension_row(s: State, e: ExtensionEntry, expanded: bool, i: u64, count: u64, query: ui.Id,
+    mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let eid = extension_entry_id(e)
+    let name = if e.name.is_empty() { eid.clone() } else { e.name.clone() }
+    let broken = !e.healthy || !e.error.is_empty()
+    let parent = v.scope_id()
+    let info = parent.child("ext:$i").child("info")
+    let source = ext_source_label(e.source)
+    let permissions = capability_summary_text(e.capabilities.view_of())
+    let meta = if !permissions.is_empty() { "$source · $permissions" }
+        else if !e.summary.is_empty() && !broken { "$source · ${e.summary}" } else { source.clone() }
+    v.row("ext:$i", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(10.0, 3.0) }) { mut v =>
+        v.col("info", ui.Box {
+            gap: 3.0, pad: ui.Insets.xy(6.0, 6.0)
+            style: v.style(ui.Style {
+                radius: 6.0, hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t))
+            })
+        }) { mut v =>
+            v.row("head", ui.Box { gap: 6.0, align: .Center, h: .Fixed { pt: 18.0 } }) { mut v =>
+                v.text_box("name", name, .Fill, .Hug, v.style(ui.Style {
+                    font: theme_font(s, 13.5, true), color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                }))
+                if e.has_service_facet || e.has_session_facet {
+                    let label = if e.has_service_facet && e.has_session_facet { "服务与会话" }
+                        else if e.has_service_facet { "服务" } else { "会话" }
+                    extension_badge_pill(s, mut v, "facet", label, t.muted, t)
+                }
+                if !e.overridden_by.is_empty() { extension_badge_pill(s, mut v, "overridden-by", "已被覆盖", t.warning, t) }
+                if !e.overrides.is_empty() { extension_badge_pill(s, mut v, "overrides", "覆盖内置", t.accent, t) }
+                if !e.trusted { extension_badge_pill(s, mut v, "untrusted", "待信任", t.warning, t) }
+                icons.icon(mut v, "chevron", if expanded { .ChevronDown } else { .ChevronRight }, 13.0, t.muted)
+            }
+            line(mut v, if permissions.is_empty() { "meta" } else { "caps" }, meta, t.muted, 11.5, false)
+            if broken {
+                line(mut v, "error", if e.error.is_empty() { "扩展不可用" } else { e.error.clone() }, t.warning, 11.5, false)
+            }
+        }
+        v.on_click(extension_nav(.Toggle { id: eid.clone() }))
+        if i + 1 < count {
+            v.on_key(.Down, ui.Mods {}, extension_nav(.Focus { target: parent.child("ext:${i + 1}").child("info") }))
+        }
+        let previous = if i > 0 { parent.child("ext:${i - 1}").child("info") } else { query }
+        v.on_key(.Up, ui.Mods {}, extension_nav(.Focus { target: previous }))
+        v.on_key(.Escape, ui.Mods {}, extension_nav(.Close { target: query }))
+        if expanded { v.on_key(.Left, ui.Mods {}, extension_nav(.Close { target: info })) }
+        else { v.on_key(.Right, ui.Mods {}, extension_nav(.Show { id: eid.clone(), target: info })) }
+        v.describe_label("$name，$meta")
+        v.describe_click_label(if expanded { "收起详情" } else { "展开详情" })
+        if !extension_issue(e) && e.toggleable {
+            toggle_switch(mut v, "toggle:$eid", e.enabled, name, t, control(.ToggleExtension { id: eid.clone() }))
+        } else {
+            v.row("state", ui.Box { w: .Fixed { pt: 38.0 }, align: .Center, justify: .Center }) { mut v =>
+                if extension_issue(e) {
+                    icons.icon(mut v, "issue", .AlertTriangle, 15.0, t.warning)
+                    v.describe_label(if broken { "扩展异常" } else { "待信任" })
+                } else {
+                    v.text_box("core", if e.source == "builtin" { "核心" } else { "固定" }, .Hug, .Hug, v.style(ui.Style {
+                        font: theme_font(s, 11.5, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                    }))
+                }
+            }
+        }
+    }
+    if expanded { extension_details(e, mut v, t) }
+}
+
 priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.View<Msg>, t: bloodlineui.Theme, embedded: bool = false) {
     if !embedded && !mgr.open { return }
-    let shown = filter_extensions(mgr)
-    v.col("ext-manager", ui.Box { gap: 10.0 }) { mut v =>
-        // Search & Unified Source Filter Toolbar
-        v.row("search-bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            v.field("query", "搜索内置模块、供应商、外部插件、Pi 包、权限或技能…", mgr.query,
-                ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
-                control(.SearchExtensions { query: move value })
-            }
-            icon_button(mut v, "refresh", .Refresh, "刷新统一插件注册表", t,
-                bloodlineui.Action { kind: .Ghost, height: 30.0 }, control(.RefreshExtensions))
-        }
-        v.row("filters", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-            for src in ["all", "builtin", "provider", "plugin", "pi_package", "mcp", "skill"] {
-                bloodlineui.action(mut v, "src:$src", ext_source_label(src), t,
-                    bloodlineui.Action { kind: .Ghost, height: 28.0, selected: mgr.source_filter == src },
-                    control(.FilterExtSource { source: src.clone() }))
-            }
-            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-            icon_button(mut v, "only-errors", .AlertTriangle, "仅看异常/待信任项", t,
-                bloodlineui.Action { kind: .Ghost, height: 28.0, selected: mgr.only_errors }, control(.ToggleExtErrors))
-        }
-        // InsetGrouped unified entries card
+    let results = extension_results(mgr)
+    v.col("ext-manager", ui.Box { gap: 8.0 }) { mut v =>
+        extension_toolbar(mgr, results, mut v, t)
+        let query = v.scope_id().child("search-bar").child("search").child("query")
         v.col("entries-card", ui.Box {
-            gap: 0.0, pad: ui.Insets.all(0.0)
-            style: v.style(glass_inner_card_style(s, t, false))
+            gap: 0.0, style: v.style(glass_inner_card_style(s, t, false))
         }) { mut v =>
-            if shown.is_empty() {
+            if results.rows.is_empty() {
                 v.row("empty", ui.Box { pad: ui.Insets.xy(16.0, 18.0), align: .Center }) { mut v =>
-                    let msg = if mgr.entries.is_empty() { "正在读取统一插件注册表…" }
-                        else if mgr.only_errors { "所有插件、供应商与扩展状态均正常。" }
-                        else if mgr.source_filter == "plugin" { "暂未安装外部原生插件（amazme-plugin.json）。" }
-                        else if mgr.source_filter == "pi_package" { "暂未安装 Pi 扩展包，支持通过 npm:/git:/本地路径安装到当前实例。" }
-                        else { "没有匹配的模块、供应商、插件或技能。" }
+                    let msg = if mgr.entries.is_empty() && !s.online { "连接服务后读取扩展列表" }
+                        else if mgr.entries.is_empty() { "正在读取扩展列表…" }
+                        else if !mgr.query.trim().is_empty() { "没有匹配的扩展或技能" }
+                        else if mgr.only_errors { "没有异常或待信任的扩展" }
+                        else { "暂无${ext_source_label(mgr.source_filter)}" }
                     body_text(mut v, "hint", msg, t)
+                    v.describe_live_polite()
                 }
             } else {
-                for i in 0..shown.len() {
-                    if i > 0 {
-                        v.row("sep:$i", ui.Box { pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-                            bloodlineui.divider(mut v, "line", t, false)
-                        }
-                    }
-                    let e = shown[i]
-                    let eid = extension_entry_id(e)
-                    let has_incoming_override = !e.overridden_by.is_empty()
-                    let has_outgoing_override = !e.overrides.is_empty()
-                    let badge_ink = if !e.healthy || !e.trusted { t.warning }
-                        else if has_incoming_override { t.accent }
-                        else if e.enabled { t.success }
-                        else { t.muted }
-                    let ep_tags = Vec.new<str>()
-                    for ep in e.extension_points { ep_tags.push(ext_point_label(ep)) }
-                    let meta_parts = Vec.new<str>()
-                    meta_parts.push(ext_source_label(e.source))
-                    if !e.healthy && !e.error.is_empty() {
-                        meta_parts.push(e.error.clone())
-                    } else if !e.trusted {
-                        meta_parts.push("项目包尚未获得信任")
-                    } else {
-                        if !ep_tags.is_empty() { meta_parts.push(std.text.join(ep_tags, " / ")) }
-                        if !e.package_source.is_empty() { meta_parts.push(e.package_source.clone()) }
-                    }
-                    let meta_text = std.text.join(meta_parts, " · ")
-                    let cap_text = capability_summary_text(e.capabilities.view_of())
-                    v.row("ext:$i", ui.Box {
-                        gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 10.0)
-                    }) { mut v =>
-                        icons.icon(mut v, "status", if e.healthy && e.trusted { .CheckCircle } else { .AlertTriangle }, 14.5, badge_ink)
-                        v.col("info", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
-                            v.row("head", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                                v.text_box("name", e.name, .Hug, .Hug, v.style(ui.Style {
-                                    font: theme_font(s, 13.5, true)
-                                    color: .Some(bloodlineui.color(if e.enabled && e.healthy && e.trusted { t.text } else { t.muted }))
-                                    text_trim: .Cap
-                                }))
-                                if !e.version.is_empty() && (e.source == "plugin" || e.source == "builtin" || e.source == "pi_package") {
-                                    v.text_box("ver", "v${e.version}", .Hug, .Hug, v.style(ui.Style {
-                                        font: tabular_font(11.0, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-                                    }))
-                                }
-                                if e.has_service_facet || e.has_session_facet {
-                                    let facet_lbl = if e.has_service_facet && e.has_session_facet { "service+session" }
-                                        else if e.has_service_facet { "service" } else { "session" }
-                                    extension_badge_pill(s, mut v, "facet", facet_lbl, t.muted, t)
-                                }
-                                if has_incoming_override {
-                                    extension_badge_pill(s, mut v, "overridden-by", override_summary_text(e.overridden_by.view_of(), true), t.warning, t)
-                                }
-                                if has_outgoing_override {
-                                    extension_badge_pill(s, mut v, "overrides", override_summary_text(e.overrides.view_of(), false), t.accent, t)
-                                }
-                                if !e.trusted {
-                                    extension_badge_pill(s, mut v, "untrusted", "待信任", t.warning, t)
-                                }
-                            }
-                            v.text_box("meta", meta_text, .Fill, .Hug, v.style(ui.Style {
-                                font: theme_font(s, 11.5, false)
-                                color: .Some(bloodlineui.color(if !e.healthy || !e.trusted { t.warning } else { t.muted }))
-                                text_trim: .Cap
-                            }))
-                            if !cap_text.is_empty() {
-                                v.text_box("caps", cap_text, .Fill, .Hug, v.style(ui.Style {
-                                    font: tabular_font(10.5, false)
-                                    color: .Some(bloodlineui.color(t.muted))
-                                    text_trim: .Cap
-                                }))
-                            }
-                        }
-                        if e.toggleable && e.healthy && e.trusted {
-                            toggle_switch(mut v, "toggle", e.enabled, e.name, t,
-                                control(.ToggleExtension { id: eid.clone() }), false, e.summary)
-                        } else if !e.toggleable {
-                            v.text_box("core", "核心", .Hug, .Hug, v.style(ui.Style {
-                                font: theme_font(s, 11.5, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-                            }))
-                        } else if !e.trusted {
-                            v.text_box("trust-wait", "待信任", .Hug, .Hug, v.style(ui.Style {
-                                font: theme_font(s, 11.5, false), color: .Some(bloodlineui.color(t.warning)), text_trim: .Cap
-                            }))
-                        } else {
-                            v.text_box("broken", "异常", .Hug, .Hug, v.style(ui.Style {
-                                font: theme_font(s, 11.5, false), color: .Some(bloodlineui.color(t.warning)), text_trim: .Cap
-                            }))
-                        }
-                    }
-                    let tip = if e.summary.is_empty() { "${e.name} · ${ext_source_label(e.source)}" } else { e.summary.clone() }
-                    hint_for(mut v, tip, t, "ext:$i")
+                for i in 0..results.rows.len() {
+                    if i > 0 { settings_row_divider(mut v, "sep:$i", t) }
+                    let e = mgr.entries[results.rows[i]]
+                    extension_row(s, e, mgr.expanded == extension_entry_id(e), i, results.rows.len(), query, mut v, t)
                 }
             }
         }
@@ -588,11 +795,11 @@ priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.V
             line(mut v, "title", "插件数据归属迁移（data_owner）", t.text, 13.5, true)
             line(mut v, "desc", "将旧插件 data_owner 下的 KV 与表数据原子迁移到新归属（默认禁止覆盖冲突键）。", t.muted, 11.5, false)
             v.row("fields", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.field("from", "源 data_owner（如 old.plugin）", mgr.migrate_from,
+                v.field("from", "原归属 ID", mgr.migrate_from,
                     ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
                         control(.EditMigrateOwner { field: "from", value: move value })
                     }
-                v.field("to", "目标 data_owner（如 new.plugin）", mgr.migrate_to,
+                v.field("to", "新归属 ID", mgr.migrate_to,
                     ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
                         control(.EditMigrateOwner { field: "to", value: move value })
                     }
@@ -621,7 +828,7 @@ priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.V
                 let p_desc = if !mgr.pi_packages_dir.is_empty() {
                     if mgr.pi_packages_dir_exists { "Pi 包：${mgr.pi_packages_dir}" } else { "Pi 包目录：${mgr.pi_packages_dir}（尚未创建）" }
                 } else { "原生插件使用 amazme-plugin.json，Pi 包隔离安装在当前实例目录中" }
-                line(mut v, "path", p_desc, t.muted, 12.0, false)
+                extension_value(mut v, "path", p_desc, t.muted, 74.0)
             }
             icon_button(mut v, "reveal-plugins", .FolderOpen, "在访达中显示实例插件目录", t,
                 bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: pi_reveal.is_empty() },
@@ -641,7 +848,7 @@ priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.V
                 let path_desc = if !mgr.mcp_config_path.is_empty() {
                     if mgr.mcp_config_exists { mgr.mcp_config_path.clone() } else { "${mgr.mcp_config_path}（尚未创建）" }
                 } else { "仅加载当前实例的本地配置" }
-                line(mut v, "path", path_desc, t.muted, 12.0, false)
+                extension_value(mut v, "path", path_desc, t.muted, 74.0)
             }
             icon_button(mut v, "reveal-mcp", .FolderOpen, "在访达中显示 mcp.json", t,
                 bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: reveal_target.is_empty() },
