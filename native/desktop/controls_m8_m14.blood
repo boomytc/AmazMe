@@ -167,10 +167,13 @@ priv struct ProviderProbeResult {
 
 @derive(std.Json, Eq)
 priv struct ExtensionsListPayload {
+    host_version: str = providers.AMAZME_ENGINE_VERSION
     mcp_config_path: str = ""
     mcp_config_exists: bool = false
     plugins_dir: str = ""
     plugins_dir_exists: bool = false
+    pi_packages_dir: str = ""
+    pi_packages_dir_exists: bool = false
     entries: Vec<ExtensionEntry> = []
 }
 
@@ -691,15 +694,23 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         "extensions_list" => {
             if decode_opt<ExtensionsListPayload>(reply.content) is .Some(payload) {
                 let disabled = Vec.new<str>()
+                let enabled = Vec.new<str>()
                 for e in payload.entries {
-                    if e.toggleable && !e.enabled { disabled.push(extension_entry_id(e)) }
+                    if e.toggleable && e.healthy && e.trusted {
+                        if e.default_enabled && !e.enabled { disabled.push(extension_entry_id(e)) }
+                        if !e.default_enabled && e.enabled { enabled.push(extension_entry_id(e)) }
+                    }
                 }
                 s.ext_manager.prefs.disabled_ids = move disabled
+                s.ext_manager.prefs.enabled_ids = move enabled
+                s.ext_manager.host_version = if !payload.host_version.is_empty() { payload.host_version } else { providers.AMAZME_ENGINE_VERSION }
                 s.ext_manager.entries = move payload.entries
                 s.ext_manager.mcp_config_path = if !payload.mcp_config_path.is_empty() { payload.mcp_config_path } else { reply.message.clone() }
                 s.ext_manager.mcp_config_exists = payload.mcp_config_exists
                 s.ext_manager.plugins_dir = move payload.plugins_dir
                 s.ext_manager.plugins_dir_exists = payload.plugins_dir_exists
+                s.ext_manager.pi_packages_dir = move payload.pi_packages_dir
+                s.ext_manager.pi_packages_dir_exists = payload.pi_packages_dir_exists
                 s.controls.ext_prefs_loaded = true
                 s.controls.ext_prefs_pending = false
                 sync_extension_runtime(mut s)
@@ -724,6 +735,9 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             s.controls.status_line = if req.expected == "ui_prefs" { "界面偏好已同步" }
                 else if req.expected == "extensions" { "扩展与插件状态已同步" }
                 else { "模型偏好已同步" }
+            if req.expected == "extensions" && s.ext_manager.open {
+                enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+            }
         }
         "attach_image" => {
             s.controls.status_line = "已附带媒体文件 (${s.media_preview.items.len()})"
@@ -1297,7 +1311,10 @@ priv fn control_action(mut s: State, action: ControlAction) {
         }
         .ToggleExtension { id } => {
             if id.is_empty() { return }
-            let next = providers.toggle_extension_enabled(mut s.ext_manager.prefs, id)
+            let default_on = for e in s.ext_manager.entries {
+                if extension_entry_id(e) == id { break e.default_enabled }
+            } else { true }
+            let next = providers.toggle_extension_enabled_with_default(mut s.ext_manager.prefs, id, default_on)
             for e in mut s.ext_manager.entries {
                 if extension_entry_id(e) == id && e.toggleable {
                     e.enabled = next

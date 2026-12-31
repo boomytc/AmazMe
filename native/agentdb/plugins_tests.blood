@@ -1,0 +1,150 @@
+namespace agentdb
+
+test "v14 schema isolates plugin KV and tables by data_owner and migrates data_owner atomically" {
+    provide { std.sys.MemFs } {
+        let store = open("/p0-plugins.db", 1000)?
+        defer close(move store)
+        assert integer(store.db.query("PRAGMA user_version")?, 0, 0)? == SCHEMA_VERSION
+
+        // data_owner isolation for KV & structured table rows
+        assert plugin_kv_set(mut store, "acme.old-id", "cursor", "42", 1010)?
+        assert plugin_kv_set(mut store, "other.plugin", "cursor", "99", 1011)?
+        assert plugin_kv_get(mut store, "acme.old-id", "cursor")? is .Some(v1) && v1.value == "42"
+        assert plugin_kv_get(mut store, "other.plugin", "cursor")? is .Some(v2) && v2.value == "99"
+
+        assert plugin_table_put(mut store, PluginTableRow { data_owner: "acme.old-id", table_name: "rules", row_key: "r1", value: "{\"active\":true}" }, 1020)?
+        assert plugin_table_put(mut store, PluginTableRow { data_owner: "other.plugin", table_name: "rules", row_key: "r1", value: "{\"active\":false}" }, 1021)?
+        assert plugin_table_query(mut store, "acme.old-id", "rules")?.len() == 1
+
+        // Installed package & project trust persistence
+        assert upsert_installed_package(mut store, InstalledPackageRecord {
+            id: "acme.old-id", kind: "plugin", title: "Acme Lint", version: "1.0.0"
+            source_spec: "local:/tmp/acme", install_path: "/tmp/acme", data_owner: "acme.old-id"
+            manifest_json: "{}", enabled: true, trusted: true
+        }, 1030)?
+        assert set_project_package_trust(mut store, TrustedProjectPackage {
+            project_root: "/proj/app", package_path: ".pi/ext.ts", fingerprint: "sha256:abc", trusted: true
+        }, 1035)?
+        assert is_project_package_trusted(mut store, "/proj/app", ".pi/ext.ts", "sha256:abc")?
+        assert !is_project_package_trusted(mut store, "/proj/app", ".pi/ext.ts", "sha256:changed")?
+
+        // Collision check when overwrite=false
+        assert plugin_kv_set(mut store, "acme.new-id", "cursor", "existing", 1040)?
+        let blocked = migrate_data_owner(mut store, "acme.old-id", "acme.new-id", false, 1050)?
+        assert blocked.conflict && blocked.kv_moved == 0
+
+        // Overwrite migration moves KV, tables, and updates installed_packages.data_owner atomically
+        let moved = migrate_data_owner(mut store, "acme.old-id", "acme.new-id", true, 1060)?
+        assert !moved.conflict && moved.kv_moved == 1 && moved.rows_moved == 1 && moved.packages_updated == 1
+        assert plugin_kv_get(mut store, "acme.old-id", "cursor")?.is_none()
+        assert plugin_kv_get(mut store, "acme.new-id", "cursor")? is .Some(nv) && nv.value == "42"
+        assert plugin_table_get(mut store, "acme.new-id", "rules", "r1")?.is_some()
+        assert plugin_kv_get(mut store, "other.plugin", "cursor")? is .Some(ov) && ov.value == "99"
+        let pkgs = list_installed_packages(mut store)?
+        assert pkgs.len() == 1 && pkgs[0].data_owner == "acme.new-id"
+
+        // SQL prefix filtering happens before LIMIT (no truncation when earlier keys exceed limit)
+        for i in 0u64..12 {
+            assert plugin_table_put(mut store, PluginTableRow {
+                data_owner: "acme.prefix", table_name: "items", row_key: "a_$i", value: "$i"
+            }, 1070 + i)?
+        }
+        for i in 0u64..5 {
+            assert plugin_table_put(mut store, PluginTableRow {
+                data_owner: "acme.prefix", table_name: "items", row_key: "z%_$i", value: "$i"
+            }, 1090 + i)?
+        }
+        let z_rows = plugin_table_query(mut store, "acme.prefix", "items", "z%_", 3)?
+        assert z_rows.len() == 3 && z_rows[0].row_key == "z%_0" && z_rows[2].row_key == "z%_2"
+        let z_rpc = request(mut store, agent.Request {
+            op: "plugin_table_query"
+            text: "{\"data_owner\":\"acme.prefix\",\"table_name\":\"items\",\"prefix\":\"z%_\",\"limit\":3}"
+        }, 1100)?
+        assert z_rpc.status == "ok" && z_rpc.content.contains("z%_0") && z_rpc.content.contains("z%_2")
+    }
+}
+
+test "v14 session custom entries and entry labels persist and cascade delete with session" {
+    provide { std.sys.MemFs } {
+        let store = open("/p0-session-entries.db", 2000)?
+        defer close(move store)
+        let created = request(mut store, agent.Request { op: "create", id: "c1", session: "s-pi", folder: "/proj/pi" }, 2000, "root-pi")?
+        assert created.status == "ok"
+
+        let e1 = append_custom_entry(mut store, "s-pi", SessionCustomEntry {
+            id: "ce-custom-1", parent_id: "msg-1", custom_type: "my-ext:state", data: "{\"count\":3}"
+        }, 2010)?
+        assert e1 is .Some(saved) && saved.seq == 1 && saved.id == "ce-custom-1"
+        assert set_entry_label(mut store, "s-pi", "ce-custom-1", "checkpoint-a", 2020)?
+
+        let entries = list_custom_entries(mut store, "s-pi")?
+        let labels = list_entry_labels(mut store, "s-pi")?
+        assert entries.len() == 1 && labels.len() == 1 && labels[0].label == "checkpoint-a"
+
+        // Empty label clears existing label (Pi setLabel(id, undefined) semantics)
+        assert set_entry_label(mut store, "s-pi", "ce-custom-1", "", 2030)?
+        assert list_entry_labels(mut store, "s-pi")?.is_empty()
+
+        // Re-add label and verify session cascade delete cleans up both tables without FK violations
+        assert set_entry_label(mut store, "s-pi", "ce-custom-1", "final", 2040)?
+        let del = request(mut store, agent.Request { op: "delete", id: "d1", session: "s-pi" }, 2050)?
+        assert del.status == "ok"
+        assert list_custom_entries(mut store, "s-pi")?.is_empty()
+        assert list_entry_labels(mut store, "s-pi")?.is_empty()
+    }
+}
+
+test "v13 database upgrades cleanly to v14 migrating legacy ModelPrefs provider IDs without data loss" {
+    provide { std.sys.MemFs } {
+        let legacy_prefs = """
+        {
+          "global_default": "gemini:gemini-3.5-flash",
+          "local_memory": "moonshot-cn:kimi-k2",
+          "project_defaults": [{"key": "/proj/a", "value": "moonshot:kimi-k2"}],
+          "favorites": [{"key": "acct1|gemini:gemini-3.5-flash", "value": "1"}],
+          "thinking_by_model": [
+            {"key": "gemini:gemini-3.5-flash", "value": "high"},
+            {"key": "moonshot-cn:kimi-k2", "value": "medium"},
+            {"key": "deepseek-flash", "value": "low"}
+          ],
+          "cross_provider_grants": ["gemini", "moonshot-cn->openai"],
+          "providers": [
+            {"id": "gemini", "name": "Google Gemini", "enabled": true, "custom_models": [{"id": "my-gem", "provider": "gemini"}]},
+            {"id": "moonshot-cn", "name": "Moonshot CN", "enabled": true, "disabled_models": ["old-m"]}
+          ]
+        }
+        """
+        {
+            let store = open("/migrate14.db", 1000)?
+            defer close(move store)
+            let _ = request(mut store, agent.Request { op: "set_prefs", id: "p1", text: legacy_prefs }, 1010)?
+            let _ = store.db.exec("""
+                DROP TABLE trusted_project_packages;
+                DROP TABLE installed_packages;
+                DROP TABLE session_entry_labels;
+                DROP TABLE session_custom_entries;
+                DROP TABLE plugin_table_rows;
+                DROP TABLE plugin_kv;
+                PRAGMA user_version=13;
+                """)?
+        }
+        {
+            let reopened = open("/migrate14.db", 2000)?
+            defer close(move reopened)
+            assert integer(reopened.db.query("PRAGMA user_version")?, 0, 0)? == SCHEMA_VERSION
+            let loaded = load_prefs_json(mut reopened)?
+            assert loaded.contains("google:gemini-3.5-flash")
+            assert loaded.contains("moonshotai-cn:kimi-k2")
+            assert loaded.contains("moonshotai:kimi-k2")
+            assert loaded.contains("acct1|google:gemini-3.5-flash")
+            assert loaded.contains("\"key\":\"google:gemini-3.5-flash\",\"value\":\"high\"")
+            assert loaded.contains("\"key\":\"moonshotai-cn:kimi-k2\",\"value\":\"medium\"")
+            assert loaded.contains("\"key\":\"deepseek-flash\",\"value\":\"low\"")
+            assert loaded.contains("moonshotai-cn->openai")
+            assert loaded.contains("\"id\":\"google\"")
+            assert loaded.contains("\"id\":\"moonshotai-cn\"")
+            assert v14_legacy_provider_aliases("google").contains("gemini")
+            assert v14_legacy_provider_aliases("moonshotai-cn").contains("moonshot-cn")
+        }
+    }
+}

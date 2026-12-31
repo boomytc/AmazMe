@@ -1,6 +1,6 @@
 namespace agentdb
 
-pub const SCHEMA_VERSION: u64 = 13
+pub const SCHEMA_VERSION: u64 = 14
 
 pub linear struct Store {
     db: bsqlite.Database
@@ -29,7 +29,7 @@ priv fn decode<T: std.Json>(raw: str) -> T fails { bsqlite.Error } {
 
 priv fn init(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
     let version = integer(db.query("PRAGMA user_version")?, 0, 0)?
-    if version > 13 { fail .Unsupported }
+    if version > 14 { fail .Unsupported }
     let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA fullfsync=ON")?
     if cell(db.query("PRAGMA journal_mode")?, 0, 0)? != "wal" ||
         integer(db.query("PRAGMA synchronous")?, 0, 0)? != 2 ||
@@ -98,6 +98,7 @@ pub fn open(path: str, now: u64 = 0) -> Store needs { std.sys.Fs } fails { bsqli
     if integer(db.query("PRAGMA user_version")?, 0, 0)? == 10 { upgrade_runner(mut db)? }
     if integer(db.query("PRAGMA user_version")?, 0, 0)? == 11 { upgrade_swarm(mut db)? }
     if integer(db.query("PRAGMA user_version")?, 0, 0)? == 12 { upgrade_m13(mut db)? }
+    if integer(db.query("PRAGMA user_version")?, 0, 0)? == 13 { upgrade_p0_plugins(mut db)? }
     let _ = db.exec("CREATE INDEX IF NOT EXISTS events_run ON events(sid,run,seq) WHERE kind!='partial'")?
     recover(mut db, now)?
     Store { db: move db }

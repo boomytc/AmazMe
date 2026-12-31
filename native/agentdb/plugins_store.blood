@@ -1,0 +1,1022 @@
+namespace agentdb
+
+@derive(std.Json, Eq)
+pub struct PluginKvItem {
+    pub data_owner: str = ""
+    pub key: str = ""
+    pub value: str = ""
+    pub updated: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct PluginTableRow {
+    pub data_owner: str = ""
+    pub table_name: str = ""
+    pub row_key: str = ""
+    pub value: str = ""
+    pub updated: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct DataOwnerMigrationResult {
+    pub from_owner: str = ""
+    pub to_owner: str = ""
+    pub kv_moved: u64 = 0
+    pub rows_moved: u64 = 0
+    pub packages_updated: u64 = 0
+    pub conflict: bool = false
+    pub message: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct SessionCustomEntry {
+    pub id: str = ""
+    pub sid: str = ""
+    pub parent_id: str = ""
+    pub custom_type: str = ""
+    pub data: str = ""
+    pub created: u64 = 0
+    pub seq: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct SessionEntryLabel {
+    pub sid: str = ""
+    pub target_id: str = ""
+    pub label: str = ""
+    pub updated: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct InstalledPackageRecord {
+    pub id: str = ""
+    pub kind: str = "plugin"
+    pub title: str = ""
+    pub version: str = "0.1.0"
+    pub source_spec: str = ""
+    pub install_path: str = ""
+    pub data_owner: str = ""
+    pub manifest_json: str = ""
+    pub enabled: bool = true
+    pub trusted: bool = true
+    pub installed_at: u64 = 0
+    pub updated_at: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct TrustedProjectPackage {
+    pub project_root: str = ""
+    pub package_path: str = ""
+    pub fingerprint: str = ""
+    pub trusted: bool = false
+    pub decided_at: u64 = 0
+}
+
+@derive(std.Json)
+priv struct V14KeyPair {
+    key: str = ""
+    value: str = ""
+}
+
+@derive(std.Json)
+priv struct V14ModelOverride {
+    model_id: str = ""
+    context_window: u64 = 0
+    max_output: u64 = 0
+}
+
+@derive(std.Json)
+priv struct V14ModelSpec {
+    id: str = ""
+    name: str = ""
+    provider: str = "deepseek"
+    protocol: str = "deepseek"
+    context_window: u64 = 128_000
+    max_output: u64 = 8_192
+    supports_vision: bool = false
+    supports_reasoning: bool = false
+    thinking_levels: Vec<str> = ["off"]
+    input_price_micros: u64 = 0
+    output_price_micros: u64 = 0
+    cache_read_micros: u64 = 0
+    cache_write_micros: u64 = 0
+    fast_eligible: bool = false
+    zdr_supported: bool = false
+    is_default: bool = false
+    source_quality: str = "official"
+}
+
+@derive(std.Json)
+priv struct V14ProviderConfig {
+    id: str = ""
+    name: str = ""
+    protocol: str = ""
+    base_url: str = ""
+    account_label: str = ""
+    enabled: bool = true
+    enabled_models: Vec<str> = []
+    disabled_models: Vec<str> = []
+    custom_models: Vec<V14ModelSpec> = []
+    overrides: Vec<V14ModelOverride> = []
+    zdr_required: bool = false
+    fast_mode: bool = false
+    oauth_slot: str = ""
+}
+
+@derive(std.Json)
+priv struct V14ModelPrefs {
+    global_default: str = "deepseek:deepseek-flash"
+    local_memory: str = ""
+    project_defaults: Vec<V14KeyPair> = []
+    favorites: Vec<V14KeyPair> = []
+    thinking_by_model: Vec<V14KeyPair> = []
+    fast_default: bool = false
+    zdr_default: bool = false
+    prediction_model: str = ""
+    title_model: str = ""
+    cross_provider_grants: Vec<str> = []
+    providers: Vec<V14ProviderConfig> = []
+}
+
+@derive(std.Json)
+priv struct PluginKvReq {
+    data_owner: str = ""
+    key: str = ""
+    value: str = ""
+    prefix: str = ""
+}
+
+@derive(std.Json)
+priv struct PluginTableReq {
+    data_owner: str = ""
+    table_name: str = ""
+    row_key: str = ""
+    value: str = ""
+    prefix: str = ""
+    limit: u64 = 100
+}
+
+@derive(std.Json)
+priv struct MigrateOwnerReq {
+    from_owner: str = ""
+    to_owner: str = ""
+    overwrite: bool = false
+}
+
+/// Canonical Pi 1.12.0 provider ID mapping used during agentdb v14 migration.
+/// Old macOS Keychain entries are never deleted or renamed here; vault resolves legacy aliases on read.
+pub fn v14_canonical_provider_id(id: str) -> str {
+    match id.trim() {
+        "gemini" => "google"
+        "moonshot-cn" => "moonshotai-cn"
+        "moonshot" => "moonshotai"
+        other => other
+    }
+}
+
+/// Legacy provider IDs that alias to a canonical Pi 1.12.0 provider ID.
+pub fn v14_legacy_provider_aliases(canonical: str) -> Vec<str> {
+    match canonical.trim() {
+        "google" => ["gemini"]
+        "moonshotai-cn" => ["moonshot-cn"]
+        "moonshotai" => ["moonshot"]
+        _ => []
+    }
+}
+
+priv fn remap_model_ref(raw: str) -> str {
+    let s = raw.trim()
+    if s.is_empty() { return "" }
+    let pos = s.find(":") catch { std.NotFound {} => s.len() }
+    if pos >= s.len() { return s }
+    let pid = v14_canonical_provider_id(s[0..pos])
+    let mid = s[pos + 1..s.len()]
+    "$pid:$mid"
+}
+
+priv fn remap_favorite_key(raw: str) -> str {
+    let pipe = raw.find("|") catch { std.NotFound {} => raw.len() }
+    if pipe >= raw.len() { return remap_model_ref(raw) }
+    let acct = raw[0..pipe]
+    let mref = remap_model_ref(raw[pipe + 1..raw.len()])
+    "$acct|$mref"
+}
+
+priv fn remap_grant(raw: str) -> str {
+    let arrow = raw.find("->") catch { std.NotFound {} => raw.len() }
+    if arrow >= raw.len() {
+        return v14_canonical_provider_id(raw)
+    }
+    let lhs = v14_canonical_provider_id(raw[0..arrow])
+    let rhs = v14_canonical_provider_id(raw[arrow + 2..raw.len()])
+    "$lhs->$rhs"
+}
+
+priv fn merge_unique_str(mut dst: Vec<str>, src: [str]) {
+    for item in src {
+        if !dst.contains(item) { dst.push(item.clone()) }
+    }
+}
+
+/// Migrates a v13 `model_prefs` JSON blob to v14 canonical Pi 1.12.0 provider IDs while preserving all user config.
+pub fn migrate_model_prefs_json(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() || trimmed == "{}" { return raw.clone() }
+    let prefs = std.json.decode<V14ModelPrefs>(trimmed) catch {
+        std.json.Bad { .. } => return raw.clone()
+    }
+    let changed = false
+    let next_global = remap_model_ref(prefs.global_default)
+    if next_global != prefs.global_default { prefs.global_default = move next_global; changed = true }
+    let next_local = remap_model_ref(prefs.local_memory)
+    if next_local != prefs.local_memory { prefs.local_memory = move next_local; changed = true }
+    let next_pred = remap_model_ref(prefs.prediction_model)
+    if next_pred != prefs.prediction_model { prefs.prediction_model = move next_pred; changed = true }
+    let next_title = remap_model_ref(prefs.title_model)
+    if next_title != prefs.title_model { prefs.title_model = move next_title; changed = true }
+
+    for i in 0..prefs.project_defaults.len() {
+        let next_v = remap_model_ref(prefs.project_defaults[i].value)
+        if next_v != prefs.project_defaults[i].value {
+            prefs.project_defaults[i].value = move next_v
+            changed = true
+        }
+    }
+    for i in 0..prefs.favorites.len() {
+        let next_k = remap_favorite_key(prefs.favorites[i].key)
+        if next_k != prefs.favorites[i].key {
+            prefs.favorites[i].key = move next_k
+            changed = true
+        }
+    }
+    for i in 0..prefs.thinking_by_model.len() {
+        let next_k = remap_model_ref(prefs.thinking_by_model[i].key)
+        if next_k != prefs.thinking_by_model[i].key {
+            prefs.thinking_by_model[i].key = move next_k
+            changed = true
+        }
+    }
+    let grants = Vec.with_capacity<str>(prefs.cross_provider_grants.len())
+    for g in prefs.cross_provider_grants {
+        let ng = remap_grant(g)
+        if ng != g { changed = true }
+        if !grants.contains(ng) { grants.push(move ng) }
+    }
+    prefs.cross_provider_grants = move grants
+
+    let merged = Vec.new<V14ProviderConfig>()
+    for cfg in prefs.providers {
+        let c = cfg.clone()
+        let next_id = v14_canonical_provider_id(c.id)
+        if next_id != c.id {
+            c.id = next_id
+            changed = true
+        }
+        for j in 0..c.custom_models.len() {
+            let np = v14_canonical_provider_id(c.custom_models[j].provider)
+            if np != c.custom_models[j].provider {
+                c.custom_models[j].provider = np
+                changed = true
+            }
+        }
+        let existing_idx = Option.None<u64>
+        for k in 0..merged.len() {
+            if merged[k].id == c.id { existing_idx = .Some(k); break }
+        }
+        if existing_idx is .Some(idx) {
+            // Merge legacy config into existing canonical entry without discarding user customizations.
+            if merged[idx].base_url.is_empty() && !c.base_url.is_empty() { merged[idx].base_url = c.base_url.clone() }
+            if merged[idx].protocol.is_empty() && !c.protocol.is_empty() { merged[idx].protocol = c.protocol.clone() }
+            if merged[idx].account_label.is_empty() && !c.account_label.is_empty() { merged[idx].account_label = c.account_label.clone() }
+            merge_unique_str(mut merged[idx].enabled_models, c.enabled_models.view_of())
+            merge_unique_str(mut merged[idx].disabled_models, c.disabled_models.view_of())
+            for cm in c.custom_models {
+                let exists = for em in merged[idx].custom_models {
+                    if em.id == cm.id { break true }
+                } else { false }
+                if !exists { merged[idx].custom_models.push(cm.clone()) }
+            }
+            for ov in c.overrides {
+                let exists = for eo in merged[idx].overrides {
+                    if eo.model_id == ov.model_id { break true }
+                } else { false }
+                if !exists { merged[idx].overrides.push(ov.clone()) }
+            }
+            changed = true
+        } else {
+            merged.push(move c)
+        }
+    }
+    prefs.providers = move merged
+    if !changed { return raw.clone() }
+    std.json.encode(prefs)
+}
+
+priv fn valid_owner_id(s: str) -> bool {
+    let t = s.trim()
+    if t.is_empty() || t.len() > 96 || t.contains("..") { return false }
+    for b in std.bytes.of_str(t) {
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn valid_storage_key(s: str) -> bool {
+    !s.is_empty() && s.len() <= 256
+}
+
+priv fn upgrade_p0_plugins(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate(|mut tx: bsqlite.Database| {
+        let _ = tx.exec("""
+            CREATE TABLE IF NOT EXISTS plugin_kv(
+                data_owner TEXT NOT NULL,
+                key TEXT NOT NULL,
+                value TEXT NOT NULL,
+                updated INTEGER NOT NULL,
+                PRIMARY KEY(data_owner, key)
+            );
+            CREATE TABLE IF NOT EXISTS plugin_table_rows(
+                data_owner TEXT NOT NULL,
+                table_name TEXT NOT NULL,
+                row_key TEXT NOT NULL,
+                value TEXT NOT NULL,
+                updated INTEGER NOT NULL,
+                PRIMARY KEY(data_owner, table_name, row_key)
+            );
+            CREATE INDEX IF NOT EXISTS plugin_table_owner_idx ON plugin_table_rows(data_owner, table_name, updated DESC);
+            CREATE TABLE IF NOT EXISTS session_custom_entries(
+                id TEXT NOT NULL,
+                sid TEXT NOT NULL REFERENCES sessions(sid),
+                parent_id TEXT NOT NULL,
+                custom_type TEXT NOT NULL,
+                data TEXT NOT NULL,
+                created INTEGER NOT NULL,
+                seq INTEGER NOT NULL,
+                PRIMARY KEY(sid, id)
+            );
+            CREATE INDEX IF NOT EXISTS session_custom_entries_seq ON session_custom_entries(sid, seq ASC);
+            CREATE TABLE IF NOT EXISTS session_entry_labels(
+                sid TEXT NOT NULL REFERENCES sessions(sid),
+                target_id TEXT NOT NULL,
+                label TEXT NOT NULL,
+                updated INTEGER NOT NULL,
+                PRIMARY KEY(sid, target_id)
+            );
+            CREATE TABLE IF NOT EXISTS installed_packages(
+                id TEXT PRIMARY KEY NOT NULL,
+                kind TEXT NOT NULL,
+                title TEXT NOT NULL,
+                version TEXT NOT NULL,
+                source_spec TEXT NOT NULL,
+                install_path TEXT NOT NULL,
+                data_owner TEXT NOT NULL,
+                manifest_json TEXT NOT NULL,
+                enabled INTEGER NOT NULL,
+                trusted INTEGER NOT NULL,
+                installed_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS trusted_project_packages(
+                project_root TEXT NOT NULL,
+                package_path TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                trusted INTEGER NOT NULL,
+                decided_at INTEGER NOT NULL,
+                PRIMARY KEY(project_root, package_path)
+            );
+            """)?
+        let rows = tx.query_params("SELECT value, updated FROM provider_prefs WHERE key=?", [text("model_prefs")])?
+        if !rows.is_empty() {
+            let old_val = cell(rows, 0, 0)?
+            let old_ts = integer(rows, 0, 1)?
+            let migrated = migrate_model_prefs_json(old_val)
+            if migrated != old_val {
+                let _ = tx.exec_params("UPDATE provider_prefs SET value=?, updated=? WHERE key=?", [
+                    text(migrated), num(old_ts), text("model_prefs")
+                ])?
+            }
+        }
+        let _ = tx.exec("PRAGMA user_version=14;")?
+    })?
+}
+
+// --- data_owner-isolated Plugin KV Storage ---
+
+pub fn plugin_kv_get(mut store: Store, data_owner: str, key: str) -> Option<PluginKvItem>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if !valid_owner_id(data_owner) || !valid_storage_key(key) { return .None }
+    let rows = store.db.query_params(
+        "SELECT value, updated FROM plugin_kv WHERE data_owner=? AND key=?",
+        [text(data_owner), text(key)])?
+    if rows.is_empty() { return .None }
+    .Some(PluginKvItem {
+        data_owner: data_owner.clone(), key: key.clone()
+        value: cell(rows, 0, 0)?, updated: integer(rows, 0, 1)?
+    })
+}
+
+pub fn plugin_kv_set(mut store: Store, data_owner: str, key: str, value: str, now: u64) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if !valid_owner_id(data_owner) || !valid_storage_key(key) || value.len() > 262_144 { return false }
+    let _ = store.db.exec_params(
+        "INSERT OR REPLACE INTO plugin_kv VALUES(?,?,?,?)",
+        [text(data_owner), text(key), text(value), num(now)])?
+    true
+}
+
+pub fn plugin_kv_delete(mut store: Store, data_owner: str, key: str) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if !valid_owner_id(data_owner) || !valid_storage_key(key) { return false }
+    let n = store.db.exec_params(
+        "DELETE FROM plugin_kv WHERE data_owner=? AND key=?",
+        [text(data_owner), text(key)])?
+    n > 0
+}
+
+pub fn plugin_kv_list(mut store: Store, data_owner: str, prefix: str = "") -> Vec<PluginKvItem>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let out = Vec.new<PluginKvItem>()
+    if !valid_owner_id(data_owner) { return move out }
+    let rows = if prefix.is_empty() {
+        store.db.query_params(
+            "SELECT key, value, updated FROM plugin_kv WHERE data_owner=? ORDER BY key ASC LIMIT 512",
+            [text(data_owner)])?
+    } else {
+        store.db.query_params(
+            "SELECT key, value, updated FROM plugin_kv WHERE data_owner=? AND substr(key, 1, length(?)) = ? ORDER BY key ASC LIMIT 512",
+            [text(data_owner), text(prefix), text(prefix)])?
+    }
+    for i in 0..rows.len() {
+        out.push(PluginKvItem {
+            data_owner: data_owner.clone(), key: cell(rows, i, 0)?, value: cell(rows, i, 1)?, updated: integer(rows, i, 2)?
+        })
+    }
+    move out
+}
+
+// --- data_owner-isolated Plugin Structured Table Storage ---
+
+pub fn plugin_table_put(mut store: Store, row: PluginTableRow, now: u64) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if !valid_owner_id(row.data_owner) || !valid_owner_id(row.table_name) || !valid_storage_key(row.row_key) || row.value.len() > 262_144 {
+        return false
+    }
+    let ts = if now != 0 { now } else { row.updated }
+    let _ = store.db.exec_params(
+        "INSERT OR REPLACE INTO plugin_table_rows VALUES(?,?,?,?,?)",
+        [text(row.data_owner), text(row.table_name), text(row.row_key), text(row.value), num(ts)])?
+    true
+}
+
+pub fn plugin_table_get(mut store: Store, data_owner: str, table_name: str, row_key: str) -> Option<PluginTableRow>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if !valid_owner_id(data_owner) || !valid_owner_id(table_name) || !valid_storage_key(row_key) { return .None }
+    let rows = store.db.query_params(
+        "SELECT value, updated FROM plugin_table_rows WHERE data_owner=? AND table_name=? AND row_key=?",
+        [text(data_owner), text(table_name), text(row_key)])?
+    if rows.is_empty() { return .None }
+    .Some(PluginTableRow {
+        data_owner: data_owner.clone(), table_name: table_name.clone(), row_key: row_key.clone()
+        value: cell(rows, 0, 0)?, updated: integer(rows, 0, 1)?
+    })
+}
+
+pub fn plugin_table_delete(mut store: Store, data_owner: str, table_name: str, row_key: str) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if !valid_owner_id(data_owner) || !valid_owner_id(table_name) || !valid_storage_key(row_key) { return false }
+    let n = store.db.exec_params(
+        "DELETE FROM plugin_table_rows WHERE data_owner=? AND table_name=? AND row_key=?",
+        [text(data_owner), text(table_name), text(row_key)])?
+    n > 0
+}
+
+pub fn plugin_table_query(mut store: Store, data_owner: str, table_name: str, key_prefix: str = "", limit: u64 = 100) -> Vec<PluginTableRow>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let out = Vec.new<PluginTableRow>()
+    if !valid_owner_id(data_owner) || !valid_owner_id(table_name) { return move out }
+    let cap = if limit == 0 || limit > 512 { 512u64 } else { limit }
+    let rows = if key_prefix.is_empty() {
+        store.db.query_params(
+            "SELECT row_key, value, updated FROM plugin_table_rows WHERE data_owner=? AND table_name=? ORDER BY row_key ASC LIMIT ?",
+            [text(data_owner), text(table_name), num(cap)])?
+    } else {
+        store.db.query_params(
+            "SELECT row_key, value, updated FROM plugin_table_rows WHERE data_owner=? AND table_name=? AND substr(row_key, 1, length(?)) = ? ORDER BY row_key ASC LIMIT ?",
+            [text(data_owner), text(table_name), text(key_prefix), text(key_prefix), num(cap)])?
+    }
+    for i in 0..rows.len() {
+        out.push(PluginTableRow {
+            data_owner: data_owner.clone(), table_name: table_name.clone(), row_key: cell(rows, i, 0)?
+            value: cell(rows, i, 1)?, updated: integer(rows, i, 2)?
+        })
+    }
+    move out
+}
+
+/// Atomically renames/migrates all KV entries, logical table rows, and installed package records
+/// from `from_owner` to `to_owner`. Refuses collisions when `overwrite == false`.
+pub fn migrate_data_owner(mut store: Store, from_owner: str, to_owner: str, overwrite: bool = false, now: u64 = 0)
+    -> DataOwnerMigrationResult needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    migrate_data_owner_tx(mut store.db, from_owner, to_owner, overwrite, now)?
+}
+
+priv fn migrate_data_owner_tx(mut db: bsqlite.Database, from_owner: str, to_owner: str, overwrite: bool, now: u64)
+    -> DataOwnerMigrationResult needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if !valid_owner_id(from_owner) || !valid_owner_id(to_owner) || from_owner == to_owner {
+        return DataOwnerMigrationResult {
+            from_owner: from_owner.clone(), to_owner: to_owner.clone(), conflict: true
+            message: "无效的 data_owner 迁移参数。"
+        }
+    }
+    db.transaction_immediate(|mut tx: bsqlite.Database| -> DataOwnerMigrationResult {
+        if !overwrite {
+            let kv_coll = tx.query_params("""
+                SELECT a.key FROM plugin_kv a INNER JOIN plugin_kv b
+                ON a.key = b.key WHERE a.data_owner=? AND b.data_owner=? LIMIT 1
+                """, [text(from_owner), text(to_owner)])?
+            if !kv_coll.is_empty() {
+                return DataOwnerMigrationResult {
+                    from_owner: from_owner.clone(), to_owner: to_owner.clone(), conflict: true
+                    message: "目标 data_owner 已存在同名键值：${cell(kv_coll, 0, 0)?}"
+                }
+            }
+            let tbl_coll = tx.query_params("""
+                SELECT a.table_name, a.row_key FROM plugin_table_rows a INNER JOIN plugin_table_rows b
+                ON a.table_name = b.table_name AND a.row_key = b.row_key
+                WHERE a.data_owner=? AND b.data_owner=? LIMIT 1
+                """, [text(from_owner), text(to_owner)])?
+            if !tbl_coll.is_empty() {
+                return DataOwnerMigrationResult {
+                    from_owner: from_owner.clone(), to_owner: to_owner.clone(), conflict: true
+                    message: "目标 data_owner 已存在同名表行：${cell(tbl_coll, 0, 0)?}/${cell(tbl_coll, 0, 1)?}"
+                }
+            }
+        }
+        let kv_moved = 0u64
+        let kvs = tx.query_params("SELECT key, value, updated FROM plugin_kv WHERE data_owner=?", [text(from_owner)])?
+        for i in 0..kvs.len() {
+            let ts = if now != 0 { now } else { integer(kvs, i, 2)? }
+            let _ = tx.exec_params("INSERT OR REPLACE INTO plugin_kv VALUES(?,?,?,?)", [
+                text(to_owner), text(cell(kvs, i, 0)?), text(cell(kvs, i, 1)?), num(ts)
+            ])?
+            kv_moved += 1
+        }
+        let _ = tx.exec_params("DELETE FROM plugin_kv WHERE data_owner=?", [text(from_owner)])?
+
+        let rows_moved = 0u64
+        let trows = tx.query_params("SELECT table_name, row_key, value, updated FROM plugin_table_rows WHERE data_owner=?", [text(from_owner)])?
+        for i in 0..trows.len() {
+            let ts = if now != 0 { now } else { integer(trows, i, 3)? }
+            let _ = tx.exec_params("INSERT OR REPLACE INTO plugin_table_rows VALUES(?,?,?,?,?)", [
+                text(to_owner), text(cell(trows, i, 0)?), text(cell(trows, i, 1)?), text(cell(trows, i, 2)?), num(ts)
+            ])?
+            rows_moved += 1
+        }
+        let _ = tx.exec_params("DELETE FROM plugin_table_rows WHERE data_owner=?", [text(from_owner)])?
+
+        let pkgs = tx.exec_params("UPDATE installed_packages SET data_owner=?, updated_at=CASE WHEN ?>0 THEN ? ELSE updated_at END WHERE data_owner=?", [
+            text(to_owner), num(now), num(now), text(from_owner)
+        ])?
+        DataOwnerMigrationResult {
+            from_owner: from_owner.clone(), to_owner: to_owner.clone()
+            kv_moved, rows_moved, packages_updated: pkgs.to_u64(), conflict: false
+        }
+    })?
+}
+
+// --- Session Custom Entries (appendEntry) & Entry Labels (setLabel) ---
+
+pub fn append_custom_entry(mut store: Store, sid: str, entry: SessionCustomEntry, now: u64)
+    -> Option<SessionCustomEntry> needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    append_custom_entry_tx(mut store.db, sid, entry, now)?
+}
+
+priv fn append_custom_entry_tx(mut db: bsqlite.Database, sid: str, entry: SessionCustomEntry, now: u64)
+    -> Option<SessionCustomEntry> needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let state = load(mut db, sid)?
+    if state.view.seq == 0 { return .None }
+    if entry.custom_type.trim().is_empty() || entry.custom_type.len() > 128 || entry.data.len() > 262_144 {
+        return .None
+    }
+    let next_rows = db.query_params("SELECT COALESCE(MAX(seq), 0) FROM session_custom_entries WHERE sid=?", [text(sid)])?
+    let next_seq = integer(next_rows, 0, 0)? + 1
+    let eid = if entry.id.trim().is_empty() { "ce-${next_seq}" } else { entry.id.trim() }
+    if eid.len() > 128 { return .None }
+    let created = if entry.created != 0 { entry.created } else { now }
+    let _ = db.exec_params("INSERT OR REPLACE INTO session_custom_entries VALUES(?,?,?,?,?,?,?)", [
+        text(eid), text(sid), text(entry.parent_id), text(entry.custom_type.trim()),
+        text(entry.data), num(created), num(next_seq)
+    ])?
+    .Some(SessionCustomEntry {
+        id: eid, sid: sid.clone(), parent_id: entry.parent_id.clone()
+        custom_type: entry.custom_type.trim(), data: entry.data.clone(), created, seq: next_seq
+    })
+}
+
+pub fn list_custom_entries(mut store: Store, sid: str) -> Vec<SessionCustomEntry>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    list_custom_entries_tx(mut store.db, sid)?
+}
+
+priv fn list_custom_entries_tx(mut db: bsqlite.Database, sid: str) -> Vec<SessionCustomEntry>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let out = Vec.new<SessionCustomEntry>()
+    let rows = db.query_params(
+        "SELECT id, parent_id, custom_type, data, created, seq FROM session_custom_entries WHERE sid=? ORDER BY seq ASC",
+        [text(sid)])?
+    for i in 0..rows.len() {
+        out.push(SessionCustomEntry {
+            id: cell(rows, i, 0)?, sid: sid.clone(), parent_id: cell(rows, i, 1)?
+            custom_type: cell(rows, i, 2)?, data: cell(rows, i, 3)?
+            created: integer(rows, i, 4)?, seq: integer(rows, i, 5)?
+        })
+    }
+    move out
+}
+
+pub fn set_entry_label(mut store: Store, sid: str, target_id: str, label: str, now: u64) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    set_entry_label_tx(mut store.db, sid, target_id, label, now)?
+}
+
+priv fn set_entry_label_tx(mut db: bsqlite.Database, sid: str, target_id: str, label: str, now: u64) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let state = load(mut db, sid)?
+    if state.view.seq == 0 { return false }
+    let tid = target_id.trim()
+    if tid.is_empty() || tid.len() > 128 || label.len() > 512 { return false }
+    if label.trim().is_empty() {
+        let _ = db.exec_params("DELETE FROM session_entry_labels WHERE sid=? AND target_id=?", [text(sid), text(tid)])?
+    } else {
+        let _ = db.exec_params("INSERT OR REPLACE INTO session_entry_labels VALUES(?,?,?,?)", [
+            text(sid), text(tid), text(label.trim()), num(now)
+        ])?
+    }
+    true
+}
+
+pub fn list_entry_labels(mut store: Store, sid: str) -> Vec<SessionEntryLabel>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    list_entry_labels_tx(mut store.db, sid)?
+}
+
+priv fn list_entry_labels_tx(mut db: bsqlite.Database, sid: str) -> Vec<SessionEntryLabel>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let out = Vec.new<SessionEntryLabel>()
+    let rows = db.query_params(
+        "SELECT target_id, label, updated FROM session_entry_labels WHERE sid=? ORDER BY target_id ASC",
+        [text(sid)])?
+    for i in 0..rows.len() {
+        out.push(SessionEntryLabel {
+            sid: sid.clone(), target_id: cell(rows, i, 0)?, label: cell(rows, i, 1)?, updated: integer(rows, i, 2)?
+        })
+    }
+    move out
+}
+
+// --- Installed Package Registry & Trusted Project Packages ---
+
+pub fn upsert_installed_package(mut store: Store, rec: InstalledPackageRecord, now: u64) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    upsert_installed_package_tx(mut store.db, rec, now)?
+}
+
+priv fn upsert_installed_package_tx(mut db: bsqlite.Database, rec: InstalledPackageRecord, now: u64) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if !valid_owner_id(rec.id) { return false }
+    if rec.kind != "plugin" && rec.kind != "pi_package" { return false }
+    let owner = if rec.data_owner.trim().is_empty() { rec.id.clone() } else { rec.data_owner.trim() }
+    if !valid_owner_id(owner) { return false }
+    if rec.manifest_json.len() > 262_144 { return false }
+    let inst_at = if rec.installed_at != 0 { rec.installed_at } else { now }
+    let upd_at = if now != 0 { now } else { rec.updated_at }
+    let title = if rec.title.trim().is_empty() { rec.id.clone() } else { rec.title.trim() }
+    let ver = if rec.version.trim().is_empty() { "0.1.0" } else { rec.version.trim() }
+    let _ = db.exec_params("INSERT OR REPLACE INTO installed_packages VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", [
+        text(rec.id.trim()), text(rec.kind), text(title), text(ver), text(rec.source_spec),
+        text(rec.install_path), text(owner), text(rec.manifest_json),
+        bsqlite.OwnedVal.bool(rec.enabled), bsqlite.OwnedVal.bool(rec.trusted),
+        num(inst_at), num(upd_at)
+    ])?
+    true
+}
+
+pub fn remove_installed_package(mut store: Store, id: str) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if id.trim().is_empty() { return false }
+    let n = store.db.exec_params("DELETE FROM installed_packages WHERE id=?", [text(id.trim())])?
+    n > 0
+}
+
+pub fn set_installed_package_enabled(mut store: Store, id: str, enabled: bool, now: u64) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if id.trim().is_empty() { return false }
+    let n = store.db.exec_params(
+        "UPDATE installed_packages SET enabled=?, updated_at=? WHERE id=?",
+        [bsqlite.OwnedVal.bool(enabled), num(now), text(id.trim())])?
+    n > 0
+}
+
+pub fn list_installed_packages(mut store: Store) -> Vec<InstalledPackageRecord>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    list_installed_packages_tx(mut store.db)?
+}
+
+priv fn list_installed_packages_tx(mut db: bsqlite.Database) -> Vec<InstalledPackageRecord>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let out = Vec.new<InstalledPackageRecord>()
+    let rows = db.query("""
+        SELECT id, kind, title, version, source_spec, install_path, data_owner, manifest_json,
+               enabled, trusted, installed_at, updated_at
+        FROM installed_packages ORDER BY kind ASC, id ASC
+        """)?
+    for i in 0..rows.len() {
+        out.push(InstalledPackageRecord {
+            id: cell(rows, i, 0)?, kind: cell(rows, i, 1)?, title: cell(rows, i, 2)?
+            version: cell(rows, i, 3)?, source_spec: cell(rows, i, 4)?, install_path: cell(rows, i, 5)?
+            data_owner: cell(rows, i, 6)?, manifest_json: cell(rows, i, 7)?
+            enabled: integer(rows, i, 8)? != 0, trusted: integer(rows, i, 9)? != 0
+            installed_at: integer(rows, i, 10)?, updated_at: integer(rows, i, 11)?
+        })
+    }
+    move out
+}
+
+pub fn set_project_package_trust(mut store: Store, rec: TrustedProjectPackage, now: u64) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    set_project_package_trust_tx(mut store.db, rec, now)?
+}
+
+priv fn set_project_package_trust_tx(mut db: bsqlite.Database, rec: TrustedProjectPackage, now: u64) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let root = rec.project_root.trim()
+    let pkg = rec.package_path.trim()
+    if root.is_empty() || pkg.is_empty() || root.len() > 1024 || pkg.len() > 1024 { return false }
+    let ts = if now != 0 { now } else { rec.decided_at }
+    let _ = db.exec_params("INSERT OR REPLACE INTO trusted_project_packages VALUES(?,?,?,?,?)", [
+        text(root), text(pkg), text(rec.fingerprint), bsqlite.OwnedVal.bool(rec.trusted), num(ts)
+    ])?
+    true
+}
+
+pub fn is_project_package_trusted(mut store: Store, project_root: str, package_path: str, fingerprint: str = "") -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let rows = store.db.query_params(
+        "SELECT fingerprint, trusted FROM trusted_project_packages WHERE project_root=? AND package_path=?",
+        [text(project_root.trim()), text(package_path.trim())])?
+    if rows.is_empty() { return false }
+    if integer(rows, 0, 1)? == 0 { return false }
+    if !fingerprint.is_empty() && cell(rows, 0, 0)? != fingerprint { return false }
+    true
+}
+
+pub fn list_trusted_project_packages(mut store: Store, project_root: str = "") -> Vec<TrustedProjectPackage>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    list_trusted_project_packages_tx(mut store.db, project_root)?
+}
+
+priv fn list_trusted_project_packages_tx(mut db: bsqlite.Database, project_root: str) -> Vec<TrustedProjectPackage>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let out = Vec.new<TrustedProjectPackage>()
+    let rows = if project_root.trim().is_empty() {
+        db.query("SELECT project_root, package_path, fingerprint, trusted, decided_at FROM trusted_project_packages ORDER BY project_root ASC, package_path ASC")?
+    } else {
+        db.query_params(
+            "SELECT project_root, package_path, fingerprint, trusted, decided_at FROM trusted_project_packages WHERE project_root=? ORDER BY package_path ASC",
+            [text(project_root.trim())])?
+    }
+    for i in 0..rows.len() {
+        out.push(TrustedProjectPackage {
+            project_root: cell(rows, i, 0)?, package_path: cell(rows, i, 1)?
+            fingerprint: cell(rows, i, 2)?, trusted: integer(rows, i, 3)? != 0, decided_at: integer(rows, i, 4)?
+        })
+    }
+    move out
+}
+
+pub fn revoke_project_trust(mut store: Store, project_root: str, package_path: str = "") -> u64
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let n = if package_path.trim().is_empty() {
+        store.db.exec_params("DELETE FROM trusted_project_packages WHERE project_root=?", [text(project_root.trim())])?
+    } else {
+        store.db.exec_params(
+            "DELETE FROM trusted_project_packages WHERE project_root=? AND package_path=?",
+            [text(project_root.trim()), text(package_path.trim())])?
+    }
+    n.to_u64()
+}
+
+// --- RPC Adapters for agentdb.request() ---
+
+priv fn rpc_plugin_kv_get(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let p = std.json.decode<PluginKvReq>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if !valid_owner_id(p.data_owner) || !valid_storage_key(p.key) { return refusal("invalid") }
+    let rows = db.query_params("SELECT value, updated FROM plugin_kv WHERE data_owner=? AND key=?", [text(p.data_owner), text(p.key)])?
+    if rows.is_empty() { return agent.Reply { status: "missing" } }
+    let item = PluginKvItem { data_owner: p.data_owner, key: p.key, value: cell(rows, 0, 0)?, updated: integer(rows, 0, 1)? }
+    agent.Reply { status: "ok", content: std.json.encode(item) }
+}
+
+priv fn rpc_plugin_kv_list(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let p = std.json.decode<PluginKvReq>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if !valid_owner_id(p.data_owner) { return refusal("invalid") }
+    let out = Vec.new<PluginKvItem>()
+    let rows = if p.prefix.is_empty() {
+        db.query_params("SELECT key, value, updated FROM plugin_kv WHERE data_owner=? ORDER BY key ASC LIMIT 512", [text(p.data_owner)])?
+    } else {
+        db.query_params(
+            "SELECT key, value, updated FROM plugin_kv WHERE data_owner=? AND substr(key, 1, length(?)) = ? ORDER BY key ASC LIMIT 512",
+            [text(p.data_owner), text(p.prefix), text(p.prefix)])?
+    }
+    for i in 0..rows.len() {
+        out.push(PluginKvItem { data_owner: p.data_owner.clone(), key: cell(rows, i, 0)?, value: cell(rows, i, 1)?, updated: integer(rows, i, 2)? })
+    }
+    agent.Reply { status: "ok", content: std.json.encode(out) }
+}
+
+priv fn rpc_plugin_kv_set(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let p = std.json.decode<PluginKvReq>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if !valid_owner_id(p.data_owner) || !valid_storage_key(p.key) || p.value.len() > 262_144 { return refusal("invalid") }
+    let _ = db.exec_params("INSERT OR REPLACE INTO plugin_kv VALUES(?,?,?,?)", [text(p.data_owner), text(p.key), text(p.value), num(now)])?
+    agent.Reply { status: "ok", content: p.key }
+}
+
+priv fn rpc_plugin_kv_delete(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let p = std.json.decode<PluginKvReq>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if !valid_owner_id(p.data_owner) || !valid_storage_key(p.key) { return refusal("invalid") }
+    let _ = db.exec_params("DELETE FROM plugin_kv WHERE data_owner=? AND key=?", [text(p.data_owner), text(p.key)])?
+    agent.Reply { status: "ok", content: p.key }
+}
+
+priv fn rpc_plugin_table_put(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let p = std.json.decode<PluginTableReq>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if !valid_owner_id(p.data_owner) || !valid_owner_id(p.table_name) || !valid_storage_key(p.row_key) || p.value.len() > 262_144 {
+        return refusal("invalid")
+    }
+    let _ = db.exec_params("INSERT OR REPLACE INTO plugin_table_rows VALUES(?,?,?,?,?)", [
+        text(p.data_owner), text(p.table_name), text(p.row_key), text(p.value), num(now)
+    ])?
+    agent.Reply { status: "ok", content: p.row_key }
+}
+
+priv fn rpc_plugin_table_delete(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let p = std.json.decode<PluginTableReq>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if !valid_owner_id(p.data_owner) || !valid_owner_id(p.table_name) || !valid_storage_key(p.row_key) { return refusal("invalid") }
+    let _ = db.exec_params("DELETE FROM plugin_table_rows WHERE data_owner=? AND table_name=? AND row_key=?", [
+        text(p.data_owner), text(p.table_name), text(p.row_key)
+    ])?
+    agent.Reply { status: "ok", content: p.row_key }
+}
+
+priv fn rpc_plugin_table_query(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let p = std.json.decode<PluginTableReq>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if !valid_owner_id(p.data_owner) || !valid_owner_id(p.table_name) { return refusal("invalid") }
+    let cap = if p.limit == 0 || p.limit > 512 { 512u64 } else { p.limit }
+    let out = Vec.new<PluginTableRow>()
+    let rows = if p.prefix.is_empty() {
+        db.query_params(
+            "SELECT row_key, value, updated FROM plugin_table_rows WHERE data_owner=? AND table_name=? ORDER BY row_key ASC LIMIT ?",
+            [text(p.data_owner), text(p.table_name), num(cap)])?
+    } else {
+        db.query_params(
+            "SELECT row_key, value, updated FROM plugin_table_rows WHERE data_owner=? AND table_name=? AND substr(row_key, 1, length(?)) = ? ORDER BY row_key ASC LIMIT ?",
+            [text(p.data_owner), text(p.table_name), text(p.prefix), text(p.prefix), num(cap)])?
+    }
+    for i in 0..rows.len() {
+        out.push(PluginTableRow {
+            data_owner: p.data_owner.clone(), table_name: p.table_name.clone(), row_key: cell(rows, i, 0)?
+            value: cell(rows, i, 1)?, updated: integer(rows, i, 2)?
+        })
+    }
+    agent.Reply { status: "ok", content: std.json.encode(out) }
+}
+
+priv fn rpc_plugin_migrate_owner(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let p = std.json.decode<MigrateOwnerReq>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    let res = migrate_data_owner_tx(mut db, p.from_owner, p.to_owner, p.overwrite, now)?
+    if res.conflict {
+        return agent.Reply { status: "conflict", message: res.message.clone(), content: std.json.encode(res) }
+    }
+    agent.Reply { status: "ok", content: std.json.encode(res) }
+}
+
+priv fn rpc_session_append_entry(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let entry = std.json.decode<SessionCustomEntry>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    let .Some(saved) = append_custom_entry_tx(mut db, req.session, entry, now)? else { return refusal("invalid") }
+    agent.Reply { status: "ok", content: std.json.encode(saved) }
+}
+
+priv fn rpc_session_custom_entries(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let items = list_custom_entries_tx(mut db, req.session)?
+    agent.Reply { status: "ok", content: std.json.encode(items) }
+}
+
+priv fn rpc_session_set_label(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let rec = std.json.decode<SessionEntryLabel>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if !set_entry_label_tx(mut db, req.session, rec.target_id, rec.label, now)? { return refusal("invalid") }
+    agent.Reply { status: "ok", content: rec.target_id }
+}
+
+priv fn rpc_session_entry_labels(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let items = list_entry_labels_tx(mut db, req.session)?
+    agent.Reply { status: "ok", content: std.json.encode(items) }
+}
+
+priv fn rpc_packages_list(mut db: bsqlite.Database)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let items = list_installed_packages_tx(mut db)?
+    agent.Reply { status: "ok", content: std.json.encode(items) }
+}
+
+priv fn rpc_package_upsert(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let rec = std.json.decode<InstalledPackageRecord>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if !upsert_installed_package_tx(mut db, rec, now)? { return refusal("invalid") }
+    agent.Reply { status: "ok", content: rec.id }
+}
+
+priv fn rpc_package_remove(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let id = req.text.trim()
+    if id.is_empty() { return refusal("invalid") }
+    let n = db.exec_params("DELETE FROM installed_packages WHERE id=?", [text(id)])?
+    if n == 0 { return refusal("missing") }
+    agent.Reply { status: "ok", content: id }
+}
+
+priv fn rpc_project_trust_list(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let items = list_trusted_project_packages_tx(mut db, req.folder)?
+    agent.Reply { status: "ok", content: std.json.encode(items) }
+}
+
+priv fn rpc_project_trust_set(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let rec = std.json.decode<TrustedProjectPackage>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if !set_project_package_trust_tx(mut db, rec, now)? { return refusal("invalid") }
+    agent.Reply { status: "ok", content: rec.package_path }
+}

@@ -29,7 +29,10 @@ pub fn mutates(op: str) -> bool {
         "set_model" | "set_prefs" | "attach_image" | "set_policy" | "revoke_policy" |
         "save_checkpoint" | "rewind" | "add_session_ref" | "bg_save" | "bg_write" | "bg_stop" |
         "swarm_create" | "swarm_post" | "swarm_review" | "swarm_cancel" |
-        "schedule_save" | "schedule_delete" | "automation_set" => true
+        "schedule_save" | "schedule_delete" | "automation_set" |
+        "plugin_kv_set" | "plugin_kv_delete" | "plugin_table_put" | "plugin_table_delete" |
+        "plugin_migrate_owner" | "session_append_entry" | "session_set_label" |
+        "package_upsert" | "package_remove" | "project_trust_set" => true
         _ => false
     }
 }
@@ -40,7 +43,9 @@ test "read queries never wake workers or require a mutation id" {
         "prefs", "usage_detail", "attachments", "policy", "policy_audit",
         "providers_status", "test_provider", "fetch_balance", "extensions_list",
         "checkpoints", "session_refs", "session_search", "session_recent", "session_read", "bg_jobs", "bg_read",
-        "swarm_show", "swarm_list", "swarm_board", "schedules", "automation_get"] {
+        "swarm_show", "swarm_list", "swarm_board", "schedules", "automation_get",
+        "plugin_kv_get", "plugin_kv_list", "plugin_table_query",
+        "session_custom_entries", "session_entry_labels", "packages_list", "project_trust_list"] {
         assert !mutates(name)
     }
     assert mutates("withdraw") && mutates("resume") && mutates("pause") && mutates("integrate") && mutates("send")

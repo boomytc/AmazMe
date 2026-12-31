@@ -514,46 +514,53 @@ priv fn handle_providers_status(mut a: Assistant, req: agent.Request) -> agent.R
     agent.Reply { status: "ok", content: std.json.encode(out) }
 }
 
-priv fn safe_plugin_folder_name(name: str) -> bool {
-    if name.is_empty() || name.len() > 96 || name.starts_with(".") { return false }
-    for b in std.bytes.of_str(name) {
-        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == '-' || b == '_' || b == '.' { continue }
-        return false
-    }
-    true
-}
-
-priv fn discover_plugins_in(base_dir: str, mut out: Vec<providers.ExtensionManifest>, mut seen: Set<str>)
-    needs { std.sys.Fs, std.os.Libc }
+priv fn register_installed_packages_into(mut a: Assistant, mut reg: providers.PluginRegistry)
+    needs { std.sys.Fs } fails { bsqlite.Error }
 {
-    let dir = std.os.DirFd.open_dir_nofollow(base_dir) catch { std.os.Errno { .. } => return }
-    defer std.os.DirFd.close_quiet(move dir)
-    let cursor = std.os.DirCursor.new()
-    let buf = std.bytes.Bytes.new()
-    let scanned = 0u64
-    while (cursor.next(dir, mut buf, 32_768) catch { std.os.Errno { .. } => return }) is .Some(d) {
-        scanned += 1
-        if scanned > 128 { break }
-        let name = std.text.from_utf8_slice(buf.view_range(d.name_off, d.name_off + d.name_len)) catch {
-            std.Malformed { .. } => continue
-        }
-        if !safe_plugin_folder_name(name) { continue }
-        let manifest_path = "$base_dir/$name/plugin.json"
-        let has_manifest = std.sys.Fs.exists(manifest_path) catch { std.sys.IoError { .. } => false }
-        if !has_manifest { continue }
-        let raw = std.sys.Fs.read_text(manifest_path) catch {
-            std.sys.IoError { .. } | std.Malformed { .. } => {
-                let err_entry = providers.ExtensionManifest {
-                    id: "plugin.$name", name: name.clone(), source: "plugin", category: "external"
-                    summary: "无法读取 plugin.json", toggleable: true, enabled: false
-                    healthy: false, error: "读取失败", origin_path: manifest_path
-                }
-                if seen.insert(err_entry.id.clone()) { out.push(move err_entry) }
-                continue
+    let installed = agentdb.list_installed_packages(mut a.db)?
+    for pkg in installed {
+        let src = if pkg.kind == "pi_package" { "pi_package" } else { "plugin" }
+        if !pkg.manifest_json.trim().is_empty() {
+            let parsed = providers.parse_amazme_plugin_manifest(pkg.manifest_json, pkg.install_path, reg.host_version)
+            let manifest = parsed.manifest
+            if manifest.id.is_empty() { manifest.id = pkg.id.clone() }
+            if manifest.title.is_empty() { manifest.title = if pkg.title.is_empty() { pkg.id.clone() } else { pkg.title.clone() } }
+            if manifest.data_owner.is_empty() { manifest.data_owner = if pkg.data_owner.is_empty() { pkg.id.clone() } else { pkg.data_owner.clone() } }
+            if !pkg.enabled { manifest.default_enabled = false }
+            let err_msg = if parsed.ok { "" } else { std.text.join(parsed.errors, "；") }
+            let _ = providers.register_plugin_entry(mut reg, providers.RegisteredPlugin {
+                manifest: move manifest
+                source: src
+                category: if pkg.kind == "pi_package" { "pi_package" } else { "external" }
+                toggleable: true
+                enabled: parsed.ok && pkg.enabled && pkg.trusted
+                healthy: parsed.ok
+                trusted: pkg.trusted
+                package_source: pkg.source_spec.clone()
+                error: move err_msg
+            })
+        } else {
+            let manifest = providers.PluginManifest {
+                id: pkg.id.clone()
+                title: if pkg.title.is_empty() { pkg.id.clone() } else { pkg.title.clone() }
+                version: if pkg.version.is_empty() { "0.1.0" } else { pkg.version.clone() }
+                summary: if pkg.kind == "pi_package" { "Pi 扩展包 · ${pkg.source_spec}" } else { "已安装外部插件 · ${pkg.source_spec}" }
+                engines: providers.PluginEngines { amazme: ">=0.1.0" }
+                data_owner: if pkg.data_owner.is_empty() { pkg.id.clone() } else { pkg.data_owner.clone() }
+                default_enabled: true
+                origin_path: pkg.install_path.clone()
             }
+            let _ = providers.register_plugin_entry(mut reg, providers.RegisteredPlugin {
+                manifest: move manifest
+                source: src
+                category: if pkg.kind == "pi_package" { "pi_package" } else { "external" }
+                toggleable: true
+                enabled: pkg.enabled && pkg.trusted
+                healthy: true
+                trusted: pkg.trusted
+                package_source: pkg.source_spec.clone()
+            })
         }
-        let entry = providers.parse_plugin_manifest(raw, name, manifest_path)
-        if seen.insert(providers.extension_key(entry)) { out.push(move entry) }
     }
 }
 
@@ -564,19 +571,26 @@ priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Re
     let mcp_exists = std.sys.Fs.exists(mcp_path) catch { std.sys.IoError { .. } => false }
     let plugins_dir = "${a.home}/plugins"
     let plugins_exists = std.sys.Fs.exists(plugins_dir) catch { std.sys.IoError { .. } => false }
+    let pi_packages_dir = "${a.home}/pi-packages"
+    let pi_packages_exists = std.sys.Fs.exists(pi_packages_dir) catch { std.sys.IoError { .. } => false }
     let raw_ext_prefs = agentdb.load_prefs_json(mut a.db, "extensions")?
     let ext_prefs = std.json.decode<providers.ExtensionPrefs>(raw_ext_prefs) catch {
         std.json.Bad { .. } => providers.ExtensionPrefs {}
     }
-    let raw_entries = providers.builtin_extensions()
+
+    // Build unified registry: built-in modules + built-in providers + installed native plugins + Pi packages.
+    let reg = providers.builtin_plugin_registry()
+    register_installed_packages_into(mut a, mut reg)?
+    providers.apply_registry_prefs(mut reg, ext_prefs)
+    let entries = providers.snapshot_registry_entries(reg)
     let seen = Set.new<str>()
-    for e in raw_entries { let _ = seen.insert(providers.extension_key(e)) }
-    if plugins_exists {
-        discover_plugins_in(plugins_dir, mut raw_entries, mut seen)
-    }
+    for e in entries { let _ = seen.insert(providers.extension_key(e)) }
+
+    // Append local MCP servers from instance mcp.json.
+    let extra = Vec.new<providers.ExtensionManifest>()
     let servers = mcp.names(a.home)
     if mcp_exists && servers.is_empty() {
-        raw_entries.push(providers.ExtensionManifest {
+        extra.push(providers.ExtensionManifest {
             id: "mcp.config", name: "mcp.json", source: "mcp", category: "tools"
             summary: "mcp.json 权限非 0600、格式无效或未配置服务器", extension_points: ["mcp"]
             toggleable: false, enabled: false, healthy: false, error: "配置无效或权限不安全"
@@ -586,28 +600,25 @@ priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Re
     for name in servers {
         let mid = "mcp.$name"
         if seen.insert(mid.clone()) {
-            raw_entries.push(providers.ExtensionManifest {
+            extra.push(providers.ExtensionManifest {
                 id: move mid, name: name.clone(), source: "mcp", category: "tools"
                 summary: "本地 MCP 服务器 · mcp.json", extension_points: ["tools", "mcp"]
                 toggleable: true, enabled: true, healthy: true, origin_path: mcp_path.clone()
             })
         }
     }
+    // Append workspace skills (no display-only .amazme/plugins/plugin.json stubs).
     if !req.session.is_empty() {
         if agentdb.project(mut a.db, req.session)? is .Some(binding) {
             let (folder, root) = move binding
             if project.authorize(folder, a.home) == root {
-                let proj_plugins = "$folder/.amazme/plugins"
-                if std.sys.Fs.exists(proj_plugins) catch { std.sys.IoError { .. } => false } {
-                    discover_plugins_in(proj_plugins, mut raw_entries, mut seen)
-                }
                 let res = project.resources(folder, root, a.home, agent.Request { op: "resources" })
                 if res.status == "ok" {
                     for e in res.entries {
                         let sid = "skill.${e.path}"
                         if !seen.insert(sid.clone()) { continue }
                         let summary = if e.text.is_empty() { e.status.clone() } else { "${e.status} · ${e.text}" }
-                        raw_entries.push(providers.ExtensionManifest {
+                        extra.push(providers.ExtensionManifest {
                             id: move sid, name: e.path.clone(), source: "skill", category: "skills"
                             summary: move summary, extension_points: ["skill", "command"]
                             toggleable: true, enabled: true, healthy: true
@@ -617,12 +628,18 @@ priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Re
             }
         }
     }
+    for item in providers.apply_extension_prefs(extra, ext_prefs) {
+        entries.push(item.clone())
+    }
     let out = providers.ExtensionRegistrySnapshot {
+        host_version: providers.AMAZME_ENGINE_VERSION
         mcp_config_path: mcp_path.clone()
         mcp_config_exists: mcp_exists
         plugins_dir: move plugins_dir
         plugins_dir_exists: plugins_exists
-        entries: providers.apply_extension_prefs(raw_entries, ext_prefs)
+        pi_packages_dir: move pi_packages_dir
+        pi_packages_dir_exists: pi_packages_exists
+        entries: move entries
     }
     agent.Reply { status: "ok", content: std.json.encode(out), message: move mcp_path }
 }

@@ -1,0 +1,453 @@
+namespace providers
+
+/// Registered plugin state inside the unified AmazMe plugin registry.
+@derive(std.Json, Eq)
+pub struct RegisteredPlugin {
+    pub manifest: PluginManifest = PluginManifest {}
+    pub source: str = "builtin"
+    pub category: str = "core"
+    pub toggleable: bool = true
+    pub enabled: bool = true
+    pub healthy: bool = true
+    pub trusted: bool = true
+    pub package_source: str = ""
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct ContributionOwner {
+    pub plugin_id: str = ""
+    pub plugin_title: str = ""
+    pub builtin: bool = false
+}
+
+/// Ownership stack for a single overrideable contribution (`tool`, `provider`, `command`, `message_renderer`).
+/// Bottom entry is the original built-in owner; top entry is the currently active owner (Pi CLI semantics).
+@derive(std.Json, Eq)
+pub struct ContributionSlot {
+    pub kind: str = ""
+    pub target_id: str = ""
+    pub stack: Vec<ContributionOwner> = []
+}
+
+@derive(std.Json, Eq)
+pub struct ContractEndpoint {
+    pub plugin_id: str = ""
+    pub contract: str = ""
+    pub version: str = ""
+    pub methods: Vec<str> = []
+    pub events: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+pub struct ContractCallQuery {
+    pub caller_plugin_id: str = ""
+    pub contract: str = ""
+    pub range: str = "*"
+    pub method: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct ContractRouteResult {
+    pub ok: bool = false
+    pub target_plugin_id: str = ""
+    pub contract: str = ""
+    pub version: str = ""
+    pub error: str = ""
+}
+
+/// Unified in-memory registry covering built-in modules, built-in providers, native external plugins,
+/// and Pi packages, with versioned contract routing and Pi-CLI-style override/restore tracking.
+@derive(std.Json, Eq)
+pub struct PluginRegistry {
+    pub host_version: str = AMAZME_ENGINE_VERSION
+    pub plugins: Vec<RegisteredPlugin> = []
+    pub slots: Vec<ContributionSlot> = []
+}
+
+pub fn new_plugin_registry(host_version: str = AMAZME_ENGINE_VERSION) -> PluginRegistry {
+    PluginRegistry { host_version: host_version.clone() }
+}
+
+/// Seeds a registry with built-in modules, built-in providers, and core built-in tool/provider ownership
+/// so external plugins and Pi packages can override built-ins and restore them cleanly on disable/unregister.
+pub fn builtin_plugin_registry(host_version: str = AMAZME_ENGINE_VERSION) -> PluginRegistry {
+    let reg = new_plugin_registry(host_version)
+    for e in builtin_extensions() {
+        let tools: Vec<str> = match e.id {
+            "amazme.filesystem" => ["read", "write", "edit", "grep", "find", "ls"]
+            "amazme.git" => ["git_status", "git_diff", "rewind"]
+            "amazme.background-runner" => ["bash", "bg_start", "bg_stop"]
+            "amazme.swarm" => ["swarm"]
+            "amazme.computer-use" => ["computer_use"]
+            _ => []
+        }
+        let m = PluginManifest {
+            id: e.id.clone()
+            title: e.name.clone()
+            version: e.version.clone()
+            summary: e.summary.clone()
+            engines: PluginEngines { amazme: e.engines_amazme.clone() }
+            data_owner: if e.data_owner.is_empty() { e.id.clone() } else { e.data_owner.clone() }
+            capabilities: e.capabilities.clone()
+            contributes: PluginContributes { tools: move tools }
+            default_enabled: e.default_enabled
+            origin_path: e.origin_path.clone()
+        }
+        let _ = register_plugin_entry(mut reg, RegisteredPlugin {
+            manifest: move m, source: e.source.clone(), category: e.category.clone()
+            toggleable: e.toggleable, enabled: e.enabled, healthy: e.healthy, trusted: e.trusted
+        })
+    }
+    for p in builtin_providers() {
+        let caps = Vec.new<str>()
+        caps.push("network:hosts")
+        if p.auth_kind != "none_local" { caps.push("secrets:provider/${p.id}") }
+        let m = PluginManifest {
+            id: "provider.${p.id}"
+            title: p.name.clone()
+            version: "1.0.0"
+            summary: if p.default_base_url.is_empty() { "内置模型供应商 · ${p.protocol}" } else { "内置模型供应商 · ${p.default_base_url}" }
+            engines: PluginEngines { amazme: ">=0.1.0" }
+            data_owner: "provider.${p.id}"
+            capabilities: move caps
+            contributes: PluginContributes { providers: [p.id.clone()] }
+            default_enabled: true
+        }
+        let _ = register_plugin_entry(mut reg, RegisteredPlugin {
+            manifest: move m, source: "provider", category: p.group.clone()
+            toggleable: true, enabled: true, healthy: true, trusted: true
+        })
+    }
+    move reg
+}
+
+priv fn find_plugin_idx(reg: PluginRegistry, plugin_id: str) -> Option<u64> {
+    for i in 0..reg.plugins.len() {
+        if reg.plugins[i].manifest.id == plugin_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn is_builtin_source(source: str) -> bool {
+    source == "builtin" || source == "provider"
+}
+
+priv fn rebuild_contribution_slots(mut reg: PluginRegistry) {
+    reg.slots.clear()
+    // Pass 1: Built-in base owners always occupy the bottom of every contribution stack.
+    for p in reg.plugins {
+        if !p.healthy || !p.enabled || !p.trusted || !is_builtin_source(p.source) { continue }
+        attach_plugin_contributions(mut reg.slots, p, true)
+    }
+    // Pass 2: External plugins & Pi packages layer on top in registration order (Pi CLI override semantics).
+    for p in reg.plugins {
+        if !p.healthy || !p.enabled || !p.trusted || is_builtin_source(p.source) { continue }
+        attach_plugin_contributions(mut reg.slots, p, false)
+    }
+}
+
+priv fn attach_plugin_contributions(mut slots: Vec<ContributionSlot>, p: RegisteredPlugin, builtin: bool) {
+    let owner = ContributionOwner {
+        plugin_id: p.manifest.id.clone()
+        plugin_title: if p.manifest.title.is_empty() { p.manifest.id.clone() } else { p.manifest.title.clone() }
+        builtin
+    }
+    for tid in p.manifest.contributes.tools { push_slot_owner(mut slots, "tool", tid, owner) }
+    for pid in p.manifest.contributes.providers { push_slot_owner(mut slots, "provider", pid, owner) }
+    for cid in p.manifest.contributes.commands { push_slot_owner(mut slots, "command", cid, owner) }
+    for rid in p.manifest.contributes.message_renderers { push_slot_owner(mut slots, "message_renderer", rid, owner) }
+}
+
+priv fn push_slot_owner(mut slots: Vec<ContributionSlot>, kind: str, target_id: str, owner: ContributionOwner) {
+    let clean = target_id.trim()
+    if clean.is_empty() { return }
+    for i in 0..slots.len() {
+        if slots[i].kind == kind && slots[i].target_id == clean {
+            // Avoid duplicate ownership entries for the same plugin on the same target.
+            slots[i].stack.retain(|o: ContributionOwner| -> bool { o.plugin_id != owner.plugin_id })
+            slots[i].stack.push(owner.clone())
+            return
+        }
+    }
+    slots.push(ContributionSlot { kind: kind.clone(), target_id: clean, stack: [owner.clone()] })
+}
+
+/// Registers or updates a plugin entry in the unified registry and recomputes active overrides.
+pub fn register_plugin_entry(mut reg: PluginRegistry, entry: RegisteredPlugin) -> Vec<str> {
+    let errs = if entry.healthy {
+        validate_plugin_manifest(entry.manifest, reg.host_version)
+    } else {
+        Vec.new<str>()
+    }
+    let stored = entry.clone()
+    if !errs.is_empty() {
+        stored.healthy = false
+        stored.enabled = false
+        stored.error = std.text.join(errs, "；")
+    }
+    if find_plugin_idx(reg, stored.manifest.id) is .Some(idx) {
+        reg.plugins[idx] = move stored
+    } else {
+        reg.plugins.push(move stored)
+    }
+    rebuild_contribution_slots(mut reg)
+    move errs
+}
+
+/// Convenience wrapper to register a validated `PluginManifest` as an external plugin or Pi package.
+pub fn register_plugin(mut reg: PluginRegistry, m: PluginManifest, opts: PluginMetaOptions = PluginMetaOptions {}) -> Vec<str> {
+    register_plugin_entry(mut reg, RegisteredPlugin {
+        manifest: m.clone()
+        source: opts.source.clone()
+        category: if opts.source == "pi_package" { "pi_package" } else { "external" }
+        toggleable: true
+        enabled: opts.enabled && opts.trusted && m.default_enabled
+        healthy: opts.healthy
+        trusted: opts.trusted
+        package_source: opts.package_source.clone()
+        error: opts.error.clone()
+    })
+}
+
+/// Unregisters a plugin and restores any built-in tools/providers it was overriding.
+pub fn unregister_plugin(mut reg: PluginRegistry, plugin_id: str) -> bool {
+    let before = reg.plugins.len()
+    reg.plugins.retain(|p: RegisteredPlugin| -> bool { p.manifest.id != plugin_id })
+    if reg.plugins.len() == before { return false }
+    rebuild_contribution_slots(mut reg)
+    true
+}
+
+/// Enables or disables a registered plugin and recalculates override stacks (disabling restores built-in owners).
+pub fn set_plugin_enabled(mut reg: PluginRegistry, plugin_id: str, enabled: bool) -> bool {
+    let .Some(idx) = find_plugin_idx(reg, plugin_id) else { return false }
+    if !reg.plugins[idx].toggleable { return false }
+    if !reg.plugins[idx].healthy || !reg.plugins[idx].trusted {
+        reg.plugins[idx].enabled = false
+        rebuild_contribution_slots(mut reg)
+        return false
+    }
+    reg.plugins[idx].enabled = enabled
+    rebuild_contribution_slots(mut reg)
+    true
+}
+
+/// Checks whether a registered, enabled, trusted plugin declares the required capability.
+pub fn plugin_has_capability(reg: PluginRegistry, plugin_id: str, required_cap: str) -> bool {
+    let .Some(idx) = find_plugin_idx(reg, plugin_id) else { return false }
+    let p = reg.plugins[idx]
+    if !p.healthy || !p.enabled || !p.trusted { return false }
+    has_capability(p.manifest.capabilities.view_of(), required_cap)
+}
+
+/// Returns the currently active owner plugin ID for a given contribution `(kind, target_id)`.
+pub fn active_contribution_owner(reg: PluginRegistry, kind: str, target_id: str) -> Option<str> {
+    for slot in reg.slots {
+        if slot.kind == kind && slot.target_id == target_id && !slot.stack.is_empty() {
+            return .Some(slot.stack[slot.stack.len() - 1].plugin_id.clone())
+        }
+    }
+    .None
+}
+
+/// Returns override metadata if `(kind, target_id)` is currently overridden by a higher-priority plugin.
+pub fn override_info_for(reg: PluginRegistry, kind: str, target_id: str) -> Option<OverrideBadge> {
+    for slot in reg.slots {
+        if slot.kind == kind && slot.target_id == target_id && slot.stack.len() >= 2 {
+            let orig = slot.stack[0]
+            let top = slot.stack[slot.stack.len() - 1]
+            if orig.plugin_id != top.plugin_id {
+                return .Some(OverrideBadge {
+                    kind: kind.clone()
+                    target_id: target_id.clone()
+                    by_plugin_id: top.plugin_id.clone()
+                    by_plugin_title: top.plugin_title.clone()
+                    original_plugin_id: orig.plugin_id.clone()
+                })
+            }
+        }
+    }
+    .None
+}
+
+/// Lists all active overrides currently shadowing contributions originally owned by `plugin_id`.
+pub fn overrides_affecting_plugin(reg: PluginRegistry, plugin_id: str) -> Vec<OverrideBadge> {
+    let out = Vec.new<OverrideBadge>()
+    for slot in reg.slots {
+        if slot.stack.len() < 2 { continue }
+        let top = slot.stack[slot.stack.len() - 1]
+        if top.plugin_id == plugin_id { continue }
+        for i in 0..(slot.stack.len() - 1) {
+            if slot.stack[i].plugin_id == plugin_id {
+                out.push(OverrideBadge {
+                    kind: slot.kind.clone()
+                    target_id: slot.target_id.clone()
+                    by_plugin_id: top.plugin_id.clone()
+                    by_plugin_title: top.plugin_title.clone()
+                    original_plugin_id: plugin_id.clone()
+                })
+                break
+            }
+        }
+    }
+    move out
+}
+
+/// Lists all active overrides that `plugin_id` is currently applying on top of another plugin.
+pub fn overrides_owned_by_plugin(reg: PluginRegistry, plugin_id: str) -> Vec<OverrideBadge> {
+    let out = Vec.new<OverrideBadge>()
+    for slot in reg.slots {
+        if slot.stack.len() < 2 { continue }
+        let orig = slot.stack[0]
+        let top = slot.stack[slot.stack.len() - 1]
+        if top.plugin_id == plugin_id && orig.plugin_id != plugin_id {
+            out.push(OverrideBadge {
+                kind: slot.kind.clone()
+                target_id: slot.target_id.clone()
+                by_plugin_id: top.plugin_id.clone()
+                by_plugin_title: top.plugin_title.clone()
+                original_plugin_id: orig.plugin_id.clone()
+            })
+        }
+    }
+    move out
+}
+
+/// Lists all exported contract endpoints from currently enabled, healthy, trusted plugins.
+pub fn active_contract_endpoints(reg: PluginRegistry) -> Vec<ContractEndpoint> {
+    let out = Vec.new<ContractEndpoint>()
+    for p in reg.plugins {
+        if !p.healthy || !p.enabled || !p.trusted { continue }
+        for ex in p.manifest.contracts.exports {
+            out.push(ContractEndpoint {
+                plugin_id: p.manifest.id.clone()
+                contract: ex.name.clone()
+                version: ex.version.clone()
+                methods: ex.methods.clone()
+                events: ex.events.clone()
+            })
+        }
+    }
+    move out
+}
+
+/// Routes a versioned contract method invocation from `call.caller_plugin_id` to the highest compatible
+/// enabled exporter matching `call.range` and declaring `call.method`.
+pub fn resolve_contract_method(reg: PluginRegistry, call: ContractCallQuery) -> ContractRouteResult {
+    let caller_plugin_id = call.caller_plugin_id
+    let contract = call.contract
+    let range = call.range
+    let method = call.method
+    if !valid_contract_name(contract) || method.trim().is_empty() {
+        return ContractRouteResult { ok: false, contract: contract.clone(), error: "契约名或方法名无效" }
+    }
+    if !valid_semver_range(range) {
+        return ContractRouteResult { ok: false, contract: contract.clone(), error: "契约版本范围无效：$range" }
+    }
+    if !caller_plugin_id.is_empty() {
+        let .Some(cidx) = find_plugin_idx(reg, caller_plugin_id) else {
+            return ContractRouteResult { ok: false, contract: contract.clone(), error: "调用方插件未注册：$caller_plugin_id" }
+        }
+        let caller = reg.plugins[cidx]
+        if !caller.healthy || !caller.enabled || !caller.trusted {
+            return ContractRouteResult { ok: false, contract: contract.clone(), error: "调用方插件未启用或未受信任：$caller_plugin_id" }
+        }
+        if !is_builtin_source(caller.source) && !has_capability(caller.manifest.capabilities.view_of(), "contracts:call") {
+            return ContractRouteResult { ok: false, contract: contract.clone(), error: "调用方缺少 contracts:call 能力：$caller_plugin_id" }
+        }
+    }
+    let best_plugin = ""
+    let best_ver_str = ""
+    let best_ver = SemVer {}
+    let found_contract = false
+    let found_version = false
+    for ep in active_contract_endpoints(reg) {
+        if ep.contract != contract { continue }
+        found_contract = true
+        if !semver_matches_range(ep.version, range) { continue }
+        found_version = true
+        if !ep.methods.contains(method) { continue }
+        let .Some(parsed) = parse_semver(ep.version) else { continue }
+        if best_plugin.is_empty() || compare_semver(parsed, best_ver) == .Greater {
+            best_plugin = ep.plugin_id.clone()
+            best_ver_str = ep.version.clone()
+            best_ver = move parsed
+        }
+    }
+    if !best_plugin.is_empty() {
+        return ContractRouteResult {
+            ok: true, target_plugin_id: best_plugin, contract: contract.clone(), version: best_ver_str
+        }
+    }
+    let reason = if !found_contract {
+        "未找到已启用的契约提供方：$contract"
+    } else if !found_version {
+        "契约 $contract 版本不满足范围 $range"
+    } else {
+        "契约 $contract 未导出方法 $method"
+    }
+    ContractRouteResult { ok: false, contract: contract.clone(), error: reason }
+}
+
+/// Resolves all enabled subscriber plugin IDs for a versioned contract event published by `publisher_plugin_id`.
+pub fn resolve_contract_event_subscribers(reg: PluginRegistry, publisher_plugin_id: str, contract: str, event: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let .Some(pidx) = find_plugin_idx(reg, publisher_plugin_id) else { return move out }
+    let publisher = reg.plugins[pidx]
+    if !publisher.healthy || !publisher.enabled || !publisher.trusted { return move out }
+    let published_ver = ""
+    for ex in publisher.manifest.contracts.exports {
+        if ex.name == contract && ex.events.contains(event) {
+            published_ver = ex.version.clone()
+            break
+        }
+    }
+    if published_ver.is_empty() { return move out }
+    for p in reg.plugins {
+        if !p.healthy || !p.enabled || !p.trusted || p.manifest.id == publisher_plugin_id { continue }
+        for im in p.manifest.contracts.imports {
+            if im.name == contract && semver_matches_range(published_ver, im.range) {
+                out.push(p.manifest.id.clone())
+                break
+            }
+        }
+    }
+    move out
+}
+
+/// Applies `ExtensionPrefs` to every toggleable plugin in `reg` and rebuilds active override stacks.
+pub fn apply_registry_prefs(mut reg: PluginRegistry, prefs: ExtensionPrefs) {
+    for i in 0..reg.plugins.len() {
+        let p = reg.plugins[i]
+        if !p.healthy || !p.trusted {
+            reg.plugins[i].enabled = false
+        } else if p.toggleable {
+            reg.plugins[i].enabled = is_extension_enabled_with_default(prefs, p.manifest.id, p.manifest.default_enabled)
+        } else {
+            reg.plugins[i].enabled = true
+        }
+    }
+    rebuild_contribution_slots(mut reg)
+}
+
+/// Materializes the unified registry into UI-ready `ExtensionManifest` rows with live override metadata.
+pub fn snapshot_registry_entries(reg: PluginRegistry) -> Vec<ExtensionManifest> {
+    let out = Vec.with_capacity<ExtensionManifest>(reg.plugins.len())
+    for p in reg.plugins {
+        let entry = plugin_manifest_to_extension(
+            p.manifest,
+            PluginMetaOptions {
+                source: p.source.clone(), enabled: p.enabled, healthy: p.healthy
+                trusted: p.trusted, error: p.error.clone(), package_source: p.package_source.clone()
+            }
+        )
+        entry.category = p.category.clone()
+        entry.toggleable = p.toggleable
+        entry.enabled = p.enabled
+        entry.overridden_by = overrides_affecting_plugin(reg, p.manifest.id)
+        entry.overrides = overrides_owned_by_plugin(reg, p.manifest.id)
+        out.push(move entry)
+    }
+    move out
+}

@@ -1,41 +1,174 @@
 namespace providers
 
-test "builtin extension registry has unique ids, valid extension points and toggleable lifecycle" {
+test "builtin extension registry has unique ids, valid extension points, capabilities and toggleable lifecycle" {
     let items = builtin_extensions()
-    assert !items.is_empty()
+    assert items.len() >= 10
     for item in items { assert item.id != "amazme.input-prediction" }
     let seen = Set.new<str>()
     for item in items {
         assert !item.id.is_empty() && !item.name.is_empty() && !item.extension_points.is_empty()
+        assert !item.data_owner.is_empty() && !item.engines_amazme.is_empty()
         assert seen.insert(item.id.clone())
         for ep in item.extension_points { assert valid_extension_point(ep) }
+        for cap in item.capabilities { assert valid_capability(cap) }
     }
     let prefs = ExtensionPrefs {}
     assert is_extension_enabled(prefs, "amazme.reply-dock")
     assert !toggle_extension_enabled(mut prefs, "amazme.reply-dock")
     assert !is_extension_enabled(prefs, "amazme.reply-dock")
+    // Default-off plugin (remote-gateway) stays off until explicitly enabled.
+    assert !is_extension_enabled_with_default(prefs, "amazme.remote-gateway", false)
+    assert toggle_extension_enabled_with_default(mut prefs, "amazme.remote-gateway", false)
+    assert is_extension_enabled_with_default(prefs, "amazme.remote-gateway", false)
     // Core non-toggleable modules stay enabled even if listed in disabled_ids.
     prefs.disabled_ids.push("amazme.filesystem")
     let applied = apply_extension_prefs(items, prefs)
     for e in applied {
         if e.id == "amazme.filesystem" { assert e.enabled }
         if e.id == "amazme.reply-dock" { assert !e.enabled }
+        if e.id == "amazme.remote-gateway" { assert e.enabled }
     }
+    let unified = unified_builtin_plugins()
+    assert unified.len() > items.len()
 }
 
-test "parse_plugin_manifest validates valid and malformed local plugin.json manifests" {
-    let good = parse_plugin_manifest(
-        "{\"id\":\"acme.lint-pack\",\"name\":\"Lint Pack\",\"version\":\"2.1.0\",\"category\":\"tools\",\"summary\":\"自定义静态检查\",\"extension_points\":[\"tools\",\"command\",\"unknown_ep\"]}",
-        "lint-pack",
-        "/tmp/plugins/lint-pack/plugin.json"
-    )
-    assert good.healthy && good.enabled && good.source == "plugin"
-    assert good.id == "acme.lint-pack" && good.name == "Lint Pack" && good.version == "2.1.0"
-    assert good.extension_points.len() == 2 && good.extension_points[0] == "tools" && good.extension_points[1] == "command"
+test "semver parsing, comparison and range matching cover exact, caret, tilde, compound and OR clauses" {
+    assert parse_semver("0.1.0") is .Some(v0) && v0.major == 0 && v0.minor == 1 && v0.patch == 0
+    assert parse_semver("v1.2.3-beta.1+build.4") is .Some(v1) && v1.major == 1 && v1.prerelease == "beta.1"
+    assert parse_semver("1.2").is_none() && parse_semver("abc").is_none()
 
-    let bad_json = parse_plugin_manifest("{not-json", "broken", "/tmp/plugins/broken/plugin.json")
-    assert !bad_json.healthy && !bad_json.enabled && !bad_json.error.is_empty() && bad_json.id == "plugin.broken"
+    let rel = parse_semver("1.0.0") ?? SemVer {}
+    let pre = parse_semver("1.0.0-alpha.1") ?? SemVer {}
+    assert compare_semver(pre, rel) == .Less
 
-    let missing_id = parse_plugin_manifest("{\"version\":\"1.0.0\"}", "empty", "/tmp/plugins/empty/plugin.json")
-    assert !missing_id.healthy && !missing_id.enabled && !missing_id.error.is_empty()
+    assert semver_matches_range("0.1.0", ">=0.1.0 <0.2.0")
+    assert !semver_matches_range("0.2.0", ">=0.1.0 <0.2.0")
+    assert semver_matches_range("1.4.2", "^1.2.0")
+    assert !semver_matches_range("2.0.0", "^1.2.0")
+    assert semver_matches_range("0.1.5", "^0.1.0")
+    assert !semver_matches_range("0.2.0", "^0.1.0")
+    assert semver_matches_range("1.2.9", "~1.2.3")
+    assert !semver_matches_range("1.3.0", "~1.2.3")
+    assert semver_matches_range("2.1.0", "^1.0.0 || ^2.0.0")
+    assert !valid_semver_range("") && !valid_semver_range(">=bad")
+}
+
+test "parse_amazme_plugin_manifest validates unified manifest schema, defaults, capabilities and engine range" {
+    let raw = """
+    {
+      "id": "acme.lint-pack",
+      "title": "Acme Lint Pack",
+      "version": "1.2.0",
+      "summary": "静态分析工具与契约导出",
+      "engines": { "amazme": ">=0.1.0 <1.0.0" },
+      "requires": { "acme.shared-ast": "^1.0.0" },
+      "capabilities": ["fs:project", "approve:tools", "network:hosts", "secrets:provider/openai", "contracts:call"],
+      "facets": {
+        "service": { "command": "node", "args": ["service.mjs"] },
+        "session": { "command": "node", "args": ["session.mjs"], "idle_timeout_ms": 60000 }
+      },
+      "contributes": {
+        "tools": ["read", "lint_check"],
+        "slots": ["composer.footer", "tool.card"],
+        "exports": [{ "name": "acme.lint", "version": "1.2.0", "methods": ["check"], "events": ["diagnostic"] }],
+        "imports": [{ "name": "acme.ast", "range": "^1.0.0" }]
+      },
+      "default": "off"
+    }
+    """
+    let parsed = parse_amazme_plugin_manifest(raw, "/tmp/acme/amazme-plugin.json")
+    assert parsed.ok && parsed.errors.is_empty()
+    assert parsed.manifest.id == "acme.lint-pack"
+    assert parsed.manifest.title == "Acme Lint Pack"
+    assert effective_data_owner(parsed.manifest) == "acme.lint-pack"
+    assert !parsed.manifest.default_enabled
+    assert parsed.manifest.dependencies.len() == 1 && parsed.manifest.dependencies[0].id == "acme.shared-ast"
+    assert parsed.manifest.facets.service.is_some() && parsed.manifest.facets.session.is_some()
+    assert parsed.manifest.contracts.exports.len() == 1 && parsed.manifest.contracts.imports.len() == 1
+
+    // Engine version mismatch, bad capability, bad slot, and self-dependency are rejected.
+    let bad_raw = """
+    {
+      "id": "acme.broken",
+      "title": "Broken",
+      "version": "not-semver",
+      "engines": { "amazme": ">=9.0.0" },
+      "requires": { "acme.broken": "^1.0.0" },
+      "capabilities": ["secrets:provider/../../etc", "unknown:cap"],
+      "contributes": { "slots": ["invalid.slot"] }
+    }
+    """
+    let bad = parse_amazme_plugin_manifest(bad_raw)
+    assert !bad.ok && bad.errors.len() >= 5
+
+    // Dependency validation detects missing required deps, version mismatches, and cycles.
+    let a = PluginManifest {
+        id: "acme.a", title: "A", version: "1.0.0", engines: PluginEngines { amazme: ">=0.1.0" }
+        dependencies: [PluginRequirement { id: "acme.b", range: "^2.0.0" }]
+    }
+    let b = PluginManifest {
+        id: "acme.b", title: "B", version: "1.5.0", engines: PluginEngines { amazme: ">=0.1.0" }
+        dependencies: [PluginRequirement { id: "acme.a", range: "^1.0.0" }]
+    }
+    let dep_issues = validate_plugin_dependencies([a, b])
+    assert dep_issues.lookup("acme.a") is .Some(a_errs) && a_errs.len() == 2
+}
+
+test "unified plugin registry routes versioned contracts and tracks Pi-style override and restore semantics" {
+    let reg = builtin_plugin_registry()
+    assert active_contribution_owner(reg, "tool", "read") == .Some("amazme.filesystem")
+    assert active_contribution_owner(reg, "provider", "openai") == .Some("provider.openai")
+
+    // Register an external plugin that overrides built-in `read` tool and `openai` provider, and exports contract v1.2.0.
+    let ext_v1 = PluginManifest {
+        id: "acme.super-fs", title: "Super FS", version: "1.2.0"
+        engines: PluginEngines { amazme: ">=0.1.0" }
+        capabilities: ["fs:project", "providers:register", "contracts:call"]
+        contributes: PluginContributes { tools: ["read"], providers: ["openai"] }
+        contracts: PluginContracts {
+            exports: [PluginContractExport { name: "acme.search", version: "1.2.0", methods: ["query"], events: ["indexed"] }]
+        }
+    }
+    let errs1 = register_plugin(mut reg, ext_v1, PluginMetaOptions { source: "plugin" })
+    assert errs1.is_empty()
+    assert active_contribution_owner(reg, "tool", "read") == .Some("acme.super-fs")
+    assert active_contribution_owner(reg, "provider", "openai") == .Some("acme.super-fs")
+    assert override_info_for(reg, "tool", "read") is .Some(ov) && ov.by_plugin_id == "acme.super-fs" && ov.original_plugin_id == "amazme.filesystem"
+    assert overrides_affecting_plugin(reg, "amazme.filesystem").len() == 1
+    assert overrides_owned_by_plugin(reg, "acme.super-fs").len() == 2
+
+    // Register a second exporter with higher compatible semver (v1.5.0) and a subscriber importing ^1.0.0.
+    let ext_v2 = PluginManifest {
+        id: "acme.fast-search", title: "Fast Search", version: "1.5.0"
+        engines: PluginEngines { amazme: ">=0.1.0" }
+        capabilities: ["contracts:call"]
+        contracts: PluginContracts {
+            exports: [PluginContractExport { name: "acme.search", version: "1.5.0", methods: ["query"], events: ["indexed"] }]
+            imports: [PluginContractImport { name: "acme.search", range: "^1.0.0" }]
+        }
+    }
+    assert register_plugin(mut reg, ext_v2, PluginMetaOptions { source: "pi_package", package_source: "npm:@acme/fast-search" }).is_empty()
+
+    let route = resolve_contract_method(reg, ContractCallQuery {
+        caller_plugin_id: "acme.super-fs", contract: "acme.search", range: "^1.0.0", method: "query"
+    })
+    assert route.ok && route.target_plugin_id == "acme.fast-search" && route.version == "1.5.0"
+    let subs = resolve_contract_event_subscribers(reg, "acme.super-fs", "acme.search", "indexed")
+    assert subs.len() == 1 && subs[0] == "acme.fast-search"
+
+    // Disabling the overriding plugin restores the built-in owners immediately!
+    assert set_plugin_enabled(mut reg, "acme.super-fs", false)
+    assert active_contribution_owner(reg, "tool", "read") == .Some("amazme.filesystem")
+    assert active_contribution_owner(reg, "provider", "openai") == .Some("provider.openai")
+    assert overrides_affecting_plugin(reg, "amazme.filesystem").is_empty()
+
+    // Re-enabling re-applies override; unregistering removes and restores permanently.
+    assert set_plugin_enabled(mut reg, "acme.super-fs", true)
+    assert active_contribution_owner(reg, "tool", "read") == .Some("acme.super-fs")
+    assert unregister_plugin(mut reg, "acme.super-fs")
+    assert active_contribution_owner(reg, "tool", "read") == .Some("amazme.filesystem")
+
+    // Snapshot preserves override metadata for UI rendering.
+    let snap = snapshot_registry_entries(reg)
+    assert snap.len() >= 12
 }

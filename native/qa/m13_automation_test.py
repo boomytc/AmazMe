@@ -75,7 +75,43 @@ def check(bindir):
         # Delete schedule works cleanly.
         dl = lab.ask("agent", flow=dict(op="schedule_delete", id="s3", session="m13-auto", call="nightly-ci"))["flow"]
         assert dl["status"] == "ok", dl
-    print("ok • M13 persistent cron schedules, automation 4-phase state, SIGKILL recovery and loopback HTTP/SSE MCP")
+
+        # 3. P0 Plugin Platform RPCs: dead plugin.json stubs ignored, unified registry + override tracking + v14 storage.
+        dead_stub = lab.home / "plugins" / "dead-stub"
+        dead_stub.mkdir(parents=True, exist_ok=True)
+        (dead_stub / "plugin.json").write_text(json.dumps({"id": "dead.stub", "name": "Dead Stub"}))
+        ext_list = lab.ask("agent", flow=dict(op="extensions_list", session="m13-auto"))["flow"]
+        assert ext_list["status"] == "ok", ext_list
+        snap = json.loads(ext_list["content"])
+        ids = {e["id"] for e in snap["entries"]}
+        assert "dead.stub" not in ids, "dead plugin.json stub must not be scanned"
+        assert "amazme.context-monitor" in ids and "amazme.pi-compat" in ids and "provider.deepseek" in ids
+
+        manifest = {
+            "id": "acme.override-fs", "title": "Acme FS Override", "version": "1.0.0",
+            "engines": {"amazme": ">=0.1.0"}, "capabilities": ["fs:project"],
+            "contributes": {"tools": ["read"]}
+        }
+        pkg = {
+            "id": "acme.override-fs", "kind": "plugin", "title": "Acme FS Override",
+            "version": "1.0.0", "source_spec": "local:/tmp/acme", "install_path": "/tmp/acme",
+            "data_owner": "acme.override-fs", "manifest_json": json.dumps(manifest),
+            "enabled": True, "trusted": True
+        }
+        assert lab.ask("agent", flow=dict(op="package_upsert", id="pkg1", text=json.dumps(pkg)))["flow"]["status"] == "ok"
+        snap2 = json.loads(lab.ask("agent", flow=dict(op="extensions_list", session="m13-auto"))["flow"]["content"])
+        fs_entry = next(e for e in snap2["entries"] if e["id"] == "amazme.filesystem")
+        assert len(fs_entry["overridden_by"]) == 1 and fs_entry["overridden_by"][0]["by_plugin_id"] == "acme.override-fs"
+
+        # data_owner KV + migrate_data_owner + Pi session custom entries & labels
+        assert lab.ask("agent", flow=dict(op="plugin_kv_set", id="kv1", text=json.dumps({"data_owner": "acme.override-fs", "key": "k", "value": "v"})))["flow"]["status"] == "ok"
+        mig = lab.ask("agent", flow=dict(op="plugin_migrate_owner", id="mig1", text=json.dumps({"from_owner": "acme.override-fs", "to_owner": "acme.renamed", "overwrite": False})))["flow"]
+        assert mig["status"] == "ok" and json.loads(mig["content"])["kv_moved"] == 1
+        assert lab.ask("agent", flow=dict(op="session_append_entry", id="ce1", session="m13-auto", text=json.dumps({"id": "ce-1", "custom_type": "ext:state", "data": "{}"})))["flow"]["status"] == "ok"
+        assert lab.ask("agent", flow=dict(op="session_set_label", id="lb1", session="m13-auto", text=json.dumps({"target_id": "ce-1", "label": "pin"})))["flow"]["status"] == "ok"
+        assert len(json.loads(lab.ask("agent", flow=dict(op="session_custom_entries", session="m13-auto"))["flow"]["content"])) == 1
+        assert len(json.loads(lab.ask("agent", flow=dict(op="session_entry_labels", session="m13-auto"))["flow"]["content"])) == 1
+    print("ok • M13 persistent cron schedules, automation 4-phase state, SIGKILL recovery, loopback HTTP/SSE MCP and P0 plugin platform")
 
 
 if __name__ == "__main__":

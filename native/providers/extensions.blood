@@ -1,7 +1,114 @@
 namespace providers
 
-/// Structured manifest for an AmazMe modular plugin, built-in module, MCP server, or workspace skill.
-/// Designed so Blood-native modules and external local `plugin.json` packages share one typed lifecycle contract.
+pub const AMAZME_ENGINE_VERSION: str = "0.1.0"
+pub const PLUGIN_MANIFEST_FILENAME: str = "amazme-plugin.json"
+
+@derive(std.Json, Eq)
+pub struct SemVer {
+    pub major: u64 = 0
+    pub minor: u64 = 0
+    pub patch: u64 = 0
+    pub prerelease: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct PluginEngines {
+    pub amazme: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct PluginRequirement {
+    pub id: str = ""
+    pub range: str = "*"
+    pub optional: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct PluginFacetCommand {
+    pub command: str = ""
+    pub args: Vec<str> = []
+    pub cwd: str = ""
+    pub idle_timeout_ms: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct PluginFacets {
+    pub service: Option<PluginFacetCommand> = .None
+    pub session: Option<PluginFacetCommand> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct PluginContractExport {
+    pub name: str = ""
+    pub version: str = "1.0.0"
+    pub methods: Vec<str> = []
+    pub events: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+pub struct PluginContractImport {
+    pub name: str = ""
+    pub range: str = "*"
+    pub optional: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct PluginContracts {
+    pub exports: Vec<PluginContractExport> = []
+    pub imports: Vec<PluginContractImport> = []
+}
+
+@derive(std.Json, Eq)
+pub struct PluginContributes {
+    pub providers: Vec<str> = []
+    pub tools: Vec<str> = []
+    pub commands: Vec<str> = []
+    pub hooks: Vec<str> = []
+    pub slots: Vec<str> = []
+    pub settings: Vec<str> = []
+    pub shortcuts: Vec<str> = []
+    pub flags: Vec<str> = []
+    pub message_renderers: Vec<str> = []
+    pub exports: Vec<PluginContractExport> = []
+    pub imports: Vec<PluginContractImport> = []
+}
+
+@derive(std.Json, Eq)
+pub struct PluginManifest {
+    pub id: str = ""
+    pub title: str = ""
+    pub version: str = ""
+    pub summary: str = ""
+    pub engines: PluginEngines = PluginEngines {}
+    pub data_owner: str = ""
+    pub dependencies: Vec<PluginRequirement> = []
+    pub capabilities: Vec<str> = []
+    pub facets: PluginFacets = PluginFacets {}
+    pub contracts: PluginContracts = PluginContracts {}
+    pub contributes: PluginContributes = PluginContributes {}
+    pub default_enabled: bool = true
+    pub origin_path: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct PluginManifestValidation {
+    pub ok: bool = false
+    pub manifest: PluginManifest = PluginManifest {}
+    pub errors: Vec<str> = []
+}
+
+/// Records an active Pi-CLI-style override relationship (e.g. a plugin overriding a built-in tool or provider).
+@derive(std.Json, Eq)
+pub struct OverrideBadge {
+    pub kind: str = ""
+    pub target_id: str = ""
+    pub by_plugin_id: str = ""
+    pub by_plugin_title: str = ""
+    pub original_plugin_id: str = ""
+}
+
+/// Unified registry entry for built-in modules, built-in providers, native external plugins,
+/// Pi packages, MCP servers, and workspace skills.
 @derive(std.Json, Eq)
 pub struct ExtensionManifest {
     pub id: str = ""
@@ -10,11 +117,23 @@ pub struct ExtensionManifest {
     pub source: str = "builtin"
     pub category: str = "core"
     pub summary: str = ""
+    pub data_owner: str = ""
+    pub engines_amazme: str = ""
     pub entry: str = ""
     pub extension_points: Vec<str> = []
+    pub capabilities: Vec<str> = []
+    pub dependencies: Vec<PluginRequirement> = []
+    pub exports: Vec<PluginContractExport> = []
+    pub overridden_by: Vec<OverrideBadge> = []
+    pub overrides: Vec<OverrideBadge> = []
+    pub default_enabled: bool = true
     pub toggleable: bool = true
     pub enabled: bool = true
     pub healthy: bool = true
+    pub trusted: bool = true
+    pub has_service_facet: bool = false
+    pub has_session_facet: bool = false
+    pub package_source: str = ""
     pub error: str = ""
     pub origin_path: str = ""
 }
@@ -22,27 +141,549 @@ pub struct ExtensionManifest {
 @derive(std.Json, Eq)
 pub struct ExtensionPrefs {
     pub disabled_ids: Vec<str> = []
+    pub enabled_ids: Vec<str> = []
 }
 
 @derive(std.Json, Eq)
 pub struct ExtensionRegistrySnapshot {
+    pub host_version: str = AMAZME_ENGINE_VERSION
     pub mcp_config_path: str = ""
     pub mcp_config_exists: bool = false
     pub plugins_dir: str = ""
     pub plugins_dir_exists: bool = false
+    pub pi_packages_dir: str = ""
+    pub pi_packages_dir_exists: bool = false
     pub entries: Vec<ExtensionManifest> = []
 }
 
-@derive(std.Json)
-priv struct RawPluginManifest {
-    id: str = ""
-    name: str = ""
-    version: str = ""
-    category: str = ""
-    summary: str = ""
-    description: str = ""
-    entry: str = ""
-    extension_points: Vec<str> = []
+pub fn valid_plugin_id(id: str) -> bool {
+    let trimmed = id.trim()
+    if trimmed.is_empty() || trimmed.len() > 96 { return false }
+    if trimmed.contains("..") || trimmed.starts_with(".") || trimmed.ends_with(".") { return false }
+    let bytes = std.bytes.of_str(trimmed)
+    let first = bytes[0]
+    let first_ok = (first >= 'a' && first <= 'z') || (first >= '0' && first <= '9')
+    if !first_ok { return false }
+    for b in bytes {
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '-' || b == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn valid_contract_name(name: str) -> bool {
+    valid_plugin_id(name)
+}
+
+pub fn effective_data_owner(m: PluginManifest) -> str {
+    let owner = m.data_owner.trim()
+    if owner.is_empty() { m.id.trim() } else { owner }
+}
+
+pub fn valid_slot(slot: str) -> bool {
+    match slot {
+        "composer.controls" | "composer.footer" | "composer.below" | "composer.suggestions" |
+        "titlebar.item" | "rail.section" | "session.header" | "session.side" |
+        "message.foot" | "tool.card" | "settings.page" | "settings.section" |
+        "popover.model" | "panel.right_tab" => true
+        _ => false
+    }
+}
+
+pub fn valid_extension_point(ep: str) -> bool {
+    match ep {
+        "tools" | "composer" | "popover" | "panel" | "sidebar" | "provider" |
+        "command" | "mcp" | "skill" | "gateway" | "hook" | "slot" | "contract" | "pi_compat" => true
+        _ => false
+    }
+}
+
+priv fn safe_host_pattern(pattern: str) -> bool {
+    if pattern.is_empty() || pattern.len() > 253 { return false }
+    for b in std.bytes.of_str(pattern) {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+            b == '.' || b == '-' || b == '*' || b == ':'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn safe_provider_segment(seg: str) -> bool {
+    if seg == "*" { return true }
+    if seg.is_empty() || seg.len() > 64 || seg.contains("..") { return false }
+    for b in std.bytes.of_str(seg) {
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn valid_capability(cap: str) -> bool {
+    let c = cap.trim()
+    if c.is_empty() { return false }
+    match c {
+        "network:hosts" | "fs:project" | "fs:instance" | "fs:read" | "fs:write" |
+        "approve:tools" | "providers:register" |
+        "storage:read" | "storage:rw" | "storage:kv" | "storage:tables" |
+        "ui:dialogs" | "ui:dialog" | "ui:notify" | "ui:views" | "ui:slots" | "ui:editor" |
+        "state:read" | "session:read" | "session:write" |
+        "host:exec" | "process:exec" |
+        "contracts:call" | "contracts:export" | "contracts:import" => true
+        _ => {
+            if c.starts_with("secrets:provider/") {
+                return safe_provider_segment(c[17..c.len()])
+            }
+            if c.starts_with("network:hosts:") {
+                return safe_host_pattern(c[14..c.len()])
+            }
+            if c.starts_with("network:") {
+                return safe_host_pattern(c[8..c.len()])
+            }
+            if c.starts_with("state:read:") {
+                let topic = c[11..c.len()]
+                return match topic {
+                    "model.selection" | "composer.draft" | "session.active" |
+                    "run.status" | "usage.context" | "usage.balance" | "theme" => true
+                    _ => false
+                }
+            }
+            false
+        }
+    }
+}
+
+/// Checks whether a plugin's declared capabilities authorize `required`.
+pub fn has_capability(declared: [str], required: str) -> bool {
+    let req = required.trim()
+    if req.is_empty() { return false }
+    for raw in declared {
+        let cap = raw.trim()
+        if cap == req { return true }
+        if cap == "network:hosts" && (req.starts_with("network:") || req.starts_with("network:hosts:")) { return true }
+        if cap == "storage:rw" && (req == "storage:read" || req == "storage:kv" || req == "storage:tables") { return true }
+        if cap == "ui:dialogs" && (req == "ui:dialog" || req == "ui:notify") { return true }
+        if cap == "ui:dialog" && req == "ui:dialogs" { return true }
+        if cap == "ui:views" && req == "ui:slots" { return true }
+        if cap == "ui:slots" && req == "ui:views" { return true }
+        if cap == "state:read" && req.starts_with("state:read:") { return true }
+        if cap == "secrets:provider/*" && req.starts_with("secrets:provider/") { return true }
+        if cap == "host:exec" && req == "process:exec" { return true }
+        if cap == "process:exec" && req == "host:exec" { return true }
+        if cap == "contracts:call" && req == "contracts:import" { return true }
+        if cap == "contracts:import" && req == "contracts:call" { return true }
+    }
+    false
+}
+
+priv fn parse_u64_digits(s: str) -> Option<u64> {
+    if s.is_empty() { return .None }
+    for b in std.bytes.of_str(s) {
+        if b < '0' || b > '9' { return .None }
+    }
+    let val = std.num.parse_u64(s) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    .Some(val)
+}
+
+/// Parses a semantic version string (`major.minor.patch`, optional leading `v`, optional `-pre` / `+build`).
+pub fn parse_semver(raw: str) -> Option<SemVer> {
+    let s = raw.trim()
+    if s.is_empty() { return .None }
+    if s.starts_with("v") || s.starts_with("V") {
+        s = s[1..s.len()].clone()
+    }
+    let plus = s.find("+") catch { std.NotFound {} => s.len() }
+    let no_build = s[0..plus].clone()
+    let dash = no_build.find("-") catch { std.NotFound {} => no_build.len() }
+    let core = no_build[0..dash].clone()
+    let pre = if dash < no_build.len() { no_build[dash + 1..no_build.len()].clone() } else { "" }
+    if dash < no_build.len() && pre.is_empty() { return .None }
+    let parts = core.split(".")
+    if parts.len() != 3 { return .None }
+    let .Some(major) = parse_u64_digits(parts[0]) else { return .None }
+    let .Some(minor) = parse_u64_digits(parts[1]) else { return .None }
+    let .Some(patch) = parse_u64_digits(parts[2]) else { return .None }
+    .Some(SemVer { major, minor, patch, prerelease: pre })
+}
+
+pub fn compare_semver(a: SemVer, b: SemVer) -> Ordering {
+    if a.major != b.major { return if a.major < b.major { .Less } else { .Greater } }
+    if a.minor != b.minor { return if a.minor < b.minor { .Less } else { .Greater } }
+    if a.patch != b.patch { return if a.patch < b.patch { .Less } else { .Greater } }
+    if a.prerelease == b.prerelease { return .Equal }
+    if a.prerelease.is_empty() { return .Greater }
+    if b.prerelease.is_empty() { return .Less }
+    if a.prerelease < b.prerelease { .Less } else { .Greater }
+}
+
+priv fn cmp_lt(a: SemVer, b: SemVer) -> bool { compare_semver(a, b) == .Less }
+priv fn cmp_le(a: SemVer, b: SemVer) -> bool { compare_semver(a, b) != .Greater }
+priv fn cmp_gt(a: SemVer, b: SemVer) -> bool { compare_semver(a, b) == .Greater }
+priv fn cmp_ge(a: SemVer, b: SemVer) -> bool { compare_semver(a, b) != .Less }
+
+priv fn matches_single_comparator(v: SemVer, comp: str) -> Option<bool> {
+    let c = comp.trim()
+    if c.is_empty() { return .None }
+    if c == "*" || c == "x" || c == "X" { return .Some(true) }
+    if c.starts_with(">=") {
+        let .Some(t) = parse_semver(c[2..c.len()]) else { return .None }
+        return .Some(cmp_ge(v, t))
+    }
+    if c.starts_with("<=") {
+        let .Some(t) = parse_semver(c[2..c.len()]) else { return .None }
+        return .Some(cmp_le(v, t))
+    }
+    if c.starts_with(">") {
+        let .Some(t) = parse_semver(c[1..c.len()]) else { return .None }
+        return .Some(cmp_gt(v, t))
+    }
+    if c.starts_with("<") {
+        let .Some(t) = parse_semver(c[1..c.len()]) else { return .None }
+        return .Some(cmp_lt(v, t))
+    }
+    if c.starts_with("=") {
+        let .Some(t) = parse_semver(c[1..c.len()]) else { return .None }
+        return .Some(compare_semver(v, t) == .Equal)
+    }
+    if c.starts_with("^") {
+        let .Some(t) = parse_semver(c[1..c.len()]) else { return .None }
+        if cmp_lt(v, t) { return .Some(false) }
+        let upper = if t.major > 0 {
+            SemVer { major: t.major + 1, minor: 0, patch: 0 }
+        } else if t.minor > 0 {
+            SemVer { major: 0, minor: t.minor + 1, patch: 0 }
+        } else {
+            SemVer { major: 0, minor: 0, patch: t.patch + 1 }
+        }
+        return .Some(cmp_lt(v, upper))
+    }
+    if c.starts_with("~") {
+        let .Some(t) = parse_semver(c[1..c.len()]) else { return .None }
+        if cmp_lt(v, t) { return .Some(false) }
+        let upper = SemVer { major: t.major, minor: t.minor + 1, patch: 0 }
+        return .Some(cmp_lt(v, upper))
+    }
+    let .Some(t) = parse_semver(c) else { return .None }
+    .Some(compare_semver(v, t) == .Equal)
+}
+
+/// Validates a semver range expression (supports `*`, `=`, `>`, `>=`, `<`, `<=`, `^`, `~`, space-AND, `||`-OR).
+pub fn valid_semver_range(range: str) -> bool {
+    let trimmed = range.trim()
+    if trimmed.is_empty() { return false }
+    let probe = SemVer { major: 1, minor: 0, patch: 0 }
+    let has_clause = false
+    for clause in trimmed.split("||") {
+        let c = clause.trim()
+        if c.is_empty() { return false }
+        let has_token = false
+        for tok in c.split(" ") {
+            let t = tok.trim()
+            if t.is_empty() { continue }
+            has_token = true
+            if matches_single_comparator(probe, t).is_none() { return false }
+        }
+        if !has_token { return false }
+        has_clause = true
+    }
+    has_clause
+}
+
+/// Evaluates whether `version` satisfies `range`.
+pub fn semver_matches_range(version: str, range: str) -> bool {
+    let .Some(v) = parse_semver(version) else { return false }
+    let trimmed = range.trim()
+    if trimmed.is_empty() { return false }
+    for clause in trimmed.split("||") {
+        let c = clause.trim()
+        if c.is_empty() { continue }
+        let clause_ok = true
+        let has_token = false
+        for tok in c.split(" ") {
+            let t = tok.trim()
+            if t.is_empty() { continue }
+            has_token = true
+            match matches_single_comparator(v, t) {
+                .Some(true) => {}
+                _ => { clause_ok = false; break }
+            }
+        }
+        if has_token && clause_ok { return true }
+    }
+    false
+}
+
+priv fn decode_str_array(c: std.json.Cursor) -> Option<Vec<str>> {
+    let out = c.decode<Vec<str>>() catch { std.json.Bad { .. } => return .None }
+    .Some(move out)
+}
+
+priv fn parse_requires_cursor(c: std.json.Cursor, mut out: Vec<PluginRequirement>, mut errors: Vec<str>) {
+    let kind = c.kind() catch { std.json.Bad { .. } => { errors.push("requires 字段格式无效"); return } }
+    match kind {
+        .Object => {
+            let cur = c
+            loop {
+                let next = cur.next_field() catch { std.json.Bad { .. } => { errors.push("requires 对象解析失败"); return } }
+                let .Some(f) = next else { break }
+                let dep_id = f.key_str() catch { std.json.Bad { .. } => { errors.push("requires 键名无效"); return } }
+                let range = f.value.as_str() catch { std.json.Bad { .. } => { errors.push("requires.$dep_id 必须是版本范围字符串"); continue } }
+                out.push(PluginRequirement { id: dep_id.trim(), range: range.trim(), optional: false })
+            }
+        }
+        .Array => {
+            let cur = c
+            loop {
+                let next = cur.next_elem() catch { std.json.Bad { .. } => { errors.push("requires 数组解析失败"); return } }
+                let .Some(elem) = next else { break }
+                let req = elem.decode<PluginRequirement>() catch { std.json.Bad { .. } => { errors.push("requires 条目格式无效"); continue } }
+                out.push(PluginRequirement { id: req.id.trim(), range: req.range.trim(), optional: req.optional })
+            }
+        }
+        _ => errors.push("requires 必须是对象或数组")
+    }
+}
+
+priv fn parse_default_cursor(c: std.json.Cursor, mut errors: Vec<str>) -> bool {
+    let kind = c.kind() catch { std.json.Bad { .. } => { errors.push("default 字段无效"); return true } }
+    match kind {
+        .Bool => c.as_bool() catch { std.json.Bad { .. } => true }
+        .Str => {
+            let v = std.text.lower((c.as_str() catch { std.json.Bad { .. } => "on" }).trim())
+            if v == "on" || v == "true" || v == "enabled" { true }
+            else if v == "off" || v == "false" || v == "disabled" { false }
+            else { errors.push("default 字段仅支持 \"on\"/\"off\" 或布尔值"); true }
+        }
+        _ => { errors.push("default 字段仅支持 \"on\"/\"off\" 或布尔值"); true }
+    }
+}
+
+/// Parses and validates a unified `amazme-plugin.json` manifest.
+pub fn parse_amazme_plugin_manifest(raw: str, origin_path: str = "", host_version: str = AMAZME_ENGINE_VERSION) -> PluginManifestValidation {
+    let bytes = std.bytes.of_str(raw)
+    let root = std.json.Cursor.new(bytes.view_of())
+    let kind = root.kind() catch {
+        std.json.Bad { .. } => {
+            return PluginManifestValidation { ok: false, errors: ["amazme-plugin.json JSON 解析失败"] }
+        }
+    }
+    if kind != .Object {
+        return PluginManifestValidation { ok: false, errors: ["amazme-plugin.json 根节点必须是 JSON 对象"] }
+    }
+    let m = PluginManifest { origin_path: origin_path.clone() }
+    let errors = Vec.new<str>()
+    let cur = root
+    loop {
+        let next = cur.next_field() catch {
+            std.json.Bad { .. } => {
+                errors.push("amazme-plugin.json 字段解析失败")
+                break
+            }
+        }
+        let .Some(f) = next else { break }
+        let key = f.key_str() catch { std.json.Bad { .. } => { errors.push("JSON 键名无效"); break } }
+        match key {
+            "id" => {
+                let v = f.value.as_str() catch { std.json.Bad { .. } => { errors.push("id 必须是字符串"); "" } }
+                m.id = v.trim()
+            }
+            "title" => {
+                let v = f.value.as_str() catch { std.json.Bad { .. } => { errors.push("title 必须是字符串"); "" } }
+                m.title = v.trim()
+            }
+            "name" => {
+                if m.title.is_empty() {
+                    let v = f.value.as_str() catch { std.json.Bad { .. } => { errors.push("name 必须是字符串"); "" } }
+                    if !v.trim().is_empty() { m.title = v.trim() }
+                }
+            }
+            "version" => {
+                let v = f.value.as_str() catch { std.json.Bad { .. } => { errors.push("version 必须是字符串"); "" } }
+                m.version = v.trim()
+            }
+            "summary" | "description" => {
+                let v = f.value.as_str() catch { std.json.Bad { .. } => { errors.push("summary/description 必须是字符串"); "" } }
+                if m.summary.is_empty() && !v.trim().is_empty() { m.summary = v.trim() }
+            }
+            "data_owner" => {
+                let v = f.value.as_str() catch { std.json.Bad { .. } => { errors.push("data_owner 必须是字符串"); "" } }
+                m.data_owner = v.trim()
+            }
+            "engines" => {
+                let eng = f.value.decode<PluginEngines>() catch {
+                    std.json.Bad { .. } => { errors.push("engines 字段格式无效"); PluginEngines {} }
+                }
+                m.engines = PluginEngines { amazme: eng.amazme.trim() }
+            }
+            "requires" | "dependencies" => parse_requires_cursor(f.value, mut m.dependencies, mut errors)
+            "capabilities" => {
+                if decode_str_array(f.value) is .Some(caps) {
+                    for cap in caps { m.capabilities.push(cap.trim()) }
+                } else {
+                    errors.push("capabilities 必须是字符串数组")
+                }
+            }
+            "facets" => {
+                let fac = f.value.decode<PluginFacets>() catch {
+                    std.json.Bad { .. } => { errors.push("facets 字段格式无效"); PluginFacets {} }
+                }
+                m.facets = move fac
+            }
+            "contracts" => {
+                let ct = f.value.decode<PluginContracts>() catch {
+                    std.json.Bad { .. } => { errors.push("contracts 字段格式无效"); PluginContracts {} }
+                }
+                m.contracts = move ct
+            }
+            "contributes" => {
+                let contrib = f.value.decode<PluginContributes>() catch {
+                    std.json.Bad { .. } => { errors.push("contributes 字段格式无效"); PluginContributes {} }
+                }
+                // Merge any exports/imports declared inside contributes into top-level contracts.
+                for ex in contrib.exports { m.contracts.exports.push(ex.clone()) }
+                for im in contrib.imports { m.contracts.imports.push(im.clone()) }
+                m.contributes = move contrib
+            }
+            "default" | "default_enabled" => {
+                m.default_enabled = parse_default_cursor(f.value, mut errors)
+            }
+            _ => {}
+        }
+    }
+    if m.data_owner.is_empty() && !m.id.is_empty() {
+        m.data_owner = m.id.clone()
+    }
+    for err in validate_plugin_manifest(m, host_version) {
+        errors.push(err.clone())
+    }
+    PluginManifestValidation { ok: errors.is_empty(), manifest: move m, errors: move errors }
+}
+
+priv fn validate_facet_command(label: str, cmd: PluginFacetCommand, mut errors: Vec<str>) {
+    let trimmed = cmd.command.trim()
+    if trimmed.is_empty() {
+        errors.push("facets.$label.command 不能为空")
+        return
+    }
+    if trimmed.contains("\n") || trimmed.contains("\r") {
+        errors.push("facets.$label.command 不能包含换行符")
+    }
+    for a in cmd.args {
+        if a.contains("\n") || a.contains("\r") {
+            errors.push("facets.$label.args 不能包含换行符")
+            break
+        }
+    }
+}
+
+/// Validates a parsed `PluginManifest` against semver, engine range, capabilities, facets, slots, and contracts.
+pub fn validate_plugin_manifest(m: PluginManifest, host_version: str = AMAZME_ENGINE_VERSION) -> Vec<str> {
+    let errors = Vec.new<str>()
+    if !valid_plugin_id(m.id) {
+        errors.push("插件 id 无效（需小写字母/数字开头，仅含 a-z 0-9 . - _）")
+    }
+    if m.title.trim().is_empty() {
+        errors.push("插件 title 不能为空")
+    }
+    if parse_semver(m.version).is_none() {
+        errors.push("插件 version 不是有效的 SemVer：${m.version}")
+    }
+    if m.engines.amazme.trim().is_empty() {
+        errors.push("缺少 engines.amazme 宿主版本范围声明")
+    } else if !valid_semver_range(m.engines.amazme) {
+        errors.push("engines.amazme 版本范围语法无效：${m.engines.amazme}")
+    } else if !semver_matches_range(host_version, m.engines.amazme) {
+        errors.push("宿主版本 $host_version 不满足 engines.amazme (${m.engines.amazme})")
+    }
+    let owner = effective_data_owner(m)
+    if !owner.is_empty() && !valid_plugin_id(owner) {
+        errors.push("data_owner 标识符无效：$owner")
+    }
+    for req in m.dependencies {
+        if !valid_plugin_id(req.id) {
+            errors.push("requires 依赖插件 id 无效：${req.id}")
+        } else if req.id == m.id {
+            errors.push("插件不能在 requires 中依赖自身：${req.id}")
+        }
+        if !valid_semver_range(req.range) {
+            errors.push("requires.${req.id} 版本范围无效：${req.range}")
+        }
+    }
+    for cap in m.capabilities {
+        if !valid_capability(cap) {
+            errors.push("未识别或格式非法的权限能力：$cap")
+        }
+    }
+    if m.facets.service is .Some(svc) {
+        validate_facet_command("service", svc, mut errors)
+    }
+    if m.facets.session is .Some(sess) {
+        validate_facet_command("session", sess, mut errors)
+    }
+    for slot in m.contributes.slots {
+        if !valid_slot(slot) {
+            errors.push("contributes.slots 包含未知插槽：$slot")
+        }
+    }
+    for ex in m.contracts.exports {
+        if !valid_contract_name(ex.name) {
+            errors.push("导出契约名称无效：${ex.name}")
+        }
+        if parse_semver(ex.version).is_none() {
+            errors.push("导出契约 ${ex.name} 版本不是有效 SemVer：${ex.version}")
+        }
+        if ex.methods.is_empty() && ex.events.is_empty() {
+            errors.push("导出契约 ${ex.name} 至少需要声明一个方法或事件")
+        }
+    }
+    for im in m.contracts.imports {
+        if !valid_contract_name(im.name) {
+            errors.push("导入契约名称无效：${im.name}")
+        }
+        if !valid_semver_range(im.range) {
+            errors.push("导入契约 ${im.name} 版本范围无效：${im.range}")
+        }
+    }
+    move errors
+}
+
+/// Validates cross-plugin `requires` dependencies (missing target, version range mismatch, and cycles).
+pub fn validate_plugin_dependencies(manifests: [PluginManifest]) -> Map<str, Vec<str>> {
+    let by_id = Map.new<str, PluginManifest>()
+    for m in manifests {
+        if !m.id.is_empty() { by_id.insert(m.id.clone(), m.clone()) }
+    }
+    let issues = Map.new<str, Vec<str>>()
+    for m in manifests {
+        let errs = Vec.new<str>()
+        for req in m.dependencies {
+            if by_id.lookup(req.id) is .Some(dep) {
+                if !semver_matches_range(dep.version, req.range) {
+                    errs.push("依赖 ${req.id} 版本不匹配：当前 ${dep.version}，需要 ${req.range}")
+                }
+            } else if !req.optional {
+                errs.push("缺少必需依赖插件：${req.id} (${req.range})")
+            }
+        }
+        // Detect dependency cycle starting from m.id via iterative DFS.
+        let visited = Set.new<str>()
+        let stack = Vec.new<str>()
+        for req in m.dependencies { stack.push(req.id.clone()) }
+        while !stack.is_empty() {
+            let cur = stack.pop() catch { NotFound {} => break }
+            if cur == m.id {
+                errs.push("检测到循环插件依赖：${m.id}")
+                break
+            }
+            if !visited.insert(cur.clone()) { continue }
+            if by_id.lookup(cur) is .Some(next_m) {
+                for r in next_m.dependencies { stack.push(r.id.clone()) }
+            }
+        }
+        if !errs.is_empty() {
+            issues.insert(m.id.clone(), move errs)
+        }
+    }
+    move issues
 }
 
 pub fn extension_key(m: ExtensionManifest) -> str {
@@ -50,32 +691,47 @@ pub fn extension_key(m: ExtensionManifest) -> str {
     "${m.source}.${m.name}"
 }
 
-pub fn is_extension_enabled(prefs: ExtensionPrefs, id: str) -> bool {
-    if id.is_empty() { return true }
+pub fn is_extension_enabled_with_default(prefs: ExtensionPrefs, id: str, default_enabled: bool) -> bool {
+    if id.is_empty() { return default_enabled }
     for d in prefs.disabled_ids {
         if d == id { return false }
     }
-    true
+    for e in prefs.enabled_ids {
+        if e == id { return true }
+    }
+    default_enabled
+}
+
+pub fn is_extension_enabled(prefs: ExtensionPrefs, id: str) -> bool {
+    is_extension_enabled_with_default(prefs, id, true)
+}
+
+pub fn toggle_extension_enabled_with_default(mut prefs: ExtensionPrefs, id: str, default_enabled: bool) -> bool {
+    if id.is_empty() { return default_enabled }
+    let currently_enabled = is_extension_enabled_with_default(prefs, id, default_enabled)
+    let next = !currently_enabled
+    prefs.disabled_ids.retain(|x: str| -> bool { x != id })
+    prefs.enabled_ids.retain(|x: str| -> bool { x != id })
+    if next {
+        if !default_enabled { prefs.enabled_ids.push(id.clone()) }
+    } else {
+        if default_enabled { prefs.disabled_ids.push(id.clone()) }
+    }
+    next
 }
 
 pub fn toggle_extension_enabled(mut prefs: ExtensionPrefs, id: str) -> bool {
-    if id.is_empty() { return true }
-    let currently_disabled = !is_extension_enabled(prefs, id)
-    if currently_disabled {
-        prefs.disabled_ids.retain(|x: str| -> bool { x != id })
-        true
-    } else {
-        prefs.disabled_ids.push(id.clone())
-        false
-    }
+    toggle_extension_enabled_with_default(mut prefs, id, true)
 }
 
 pub fn apply_extension_prefs(entries: Vec<ExtensionManifest>, prefs: ExtensionPrefs) -> Vec<ExtensionManifest> {
     let out = Vec.with_capacity<ExtensionManifest>(entries.len())
     for e in entries {
         let item = e.clone()
-        if item.toggleable {
-            item.enabled = is_extension_enabled(prefs, extension_key(item))
+        if !item.healthy {
+            item.enabled = false
+        } else if item.toggleable {
+            item.enabled = is_extension_enabled_with_default(prefs, extension_key(item), item.default_enabled)
         } else {
             item.enabled = true
         }
@@ -84,106 +740,159 @@ pub fn apply_extension_prefs(entries: Vec<ExtensionManifest>, prefs: ExtensionPr
     move out
 }
 
-pub fn valid_extension_point(ep: str) -> bool {
-    match ep {
-        "tools" | "composer" | "popover" | "panel" | "sidebar" | "provider" | "command" | "mcp" | "skill" | "gateway" => true
-        _ => false
-    }
+@derive(std.Json, Eq)
+pub struct PluginMetaOptions {
+    pub source: str = "plugin"
+    pub enabled: bool = true
+    pub healthy: bool = true
+    pub trusted: bool = true
+    pub error: str = ""
+    pub package_source: str = ""
 }
 
-/// Parse and validate an external local `plugin.json` manifest into a structured `ExtensionManifest`.
-/// Malformed JSON or missing identifiers produce an explicit unhealthy entry rather than silent failure.
-pub fn parse_plugin_manifest(raw: str, folder_name: str, origin_path: str) -> ExtensionManifest {
-    let fallback_id = if folder_name.is_empty() { "plugin.unknown" } else { "plugin.$folder_name" }
-    let fallback_name = if folder_name.is_empty() { "未知插件" } else { folder_name.clone() }
-    let parsed = std.json.decode<RawPluginManifest>(raw) catch {
-        std.json.Bad { .. } => {
-            return ExtensionManifest {
-                id: fallback_id, name: fallback_name, source: "plugin", category: "external"
-                summary: "plugin.json 格式无效，无法加载", toggleable: true, enabled: false
-                healthy: false, error: "JSON 解析失败", origin_path: origin_path.clone()
-            }
-        }
-    }
-    let id = parsed.id.trim()
-    let name = parsed.name.trim()
-    if id.is_empty() && name.is_empty() {
-        return ExtensionManifest {
-            id: fallback_id, name: fallback_name, source: "plugin", category: "external"
-            summary: "plugin.json 缺少 id 或 name 字段", toggleable: true, enabled: false
-            healthy: false, error: "缺少必填标识字段", origin_path: origin_path.clone()
-        }
-    }
-    let eff_id = if id.is_empty() { fallback_id } else { id }
-    let eff_name = if name.is_empty() { eff_id.clone() } else { name }
-    let ver = parsed.version.trim()
-    let cat = parsed.category.trim()
-    let sum = if !parsed.summary.trim().is_empty() { parsed.summary.trim() } else { parsed.description.trim() }
+pub fn plugin_manifest_to_extension(m: PluginManifest, opts: PluginMetaOptions = PluginMetaOptions {}) -> ExtensionManifest {
     let eps = Vec.new<str>()
-    for ep in parsed.extension_points {
-        let clean = ep.trim()
-        if valid_extension_point(clean) { eps.push(clean) }
-    }
+    if !m.contributes.providers.is_empty() { eps.push("provider") }
+    if !m.contributes.tools.is_empty() { eps.push("tools") }
+    if !m.contributes.commands.is_empty() { eps.push("command") }
+    if !m.contributes.hooks.is_empty() { eps.push("hook") }
+    if !m.contributes.slots.is_empty() { eps.push("slot") }
+    if !m.contracts.exports.is_empty() { eps.push("contract") }
     if eps.is_empty() { eps.push("tools") }
     ExtensionManifest {
-        id: eff_id, name: eff_name
-        version: if ver.is_empty() { "0.1.0" } else { ver }
-        source: "plugin"
-        category: if cat.is_empty() { "external" } else { cat }
-        summary: if sum.is_empty() { "本地自定义插件 · plugin.json" } else { sum }
-        entry: parsed.entry.trim()
+        id: m.id.clone()
+        name: if m.title.is_empty() { m.id.clone() } else { m.title.clone() }
+        version: if m.version.is_empty() { "0.1.0" } else { m.version.clone() }
+        source: opts.source.clone()
+        category: if opts.source == "pi_package" { "pi_package" } else { "external" }
+        summary: if !m.summary.is_empty() { m.summary.clone() } else if opts.source == "pi_package" { "Pi 扩展包" } else { "原生外部插件 · amazme-plugin.json" }
+        data_owner: effective_data_owner(m)
+        engines_amazme: m.engines.amazme.clone()
         extension_points: move eps
-        toggleable: true, enabled: true, healthy: true
-        origin_path: origin_path.clone()
+        capabilities: m.capabilities.clone()
+        dependencies: m.dependencies.clone()
+        exports: m.contracts.exports.clone()
+        default_enabled: m.default_enabled
+        toggleable: true
+        enabled: opts.enabled && opts.healthy && opts.trusted && m.default_enabled
+        healthy: opts.healthy
+        trusted: opts.trusted
+        has_service_facet: m.facets.service.is_some()
+        has_session_facet: m.facets.session.is_some()
+        package_source: opts.package_source.clone()
+        error: opts.error.clone()
+        origin_path: m.origin_path.clone()
     }
 }
 
-/// Built-in Blood-native modular extension registry covering core tools and toggleable workbench modules.
+/// Built-in Blood-native modular plugins covering core tools, toggleable workbench modules, and Pi compatibility.
 pub fn builtin_extensions() -> Vec<ExtensionManifest> {
     [
         ExtensionManifest {
             id: "amazme.filesystem", name: "文件系统工具", version: "1.0.0", source: "builtin", category: "tools"
-            summary: "受限工作区文件读写、检索与精准补丁编辑", extension_points: ["tools"], toggleable: false
+            summary: "受限工作区文件读写、检索与精准补丁编辑", data_owner: "amazme.filesystem", engines_amazme: ">=0.1.0"
+            extension_points: ["tools"], capabilities: ["fs:project"], toggleable: false
         }
         ExtensionManifest {
             id: "amazme.git", name: "Git 与回退引擎", version: "1.0.0", source: "builtin", category: "sessions"
-            summary: "Git 状态差异、隔离工作树与零污染轮次检查点", extension_points: ["tools", "sidebar", "popover"], toggleable: false
+            summary: "Git 状态差异、隔离工作树与零污染轮次检查点", data_owner: "amazme.git", engines_amazme: ">=0.1.0"
+            extension_points: ["tools", "sidebar", "popover"], capabilities: ["fs:project", "host:exec"], toggleable: false
         }
         ExtensionManifest {
             id: "amazme.model-manager", name: "多供应商模型管理", version: "1.0.0", source: "builtin", category: "models"
-            summary: "多协议推理路由、思考强度档位、收藏与钥匙串凭据隔离", extension_points: ["provider", "popover", "panel"], toggleable: false
+            summary: "多协议推理路由、思考强度档位、收藏与钥匙串凭据隔离", data_owner: "amazme.model-manager", engines_amazme: ">=0.1.0"
+            extension_points: ["provider", "popover", "panel"], capabilities: ["network:hosts", "providers:register", "state:read"], toggleable: false
+        }
+        ExtensionManifest {
+            id: "amazme.pi-compat", name: "Pi 1.12 兼容层", version: "1.12.0", source: "builtin", category: "system"
+            summary: "兼容 Pi CLI 扩展、自定义工具、供应商与 TUI 面板（使用本机 Node）", data_owner: "amazme.pi-compat", engines_amazme: ">=0.1.0"
+            extension_points: ["pi_compat", "provider", "tools", "command", "hook", "slot"]
+            capabilities: ["providers:register", "approve:tools", "ui:dialogs", "ui:views", "ui:editor", "state:read", "session:read", "session:write", "storage:rw"]
+            has_service_facet: true, has_session_facet: true, toggleable: true
         }
         ExtensionManifest {
             id: "amazme.context-monitor", name: "上下文与用量监测", version: "1.0.0", source: "builtin", category: "models"
-            summary: "上下文窗口占比、缓存命中、费用与官方账户余额监测", extension_points: ["composer", "popover"], toggleable: true
+            summary: "上下文窗口占比、缓存命中、费用与官方账户余额监测", data_owner: "amazme.context-monitor", engines_amazme: ">=0.1.0"
+            extension_points: ["composer", "popover"], capabilities: ["state:read", "ui:views"], toggleable: true
         }
         ExtensionManifest {
             id: "amazme.reply-dock", name: "快捷答复", version: "1.0.0", source: "builtin", category: "composer"
-            summary: "在输入框上方直接发送简短选项，保留当前草稿", extension_points: ["composer"], toggleable: true
+            summary: "在输入框上方直接发送简短选项，保留当前草稿", data_owner: "amazme.reply-dock", engines_amazme: ">=0.1.0"
+            extension_points: ["composer"], capabilities: ["state:read", "ui:views"], toggleable: true
         }
         ExtensionManifest {
             id: "amazme.voice-input", name: "离线语音输入", version: "1.0.0", source: "builtin", category: "composer"
-            summary: "本机 16 kHz 语音转写与中文 ITN 规范化", extension_points: ["composer", "tools"], toggleable: true
+            summary: "本机 16 kHz 语音转写与中文 ITN 规范化", data_owner: "amazme.voice-input", engines_amazme: ">=0.1.0"
+            extension_points: ["composer", "tools"], capabilities: ["ui:editor", "host:exec"], toggleable: true
         }
         ExtensionManifest {
             id: "amazme.background-runner", name: "后台终端运行器", version: "1.0.0", source: "builtin", category: "tools"
-            summary: "受控后台命令进程托管、实时日志流与一键终止", extension_points: ["tools", "popover", "sidebar"], toggleable: true
+            summary: "受控后台命令进程托管、实时日志流与一键终止", data_owner: "amazme.background-runner", engines_amazme: ">=0.1.0"
+            extension_points: ["tools", "popover", "sidebar"], capabilities: ["host:exec", "ui:views"], toggleable: true
         }
         ExtensionManifest {
             id: "amazme.swarm", name: "多智能体协作", version: "1.0.0", source: "builtin", category: "sessions"
-            summary: "并行作者隔离工作树、交叉复核与协作公告板", extension_points: ["tools", "popover", "sidebar"], toggleable: true
+            summary: "并行作者隔离工作树、交叉复核与协作公告板", data_owner: "amazme.swarm", engines_amazme: ">=0.1.0"
+            extension_points: ["tools", "popover", "sidebar"], capabilities: ["session:read", "session:write", "ui:views"], toggleable: true
         }
         ExtensionManifest {
             id: "amazme.computer-use", name: "桌面辅助控制", version: "1.0.0", source: "builtin", category: "system"
-            summary: "macOS 辅助功能树检查、截图 OCR 与受审批交互桥接", extension_points: ["tools"], toggleable: true
+            summary: "macOS 辅助功能树检查、截图 OCR 与受审批交互桥接", data_owner: "amazme.computer-use", engines_amazme: ">=0.1.0"
+            extension_points: ["tools"], capabilities: ["approve:tools", "host:exec"], toggleable: true
         }
         ExtensionManifest {
             id: "amazme.theme-studio", name: "主题工作室", version: "1.0.0", source: "builtin", category: "interface"
-            summary: "强调色、圆角密度与字体三轴正交实时主题引擎", extension_points: ["panel"], toggleable: true
+            summary: "强调色、圆角密度与字体三轴正交实时主题引擎", data_owner: "amazme.theme-studio", engines_amazme: ">=0.1.0"
+            extension_points: ["panel"], capabilities: ["ui:views", "state:read"], toggleable: true
         }
         ExtensionManifest {
             id: "amazme.remote-gateway", name: "Web 漫游网关", version: "1.0.0", source: "builtin", category: "system"
-            summary: "默认关闭的本机回环远程控制与 120s 一次性扫码配对", extension_points: ["gateway", "panel"], toggleable: true
+            summary: "默认关闭的本机回环远程控制与 120s 一次性扫码配对", data_owner: "amazme.remote-gateway", engines_amazme: ">=0.1.0"
+            extension_points: ["gateway", "panel"], capabilities: ["network:hosts", "session:read"], default_enabled: false, toggleable: true
         }
     ]
+}
+
+/// Built-in provider packages represented as unified plugin entries.
+pub fn builtin_provider_extensions() -> Vec<ExtensionManifest> {
+    let out = Vec.new<ExtensionManifest>()
+    for p in builtin_providers() {
+        let caps = Vec.new<str>()
+        caps.push("network:hosts")
+        if p.auth_kind != "none_local" {
+            caps.push("secrets:provider/${p.id}")
+        }
+        let summary = if p.default_base_url.is_empty() {
+            "内置模型供应商 · ${p.protocol}"
+        } else {
+            "内置模型供应商 · ${p.default_base_url}"
+        }
+        out.push(ExtensionManifest {
+            id: "provider.${p.id}"
+            name: p.name.clone()
+            version: "1.0.0"
+            source: "provider"
+            category: p.group.clone()
+            summary: move summary
+            data_owner: "provider.${p.id}"
+            engines_amazme: ">=0.1.0"
+            extension_points: ["provider"]
+            capabilities: move caps
+            default_enabled: true
+            toggleable: true
+            enabled: true
+            healthy: true
+            trusted: true
+        })
+    }
+    move out
+}
+
+/// Full built-in unified plugin set: built-in workbench modules + built-in provider packages.
+pub fn unified_builtin_plugins() -> Vec<ExtensionManifest> {
+    let out = builtin_extensions()
+    for p in builtin_provider_extensions() {
+        out.push(p.clone())
+    }
+    move out
 }

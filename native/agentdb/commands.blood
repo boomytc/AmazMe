@@ -42,6 +42,8 @@ priv fn delete_session_tx(mut db: bsqlite.Database, sid: str)
     let p = text(sid)
     let _ = db.exec_params("DELETE FROM swarm_board WHERE swarm_id IN (SELECT swarm_id FROM swarm_runs WHERE sid=?)", [p.clone()])?
     let _ = db.exec_params("DELETE FROM swarm_runs WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM session_custom_entries WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM session_entry_labels WHERE sid=?", [p.clone()])?
     let _ = db.exec_params("DELETE FROM schedules WHERE sid=?", [p.clone()])?
     let _ = db.exec_params("DELETE FROM automation_state WHERE sid=?", [p.clone()])?
     let _ = db.exec_params("DELETE FROM attachments WHERE sid=?", [p.clone()])?
@@ -188,6 +190,8 @@ priv fn run_ext_mutation(mut db: bsqlite.Database, req: agent.Request, now: u64)
         "schedule_save" => save_schedule(mut db, req, now)?
         "schedule_delete" => delete_schedule(mut db, req)?
         "automation_set" => set_automation(mut db, req, now)?
+        "session_append_entry" => rpc_session_append_entry(mut db, req, now)?
+        "session_set_label" => rpc_session_set_label(mut db, req, now)?
         _ => refusal("invalid")
     }
     if !req.id.is_empty() && reply.status == "ok" {
@@ -212,6 +216,50 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
             set_prefs(mut db, req, now)?
         })?
     }
+    if req.op == "plugin_kv_get" { return rpc_plugin_kv_get(mut store.db, req)? }
+    if req.op == "plugin_kv_list" { return rpc_plugin_kv_list(mut store.db, req)? }
+    if req.op == "plugin_table_query" { return rpc_plugin_table_query(mut store.db, req)? }
+    if req.op == "packages_list" { return rpc_packages_list(mut store.db)? }
+    if req.op == "project_trust_list" { return rpc_project_trust_list(mut store.db, req)? }
+    if req.op == "plugin_migrate_owner" { return rpc_plugin_migrate_owner(mut store.db, req, now)? }
+    match req.op {
+        "plugin_kv_set" => {
+            return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+                rpc_plugin_kv_set(mut db, req, now)?
+            })?
+        }
+        "plugin_kv_delete" => {
+            return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+                rpc_plugin_kv_delete(mut db, req)?
+            })?
+        }
+        "plugin_table_put" => {
+            return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+                rpc_plugin_table_put(mut db, req, now)?
+            })?
+        }
+        "plugin_table_delete" => {
+            return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+                rpc_plugin_table_delete(mut db, req)?
+            })?
+        }
+        "package_upsert" => {
+            return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+                rpc_package_upsert(mut db, req, now)?
+            })?
+        }
+        "package_remove" => {
+            return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+                rpc_package_remove(mut db, req)?
+            })?
+        }
+        "project_trust_set" => {
+            return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+                rpc_project_trust_set(mut db, req, now)?
+            })?
+        }
+        _ => {}
+    }
     if req.op == "list" { return list(mut store.db, req)? }
     if req.op == "search" { return search(mut store.db, req)? }
     if !agentcore.identifier(req.session) { return refusal("invalid") }
@@ -231,10 +279,13 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
     if req.op == "swarm_board" { return swarm_board(mut store.db, req)? }
     if req.op == "schedules" { return list_schedules(mut store.db, req)? }
     if req.op == "automation_get" { return get_automation(mut store.db, req)? }
+    if req.op == "session_custom_entries" { return rpc_session_custom_entries(mut store.db, req)? }
+    if req.op == "session_entry_labels" { return rpc_session_entry_labels(mut store.db, req)? }
     match req.op {
         "attach_image" | "set_policy" | "revoke_policy" | "save_checkpoint" |
         "add_session_ref" | "bg_save" | "bg_stop" | "swarm_create" | "swarm_post" |
-        "swarm_review" | "swarm_cancel" | "schedule_save" | "schedule_delete" | "automation_set" => {
+        "swarm_review" | "swarm_cancel" | "schedule_save" | "schedule_delete" | "automation_set" |
+        "session_append_entry" | "session_set_label" => {
             return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
                 run_ext_mutation(mut db, req, now)?
             })?
