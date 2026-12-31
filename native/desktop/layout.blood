@@ -134,7 +134,7 @@ priv fn input_height(lines: u64) -> f32 {
 
 priv fn composer_height(s: State, width: f32) -> f32 {
     if s.book.chat && s.conversation.view is .Some(c) && c.readonly { return bloodlineui.CONTROL_HEIGHT }
-    let rows = note_lines(editor_display(s.note), draft_width_for(s, width))
+    let rows = draft_rows(s.note, editor_display(s.note), draft_width_for(s, width))
     input_height(rows.len())
 }
 

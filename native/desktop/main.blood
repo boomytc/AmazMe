@@ -417,14 +417,17 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         if runner.window(ui.app.MAIN) is .Some(info) {
             if info.h != s.conversation.viewport_h { s.conversation.viewport_h = info.h }
             if info.w != s.conversation.viewport { rebuild_feed(mut s, info.w); runner.invalidate_all() }
-            let _ = runner.with_window(ui.app.MAIN) { mut w =>
+            if runner.find_slot(ui.app.MAIN) is .Some(ix) && runner.take_slot(ix) is .Some(win) {
+                defer runner.restore_slot(ix, move win)
                 if s.conversation.search_focused || s.side_search.focused { previous_cursor = ui.ImeCursor.inactive() }
-                if s.cancel_ime && w.set_ime_cursor(ui.ImeCursor.inactive()) {
+                if s.cancel_ime && win.sh.set_ime_cursor(ui.ImeCursor.inactive()) {
                     s.cancel_ime = false
                     previous_cursor = ui.ImeCursor.inactive()
                 }
-                let cursor = input_cursor(s, info, w)
-                if cursor != previous_cursor && w.set_ime_cursor(cursor) { previous_cursor = cursor }
+                let text_width = draft_width_for(s, info.w)
+                refresh_draft_stops(mut s.note, text_width, win.sh)
+                let cursor = input_cursor(s, info, win.sh, win.session.scene)
+                if cursor != previous_cursor && win.sh.set_ime_cursor(cursor) { previous_cursor = cursor }
             }
         }
         let now = std.perf.now_ns()

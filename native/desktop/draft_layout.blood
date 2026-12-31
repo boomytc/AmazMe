@@ -1,0 +1,168 @@
+namespace desktop
+
+// A draft keeps every byte, including indentation and trailing spaces. The mono
+// face falls back to a full CJK square and a larger Apple Color Emoji run.
+// These advances are used for wrapping and a hostless hit-test fallback only.
+@derive(Copy)
+priv struct DraftCluster {
+    end: u64
+    advance: f32
+    wide: bool = false
+    latin: bool = false
+    han: bool = false
+    space: bool = false
+    opening: bool = false
+    closing: bool = false
+}
+
+priv fn draft_cluster(value: str, index: u64, x: f32) -> DraftCluster {
+    let byte = value.byte(index)
+    if byte == 9 {
+        let tab = 2.0 * editor_font().size_pt
+        return DraftCluster { end: index + 1, advance: ((x / tab).floor() + 1.0) * tab - x, space: true }
+    }
+    let ascii = byte < 128 && (index + 1 == value.len() || value.byte(index + 1) < 128)
+    let end = if ascii { index + 1 } else { value.next_grapheme(index) }
+    let mono = 8.66f32
+    if ascii {
+        return DraftCluster {
+            end, advance: mono, space: byte == ' '
+            latin: (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9')
+            opening: byte == '(' || byte == '[' || byte == '{'
+            closing: byte == ')' || byte == ']' || byte == '}' || byte == ',' || byte == '!' || byte == '?'
+        }
+    }
+    let cluster = value[index..end]
+    let cells = ui.tokens.cluster_width_with(value, index, end, .Unicode)
+    let cp = std.text.decode_char(value, index).c
+    let emoji = cells >= 2 && ((cp >= 0x1f000 && cp <= 0x1faff) || cp < 0x2bff)
+    let opening = match cluster {
+        "（" | "《" | "「" | "『" | "【" | "“" | "‘" | "〈" | "(" | "[" | "{" => true
+        _ => false
+    }
+    let closing = match cluster {
+        "，" | "。" | "、" | "？" | "！" | "：" | "；" | "）" | "》" | "」" | "』" |
+        "”" | "’" | "】" | "〉" | ")" | "]" | "}" | "," | "!" | "?" => true
+        _ => false
+    }
+    DraftCluster {
+        han: cells >= 2 && !emoji && !opening && !closing
+        end, wide: cells >= 2, space: byte == ' ', opening, closing
+        advance: if emoji { 20.0 } else if cells >= 2 { editor_font().size_pt } else if cells == 0 { 0.0 } else { mono }
+    }
+}
+
+priv fn note_lines(value: str, width: f32) -> Vec<LineRange> {
+    let rows: Vec<LineRange> = []
+    let start = 0u64
+    let at = 0u64
+    let x = 0.0f32
+    let cut = 0u64
+    let prev = DraftCluster { end: 0, advance: 0.0 }
+    while at < value.len() {
+        if value.byte(at) == 10 || value.byte(at) == 13 {
+            rows.push(LineRange { start, end: at })
+            at = value.next_grapheme(at)
+            start = at
+            x = 0.0
+            continue
+        }
+        let next = draft_cluster(value, at, x)
+        if at > start && !prev.opening && !next.closing && !next.space &&
+            (prev.space || prev.wide || next.wide || next.opening || prev.closing) { cut = at }
+        // Core Text adds an eighth of an em at unspaced Han/Latin boundaries.
+        let gap = if at > start && ((prev.latin && next.han) || (prev.han && next.latin)) { editor_font().size_pt / 8.0 } else { 0.0 }
+        if at > start && x + gap + next.advance > width {
+            // Reconsider the word on its own line. A word wider than a whole line
+            // still makes progress at grapheme boundaries.
+            let end = if cut > start { cut } else { at }
+            rows.push(LineRange { start, end })
+            start = end
+            at = end
+            x = 0.0
+            continue
+        }
+        x += gap + next.advance
+        at = next.end
+        prev = next
+    }
+    rows.push(LineRange { start, end: value.len() })
+    move rows
+}
+
+priv fn draft_rows(e: Editor, value: str, width: f32) -> Vec<LineRange> {
+    if !composing(e) && e.wrap_width == width && !e.wrapped.is_empty() { return e.wrapped.clone() }
+    note_lines(value, width)
+}
+
+// Only shape the visible lines and one neighbour on each side. These stops are
+// advisory for the first frame and are discarded on any document edit.
+priv struct DraftStops {
+    row: LineRange
+    bytes: Vec<u64>
+    xs: Vec<f32>
+}
+
+priv fn refresh_draft_stops(mut e: Editor, width: f32, w: ui.Window) needs { ui.WindowHost } {
+    if composing(e) || e.doc.len() == 0 { return }
+    let value = e.doc.text()
+    if e.wrapped.is_empty() || e.wrap_width != width {
+        e.wrapped = note_lines(value, width)
+        e.wrap_width = width
+        e.stops.clear()
+    }
+    let rows = e.wrapped
+    let top = editor_top(line_for(rows.view_of(), e.selected.caret), rows.len())
+    let first = top.saturating_sub(1)
+    let last = std.num.min(top + EDITOR_ROWS + 1, rows.len())
+    if e.stops.len() == last - first && e.stops[0].row == rows[first] && e.stops[e.stops.len()-1].row == rows[last-1] { return }
+    e.stops.clear()
+    let font = editor_font()
+    for i in first..last {
+        let row = rows[i]
+        let label = value[row.start..row.end]
+        let bytes: Vec<u64> = [0]
+        let at = 0u64
+        while at < label.len() {
+            at = label.next_grapheme(at)
+            bytes.push(at)
+        }
+        let xs = Vec.new<f32>()
+        let n = ui.host_field_offsets(w.host_handle(), std.bytes.of_str(label), font.size_pt, font.face.to_u64(), bytes, mut xs)
+        if n != bytes.len() { xs.clear() }
+        e.stops.push(DraftStops { row, bytes: move bytes, xs: move xs })
+    }
+}
+
+priv fn draft_x(e: Editor, row: LineRange, caret: u64) -> Option<f32> {
+    if composing(e) { return .None }
+    for stops in e.stops {
+        if stops.row != row { continue }
+        for i in 0..stops.xs.len() {
+            if row.start + stops.bytes[i] == caret { return .Some(stops.xs[i]) }
+        }
+    }
+    .None
+}
+
+priv fn note_hit(e: Editor, lines: [LineRange], top: u64, x: f32, y: f32) -> u64 {
+    let row = lines[std.num.min(lines.len() - 1, top + std.f32.max(0.0, (y - EDITOR_INSET) / EDITOR_LINE).to_u64())]
+    let wanted = x - bloodlineui.CONTROL_INSET
+    for stops in e.stops {
+        if row != stops.row || stops.xs.is_empty() { continue }
+        let best = 0u64
+        for i in 1..stops.xs.len() {
+            if (stops.xs[i] - wanted).abs() < (stops.xs[best] - wanted).abs() { best = i }
+        }
+        return row.start + stops.bytes[best]
+    }
+    let offset = row.start
+    let pos = 0.0f32
+    while offset < row.end {
+        let next = draft_cluster(e.doc.text(), offset, pos)
+        if pos + next.advance * 0.5 >= wanted { break }
+        pos += next.advance
+        offset = next.end
+    }
+    offset
+}
