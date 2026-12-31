@@ -252,6 +252,33 @@ priv fn usage_samples(mut db: bsqlite.Database, sid: str, catalog: [providers.Mo
     }
 }
 
+// A closed meter only needs one branch-local sample. Do not sum the team,
+// scan other sessions, or materialize the chart until the user opens it.
+priv fn usage_occupancy(mut db: bsqlite.Database, v: agent.Session, scope: UsageScope)
+    -> agent.UsageDetail needs { std.sys.Fs } fails { bsqlite.Error } {
+    let catalog = providers.builtin_catalog()
+    let turn = agent.UsageDetail {}
+    let point = visible_turn(mut db, v, scope, catalog.view_of(), mut turn)?
+    let detail = agent.UsageDetail {
+        branch: v.branch.clone(), context_window: 0, occupancy_only: true
+        context_known: scope.valid && (point.is_some() || (scope.head == 0 && scope.user == 0))
+    }
+    if scope.head == 0 && !scope.multiple {
+        // A receipt from before history existed is not evidence of an
+        // empty context. A plugin-only charge is independent of a turn.
+        let prior = db.query_params("""
+            SELECT 1 FROM usage_ledger WHERE sid=? AND NOT (seq>=1000000000 AND run='plugin-'||(seq-1000000000))
+            UNION ALL
+            SELECT 1 FROM attempts a LEFT JOIN usage_ledger u ON u.sid=a.sid AND u.seq=a.attempt
+            WHERE a.sid=? AND a.billed=1 AND a.kind IN ('model','compact') AND u.seq IS NULL
+            LIMIT 1
+            """, [text(v.id),text(v.id)])?
+        if !prior.is_empty() { detail.context_known = false }
+    }
+    usage_samples(mut db,v.id,catalog.view_of(),scope,point,0,0,mut detail)?
+    move detail
+}
+
 priv fn usage_detail(mut db: bsqlite.Database, req: agent.Request)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     let state = load(mut db, req.session)?
@@ -261,6 +288,10 @@ priv fn usage_detail(mut db: bsqlite.Database, req: agent.Request)
     }
     let .Some(scope) = usage_scope(mut db, state.view)? else {
         return agent.Reply { status: "conflict", seq: state.view.seq }
+    }
+    if req.call == "occupancy" {
+        let brief = usage_occupancy(mut db, state.view, scope)?
+        return agent.Reply { status: "ok", seq: state.view.seq, usage_detail: .Some(move brief) }
     }
     let detail = agent.UsageDetail {
         branch: state.view.branch.clone(), context_window: 0, turn_known: scope.valid && scope.user != 0

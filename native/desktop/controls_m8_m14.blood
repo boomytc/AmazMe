@@ -420,6 +420,10 @@ priv fn next_control_id(mut s: State, tag: str) -> str {
 priv const CONTROL_QUEUE_LIMIT: u64 = 16
 
 priv fn enqueue_control_rpc(mut s: State, move req: agent.Request) {
+    // A background sample must never take the last slot from an explicit action.
+    if s.controls.pending_rpc.len() >= CONTROL_QUEUE_LIMIT && !req.id.is_empty() {
+        discard_ring_request(mut s)
+    }
     if s.controls.pending_rpc.len() >= CONTROL_QUEUE_LIMIT { return }
     if req.id.is_empty() && !agent.mutates(req.op) {
         for existing in s.controls.pending_rpc {
@@ -505,9 +509,12 @@ priv fn ext_enabled(s: State, id: str) -> bool {
 }
 
 priv fn sync_extension_runtime(mut s: State) {
-    if !ext_enabled(s, "amazme.context-monitor") && s.context_monitor.open {
+    if !ext_enabled(s, "amazme.context-monitor") {
         s.context_monitor.open = false
         s.context_monitor.quota.visible = false
+        discard_ring_request(mut s)
+    } else if !s.context_monitor.context_sampled && s.conversation.view is .Some(c) && ring_needs_sample(s, c) {
+        request_usage_detail(mut s, c.seq, !usage_visible(s))
     }
     if !ext_enabled(s, "amazme.voice-input") && s.voice.phase != .Idle {
         let _ = cancel_voice_on_escape(mut s.voice)

@@ -136,3 +136,135 @@ test "a branch without a current run restores its ring once even with the popove
     assert context_ring_label(s.context_monitor) == "6%" && s.controls.pending_rpc.is_empty()
     assert !s.context_monitor.open && s.conversation.plan.is_none()
 }
+
+test "a same-run manual summary clears occupancy immediately without charging or hiding the measured turn" {
+    let c = agent.Session { id: "quote", seq: 23, folder: "/demo", phase: "done", run: "r", input: 5431, output: 127,
+        used: 5558, turn: 3, context_bytes: 1241 }
+    let s = seeded_chat(c.clone())
+    s.controls.pending_rpc.clear()
+    let req = agent.Request { op: "usage_detail", session: "quote", branch: "main", after: c.seq }
+    control_rpc_received(mut s, req, receipt("main", c.seq))
+    let amount = s.context_monitor.session_cost
+    let previous = s.context_monitor.metrics.turn_input
+    let compact = agent.Session { seq: 25, context_bytes: 0, ..c.clone() }
+    let reply = agent.Reply { status: "ok", view: .Some(compact.clone()), messages: [
+        agent.Message { role: "summary", seq: 24, text: "缩短内容" }
+    ] }
+    install_chat(mut s, reply.clone())
+    assert context_ring_label(s.context_monitor) == "—" && build_state_topic_json(s, "usage.context") == "null"
+    assert s.context_monitor.session_cost == amount && s.context_monitor.metrics.turn_input == previous
+    assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].op == "usage_detail"
+    let detail = agent.UsageDetail { branch: "main", occupancy_only: true }
+    let q = s.controls.pending_rpc[0].clone()
+    control_rpc_received(mut s, q, agent.Reply { status: "ok", seq: compact.seq, usage_detail: .Some(detail) })
+    install_chat(mut s, reply.clone())
+    assert s.context_monitor.session_cost == amount && s.context_monitor.metrics.turn_input == previous
+    assert !s.context_monitor.context_known && s.controls.pending_rpc.is_empty()
+    control_rpc_received(mut s, req, receipt("main", c.seq))
+    assert !s.context_monitor.context_known
+    let fresh = seeded_chat(compact.clone())
+    assert context_ring_label(fresh.context_monitor) == "—" && fresh.controls.pending_rpc.len() == 1
+    assert fresh.conversation.plan.is_none()
+}
+
+test "closed context display samples a completed multi-call run once without using its total as occupancy" {
+    let c = agent.Session { id: "quote", seq: 23, folder: "/demo", phase: "done", run: "r", input: 5431, output: 127,
+        used: 5558, turn: 3, context_bytes: 1241 }
+    let s = seeded_chat(c.clone())
+    assert !s.context_monitor.open && !s.context_monitor.context_known && s.controls.pending_rpc.len() == 1
+    let q = s.controls.pending_rpc[0].clone()
+    assert q.call == "occupancy"
+    let d = agent.UsageDetail { branch: "main", occupancy_only: true, context_tokens: 1956,
+        context_window: 1_000_000, context_known: true }
+    control_rpc_received(mut s, q, agent.Reply { status: "ok", seq: c.seq, usage_detail: .Some(d) })
+    assert s.context_monitor.metrics.context_tokens == 1956 && s.context_monitor.metrics.session_input == 5431
+    assert s.context_monitor.context_sampled && !s.context_monitor.sampled
+    assert context_tooltip(s.context_monitor).contains("上下文窗口")
+    for seq in 24..28 {
+        let renamed = agent.Session { title: "new", seq, ..c.clone() }
+        install_chat(mut s, agent.Reply { status: "ok", view: .Some(renamed) })
+    }
+    assert s.controls.pending_rpc.is_empty() && s.context_monitor.metrics.context_tokens == 1956
+    let running = agent.Session { phase: "generating", seq: 28, run: "second", turn: 0, used: 0, ..c.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(running.clone()) })
+    assert !s.context_monitor.context_known && s.controls.pending_rpc.is_empty()
+    let streaming = agent.Session { seq: 29, context_bytes: 2240, ..running.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(streaming.clone()) })
+    assert s.controls.pending_rpc.is_empty()
+    let done = agent.Session { seq: 31, phase: "done", turn: 1, used: 256, input: 5661, output: 153, ..streaming.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(done.clone()) })
+    assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].after == done.seq
+}
+
+test "opening the meter upgrades a queued sample and late meter callbacks cannot overwrite the full panel" {
+    let c = agent.Session { id: "quote", seq: 23, folder: "/demo", phase: "done", run: "r", input: 5431, output: 127,
+        used: 5558, turn: 3, context_bytes: 1241 }
+    let s = seeded_chat(c.clone())
+    let .Some(first) = next_control_rpc(s) else { assert false; return }
+    assert first.call == "occupancy"
+    s.context_monitor.open = true
+    request_usage_detail(mut s)
+    request_usage_detail(mut s, c.seq, true)
+    assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].call.is_empty()
+    let full = s.controls.pending_rpc[0].clone()
+    chat_received(mut s, first, s.revision, agent.Reply { status: "offline" }, 10)
+    assert s.online && s.controls.pending_rpc == [full.clone()]
+    control_rpc_received(mut s, full, receipt("main", c.seq))
+    let sample = agent.UsageDetail { branch: "main", occupancy_only: true, context_known: true, context_tokens: 1 }
+    control_rpc_received(mut s, first, agent.Reply { status: "ok", seq: c.seq, usage_detail: .Some(sample) })
+    assert s.context_monitor.sampled && s.context_monitor.metrics.context_tokens == 60_000
+    assert s.context_monitor.session_rate_output == 175 && s.controls.pending_rpc.is_empty()
+}
+
+test "reenabling the meter samples a completed conversation that settled while disabled" {
+    let c = agent.Session { id: "quote", seq: 10, phase: "done", turn: 2, folder: "/demo", run: "r", input: 400, output: 60 }
+    let s = seeded_chat(c.clone())
+    let .Some(first) = next_control_rpc(s) else { assert false; return }
+    assert first.op == "usage_detail" && first.call == "occupancy"
+    let id = "amazme.context-monitor"
+    act(mut s, control(.ToggleExtension { id: id.clone() }))
+    assert !ext_enabled(s, id) && !s.controls.pending_rpc.contains(first)
+    chat_received(mut s, first, s.revision, agent.Reply { status: "offline" }, 5)
+    assert s.online
+    s.controls.pending_rpc.clear()
+    let done = agent.Session { seq: 14, input: 610, output: 125, turn: 3, ..c.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(done.clone()) })
+    assert s.controls.pending_rpc.is_empty()
+    act(mut s, control(.ToggleExtension { id: id.clone() }))
+    assert ext_enabled(s, id)
+    let brief = agent.Request { op: "usage_detail", call: "occupancy", session: done.id.clone(), branch: "main", after: done.seq }
+    assert s.controls.pending_rpc.contains(brief)
+    sync_extension_runtime(mut s)
+    let count = 0u64
+    for q in s.controls.pending_rpc { if q.op == "usage_detail" { count += 1 } }
+    assert count == 1
+}
+
+test "a question after a tool round refreshes its settled context even without a new bill" {
+    let c = agent.Session { id: "quote", seq: 10, phase: "executing", turn: 2, folder: "/demo", run: "r", input: 400, output: 60 }
+    let s = seeded_chat(c.clone())
+    assert !s.context_monitor.context_known && s.controls.pending_rpc.is_empty()
+    let paused = agent.Session { phase: "question", seq: 11, ..c.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(paused.clone()) })
+    let brief = agent.Request { op: "usage_detail", call: "occupancy", session: paused.id.clone(), branch: "main", after: paused.seq }
+    assert s.controls.pending_rpc == [brief.clone()]
+    let sample = agent.UsageDetail { branch: "main", occupancy_only: true, context_known: true, context_tokens: 120 }
+    control_rpc_received(mut s, brief, agent.Reply { status: "ok", seq: paused.seq, usage_detail: .Some(sample) })
+    let waiting = agent.Session { seq: 12, ..paused.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(move waiting) })
+    assert s.context_monitor.metrics.context_tokens == 120 && s.controls.pending_rpc.is_empty()
+}
+
+test "a collapsed meter never occupies the last control slot needed to persist a preference" {
+    let c = agent.Session { id: "quote", seq: 10, phase: "done", turn: 2, folder: "/demo", run: "r", input: 400, output: 60 }
+    let s = seeded_chat(c.clone())
+    assert s.controls.pending_rpc.len() == 1
+    let brief = s.controls.pending_rpc[0].clone()
+    for i in 1..CONTROL_QUEUE_LIMIT {
+        enqueue_control_rpc(mut s, agent.Request { op: "prefs", text: "read-$i" })
+    }
+    let write = agent.Request { op: "set_prefs", id: "preference", expected: "extensions", text: "{}" }
+    enqueue_control_rpc(mut s, write.clone())
+    assert s.controls.pending_rpc.len() == CONTROL_QUEUE_LIMIT && s.controls.pending_rpc.contains(write)
+    assert !s.controls.pending_rpc.contains(brief)
+}

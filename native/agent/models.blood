@@ -15,6 +15,8 @@ pub struct ImageAttachment {
 pub struct UsageDetail {
     // An empty branch identifies replies from before branch-aware usage.
     pub branch: str = ""
+    // When true only the branch and context fields are populated.
+    pub occupancy_only: bool = false
     pub context_known: bool = false
     pub turn_known: bool = false
     pub session_rate_output: u64 = 0

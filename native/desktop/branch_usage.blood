@@ -4,20 +4,29 @@ priv fn usage_visible(s: State) -> bool {
     s.context_monitor.open || s.book.right_pane == "activity" || (in_settings(s) && s.controls.settings_tab == "usage")
 }
 
-priv fn request_usage_detail(mut s: State, seq: u64 = 0) {
+priv fn request_usage_detail(mut s: State, seq: u64 = 0, occupancy: bool = false) {
     if s.book.session.is_empty() { return }
     let sid = s.book.session.clone()
     let branch = s.book.branch.clone()
     let after = seq
     if after == 0 && s.conversation.view is .Some(c) && c.id == sid && c.branch == branch { after = c.seq }
-    // Keep only the newest read. An earlier reply cannot consume its replacement.
-    s.controls.pending_rpc.retain(|q: agent.Request| -> bool {
-        q.op != "usage_detail" || (q.session == sid && q.branch == branch && q.after == after)
-    })
-    enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: sid, branch, after })
+    // Opening the popover upgrades a pending meter read. Never downgrade an
+    // equally recent detailed request or let an old reply consume the new one.
+    for q in s.controls.pending_rpc {
+        if q.op == "usage_detail" && q.session == sid && q.branch == branch && q.after == after &&
+            (occupancy || q.call.is_empty()) { return }
+    }
+    s.controls.pending_rpc.retain(|q: agent.Request| -> bool { q.op != "usage_detail" })
+    let call = if occupancy { "occupancy" } else { "" }
+    enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: sid, branch, after, call })
+}
+
+priv fn discard_ring_request(mut s: State) {
+    s.controls.pending_rpc.retain(|q: agent.Request| -> bool { q.op != "usage_detail" || q.call != "occupancy" })
 }
 
 priv fn stale_usage(s: State, req: agent.Request, reply: agent.Reply) -> bool {
+    if req.call == "occupancy" && !s.controls.pending_rpc.contains(req) { return true }
     if req.session != s.book.session || (!req.branch.is_empty() && req.branch != s.book.branch) { return true }
     if reply.usage_detail is .Some(d) && !d.branch.is_empty() {
         if d.branch != s.book.branch || reply.seq < req.after { return true }
@@ -29,31 +38,51 @@ priv fn stale_usage(s: State, req: agent.Request, reply: agent.Reply) -> bool {
 priv fn discard_usage(mut s: State, req: agent.Request) {
     pop_matching_rpc(mut s, req)
     if req.session != s.book.session || req.branch != s.book.branch { return }
-    if s.conversation.view is .Some(c) && req.after < c.seq && usage_visible(s) {
-        request_usage_detail(mut s, c.seq)
+    if s.conversation.view is .Some(c) && req.after < c.seq {
+        if usage_visible(s) { request_usage_detail(mut s, c.seq) }
+        else if req.call == "occupancy" && ring_needs_sample(s, c) && !s.context_monitor.context_sampled {
+            request_usage_detail(mut s, c.seq, true)
+        }
     }
 }
 
+priv fn ring_needs_sample(s: State, c: agent.Session) -> bool {
+    ext_enabled(s, "amazme.context-monitor") && (c.input > 0 || c.output > 0) &&
+        (!agent.active(c) || needs_attention(c)) && (c.run.is_empty() || c.turn > 0)
+}
+
 priv fn sync_usage(mut s: State, c: agent.Session) {
-    let entering = !(s.conversation.view is .Some(old) && old.id == c.id && old.branch == c.branch)
-    if s.conversation.view is .Some(prev) && (prev.id != c.id || prev.branch != c.branch ||
-        prev.input != c.input || prev.output != c.output || prev.run != c.run ||
-        prev.used != c.used || prev.context_bytes != c.context_bytes || prev.context_note != c.context_note) {
-        clear_usage_detail(mut s.context_monitor, s.context_monitor.metrics.context_window)
-        if usage_visible(s) { request_usage_detail(mut s, c.seq) }
+    let observed = usage_visible(s)
+    let refresh = s.conversation.view.is_none()
+    if s.conversation.view is .Some(prev) {
+        let changed = prev.id != c.id || prev.branch != c.branch || prev.run != c.run ||
+            prev.input != c.input || prev.output != c.output || prev.used != c.used
+        let context_changed = prev.context_bytes != c.context_bytes || prev.context_note != c.context_note
+        refresh = changed || context_changed || (agent.active(prev) && !agent.active(c)) ||
+            (!needs_attention(prev) && needs_attention(c))
+        if changed {
+            clear_usage_detail(mut s.context_monitor, s.context_monitor.metrics.context_window)
+        } else if context_changed {
+            // A manual summary can replace the prompt with no new bill.
+            // Its old occupancy is gone. The measured turn and cost remain valid.
+            s.context_monitor.context_sampled = false
+            s.context_monitor.context_known = false
+            s.context_monitor.metrics.context_tokens = 0
+        }
     }
-    if !s.context_monitor.sampled {
-        // A resumed branch may inherit the last completion even though it has
-        // no active run. Read once on entry, never on recurring view updates.
-        if entering && c.run.is_empty() && (c.input > 0 || c.output > 0) &&
-            ext_enabled(s, "amazme.context-monitor") { request_usage_detail(mut s, c.seq) }
-        // Session totals span branches. The run budget resets on a fork,
-        // handoff or switch and must never imply an empty context there.
+    if !s.context_monitor.sampled && !s.context_monitor.context_sampled {
+        // The budget accumulates every attempt and child in a run. Only
+        // the simple, single-call case can provide an interim estimate.
         let clean = c.input == 0 && c.output == 0 && c.branch == "main" && c.run.is_empty()
-        s.context_monitor.context_known = c.used > 0 || clean
+        let single = c.used > 0 && c.turn <= 1 && c.children.is_empty() && (c.context_bytes > 0 || c.run.is_empty())
+        s.context_monitor.context_known = single || clean
         s.context_monitor.metrics.session_input = c.input
         s.context_monitor.metrics.session_output = c.output
-        s.context_monitor.metrics.context_tokens = c.used
+        s.context_monitor.metrics.context_tokens = if single { c.used } else { 0 }
+    }
+    if refresh {
+        // Refresh once on entry or settlement, never on ordinary stream frames.
+        if observed || ring_needs_sample(s, c) { request_usage_detail(mut s, c.seq, !observed) }
     }
     recompute_context_window(mut s)
 }
@@ -65,6 +94,15 @@ priv fn read_usage(mut s: State, reply: agent.Reply) {
     let legacy = ud.branch.is_empty()
     let known = legacy || ud.context_known
     let ctx = if known { ud.context_tokens.saturating_add(ud.context_prefix) } else { 0u64 }
+    s.context_monitor.context_sampled = true
+    s.context_monitor.context_known = known
+    if ud.occupancy_only {
+        s.context_monitor.metrics.context_tokens = ctx
+        s.context_monitor.metrics.context_window = ctx_win
+        recompute_context_window(mut s)
+        sync_plugin_state_broadcasts(mut s)
+        return
+    }
     let input = ud.session_input.saturating_add(ud.session_cost.cache_prefix)
     let fill = std.num.min(ctx.saturating_mul(10_000) / ctx_win, 10_000)
     let hit = if input > 0 { std.num.min(ud.session_cache_read.saturating_mul(10_000) / input, 10_000) } else { 0u64 }
@@ -76,7 +114,6 @@ priv fn read_usage(mut s: State, reply: agent.Reply) {
         recent_tps_tenths: ud.recent_tps_tenths.clone()
     }
     s.context_monitor.sampled = true
-    s.context_monitor.context_known = known
     s.context_monitor.turn_known = legacy || ud.turn_known
     s.context_monitor.session_rate_output = ud.session_rate_output
     s.context_monitor.session_rate_duration_ms = ud.session_rate_duration_ms

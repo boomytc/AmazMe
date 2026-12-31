@@ -6,6 +6,16 @@ priv fn branch_detail(mut d: Store, sid: str = "s", branch: str = "main")
     let result = request(mut d, q, 300)?
     let .Some(detail) = result.usage_detail else { fail .NotFound }
     if result.status != "ok" || result.seq != show_one(mut d, sid)?.seq || detail.branch != branch { fail .Mismatch }
+    // The collapsed meter must agree with the detailed view, including
+    // inherited turns, manual summaries and ledgers predating history.
+    let brief = request(mut d, agent.Request { call: "occupancy", ..q.clone() }, 300)?
+    let .Some(sample) = brief.usage_detail else { fail .NotFound }
+    assert sample.occupancy_only && !detail.occupancy_only && brief.seq == result.seq && sample.branch == detail.branch
+    assert sample.context_known == detail.context_known
+    if sample.context_known {
+        assert sample.context_tokens == detail.context_tokens && sample.context_prefix == detail.context_prefix
+    }
+    assert sample.session_input == 0 && sample.global_tokens == 0 && sample.recent_tps_tenths.is_empty()
     detail.clone()
 }
 
