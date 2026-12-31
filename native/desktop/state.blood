@@ -100,6 +100,7 @@ priv struct State {
     reveal_path: str = ""
     book: Book
     conversation: Conversation = Conversation {}
+    places: Vec<ReadingPlace> = []
     navigation: Navigation = Navigation {}
     lookup: Lookup = Lookup {}
     inspector: Inspector = Inspector {}
@@ -215,6 +216,7 @@ priv fn navigate(mut s: State, session: str, folder: str) {
     s.feedback = .None
     s.navigation.reminder = .None
     if session == s.book.session && folder == s.book.folder { return }
+    remember_place(mut s)
     s.book.session = session.clone()
     s.book.folder = folder.clone()
     if s.book.chat { reset_conversation(mut s) }

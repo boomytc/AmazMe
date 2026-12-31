@@ -101,3 +101,60 @@ priv fn restore_mark(mut chat: Conversation, move saved: Option<ReadingMark>) {
         chat.mark = .Some(move mark)
     }
 }
+
+// Window-local coordinates only. Never cache messages, drafts or session controls.
+priv struct ReadingPlace {
+    session: str
+    branch: str
+    mark: Option<ReadingMark>
+    history: HistoryPages
+    offset: u64
+    last: u64
+    expanded: str
+    tool_part: str
+    tool_page: u64
+}
+
+priv fn remember_place(mut s: State) {
+    let chat = s.conversation
+    if !s.book.chat || chat.stale || chat.messages.is_empty() { return }
+    let .Some(c) = chat.view else { return }
+    if c.id != s.book.session || c.branch != s.book.branch { return }
+    s.places.retain(|p: ReadingPlace| -> bool { p.session != c.id || p.branch != c.branch })
+    let mark = reading_mark(chat)
+    if mark.is_none() && !reading_history(s) { return }
+    if s.places.len() >= 64 { s.places = s.places.slice(1, s.places.len()) }
+    s.places.push(ReadingPlace {
+        session: c.id.clone(), branch: c.branch.clone(), mark: move mark,
+        history: chat.history.clone(), offset: s.offset, last: chat.messages[chat.messages.len()-1].seq,
+        expanded: chat.expanded.clone(), tool_part: chat.tool_part.clone(), tool_page: chat.tool_page
+    })
+}
+
+priv fn saved_place(s: State, c: agent.Session) -> Option<ReadingPlace> {
+    if s.navigation.reminder.is_some() { return .None }
+    for place in s.places {
+        if place.session == c.id && place.branch == c.branch { return .Some(place.clone()) }
+    }
+    .None
+}
+
+// First learn the active branch from a fresh show. Reuse that page whenever
+// possible. Only ask for a pinned page if the reader actually left it behind.
+priv fn request_saved_page(mut s: State, place: ReadingPlace, reply: agent.Reply) -> bool {
+    let evicted = reply.more && !reply.messages.is_empty() && place.mark is .Some(m) &&
+        m.origin != 0 && m.origin < reply.messages[0].seq && place.last != 0
+    if place.history.at == 0 && !evicted { return false }
+    s.conversation.history = if place.history.at != 0 { place.history.clone() }
+        else { HistoryPages { at: place.last, held: true } }
+    s.conversation.history.restoring = true
+    s.offset = place.offset
+    s.conversation.stale = true
+    s.conversation.messages.clear()
+    s.conversation.documents.clear()
+    s.conversation.feed = Transcript {}
+    s.conversation.view = reply.view.clone()
+    s.conversation.branches = reply.branches.clone()
+    clear_page(mut s)
+    true
+}

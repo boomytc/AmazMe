@@ -118,6 +118,8 @@ priv fn reset_conversation(mut s: State) {
     s.conversation.stale = false
     s.conversation.panel = ""
     s.conversation.expanded = ""
+    s.conversation.tool_part = ""
+    s.conversation.tool_page = 0
     s.conversation.reviewing = ""
     s.book.branch = "main"
     s.book.intent = "send"
@@ -126,6 +128,7 @@ priv fn reset_conversation(mut s: State) {
 }
 
 priv fn change_mode(mut s: State) {
+    remember_place(mut s)
     let session = s.book.session.clone()
     let folder = s.book.folder.clone()
     let same = !s.book.alternate_session.is_empty() || s.book.alternate_folder == folder
@@ -366,6 +369,7 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         .CopyTool { key } => copy_tool(mut s, key)
         .ToolPage { key, index } => choose_tool_page(mut s, key, index)
         .Expand { id, part, y } => {
+            s.conversation.scroll_target = .None
             s.conversation.tool_part = part.clone()
             s.conversation.tool_page = 0
             s.conversation.mark = .None

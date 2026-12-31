@@ -159,3 +159,84 @@ test "the same table record stays in view after columns turn into field pairs" {
     rebuild_feed(mut s, 1480.0)
     assert s.conversation.scroll == y
 }
+
+test "a return visit restores only the matching branch and the last manual position" {
+    let s = reading_demo()
+    let c = agent.Session { id: "s", folder: "/demo", seq: 110, phase: "done" }
+    act(mut s, chat(.Scroll { y: 7.0, bottom: false }))
+    act(mut s, chat(.Scroll { y: 81.0, bottom: false }))
+    let .Some(old) = reading_mark(s.conversation) else { assert false; return }
+    navigate(mut s, "other", "/demo")
+    assert s.places.len() == 1 && s.conversation.tail
+    receive_page(mut s, message_page(agent.Session { id: "other", folder: "/demo", seq: 102 }, 85, 16, 0))
+    assert s.conversation.tail
+    navigate(mut s, "s", "/demo")
+    receive_page(mut s, message_page(c, 85, 16, 0))
+    assert !s.conversation.tail && aligned(s.conversation.scroll, 81.0)
+    assert s.conversation.mark is .Some(m) && m.origin == old.origin && m.inset == old.inset
+    let alt = agent.Session { branch: "alt", seq: 111, ..c.clone() }
+    receive_page(mut s, message_page(alt, 85, 16, 0))
+    assert s.conversation.tail && s.conversation.mark.is_none()
+    act(mut s, chat(.Scroll { y: 6.0, bottom: false }))
+    let req = agent.Request { op: "switch", session: "s", branch: "main" }
+    s.book.outgoing = .Some(Outgoing { request: req.clone(), generation: 0 })
+    acknowledge_chat(mut s, req, agent.Reply { status: "ok" })
+    c.seq = 112
+    receive_page(mut s, message_page(c, 85, 16, 0))
+    assert aligned(s.conversation.scroll, 81.0) && !s.conversation.tail
+    act(mut s, chat(.Latest))
+    navigate(mut s, "other", "/demo")
+    navigate(mut s, "s", "/demo")
+    receive_page(mut s, message_page(c, 85, 16, 0))
+    assert s.conversation.tail && !reading_history(s)
+}
+
+test "return visits re-fetch displaced and paged messages with current controls and real page offsets" {
+    for paged in [true, false] {
+        let s = reading_demo()
+        let c = agent.Session { id: "s", folder: "/demo", seq: 102, phase: "done" }
+        if paged {
+            act(mut s, chat(.History { older: true }))
+            receive_page(mut s, message_page(c, 74, 11, 100))
+        }
+        act(mut s, chat(.Scroll { y: 7.0, bottom: false }))
+        navigate(mut s, "other", "/demo")
+        navigate(mut s, "s", "/demo")
+        assert chat_page_request(s).at == 0
+        c.seq = 131
+        receive_page(mut s, message_page(c, 115, 16, 0))
+        let q = chat_page_request(s)
+        assert q.at == 100 && q.expected.is_empty() && q.branch == "main"
+        assert q.offset == (if paged { 16u64 } else { 0u64 }) && s.conversation.stale
+        c.seq = 132
+        c.phase = "question"
+        c.question = .Some(agent.Question { at: 131, text: "请选择", call: "q" })
+        let saved = if paged { message_page(c, 74, 11, 130) } else { message_page(c, 85, 16, 130) }
+        receive_page(mut s, move saved)
+        assert s.conversation.view is .Some(v) && v.question == c.question
+        assert !s.conversation.tail && s.conversation.scroll == 7.0 && s.conversation.history.unread
+        assert s.conversation.history.held != paged && chat_page_request(s).expected == "watch"
+        if paged {
+            act(mut s, chat(.History { older: false }))
+            assert chat_page_request(s).offset == 0 && chat_page_request(s).at == 100
+        } else {
+            act(mut s, chat(.Scroll { y: 500.0, bottom: true }))
+            assert chat_page_request(s).at == 0 && s.conversation.tail
+        }
+    }
+}
+
+test "pending actions bypass saved history and a new scroll interrupts a long jump" {
+    let s = reading_demo()
+    s.conversation.viewport_h = 520.0
+    act(mut s, navigation(.JumpTurn { seq: 85 }))
+    assert s.conversation.scroll <= transcript_height(s, 520.0, s.conversation.viewport)
+    act(mut s, chat(.Scroll { y: 9.0, bottom: false }))
+    assert !step_scroll(mut s)
+    navigate(mut s, "other", "/demo")
+    direct_request(mut s, Reminder { session: "s", run: "r", phase: "question" }, "/demo")
+    let c = agent.Session { id: "s", run: "r", folder: "/demo", seq: 141, phase: "question",
+        question: .Some(agent.Question { at: 140, text: "请选择", call: "q" }) }
+    receive_page(mut s, message_page(c, 110, 16, 0))
+    assert !reading_history(s) && s.conversation.tail && s.navigation.reminder.is_none()
+}

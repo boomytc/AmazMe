@@ -72,6 +72,7 @@ priv fn apply_sidebar_ack(mut s: State, req: agent.Request, reply: agent.Reply) 
     let sid = req.session
     match req.op {
         "delete" => {
+            s.places.retain(|place: ReadingPlace| -> bool { place.session != sid })
             s.conversation.sessions.retain(|row: agent.Session| -> bool { row.id != sid })
             s.conversation.pinned.retain(|row: agent.Session| -> bool { row.id != sid })
             s.conversation.archived_sessions.retain(|row: agent.Session| -> bool { row.id != sid })
@@ -191,10 +192,12 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
         return
     }
     if req.op == "handoff" { set_intent(mut s, "send", 0) }
+    if req.op == "switch" || req.op == "fork" || req.op == "handoff" { remember_place(mut s) }
     s.conversation.panel = if req.op == "cancel_task" { "graph" } else { "" }
     if showing_graph(s) { s.conversation.board.due = 0 }
     s.conversation.reviewing = ""
     s.conversation.stale = true
+    s.conversation.scroll_target = .None
     s.conversation.tail = true
     s.conversation.history = HistoryPages {}
     s.offset = 0
@@ -258,6 +261,8 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
     let .Some(current) = reply.view else { return }
     if current.id != s.book.session { return }
     if s.conversation.view is .Some(previous) && previous.seq > current.seq { return }
+    let entering = s.conversation.view.is_none() || current.branch != s.book.branch
+    let restoring = s.conversation.history.restoring
     let held = !watch && hold_if_evicted(mut s, reply)
     if reading_history(s) {
         if current.branch != s.book.branch || (!watch && reply.messages.is_empty()) {
@@ -299,6 +304,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
         s.conversation.trail.pending = true
     }
     if current.branch != s.book.branch {
+        remember_place(mut s)
         s.slash = Slash {}
         if composing(s.note) { s.cancel_ime = true }
         s.book.branch = current.branch.clone()
@@ -307,7 +313,11 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
         s.conversation.scroll_target = .None
         s.focus_on_open = true
         s.conversation.tail = true
+        s.conversation.mark = .None
+        s.conversation.scroll = 0.0
         s.conversation.expanded = ""
+        s.conversation.tool_part = ""
+        s.conversation.tool_page = 0
         s.dirty = true
     }
     if current.folder != s.book.folder { s.book.folder = current.folder.clone(); s.dirty = true }
@@ -328,6 +338,15 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
         sync_conversation_row(mut s)
         return
     }
+    let place: Option<ReadingPlace> = if entering || restoring { saved_place(s, current) } else { .None }
+    if place is .Some(p) {
+        if !restoring && request_saved_page(mut s, p, reply) { return }
+        s.conversation.expanded = p.expanded.clone()
+        s.conversation.tool_part = p.tool_part.clone()
+        s.conversation.tool_page = p.tool_page
+        s.places.retain(|item: ReadingPlace| -> bool { item.session != p.session || item.branch != p.branch })
+    }
+    s.conversation.history.restoring = false
     let previous = s.conversation.documents
     let docs: Vec<Document> = []
     for i in 0..reply.messages.len() {
@@ -346,6 +365,10 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
     let width = s.conversation.viewport
     rebuild_feed(mut s, width)
     s.conversation.stale = false
+    if move place is .Some(p) {
+        restore_mark(mut s.conversation, move p.mark)
+        s.conversation.tail = s.conversation.mark.is_none()
+    }
     sync_conversation_row(mut s)
     refresh_input_prediction(mut s)
     resume_request(mut s)
@@ -446,7 +469,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         return
     }
     else if reply.status != "unchanged" { s.notice = problem(reply) }
-    if running(s) && s.conversation.view is .Some(c) && !needs_attention(c) { s.due_view = now + 140_000_000 }
+    if !s.conversation.stale && running(s) && s.conversation.view is .Some(c) && !needs_attention(c) { s.due_view = now + 140_000_000 }
 }
 
 priv fn apply_notice(mut s: State, n: wire.Notice) {

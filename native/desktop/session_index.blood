@@ -120,7 +120,8 @@ priv fn jump_to_turn(mut s: State, seq: u64) {
         s.conversation.scroll_target = .None
         s.conversation.tail = clamped >= max_scroll - 1.0
     } else {
-        s.conversation.scroll = current
+        // Only animate the final screen of a long jump.
+        s.conversation.scroll = std.f32.min(clamped + height, std.f32.max(clamped - height, current))
         s.conversation.scroll_target = .Some(clamped)
         s.conversation.tail = false
     }

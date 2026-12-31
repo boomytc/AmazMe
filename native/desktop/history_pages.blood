@@ -7,6 +7,7 @@ priv struct HistoryPages {
     newer: Vec<u64> = []
     unread: bool = false
     held: bool = false
+    restoring: bool = false
 }
 
 priv fn reading_history(s: State) -> bool { s.conversation.history.at != 0 }
@@ -20,6 +21,7 @@ priv fn chat_page_request(s: State) -> agent.Request {
 }
 
 priv fn latest_chat(mut s: State) {
+    s.conversation.scroll_target = .None
     s.conversation.mark = .None
     s.conversation.tail = true
     if !reading_history(s) && s.offset == 0 { return }
@@ -55,6 +57,7 @@ priv fn turn_history(mut s: State, older: bool) {
         s.offset = page
     }
     s.conversation.history.held = false
+    s.conversation.scroll_target = .None
     s.conversation.mark = .None
     s.conversation.tail = false
     s.conversation.scroll = 0.0
