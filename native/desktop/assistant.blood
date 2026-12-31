@@ -89,6 +89,10 @@ priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         return
     }
     if in_settings(s) { return }
+    if has_slot_views(s, "titlebar.item") {
+        let tb_w = std.f32.min(180.0, std.f32.max(80.0, v.width() * 0.28))
+        render_plugin_slot(s, "titlebar.item", mut v, t, tb_w, true, false)
+    }
     if s.conversation.view is .Some(c) && s.conversation.panel.is_empty() {
         inline_activity(s, mut v, t, c)
         if !c.plan.is_empty() && c.plan == c.run {

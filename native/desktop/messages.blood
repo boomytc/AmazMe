@@ -56,7 +56,8 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
         return .Some(agent.Request { op: "prefs", text: "extensions" })
     }
     // File name lookups wait for a typing pause and yield to due state refreshes.
-    completion_request(s, now)
+    if completion_request(s, now) is .Some(comp) { return .Some(comp) }
+    plugin_ui_poll_request(s)
 }
 
 priv fn problem(reply: agent.Reply) -> str {
@@ -440,6 +441,8 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         if !s.controls.model_prefs_loaded { s.controls.model_prefs_pending = true }
         if !s.controls.ext_prefs_loaded { s.controls.ext_prefs_pending = true }
         if !s.controls.providers_status_loaded { s.controls.providers_status_pending = true }
+        s.plugin_ui.views_dirty = true
+        s.plugin_ui.dialogs_dirty = true
         return
     }
     if revision != s.revision { return }
@@ -511,6 +514,8 @@ priv fn apply_notice(mut s: State, n: wire.Notice) {
             }
         }
         if showing_graph(s) { s.conversation.board.due = 0 }
+        s.plugin_ui.views_dirty = true
+        s.plugin_ui.dialogs_dirty = true
     } else {
         if !n.kind.is_empty() && n.kind != "check" { return }
         if n.list { s.due_list = 0 }

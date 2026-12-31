@@ -1,0 +1,957 @@
+namespace desktop
+
+// ============================================================================
+// Declarative Plugin Views, 14 Fine-Grained UI Slots, ctx.ui & State Broadcasts
+// ============================================================================
+
+@derive(std.Json, Eq)
+priv struct PluginSlotEntry {
+    plugin_id: str = ""
+    session_id: str = ""
+    slot: str = ""
+    view_id: str = ""
+    placement: str = "inline"
+    title: str = ""
+    revision: u64 = 0
+    node: plugins.ViewNode = plugins.ViewNode {}
+}
+
+@derive(std.Json, Eq)
+priv struct PluginStatusEntry {
+    key: str = ""
+    text: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct PluginNotification {
+    id: u64 = 0
+    plugin_id: str = ""
+    message: str = ""
+    level: str = "info"
+    at_ms: u64 = 0
+}
+
+@derive(std.Json, Eq)
+priv struct PluginEditorAction {
+    id: u64 = 0
+    action: str = ""
+    text: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct PluginViewsPayload {
+    revision: u64 = 0
+    views: Vec<PluginSlotEntry> = []
+    statuses: Vec<PluginStatusEntry> = []
+    notifications: Vec<PluginNotification> = []
+    window_title: str = ""
+    editor_actions: Vec<PluginEditorAction> = []
+}
+
+@derive(std.Json, Eq)
+priv struct PluginDialogRequest {
+    dialog_id: str = ""
+    plugin_id: str = ""
+    session_id: str = ""
+    kind: str = "confirm"
+    title: str = ""
+    message: str = ""
+    options: Vec<str> = []
+    placeholder: str = ""
+    prefill: str = ""
+    timeout_ms: u64 = 0
+    created_ms: u64 = 0
+}
+
+@derive(std.Json, Eq)
+priv struct PluginDialogsPayload {
+    dialogs: Vec<PluginDialogRequest> = []
+}
+
+priv enum PluginUiAction {
+    EmitEvent {
+        plugin_id: str
+        slot: str
+        view_id: str
+        node_id: str
+        kind: str
+        value_json: str = ""
+        data: str = ""
+        width: u64 = 0
+        height: u64 = 0
+    }
+    EditNodeInput {
+        draft_key: str
+        plugin_id: str
+        slot: str
+        view_id: str
+        node_id: str
+        value: str
+    }
+    SubmitNodeInput {
+        draft_key: str
+        plugin_id: str
+        slot: str
+        view_id: str
+        node_id: str
+    }
+    AnsiFocus { key: str }
+    AnsiBlur { key: str }
+    AnsiKey { plugin_id: str, slot: str, view_id: str, node_id: str, data: str }
+    AnsiResize { plugin_id: str, slot: str, view_id: str, node_id: str, width: u64, height: u64 }
+    AnsiClose { plugin_id: str, slot: str, view_id: str, node_id: str }
+    DismissNotification { id: u64 }
+    DialogSelect { index: u64 }
+    DialogEdit { value: str }
+    DialogReply { dialog_id: str, cancelled: bool, confirmed: bool, value: str }
+    RefreshViews
+}
+
+priv struct PluginUiState {
+    revision: u64 = 0
+    views: Vec<PluginSlotEntry> = []
+    statuses: Vec<PluginStatusEntry> = []
+    notifications: Vec<PluginNotification> = []
+    window_title: str = ""
+    dialogs: Vec<PluginDialogRequest> = []
+    active_dialog_id: str = ""
+    dialog_input_draft: str = ""
+    dialog_selected_index: u64 = 0
+    last_seen_notif_id: u64 = 0
+    last_seen_editor_action_id: u64 = 0
+    input_drafts: Map<str, str> = Map.new<str, str>()
+    focused_ansi_key: str = ""
+    ansi_last_size: Map<str, str> = Map.new<str, str>()
+    last_pushed_topics: Map<str, str> = Map.new<str, str>()
+    pending_state_pushes: Vec<agent.Request> = []
+    broadcast_armed: bool = false
+    views_dirty: bool = false
+    dialogs_dirty: bool = false
+}
+
+priv fn plugin_ui(move action: PluginUiAction) -> Msg {
+    .PluginUi { action: move action }
+}
+
+priv fn effective_window_title(s: State) -> str {
+    if !s.plugin_ui.window_title.trim().is_empty() {
+        return s.plugin_ui.window_title.trim()
+    }
+    "AmazMe"
+}
+
+priv fn slot_views(s: State, slot: str) -> Vec<PluginSlotEntry> {
+    let out = Vec.new<PluginSlotEntry>()
+    for entry in s.plugin_ui.views {
+        if entry.slot != slot { continue }
+        if !entry.session_id.is_empty() && entry.session_id != s.book.session { continue }
+        out.push(entry.clone())
+    }
+    move out
+}
+
+priv fn has_slot_views(s: State, slot: str) -> bool {
+    for entry in s.plugin_ui.views {
+        if entry.slot != slot { continue }
+        if !entry.session_id.is_empty() && entry.session_id != s.book.session { continue }
+        return true
+    }
+    false
+}
+
+priv fn has_plugin_dialog(s: State) -> bool {
+    !s.plugin_ui.dialogs.is_empty()
+}
+
+priv fn active_plugin_dialog(s: State) -> Option<PluginDialogRequest> {
+    if s.plugin_ui.dialogs.is_empty() { return .None }
+    .Some(s.plugin_ui.dialogs[0].clone())
+}
+
+priv fn plugin_right_tab_entries(s: State) -> Vec<PluginSlotEntry> {
+    slot_views(s, "panel.right_tab")
+}
+
+priv fn plugin_settings_pages(s: State) -> Vec<PluginSlotEntry> {
+    slot_views(s, "settings.page")
+}
+
+priv fn plugin_right_tab_key(entry: PluginSlotEntry) -> str {
+    "plugin:${entry.plugin_id}:${entry.view_id}"
+}
+
+priv fn plugin_settings_page_key(entry: PluginSlotEntry) -> str {
+    "plugin_page:${entry.plugin_id}:${entry.view_id}"
+}
+
+priv fn find_plugin_right_tab(s: State, key: str) -> Option<PluginSlotEntry> {
+    for entry in plugin_right_tab_entries(s) {
+        if plugin_right_tab_key(entry) == key { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+priv fn find_plugin_settings_page(s: State, key: str) -> Option<PluginSlotEntry> {
+    for entry in plugin_settings_pages(s) {
+        if plugin_settings_page_key(entry) == key { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+// ============================================================================
+// Wire Payload Encoding & RPC Dispatch
+// ============================================================================
+
+priv struct PluginUiEventPayload {
+    plugin_id: str = ""
+    slot: str = ""
+    view_id: str = ""
+    node_id: str = ""
+    kind: str = ""
+    value_json: str = ""
+    data: str = ""
+    width: u64 = 0
+    height: u64 = 0
+}
+
+priv fn encode_plugin_ui_event_json(ev: PluginUiEventPayload) -> str {
+    let body = "{\"plugin_id\":${std.json.encode(ev.plugin_id)},\"slot\":${std.json.encode(ev.slot)},\"view_id\":${std.json.encode(ev.view_id)},\"kind\":${std.json.encode(ev.kind)}"
+    if !ev.node_id.is_empty() { body.push(",\"node_id\":${std.json.encode(ev.node_id)}") }
+    if !ev.value_json.is_empty() { body.push(",\"value\":${ev.value_json}") }
+    if !ev.data.is_empty() { body.push(",\"data\":${std.json.encode(ev.data)}") }
+    if ev.width > 0 { body.push(",\"width\":${ev.width}") }
+    if ev.height > 0 { body.push(",\"height\":${ev.height}") }
+    body.push("}")
+    move body
+}
+
+priv fn enqueue_plugin_ui_event(mut s: State, ev: PluginUiEventPayload) {
+    let payload = encode_plugin_ui_event_json(ev)
+    let id = next_control_id(mut s, "pui")
+    enqueue_control_rpc(mut s, agent.Request {
+        op: "plugin_ui_event", id, session: s.book.session.clone(), text: move payload
+    })
+}
+
+priv fn plugin_ui_action(mut s: State, action: PluginUiAction) {
+    match action {
+        .EmitEvent { plugin_id, slot, view_id, node_id, kind, value_json, data, width, height } => {
+            enqueue_plugin_ui_event(mut s, PluginUiEventPayload {
+                plugin_id: plugin_id.clone(), slot: slot.clone(), view_id: view_id.clone(), node_id: node_id.clone()
+                kind: kind.clone(), value_json: value_json.clone(), data: data.clone(), width, height
+            })
+        }
+        .EditNodeInput { draft_key, plugin_id, slot, view_id, node_id, value } => {
+            s.plugin_ui.input_drafts.insert(draft_key.clone(), value.clone())
+            enqueue_plugin_ui_event(mut s, PluginUiEventPayload {
+                plugin_id: plugin_id.clone(), slot: slot.clone(), view_id: view_id.clone(), node_id: node_id.clone()
+                kind: "change", value_json: std.json.encode(value)
+            })
+        }
+        .SubmitNodeInput { draft_key, plugin_id, slot, view_id, node_id } => {
+            let val = s.plugin_ui.input_drafts.get(draft_key) ?? ""
+            enqueue_plugin_ui_event(mut s, PluginUiEventPayload {
+                plugin_id: plugin_id.clone(), slot: slot.clone(), view_id: view_id.clone(), node_id: node_id.clone()
+                kind: "submit", value_json: std.json.encode(val)
+            })
+        }
+        .AnsiFocus { key } => {
+            s.plugin_ui.focused_ansi_key = key.clone()
+            s.note.focused = false
+        }
+        .AnsiBlur { key } => {
+            if s.plugin_ui.focused_ansi_key == key {
+                s.plugin_ui.focused_ansi_key = ""
+            }
+        }
+        .AnsiKey { plugin_id, slot, view_id, node_id, data } => {
+            if data.is_empty() { return }
+            enqueue_plugin_ui_event(mut s, PluginUiEventPayload {
+                plugin_id: plugin_id.clone(), slot: slot.clone(), view_id: view_id.clone(), node_id: node_id.clone()
+                kind: "ansi_key", data: data.clone()
+            })
+        }
+        .AnsiResize { plugin_id, slot, view_id, node_id, width, height } => {
+            let k = ansi_panel_key(AnsiPanelTarget {
+                plugin_id: plugin_id.clone(), slot: slot.clone(), view_id: view_id.clone(), node_id: node_id.clone()
+            })
+            let sig = "${width}x${height}"
+            s.plugin_ui.ansi_last_size.insert(k, sig)
+            enqueue_plugin_ui_event(mut s, PluginUiEventPayload {
+                plugin_id: plugin_id.clone(), slot: slot.clone(), view_id: view_id.clone(), node_id: node_id.clone()
+                kind: "ansi_resize", width, height
+            })
+        }
+        .AnsiClose { plugin_id, slot, view_id, node_id } => {
+            let k = ansi_panel_key(AnsiPanelTarget {
+                plugin_id: plugin_id.clone(), slot: slot.clone(), view_id: view_id.clone(), node_id: node_id.clone()
+            })
+            if s.plugin_ui.focused_ansi_key == k { s.plugin_ui.focused_ansi_key = "" }
+            enqueue_plugin_ui_event(mut s, PluginUiEventPayload {
+                plugin_id: plugin_id.clone(), slot: slot.clone(), view_id: view_id.clone(), node_id: node_id.clone()
+                kind: "ansi_close"
+            })
+        }
+        .DismissNotification { id } => {
+            s.plugin_ui.notifications.retain(|n: PluginNotification| -> bool { n.id != id })
+        }
+        .DialogSelect { index } => {
+            s.plugin_ui.dialog_selected_index = index
+        }
+        .DialogEdit { value } => {
+            s.plugin_ui.dialog_input_draft = value.clone()
+        }
+        .DialogReply { dialog_id, cancelled, confirmed, value } => {
+            if dialog_id.is_empty() { return }
+            s.plugin_ui.dialogs.retain(|d: PluginDialogRequest| -> bool { d.dialog_id != dialog_id })
+            if s.plugin_ui.active_dialog_id == dialog_id {
+                s.plugin_ui.active_dialog_id = ""
+                s.plugin_ui.dialog_input_draft = ""
+                s.plugin_ui.dialog_selected_index = 0
+            }
+            sync_active_dialog_draft(mut s)
+            let body = "{\"dialog_id\":${std.json.encode(dialog_id)},\"cancelled\":${if cancelled { "true" } else { "false" }},\"confirmed\":${if confirmed { "true" } else { "false" }},\"value\":${std.json.encode(value)}}"
+            let id = next_control_id(mut s, "pdlg")
+            enqueue_control_rpc(mut s, agent.Request {
+                op: "plugin_dialog_reply", id, session: s.book.session.clone(), text: move body
+            })
+            if s.plugin_ui.dialogs.is_empty() { s.focus_on_open = true }
+        }
+        .RefreshViews => {
+            s.plugin_ui.views_dirty = true
+            s.plugin_ui.dialogs_dirty = true
+        }
+    }
+}
+
+priv fn sync_active_dialog_draft(mut s: State) {
+    if s.plugin_ui.dialogs.is_empty() {
+        s.plugin_ui.active_dialog_id = ""
+        s.plugin_ui.dialog_input_draft = ""
+        s.plugin_ui.dialog_selected_index = 0
+        return
+    }
+    let first = s.plugin_ui.dialogs[0]
+    if s.plugin_ui.active_dialog_id != first.dialog_id {
+        s.plugin_ui.active_dialog_id = first.dialog_id.clone()
+        s.plugin_ui.dialog_input_draft = first.prefill.clone()
+        s.plugin_ui.dialog_selected_index = 0
+        s.note.focused = false
+    }
+}
+
+/// Apply a `plugin_views_list` payload idempotently (monotonic dedup for notifications & editor_actions).
+priv fn apply_plugin_views_payload(mut s: State, payload: PluginViewsPayload) {
+    s.plugin_ui.revision = payload.revision
+    s.plugin_ui.views = payload.views.clone()
+    s.plugin_ui.statuses = payload.statuses.clone()
+    s.plugin_ui.window_title = payload.window_title.clone()
+    for n in payload.notifications {
+        if n.id == 0 || n.id <= s.plugin_ui.last_seen_notif_id { continue }
+        s.plugin_ui.last_seen_notif_id = n.id
+        s.plugin_ui.notifications.push(n.clone())
+    }
+    if s.plugin_ui.notifications.len() > 4 {
+        let len = s.plugin_ui.notifications.len()
+        s.plugin_ui.notifications = s.plugin_ui.notifications.slice(len - 4, len)
+    }
+    for act in payload.editor_actions {
+        if act.id == 0 || act.id <= s.plugin_ui.last_seen_editor_action_id { continue }
+        s.plugin_ui.last_seen_editor_action_id = act.id
+        if act.action == "set" {
+            let focused = s.note.focused
+            s.note = editor(act.text)
+            s.note.focused = focused
+            remember(mut s)
+        } else if act.action == "paste" && !act.text.is_empty() {
+            add_text(mut s, act.text)
+            remember(mut s)
+        }
+    }
+}
+
+priv fn apply_plugin_dialogs_payload(mut s: State, payload: PluginDialogsPayload) {
+    s.plugin_ui.dialogs = payload.dialogs.clone()
+    sync_active_dialog_draft(mut s)
+}
+
+// ============================================================================
+// Read-Only State Broadcasts (7 Canonical StateTopics)
+// ============================================================================
+
+priv fn build_state_topic_json(s: State, topic: str) -> str {
+    match topic {
+        "model.selection" => {
+            let p = s.model_picker
+            "{\"provider\":${std.json.encode(providers.canonical_provider_id(p.selected_provider))},\"model\":${std.json.encode(p.selected_model)},\"thinking\":${std.json.encode(p.selected_thinking)},\"fast_mode\":${if p.fast_mode { "true" } else { "false" }},\"zdr\":${if p.zdr_required { "true" } else { "false" }}}"
+        }
+        "composer.draft" => {
+            let text = s.note.doc.to_str()
+            "{\"text\":${std.json.encode(text)},\"intent\":${std.json.encode(s.book.intent)},\"session\":${std.json.encode(s.book.session)}}"
+        }
+        "session.active" => {
+            let title = if s.conversation.view is .Some(c) { c.title.clone() } else { "" }
+            let phase = if s.conversation.view is .Some(c) { c.phase.clone() } else { "idle" }
+            "{\"session_id\":${std.json.encode(s.book.session)},\"folder\":${std.json.encode(s.book.folder)},\"branch\":${std.json.encode(s.book.branch)},\"title\":${std.json.encode(title)},\"phase\":${std.json.encode(phase)}}"
+        }
+        "run.status" => {
+            let active = running(s)
+            let phase = if s.conversation.view is .Some(c) { c.phase.clone() } else { "idle" }
+            let run_id = if s.conversation.view is .Some(c) { c.run.clone() } else { "" }
+            let turn = if s.conversation.view is .Some(c) { c.turn } else { 0 }
+            let used = if s.conversation.view is .Some(c) { c.used } else { 0 }
+            "{\"active\":${if active { "true" } else { "false" }},\"phase\":${std.json.encode(phase)},\"run\":${std.json.encode(run_id)},\"turn\":$turn,\"used\":$used}"
+        }
+        "usage.context" => {
+            let m = s.context_monitor.metrics
+            "{\"tokens\":${m.context_tokens},\"context_window\":${m.context_window},\"fill_bps\":${m.fill_bps},\"session_cost_micros\":${m.session_cost_micros}}"
+        }
+        "usage.balance" => {
+            "{\"balances\":${std.json.encode(s.controls.balances)}}"
+        }
+        "theme" => {
+            let dark = if s.book.dark { "true" } else { "false" }
+            "{\"dark\":$dark,\"palette\":${std.json.encode(s.theme_studio.palette)},\"shape\":${std.json.encode(s.theme_studio.shape)},\"font\":${std.json.encode(s.theme_studio.font)}}"
+        }
+        _ => "{}"
+    }
+}
+
+/// Push changed read-only state topic snapshots to `service` via `plugin_state_push`.
+/// Queued into `plugin_ui.pending_state_pushes` (separate from foreground `controls.pending_rpc`)
+/// and deduplicated per topic so identical snapshots are never re-sent.
+priv fn sync_plugin_state_broadcasts(mut s: State) {
+    if !s.online || !s.book.chat || !s.plugin_ui.broadcast_armed { return }
+    for topic in ["model.selection", "composer.draft", "session.active", "run.status", "usage.context", "usage.balance", "theme"] {
+        let val_json = build_state_topic_json(s, topic)
+        let prev = s.plugin_ui.last_pushed_topics.get(topic) ?? ""
+        if prev == val_json { continue }
+        s.plugin_ui.last_pushed_topics.insert(topic.clone(), val_json.clone())
+        let payload = "{\"topic\":${std.json.encode(topic)},\"value\":$val_json}"
+        let id = next_control_id(mut s, "pst")
+        if s.plugin_ui.pending_state_pushes.len() >= 16 {
+            let len = s.plugin_ui.pending_state_pushes.len()
+            s.plugin_ui.pending_state_pushes = s.plugin_ui.pending_state_pushes.slice(len - 15, len)
+        }
+        s.plugin_ui.pending_state_pushes.push(agent.Request {
+            op: "plugin_state_push", id, session: s.book.session.clone(), text: move payload
+        })
+    }
+}
+
+priv fn pop_plugin_state_push(mut s: State, req: agent.Request) {
+    if !s.plugin_ui.pending_state_pushes.is_empty() && s.plugin_ui.pending_state_pushes[0] == req {
+        let _ = s.plugin_ui.pending_state_pushes.remove(0) ?? agent.Request {}
+        return
+    }
+    for i in 0..s.plugin_ui.pending_state_pushes.len() {
+        if s.plugin_ui.pending_state_pushes[i] == req {
+            let _ = s.plugin_ui.pending_state_pushes.remove(i) ?? agent.Request {}
+            return
+        }
+    }
+}
+
+priv fn plugin_ui_poll_request(s: State) -> Option<agent.Request> {
+    if !s.online || !s.book.chat { return .None }
+    if s.plugin_ui.dialogs_dirty {
+        return .Some(agent.Request { op: "plugin_dialog_pending", session: s.book.session.clone() })
+    }
+    if s.plugin_ui.views_dirty {
+        return .Some(agent.Request { op: "plugin_views_list", session: s.book.session.clone() })
+    }
+    if !s.plugin_ui.pending_state_pushes.is_empty() {
+        return .Some(s.plugin_ui.pending_state_pushes[0].clone())
+    }
+    .None
+}
+
+// ============================================================================
+// Pure BloodlineUI Declarative View Renderer (All 10 Primitives)
+// ============================================================================
+
+priv fn plugin_tone_color(tone: str, t: bloodlineui.Theme) -> u32 {
+    match tone {
+        "muted" => t.muted
+        "accent" => t.accent
+        "success" => t.success
+        "warning" => t.warning
+        "danger" => t.danger
+        _ => t.text
+    }
+}
+
+priv fn plugin_button_action(variant: str, disabled: bool) -> bloodlineui.Action {
+    match variant {
+        "primary" => bloodlineui.Action { kind: .Primary, height: 28.0, disabled }
+        "ghost" => bloodlineui.Action { kind: .Ghost, height: 28.0, disabled }
+        "danger" => bloodlineui.Action { kind: .Danger, height: 28.0, disabled }
+        _ => bloodlineui.Action { kind: .Secondary, height: 28.0, disabled }
+    }
+}
+
+priv fn plugin_node_key(prefix: str, idx: u64, node: plugins.ViewNode) -> str {
+    if !node.id.is_empty() { "$prefix:${node.id}" } else { "$prefix:$idx" }
+}
+
+priv fn render_plugin_node(s: State, entry: PluginSlotEntry, node: plugins.ViewNode,
+    key: str, depth: u64, mut v: ui.View<Msg>, t: bloodlineui.Theme, avail_w: f32)
+{
+    if depth > plugins.MAX_VIEW_DEPTH { return }
+    let nid = if node.id.is_empty() { key.clone() } else { node.id.clone() }
+    match node.kind {
+        "text" => {
+            let ink = plugin_tone_color(node.tone, t)
+            let font = if node.mono {
+                ui.Font { size_pt: 12.0, face: ui.FACE_MONO }
+            } else {
+                theme_font(s, 12.5, node.bold)
+            }
+            let text_val = if !node.text.is_empty() { node.text.clone() } else { node.label.clone() }
+            v.text_box(key, text_val, .Hug, .Hug, v.style(ui.Style {
+                font, color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+            }))
+        }
+        "button" => {
+            let lbl = if !node.label.is_empty() { node.label.clone() } else { node.text.clone() }
+            bloodlineui.action(mut v, key, lbl, t,
+                plugin_button_action(node.variant, node.disabled),
+                plugin_ui(.EmitEvent {
+                    plugin_id: entry.plugin_id.clone(), slot: entry.slot.clone()
+                    view_id: entry.view_id.clone(), node_id: nid
+                    kind: "click"
+                }))
+        }
+        "toggle" => {
+            let lbl = if !node.label.is_empty() { node.label.clone() } else { node.text.clone() }
+            let next_val = if node.checked { "false" } else { "true" }
+            v.row(key, ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                if !lbl.is_empty() {
+                    v.text_box("lbl", lbl.clone(), .Hug, .Hug, v.style(ui.Style {
+                        font: theme_font(s, 12.5, false), color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                    }))
+                }
+                toggle_switch(mut v, "sw", node.checked, lbl, t,
+                    plugin_ui(.EmitEvent {
+                        plugin_id: entry.plugin_id.clone(), slot: entry.slot.clone()
+                        view_id: entry.view_id.clone(), node_id: nid
+                        kind: "toggle", value_json: next_val
+                    }), node.disabled)
+            }
+        }
+        "slider" => {
+            let lbl = if !node.label.is_empty() { node.label.clone() } else { "滑杆" }
+            let min_v = node.min.to_f32()
+            let max_v = if node.max > node.min { node.max.to_f32() } else { min_v + 100.0 }
+            let step_v = if node.step > 0.0 { node.step.to_f32() } else { 1.0 }
+            let cur_v = std.f32.min(max_v, std.f32.max(min_v, node.value.to_f32()))
+            let slider_w = std.f32.max(96.0, std.f32.min(220.0, avail_w - 48.0))
+            let pid = entry.plugin_id.clone()
+            let sl = entry.slot.clone()
+            let vid = entry.view_id.clone()
+            let node_id = nid.clone()
+            v.col(key, ui.Box { gap: 4.0 }) { mut v =>
+                v.row("head", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    v.text_box("lbl", lbl.clone(), .Hug, .Hug, v.style(ui.Style {
+                        font: theme_font(s, 12.0, false), color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                    }))
+                    v.text_box("val", "${cur_v.to_i64()}", .Hug, .Hug, v.style(ui.Style {
+                        font: tabular_font(11.5, true), color: .Some(bloodlineui.color(t.accent)), text_trim: .Cap
+                    }))
+                }
+                ui.kit.slider(mut v, "ctrl", lbl, cur_v,
+                    ui.kit.SliderSpec { min: min_v, max: max_v, step: step_v, width: slider_w },
+                    if t.dark { .Dark } else { .Light }) { new_val =>
+                    plugin_ui(.EmitEvent {
+                        plugin_id: pid.clone(), slot: sl.clone(), view_id: vid.clone(), node_id: node_id.clone()
+                        kind: "change", value_json: "${new_val.to_f64()}"
+                    })
+                }
+            }
+        }
+        "input" => {
+            let dkey = "${entry.plugin_id}:${entry.slot}:${entry.view_id}:$nid"
+            let cur = s.plugin_ui.input_drafts.get(dkey) ?? node.input_value.clone()
+            let pid = entry.plugin_id.clone()
+            let sl = entry.slot.clone()
+            let vid = entry.view_id.clone()
+            let node_id = nid.clone()
+            let dk = dkey.clone()
+            v.row(key, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                if !node.label.is_empty() {
+                    v.text_box("lbl", node.label, .Hug, .Hug, v.style(ui.Style {
+                        font: theme_font(s, 12.0, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                    }))
+                }
+                v.field("field", node.placeholder, cur,
+                    ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move val =>
+                    plugin_ui(.EditNodeInput {
+                        draft_key: dk.clone(), plugin_id: pid.clone(), slot: sl.clone()
+                        view_id: vid.clone(), node_id: node_id.clone(), value: move val
+                    })
+                }
+                v.on_input { move ev =>
+                    match ev.kind {
+                        .Key { key: .Enter, .. } => .Send(plugin_ui(.SubmitNodeInput {
+                            draft_key: dkey.clone(), plugin_id: entry.plugin_id.clone(), slot: entry.slot.clone()
+                            view_id: entry.view_id.clone(), node_id: nid.clone()
+                        }))
+                        _ => .Pass
+                    }
+                }
+            }
+        }
+        "list" => {
+            v.col(key, ui.Box { gap: 3.0 }) { mut v =>
+                if !node.title.is_empty() {
+                    line(mut v, "title", node.title, t.muted, 11.5, true)
+                }
+                for i in 0..node.items.len() {
+                    let it = node.items[i]
+                    let row_key = "it:$i"
+                    v.row(row_key, ui.Box {
+                        h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0)
+                        style: v.style(ui.Style {
+                            radius: row_radius(s), squircle: true, corners: .Squircle
+                            bg: .Some(if it.selected { glass_accent_fill(t) } else { ui.Color.clear() })
+                            hover_bg: .Some(glass_hover_bg(t))
+                            pressed_bg: .Some(glass_pressed_bg(t))
+                        })
+                    }) { mut v =>
+                        v.text_box("lbl", it.label, .Fill, .Hug, v.style(ui.Style {
+                            font: theme_font(s, 12.5, it.selected)
+                            color: .Some(bloodlineui.color(if it.selected { t.accent } else { t.text })), text_trim: .Cap
+                        }))
+                        if !it.subtitle.is_empty() {
+                            v.text_box("sub", it.subtitle, .Hug, .Hug, v.style(ui.Style {
+                                font: theme_font(s, 11.0, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                            }))
+                        }
+                        if !it.badge.is_empty() {
+                            v.row("bdg", ui.Box {
+                                w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0)
+                                style: v.style(ui.Style {
+                                    radius: 5.0, bg: .Some(ui.Color.from_rgb(t.accent, if t.dark { 0.18 } else { 0.11 }))
+                                })
+                            }) { mut v =>
+                                v.text_box("t", it.badge, .Hug, .Hug, v.style(ui.Style {
+                                    font: tabular_font(10.5, false), color: .Some(bloodlineui.color(t.accent)), text_trim: .Cap
+                                }))
+                            }
+                        }
+                    }
+                    v.on_click(plugin_ui(.EmitEvent {
+                        plugin_id: entry.plugin_id.clone(), slot: entry.slot.clone()
+                        view_id: entry.view_id.clone(), node_id: nid.clone()
+                        kind: "select", value_json: std.json.encode(it.id)
+                    }))
+                    v.describe_label(it.label)
+                    v.describe(ui.SELECTABLE | (if it.selected { ui.SELECTED } else { 0u8 }), it.subtitle)
+                }
+            }
+        }
+        "badge" => {
+            let ink = plugin_tone_color(node.tone, t)
+            let lbl = if !node.text.is_empty() { node.text.clone() } else { node.label.clone() }
+            v.row(key, ui.Box {
+                w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(7.0, 0.0)
+                style: v.style(ui.Style {
+                    radius: 999.0
+                    bg: .Some(ui.Color.from_rgb(ink, if t.dark { 0.18 } else { 0.11 }))
+                    border_w: 0.75
+                    border: .Some(ui.Color.from_rgb(ink, if t.dark { 0.34 } else { 0.22 }))
+                })
+            }) { mut v =>
+                v.text_box("t", lbl, .Hug, .Hug, v.style(ui.Style {
+                    font: ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM }
+                    color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+                }))
+            }
+        }
+        "ring" => {
+            let ink = plugin_tone_color(if node.tone == "default" { "accent" } else { node.tone.clone() }, t)
+            let denom = if node.max > 0.0 { node.max } else { 100.0 }
+            let frac = std.f32.min(1.0, std.f32.max(0.0, (node.value / denom).to_f32()))
+            let ring_col = bloodlineui.color(ink)
+            let track_col = bloodlineui.color(t.border)
+            v.row(key, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                v.canvas_static("arc", ui.Size { w: 18.0, h: 18.0 }) { mut c =>
+                    let center = ui.canvas.Pt.new(9.0, 9.0)
+                    let tau = 6.2831853f32
+                    let start = -1.5707963f32
+                    c.arc(center, 6.5, 0.0, tau, ui.canvas.StrokeStyle { width: 2.0, ink: track_col })
+                    if frac > 0.0 {
+                        c.arc(center, 6.5, start, start + std.f32.max(0.24, frac * tau), ui.canvas.StrokeStyle { width: 2.2, ink: ring_col })
+                    }
+                }
+                if !node.label.is_empty() {
+                    v.text_box("lbl", node.label, .Hug, .Hug, v.style(ui.Style {
+                        font: tabular_font(11.5, true), color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+                    }))
+                }
+            }
+        }
+        "group" => {
+            let g = std.f32.min(20.0, std.f32.max(2.0, node.gap.to_f32()))
+            if node.direction == "row" {
+                v.row(key, ui.Box { gap: g, align: .Center }) { mut v =>
+                    if !node.title.is_empty() {
+                        v.text_box("title", node.title, .Hug, .Hug, v.style(ui.Style {
+                            font: theme_font(s, 12.0, true), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                        }))
+                    }
+                    for i in 0..node.children.len() {
+                        let ch = node.children[i]
+                        let ck = plugin_node_key("c", i, ch)
+                        render_plugin_node(s, entry, ch, ck, depth + 1, mut v, t, avail_w)
+                    }
+                }
+            } else {
+                v.col(key, ui.Box { gap: g }) { mut v =>
+                    if !node.title.is_empty() {
+                        line(mut v, "title", node.title, t.muted, 12.0, true)
+                    }
+                    for i in 0..node.children.len() {
+                        let ch = node.children[i]
+                        let ck = plugin_node_key("c", i, ch)
+                        render_plugin_node(s, entry, ch, ck, depth + 1, mut v, t, avail_w)
+                    }
+                }
+            }
+        }
+        "ansi_panel" => {
+            ansi_panel_view(s, entry, node, key, mut v, t, avail_w)
+        }
+        _ => {}
+    }
+}
+
+/// Render all active plugin contributions for a given fine-grained slot.
+/// Produces ZERO layout nodes when no plugin targets `slot`.
+priv fn render_plugin_slot(s: State, slot: str, mut v: ui.View<Msg>, t: bloodlineui.Theme,
+    avail_w: f32, horizontal: bool = false, card: bool = true)
+{
+    let items = slot_views(s, slot)
+    if items.is_empty() { return }
+    let root_key = "slot:$slot"
+    if horizontal {
+        v.row(root_key, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            for i in 0..items.len() {
+                let entry = items[i]
+                let vk = "v:${entry.plugin_id}:${entry.view_id}:$i"
+                render_plugin_node(s, entry, entry.node, vk, 0, mut v, t, avail_w)
+            }
+        }
+        return
+    }
+    v.col(root_key, ui.Box { gap: 6.0 }) { mut v =>
+        for i in 0..items.len() {
+            let entry = items[i]
+            let vk = "v:${entry.plugin_id}:${entry.view_id}:$i"
+            if card && entry.node.kind != "ansi_panel" {
+                v.col(vk, ui.Box {
+                    gap: 6.0, pad: ui.Insets.xy(10.0, 8.0)
+                    style: v.style(glass_inner_card_style(s, t, false))
+                }) { mut v =>
+                    if !entry.title.is_empty() {
+                        line(mut v, "title", entry.title, t.muted, 11.5, true)
+                    }
+                    render_plugin_node(s, entry, entry.node, "node", 0, mut v, t, avail_w - 20.0)
+                }
+            } else {
+                render_plugin_node(s, entry, entry.node, vk, 0, mut v, t, avail_w)
+            }
+        }
+    }
+}
+
+/// Compact height estimate for slot strips so virtual transcript viewport agrees with rendered strips.
+priv fn plugin_slot_strip_height(s: State, slot: str) -> f32 {
+    let items = slot_views(s, slot)
+    if items.is_empty() { return 0.0 }
+    let total = 0.0f32
+    for i in 0..items.len() {
+        if i > 0 { total += 6.0 }
+        let n = items[i].node
+        if n.kind == "ansi_panel" {
+            let rows = std.num.min(std.num.max(n.lines.len(), 1u64), 28u64)
+            let body = std.f32.min(rows.to_f32() * ANSI_ROW_H + 4.0, 260.0)
+            total += body + (if n.interactive || !n.title.is_empty() { 48.0 } else { 20.0 })
+        } else {
+            total += 44.0
+        }
+    }
+    total
+}
+
+// ============================================================================
+// ctx.ui Native Controls: ui.status, ui.notify, ui.dialog
+// ============================================================================
+
+priv fn plugin_status_strip_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if s.plugin_ui.statuses.is_empty() { return }
+    v.row("plugin-statuses", ui.Box {
+        h: .Fixed { pt: 22.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(4.0, 0.0)
+    }) { mut v =>
+        for i in 0..s.plugin_ui.statuses.len() {
+            let st = s.plugin_ui.statuses[i]
+            if st.text.is_empty() { continue }
+            v.row("st:$i", ui.Box {
+                w: .Hug, h: .Fixed { pt: 19.0 }, align: .Center, pad: ui.Insets.xy(7.0, 0.0)
+                style: v.style(ui.Style {
+                    radius: 5.0, bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.08 } else { 0.05 }))
+                })
+            }) { mut v =>
+                v.text_box("t", short(st.text, 64), .Hug, .Hug, v.style(ui.Style {
+                    font: theme_font(s, 11.0, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                }))
+            }
+        }
+        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+    }
+}
+
+priv fn plugin_notifications_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if s.plugin_ui.notifications.is_empty() { return }
+    let vw = v.width()
+    let card_w = std.f32.min(360.0, std.f32.max(240.0, vw - 32.0))
+    let host_st = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
+    v.col("plugin-notify-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host_st }) { mut v =>
+        v.col("stack", ui.Box {
+            w: .Fixed { pt: vw }, gap: 6.0, align: .End
+            pad: ui.Insets { top: NAV_BAR_HEIGHT + 10.0, right: 14.0 }
+            style: host_st
+        }) { mut v =>
+            for i in 0..s.plugin_ui.notifications.len() {
+                let n = s.plugin_ui.notifications[i]
+                let ink = match n.level {
+                    "error" => t.danger
+                    "warning" => t.warning
+                    _ => t.accent
+                }
+                let sym: icons.Symbol = match n.level {
+                    "error" => .Alert
+                    "warning" => .AlertTriangle
+                    _ => .Info
+                }
+                v.row("notif:${n.id}", ui.Box {
+                    w: .Fixed { pt: card_w }, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 9.0)
+                    style: v.style(glass_popover_style(s, t, popover_radius(s)))
+                }) { mut v =>
+                    icons.icon(mut v, "ic", sym, 15.0, ink)
+                    v.text_box("msg", n.message, .Fill, .Hug, v.style(ui.Style {
+                        overlay: true, font: theme_font(s, 12.5, false)
+                        color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                    }))
+                    v.describe_live_polite()
+                    icon_button(mut v, "dismiss", .Close, "关闭通知", t,
+                        bloodlineui.Action { kind: .Ghost, height: 24.0 },
+                        plugin_ui(.DismissNotification { id: n.id }))
+                }
+            }
+        }
+    }
+}
+
+/// Native modal dialog overlay for plugin `ctx.ui` dialogs (`select`, `confirm`, `input`, `editor`).
+priv fn plugin_dialog_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let .Some(dlg) = active_plugin_dialog(s) else { return }
+    let did = dlg.dialog_id.clone()
+    let host = v.style(ui.Style { overlay: true, transition: .Snap })
+    let shade = v.style(ui.Style {
+        overlay: true, blocks_input: true, transition: .Snap
+        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.52 } else { 0.22 }))
+    })
+    let panel = v.style(glass_dialog_style(s, t))
+    let card_w = std.f32.min(480.0, std.f32.max(296.0, v.width() - 32.0))
+    let cancel_msg = plugin_ui(.DialogReply { dialog_id: did.clone(), cancelled: true, confirmed: false, value: "" })
+    v.col("plugin-dialog-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
+        v.col("plugin-dialog", ui.Box {
+            w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, justify: .Center, style: shade
+        }) { mut v =>
+            v.key(.Escape, ui.Mods {}, cancel_msg.clone())
+            v.col("card", ui.Box {
+                w: .Fixed { pt: card_w }, gap: 12.0, pad: ui.Insets.all(18.0), style: panel
+            }) { mut v =>
+                v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    icons.icon(mut v, "ic", .Box, 17.0, t.accent)
+                    let title_txt = if dlg.title.is_empty() { "插件请求" } else { dlg.title.clone() }
+                    line(mut v, "title", title_txt, t.text, 15.5, true)
+                    v.describe_heading()
+                    v.describe_live_polite()
+                }
+                if !dlg.message.is_empty() {
+                    body_text(mut v, "message", dlg.message, t)
+                }
+                match dlg.kind {
+                    "select" => {
+                        let list_h = std.f32.min(240.0, std.f32.max(40.0, dlg.options.len().to_f32() * 34.0))
+                        v.scroll("options", ui.Box { h: .Fixed { pt: list_h }, gap: 4.0 }) { mut v =>
+                            for i in 0..dlg.options.len() {
+                                let opt = dlg.options[i]
+                                let selected = i == s.plugin_ui.dialog_selected_index
+                                v.row("opt:$i", ui.Box {
+                                    h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
+                                    style: v.style(ui.Style {
+                                        overlay: true, radius: row_radius(s), squircle: true, corners: .Squircle
+                                        bg: .Some(if selected { glass_accent_fill(t) } else { ui.Color.clear() })
+                                        hover_bg: .Some(glass_hover_bg(t))
+                                    })
+                                }) { mut v =>
+                                    if selected { icons.icon(mut v, "chk", .Check, 14.0, t.accent) }
+                                    else { v.spacer("sp", .Fixed { pt: 14.0 }, .Hug) }
+                                    v.text_box("lbl", opt, .Fill, .Hug, v.style(ui.Style {
+                                        overlay: true, font: theme_font(s, 13.0, selected)
+                                        color: .Some(bloodlineui.color(if selected { t.accent } else { t.text })), text_trim: .Cap
+                                    }))
+                                }
+                                v.on_click(plugin_ui(.DialogSelect { index: i }))
+                                v.describe_label(opt)
+                            }
+                        }
+                    }
+                    "input" | "editor" => {
+                        let h_pt = if dlg.kind == "editor" { 96.0f32 } else { 34.0f32 }
+                        v.field("dialog-input", dlg.placeholder, s.plugin_ui.dialog_input_draft,
+                            ui.FieldSpec { h: .Fixed { pt: h_pt }, style: bloodlineui.field_style(mut v, t, false) }) { move val =>
+                            plugin_ui(.DialogEdit { value: move val })
+                        }
+                    }
+                    _ => {}
+                }
+                v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    if !dlg.plugin_id.is_empty() {
+                        v.text_box("src", dlg.plugin_id, .Fill, .Hug, v.style(ui.Style {
+                            overlay: true, font: tabular_font(11.0, false)
+                            color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                        }))
+                    } else {
+                        v.spacer("space", .Fill, .Hug)
+                    }
+                    bloodlineui.action(mut v, "cancel", "取消", t,
+                        bloodlineui.Action { kind: .Ghost }, cancel_msg.clone())
+                    let submit_val = match dlg.kind {
+                        "select" => {
+                            if s.plugin_ui.dialog_selected_index < dlg.options.len() {
+                                dlg.options[s.plugin_ui.dialog_selected_index].clone()
+                            } else { "" }
+                        }
+                        "input" | "editor" => s.plugin_ui.dialog_input_draft.clone()
+                        _ => ""
+                    }
+                    let accept_lbl = match dlg.kind {
+                        "select" => "选择"
+                        "editor" => "保存"
+                        "input" => "提交"
+                        _ => "确认"
+                    }
+                    bloodlineui.action(mut v, "accept", accept_lbl, t,
+                        bloodlineui.Action { kind: .Primary },
+                        plugin_ui(.DialogReply {
+                            dialog_id: did.clone(), cancelled: false, confirmed: true, value: move submit_val
+                        }))
+                }
+            }
+        }
+    }
+}

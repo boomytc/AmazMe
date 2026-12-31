@@ -1,0 +1,380 @@
+namespace desktop
+
+priv fn plugin_demo_state() -> State {
+    let s = seeded_dialogue_chat(agent.Session {
+        id: "plug-s1", folder: "/demo/AmazMe", title: "插件平台测试", phase: "done", seq: 3, turn: 2, used: 1200
+    })
+    s.online = true
+    s.controls.providers_status_loaded = true
+    s.controls.provider_configured.insert("deepseek", true)
+    s.controls.provider_configured.insert("google", true)
+    s.controls.pending_rpc.clear()
+    move s
+}
+
+priv fn slot_entry(slot: str, view_id: str, title: str, node: plugins.ViewNode) -> PluginSlotEntry {
+    PluginSlotEntry {
+        plugin_id: "amazme.ref", session_id: "plug-s1", slot: slot.clone(), view_id: view_id.clone()
+        placement: "inline", title: title.clone(), revision: 1, node: node.clone()
+    }
+}
+
+test "all 10 declarative ViewNode primitives render via BloodlineUI and emit canonical plugin_ui_event payloads" {
+    let sh = ui.FakeShell {}
+    let root_node = plugins.ViewNode {
+        kind: "group", id: "root-grp", direction: "column", gap: 6, title: "组合容器"
+        children: [
+            plugins.ViewNode { kind: "text", id: "txt-1", text: "声明式文本", tone: "accent", bold: true }
+            plugins.ViewNode { kind: "button", id: "btn-1", label: "执行动作", variant: "primary" }
+            plugins.ViewNode { kind: "toggle", id: "tog-1", label: "启用自动检查", checked: false }
+            plugins.ViewNode { kind: "slider", id: "sld-1", label: "温度", value: 40.0, min: 0.0, max: 100.0, step: 5.0 }
+            plugins.ViewNode { kind: "input", id: "inp-1", label: "过滤", placeholder: "输入关键词", input_value: "abc" }
+            plugins.ViewNode {
+                kind: "list", id: "lst-1", title: "候选列表"
+                items: [
+                    plugins.ViewListItem { id: "row-a", label: "第一项", subtitle: "说明", badge: "NEW", selected: true }
+                    plugins.ViewListItem { id: "row-b", label: "第二项", subtitle: "备选", badge: "OK", selected: false }
+                ]
+            }
+            plugins.ViewNode { kind: "badge", id: "bdg-1", text: "已就绪", tone: "success" }
+            plugins.ViewNode { kind: "ring", id: "rng-1", value: 65.0, max: 100.0, label: "65%", tone: "warning" }
+            plugins.ViewNode {
+                kind: "ansi_panel", id: "ansi-1", title: "Pi TUI", cols: 40, rows: 3, interactive: true
+                lines: ["\x1b[1;32mOK\x1b[0m \x1b[38;5;208m256\x1b[0m \x1b[38;2;10;200;250mRGB\x1b[0m"]
+            }
+        ]
+    }
+    for width in [600.0f32, 1120.0f32] {
+        let s = plugin_demo_state()
+        s.conversation.viewport = width
+        s.plugin_ui.views.push(slot_entry("composer.below", "all-10", "全部原语", root_node))
+        let scene = ui.Scene.open<Msg>(4096, width, 760.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let base = ui.key("root").child("body").child("slot:composer.below").child("v:amazme.ref:all-10:0").child("node")
+        for cid in ["c:txt-1", "c:btn-1", "c:tog-1", "c:sld-1", "c:inp-1", "c:lst-1", "c:bdg-1", "c:rng-1", "c:ansi-1"] {
+            let r = box(scene, base.child(cid))
+            assert r.w > 0.0 && r.h > 0.0 && r.x >= 0.0 && r.x + r.w <= width + 2.0
+        }
+        // Trigger button click -> canonical kind="click"
+        click(mut scene, mut s, base.child("c:btn-1"))
+        let found_click = for req in s.controls.pending_rpc {
+            if req.op == "plugin_ui_event" && req.text.contains("\"kind\":\"click\"") && req.text.contains("\"node_id\":\"btn-1\"") { break true }
+        } else { false }
+        assert found_click
+        s.controls.pending_rpc.clear()
+
+        // Trigger toggle -> kind="toggle" with value=true
+        click(mut scene, mut s, base.child("c:tog-1").child("sw"))
+        let found_toggle = for req in s.controls.pending_rpc {
+            if req.op == "plugin_ui_event" && req.text.contains("\"kind\":\"toggle\"") && req.text.contains("\"value\":true") { break true }
+        } else { false }
+        assert found_toggle
+        s.controls.pending_rpc.clear()
+
+        // Trigger list selection -> kind="select" with value="row-b"
+        click(mut scene, mut s, base.child("c:lst-1").child("it:1"))
+        let found_sel = for req in s.controls.pending_rpc {
+            if req.op == "plugin_ui_event" && req.text.contains("\"kind\":\"select\"") && req.text.contains("\"value\":\"row-b\"") { break true }
+        } else { false }
+        assert found_sel
+        s.controls.pending_rpc.clear()
+
+        // Trigger input edit & submit -> kind="change" & kind="submit"
+        let dk = "amazme.ref:composer.below:all-10:inp-1"
+        act(mut s, plugin_ui(.EditNodeInput { draft_key: dk.clone(), plugin_id: "amazme.ref", slot: "composer.below", view_id: "all-10", node_id: "inp-1", value: "hello" }))
+        act(mut s, plugin_ui(.SubmitNodeInput { draft_key: dk, plugin_id: "amazme.ref", slot: "composer.below", view_id: "all-10", node_id: "inp-1" }))
+        let found_chg = for req in s.controls.pending_rpc {
+            if req.op == "plugin_ui_event" && req.text.contains("\"kind\":\"change\"") && req.text.contains("\"hello\"") { break true }
+        } else { false }
+        let found_sub = for req in s.controls.pending_rpc {
+            if req.op == "plugin_ui_event" && req.text.contains("\"kind\":\"submit\"") && req.text.contains("\"hello\"") { break true }
+        } else { false }
+        assert found_chg && found_sub
+    }
+}
+
+test "all 14 fine-grained UI slots render cleanly at 1120px and narrow 600px with zero empty footprint" {
+    let sh = ui.FakeShell {}
+    let all_slots = plugins.all_view_slots()
+    assert all_slots.len() == 14
+
+    // 1. Verify main workbench slots (titlebar.item, rail.section, session.header, message.foot, tool.card,
+    //    composer.controls, composer.footer, composer.below, composer.suggestions, session.side, panel.right_tab)
+    for width in [600.0f32, 1120.0f32] {
+        let s = plugin_demo_state()
+        s.conversation.viewport = width
+        if width >= 1120.0 {
+            s.book.right_pane = "overview"
+        }
+        for sl in all_slots {
+            s.plugin_ui.views.push(slot_entry(sl, "v-$sl", "插槽 $sl",
+                plugins.ViewNode { kind: "badge", id: "b-$sl", text: sl.clone(), tone: "accent" }))
+        }
+        let scene = ui.Scene.open<Msg>(4096, width, 760.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let body = ui.key("root").child("body")
+        assert scene.rect_of(body.child("header").child("slot:titlebar.item")).is_some()
+        assert scene.rect_of(body.child("slot:session.header")).is_some()
+        assert scene.rect_of(body.child("slot:tool.card")).is_some()
+        assert scene.rect_of(body.child("slot:message.foot")).is_some()
+        assert scene.rect_of(body.child("slot:composer.controls")).is_some()
+        assert scene.rect_of(body.child("slot:composer.suggestions")).is_some()
+        assert scene.rect_of(body.child("slot:composer.footer")).is_some()
+        assert scene.rect_of(body.child("slot:composer.below")).is_some()
+        if width >= 1120.0 {
+            assert scene.rect_of(ui.key("root").child("nav").child("rail-plugin-host").child("slot:rail.section")).is_some()
+            assert scene.rect_of(ui.key("root").child("right-pane").child("right-body:overview").child("slot:session.side")).is_some()
+            // Switch right pane to the dynamic plugin tab (`panel.right_tab`)
+            let ptab = "plugin:amazme.ref:v-panel.right_tab"
+            act(mut s, .SetRightPane { tab: ptab.clone() })
+            scene.invalidate()
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            assert scene.rect_of(ui.key("root").child("right-pane").child("right-body:$ptab").child("plugin-right-tab")).is_some()
+        } else {
+            // Narrow 600px fallback renders `panel.right_tab` inside body without overflow!
+            let r = box(scene, body.child("slot:panel.right_tab"))
+            assert r.w > 0.0 && r.x + r.w <= width + 2.0
+        }
+
+        // 2. Verify `popover.model` slot inside Model Picker
+        s.model_picker.open = true
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(popover_anchor().child("model-picker").child("plugin-model-slot").child("slot:popover.model")).is_some()
+        s.model_picker.open = false
+
+        // 3. Verify `settings.page` and `settings.section` slots inside Settings
+        act(mut s, chat(.Panel { name: "settings" }))
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(body.child("settings").child("slot:settings.section")).is_some()
+        let ppage = "plugin_page:amazme.ref:v-settings.page"
+        act(mut s, control(.SelectSettingsTab { tab: ppage }))
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(body.child("settings").child("plugin-settings-page")).is_some()
+    }
+}
+
+test "ANSI panel parses 16/256/RGB colors and attributes, forwards keys, resize, and close" {
+    // 1. Verify ANSI SGR palette & span coalescing
+    let lines: Vec<str> = [
+        "\x1b[1;31mRED\x1b[0m \x1b[38;5;208;48;5;236mORA\x1b[0m \x1b[38;2;12;34;56;7mINV\x1b[0m"
+    ]
+    let grid = plugins.parse_ansi_lines(lines, 40, 2)
+    let spans = ansi_row_spans(grid, 0, true, 0, 0)
+    assert spans.len() >= 4
+    assert spans[0].cursor && spans[0].text == "R"
+    assert ansi_color_rgb(.Indexed(1), 0, true) != ansi_color_rgb(.Indexed(2), 0, true)
+    assert ansi_color_rgb(.Rgb(12, 34, 56), 0, false) == 0x0c2238
+
+    // 2. Verify keyboard escape encoding for pi-tui
+    assert encode_ansi_key(.Up, ui.Mods {}) == "\x1b[A"
+    assert encode_ansi_key(.Down, ui.Mods {}) == "\x1b[B"
+    assert encode_ansi_key(.Right, ui.Mods {}) == "\x1b[C"
+    assert encode_ansi_key(.Left, ui.Mods {}) == "\x1b[D"
+    assert encode_ansi_key(.Enter, ui.Mods {}) == "\r"
+    assert encode_ansi_key(.Escape, ui.Mods {}) == "\x1b"
+    assert encode_ansi_key(.Tab, ui.Mods {}) == "\t"
+    assert encode_ansi_key(.Tab, ui.Mods { shift: true }) == "\x1b[Z"
+    assert encode_ansi_key(.Backspace, ui.Mods {}) == "\x7f"
+    assert encode_ansi_key(.Char { ch: 'c' }, ui.Mods { ctrl: true }) == "\x03"
+    assert encode_ansi_key(.Char { ch: 'a' }, ui.Mods {}) == "a"
+
+    // 3. Render interactive ANSI panel and click focus, resize, close + forward keystrokes
+    let s = plugin_demo_state()
+    s.plugin_ui.views.push(slot_entry("composer.below", "tui-1", "交互终端", plugins.ViewNode {
+        kind: "ansi_panel", id: "term", title: "Pi Custom UI", cols: 60, rows: 4, interactive: true
+        cursorRow: 0, cursorCol: 2
+        lines: ["\x1b[1;34m> 选择模型\x1b[0m", "  deepseek-flash", "  claude-sonnet"]
+    }))
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(4096, 800.0, 640.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let panel_id = ui.key("root").child("body").child("slot:composer.below").child("v:amazme.ref:tui-1:0")
+    assert scene.rect_of(panel_id.child("ansi-grid")).is_some()
+    click(mut scene, mut s, panel_id)
+    assert s.plugin_ui.focused_ansi_key == "amazme.ref:composer.below:tui-1:term"
+    act(mut s, plugin_ui(.AnsiKey { plugin_id: "amazme.ref", slot: "composer.below", view_id: "tui-1", node_id: "term", data: "\x1b[B" }))
+    act(mut s, plugin_ui(.AnsiKey { plugin_id: "amazme.ref", slot: "composer.below", view_id: "tui-1", node_id: "term", data: "中文" }))
+    click(mut scene, mut s, panel_id.child("ansi-head").child("ansi-resize"))
+    click(mut scene, mut s, panel_id.child("ansi-head").child("ansi-close"))
+    assert s.plugin_ui.focused_ansi_key.is_empty()
+    let has_key = false
+    let has_utf8 = false
+    let has_resize = false
+    let has_close = false
+    for req in s.controls.pending_rpc {
+        if req.op != "plugin_ui_event" { continue }
+        if req.text.contains("\"kind\":\"ansi_key\"") && req.text.contains("\\u001b[B") { has_key = true }
+        if req.text.contains("\"kind\":\"ansi_key\"") && req.text.contains("中文") { has_utf8 = true }
+        if req.text.contains("\"kind\":\"ansi_resize\"") { has_resize = true }
+        if req.text.contains("\"kind\":\"ansi_close\"") { has_close = true }
+    }
+    assert has_key && has_utf8 && has_resize && has_close
+}
+
+test "ctx.ui dialogs (confirm/select/input/editor), notify, status, title, editor_text dedup and 7 state broadcasts" {
+    let sh = ui.FakeShell {}
+    let s = plugin_demo_state()
+
+    // 1. Monotonic dedup on plugin_views_list (notify + editor_text set/paste + status + window_title)
+    let views_payload = PluginViewsPayload {
+        revision: 5
+        window_title: "AmazMe · Pi Mode"
+        statuses: [PluginStatusEntry { key: "k1", text: "索引完成" }]
+        notifications: [PluginNotification { id: 10, plugin_id: "p1", message: "构建成功", level: "info", at_ms: 1 }]
+        editor_actions: [
+            PluginEditorAction { id: 1, action: "set", text: "初稿" }
+            PluginEditorAction { id: 2, action: "paste", text: "追加" }
+        ]
+    }
+    apply_plugin_views_payload(mut s, views_payload)
+    assert effective_window_title(s) == "AmazMe · Pi Mode"
+    assert s.note.doc.to_str() == "初稿追加"
+    assert s.plugin_ui.notifications.len() == 1
+    // Repeated poll with same IDs MUST be idempotent (never duplicate paste or toast!)
+    apply_plugin_views_payload(mut s, views_payload)
+    assert s.note.doc.to_str() == "初稿追加"
+    assert s.plugin_ui.notifications.len() == 1
+
+    // 2. Render select dialog and submit option #1
+    apply_plugin_dialogs_payload(mut s, PluginDialogsPayload {
+        dialogs: [
+            PluginDialogRequest {
+                dialog_id: "dlg-1", plugin_id: "amazme.ref", kind: "select"
+                title: "选择环境", message: "请选择目标部署环境", options: ["dev", "prod"]
+            }
+            PluginDialogRequest {
+                dialog_id: "dlg-2", plugin_id: "amazme.ref", kind: "input"
+                title: "输入标签", placeholder: "v1.0.0", prefill: "v2.0"
+            }
+        ]
+    })
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 600.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let card = ui.key("root").child("plugin-dialog-host").child("plugin-dialog").child("card")
+    assert scene.rect_of(card).is_some()
+    click(mut scene, mut s, card.child("options").child("opt:1"))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, card.child("actions").child("accept"))
+    let sent_sel = for req in s.controls.pending_rpc {
+        if req.op == "plugin_dialog_reply" && req.text.contains("\"dlg-1\"") && req.text.contains("\"value\":\"prod\"") && req.text.contains("\"confirmed\":true") { break true }
+    } else { false }
+    assert sent_sel
+    // Second dialog ("dlg-2" input) automatically becomes active with prefill="v2.0"
+    assert s.plugin_ui.active_dialog_id == "dlg-2" && s.plugin_ui.dialog_input_draft == "v2.0"
+    s.controls.pending_rpc.clear()
+    act(mut s, plugin_ui(.DialogEdit { value: "v2.1" }))
+    act(mut s, plugin_ui(.DialogReply { dialog_id: "dlg-2", cancelled: false, confirmed: true, value: "v2.1" }))
+    assert !has_plugin_dialog(s)
+    let sent_inp = for req in s.controls.pending_rpc {
+        if req.op == "plugin_dialog_reply" && req.text.contains("\"dlg-2\"") && req.text.contains("\"value\":\"v2.1\"") { break true }
+    } else { false }
+    assert sent_inp
+
+    // 3. State broadcasts push all 7 topics once into dedicated low-priority queue, then deduplicate unchanged snapshots
+    s.plugin_ui.broadcast_armed = true
+    s.plugin_ui.last_pushed_topics = Map.new<str, str>()
+    s.plugin_ui.pending_state_pushes.clear()
+    sync_plugin_state_broadcasts(mut s)
+    assert s.plugin_ui.pending_state_pushes.len() == 7
+    s.plugin_ui.pending_state_pushes.clear()
+    sync_plugin_state_broadcasts(mut s)
+    assert s.plugin_ui.pending_state_pushes.is_empty()
+    act(mut s, .Theme)
+    assert s.plugin_ui.pending_state_pushes.len() == 1 && s.plugin_ui.pending_state_pushes[0].op == "plugin_state_push" && s.plugin_ui.pending_state_pushes[0].text.contains("\"theme\"")
+}
+
+test "package manager (preview/confirm/import/trust/node) and 50-provider UI with OAuth/Refresh work at 600px" {
+    let sh = ui.FakeShell {}
+    let s = plugin_demo_state()
+    s.conversation.viewport = 600.0
+    act(mut s, chat(.Panel { name: "settings" }))
+    act(mut s, control(.SelectSettingsTab { tab: "extensions" }))
+    s.controls.pending_rpc.clear()
+
+    // 1. Package installer 2-step preview + confirm
+    act(mut s, control(.EditPackageSource { source: "npm:pi-example-ext@1.2.0" }))
+    act(mut s, control(.PreviewPackageInstall))
+    assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].op == "packages_install" && s.controls.pending_rpc[0].text.contains("\"confirm\":false")
+    control_rpc_received(mut s, s.controls.pending_rpc[0].clone(), agent.Reply {
+        status: "ok", content: std.json.encode(PackageInstallPreview {
+            preview: true, source: "npm:pi-example-ext@1.2.0", kind: "pi_package"
+            resolved_name: "pi-example-ext", version_or_ref: "1.2.0", target_dir: "/inst/pi-packages/pi-example-ext"
+        })
+    })
+    assert s.ext_manager.install_preview.is_some()
+    act(mut s, control(.ConfirmPackageInstall))
+    assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].text.contains("\"confirm\":true")
+    s.controls.pending_rpc.clear()
+
+    // 2. Explicit user-confirmed Pi import preview -> apply
+    act(mut s, control(.PreviewPiImport))
+    assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].op == "packages_import_pi_preview"
+    control_rpc_received(mut s, s.controls.pending_rpc[0].clone(), agent.Reply {
+        status: "ok", content: std.json.encode(PiImportPreviewPayload {
+            settings_path: "~/.pi/agent/settings.json", settings_exists: true, credentials_excluded: true
+            candidates: [PiImportCandidate { source: "npm:pi-demo", resolved_name: "pi-demo", version_or_ref: "latest" }]
+        })
+    })
+    assert s.ext_manager.pi_import_preview.is_some()
+    act(mut s, control(.ConfirmPiImport))
+    assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].op == "packages_import_pi_apply" && s.controls.pending_rpc[0].text.contains("\"confirmed\":true")
+    s.controls.pending_rpc.clear()
+
+    // 3. Project trust toggle & Pi-Compat Node (>= 22.19) config
+    act(mut s, control(.SetProjectTrust { project_root: "/demo/AmazMe", trusted: true }))
+    assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].op == "project_trust_set"
+    s.controls.pending_rpc.clear()
+    act(mut s, control(.EditPiCompatNodePath { path: "/opt/homebrew/bin/node" }))
+    act(mut s, control(.SavePiCompatNodePath))
+    assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].op == "picompat_config" && s.controls.pending_rpc[0].text.contains("/opt/homebrew/bin/node")
+    s.controls.pending_rpc.clear()
+
+    // Render Extensions page at narrow 600px — verify cards fit cleanly
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let em = ui.key("root").child("body").child("settings").child("ext-manager")
+    for card_id in ["pkg-installer", "project-trust-card", "picompat-node-card"] {
+        let r = box(scene, em.child(card_id))
+        assert r.w > 0.0 && r.x + r.w <= 602.0
+    }
+
+    // 4. 50-Provider UI, canonical IDs, More Providers toggle, OAuth & Refresh Models at 600px
+    assert providers.all_builtin_providers().len() >= 50
+    assert key_provider_slug("gemini") == "google"
+    assert key_provider_slug("moonshot-cn") == "moonshotai-cn"
+    act(mut s, control(.SelectSettingsTab { tab: "providers" }))
+    s.controls.pending_rpc.clear()
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let settings = ui.key("root").child("body").child("settings")
+    assert scene.rect_of(settings.child("more-providers-toggle")).is_some()
+    // Expanding "更多供应商" reveals extended Pi-AI providers (e.g. groq / mistral)
+    act(mut s, control(.ToggleMoreProviders))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(settings.child("prov:groq")).is_some()
+    // OAuth login & Refresh Models triggers
+    act(mut s, control(.StartProviderOAuth { provider: "google" }))
+    act(mut s, control(.RefreshProviderModels { provider: "google" }))
+    let has_oauth = false
+    let has_refresh = false
+    for req in s.controls.pending_rpc {
+        if req.op == "provider_oauth_login" && req.model == "google" { has_oauth = true }
+        if req.op == "provider_refresh_models" && req.model == "google" { has_refresh = true }
+    }
+    assert has_oauth && has_refresh
+}

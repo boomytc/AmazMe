@@ -1,0 +1,316 @@
+namespace desktop
+
+priv const ANSI_CELL_W: f32 = 7.4
+priv const ANSI_ROW_H: f32 = 16.5
+
+priv struct AnsiSpan {
+    text: str = ""
+    style: plugins.AnsiStyle = plugins.AnsiStyle {}
+    cursor: bool = false
+}
+
+/// Convert a 16/256/RGB ANSI color into a 24-bit RGB hex value adapted to light/dark themes.
+priv fn ansi_indexed_rgb(idx: u8, dark: bool) -> u32 {
+    if idx < 16 {
+        return match idx {
+            0 => if dark { 0x1e222a } else { 0x24292f }
+            1 => if dark { 0xf87171 } else { 0xcf222e }
+            2 => if dark { 0x4ade80 } else { 0x1a7f37 }
+            3 => if dark { 0xfacc15 } else { 0x9a6700 }
+            4 => if dark { 0x60a5fa } else { 0x0969da }
+            5 => if dark { 0xc084fc } else { 0x8250df }
+            6 => if dark { 0x22d3ee } else { 0x1b7c83 }
+            7 => if dark { 0xe5e7eb } else { 0x57606a }
+            8 => if dark { 0x6b7280 } else { 0x6e7781 }
+            9 => if dark { 0xfca5a5 } else { 0xa40e26 }
+            10 => if dark { 0x86efac } else { 0x2da44e }
+            11 => if dark { 0xfde047 } else { 0xbf8700 }
+            12 => if dark { 0x93c5fd } else { 0x218bff }
+            13 => if dark { 0xd8b4fe } else { 0xa475f9 }
+            14 => if dark { 0x67e8f9 } else { 0x3192aa }
+            _ => if dark { 0xf9fafb } else { 0x1f2328 }
+        }
+    }
+    if idx >= 232 {
+        let gray = (8u32 + (idx - 232).to_u32() * 10u32)
+        return (gray << 16) | (gray << 8) | gray
+    }
+    let n = (idx - 16).to_u32()
+    let r_i = n / 36
+    let g_i = (n % 36) / 6
+    let b_i = n % 6
+    let r = if r_i == 0 { 0u32 } else { 55u32 + r_i * 40u32 }
+    let g = if g_i == 0 { 0u32 } else { 55u32 + g_i * 40u32 }
+    let b = if b_i == 0 { 0u32 } else { 55u32 + b_i * 40u32 }
+    (r << 16) | (g << 8) | b
+}
+
+priv fn ansi_color_rgb(c: plugins.AnsiColor, fallback: u32, dark: bool) -> u32 {
+    match c {
+        .Default => fallback
+        .Indexed(idx) => ansi_indexed_rgb(idx, dark)
+        .Rgb(r, g, b) => (r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32()
+    }
+}
+
+priv fn ansi_cell_colors(style: plugins.AnsiStyle, cursor: bool, t: bloodlineui.Theme) -> (ui.Color, Option<ui.Color>) {
+    let base_fg = t.text
+    let base_bg = t.page
+    let fg_hex = ansi_color_rgb(style.fg, base_fg, t.dark)
+    let has_bg = !(style.bg is .Default)
+    let bg_hex = ansi_color_rgb(style.bg, base_bg, t.dark)
+    let inverted = style.inverse != cursor
+    let eff_fg = if inverted {
+        if has_bg { bg_hex } else { base_bg }
+    } else {
+        fg_hex
+    }
+    let fg_color = if style.dim {
+        bloodlineui.color(eff_fg).mix_srgb(bloodlineui.color(base_bg), 0.45)
+    } else {
+        bloodlineui.color(eff_fg)
+    }
+    let bg_opt: Option<ui.Color> = if inverted {
+        .Some(bloodlineui.color(if cursor { t.accent } else { fg_hex }))
+    } else if has_bg {
+        .Some(bloodlineui.color(bg_hex))
+    } else {
+        .None
+    }
+    (fg_color, bg_opt)
+}
+
+/// Coalesce consecutive ANSI cells on a single row into styled spans to keep BloodlineUI node count low.
+priv fn ansi_row_spans(grid: plugins.AnsiGrid, row: u64, show_cursor: bool, cursor_row: u64, cursor_col: u64) -> Vec<AnsiSpan> {
+    let out = Vec.new<AnsiSpan>()
+    if row >= grid.rows || grid.cols == 0 { return move out }
+    // Trim trailing default-style spaces unless cursor sits past them.
+    let last_col = 0u64
+    let has_content = false
+    for c in 0..grid.cols {
+        if grid.cells.get_view(row * grid.cols + c) is .Some(cell) {
+            let is_cur = show_cursor && row == cursor_row && c == cursor_col
+            if cell.ch != " " || !(cell.style.bg is .Default) || cell.style.inverse || cell.style.underline || is_cur {
+                last_col = c
+                has_content = true
+            }
+        }
+    }
+    if !has_content {
+        out.push(AnsiSpan { text: " " })
+        return move out
+    }
+    let cur_style = plugins.AnsiStyle {}
+    let cur_cursor = false
+    let buf = ""
+    let started = false
+    for c in 0..last_col + 1 {
+        let cell = grid.cells.get_cloned(row * grid.cols + c) ?? plugins.AnsiCell {}
+        let is_cur = show_cursor && row == cursor_row && c == cursor_col
+        if !started {
+            cur_style = cell.style
+            cur_cursor = is_cur
+            buf = cell.ch.clone()
+            started = true
+        } else if cell.style == cur_style && is_cur == cur_cursor {
+            buf.push(cell.ch)
+        } else {
+            out.push(AnsiSpan { text: move buf, style: cur_style, cursor: cur_cursor })
+            cur_style = cell.style
+            cur_cursor = is_cur
+            buf = cell.ch.clone()
+        }
+    }
+    if started {
+        out.push(AnsiSpan { text: move buf, style: cur_style, cursor: cur_cursor })
+    }
+    move out
+}
+
+/// Encode a native keyboard event into standard terminal ANSI/VT escape sequences for `pi-tui`.
+priv fn encode_ansi_key(key: ui.KeyIn, mods: ui.Mods) -> str {
+    let mod_param = 1u64 + (if mods.shift { 1u64 } else { 0 }) +
+        (if mods.opt { 2u64 } else { 0 }) + (if mods.ctrl { 4u64 } else { 0 })
+    match key {
+        .Enter => "\r"
+        .Escape => "\x1b"
+        .Tab => if mods.shift { "\x1b[Z" } else { "\t" }
+        .Backspace => "\x7f"
+        .Delete => "\x1b[3~"
+        .Up => if mod_param > 1 { "\x1b[1;${mod_param}A" } else { "\x1b[A" }
+        .Down => if mod_param > 1 { "\x1b[1;${mod_param}B" } else { "\x1b[B" }
+        .Right => if mod_param > 1 { "\x1b[1;${mod_param}C" } else { "\x1b[C" }
+        .Left => if mod_param > 1 { "\x1b[1;${mod_param}D" } else { "\x1b[D" }
+        .Home => "\x1b[H"
+        .End => "\x1b[F"
+        .PageUp => "\x1b[5~"
+        .PageDown => "\x1b[6~"
+        .Space => if mods.ctrl { "\x00" } else { " " }
+        .Char { ch } => {
+            if mods.ctrl {
+                if ch >= 'a' && ch <= 'z' {
+                    let out = ""
+                    if std.text.Char.check(ch - 'a' + 1) is .Some(c) { out.push_char(c) }
+                    return move out
+                }
+                if ch >= 'A' && ch <= 'Z' {
+                    let out = ""
+                    if std.text.Char.check(ch - 'A' + 1) is .Some(c) { out.push_char(c) }
+                    return move out
+                }
+            }
+            if mods.cmd { return "" }
+            let s = ""
+            if std.text.Char.check(ch) is .Some(c) { s.push_char(c) }
+            if mods.opt { "\x1b$s" } else { move s }
+        }
+        _ => ""
+    }
+}
+
+priv fn ansi_panel_target_cols(avail_width: f32, requested: u64) -> u64 {
+    let usable = std.f32.max(120.0, avail_width - 20.0)
+    let fit = std.num.max(20u64, std.num.min(plugins.MAX_ANSI_COLS, (usable / ANSI_CELL_W).to_u64()))
+    if requested > 0 { std.num.min(requested, fit) } else { fit }
+}
+
+priv struct AnsiPanelTarget {
+    plugin_id: str = ""
+    slot: str = ""
+    view_id: str = ""
+    node_id: str = ""
+}
+
+priv fn ansi_panel_key(target: AnsiPanelTarget) -> str {
+    "${target.plugin_id}:${target.slot}:${target.view_id}:${target.node_id}"
+}
+
+/// Native BloodlineUI monospace ANSI panel rendering `plugins.AnsiGrid` with
+/// 16/256/RGB fg/bg colors, SGR attributes, keyboard focus, keystroke forwarding, resize & close.
+priv fn ansi_panel_view(s: State, entry: PluginSlotEntry, node: plugins.ViewNode, key: str,
+    mut v: ui.View<Msg>, t: bloodlineui.Theme, avail_w: f32)
+{
+    let nid = if node.id.is_empty() { key.clone() } else { node.id.clone() }
+    let focus_key = ansi_panel_key(AnsiPanelTarget {
+        plugin_id: entry.plugin_id.clone(), slot: entry.slot.clone(), view_id: entry.view_id.clone(), node_id: nid.clone()
+    })
+    let focused = s.plugin_ui.focused_ansi_key == focus_key
+    let cols = ansi_panel_target_cols(avail_w, if node.cols == 0 { 80 } else { node.cols })
+    let line_count = node.lines.len()
+    let rows = if node.rows > 0 {
+        std.num.min(node.rows, std.num.max(line_count, 1u64))
+    } else {
+        std.num.max(line_count, 1u64)
+    }
+    let eff_rows = std.num.min(rows, 28u64)
+    let grid = plugins.parse_ansi_lines(node.lines, cols, eff_rows)
+    let owner = v.scope_id().child(key)
+    let border_col = if focused { glass_accent_border(t) } else { glass_hairline(t) }
+    let panel_st = v.style(ui.Style {
+        radius: row_radius(s), squircle: true, corners: .Squircle
+        bg: .Some(bloodlineui.color(t.page))
+        border_w: if focused { 1.25 } else { 0.85 }
+        border: .Some(border_col)
+        focus_for: owner
+    })
+    let show_header = !node.title.is_empty() || node.interactive
+    v.col(key, ui.Box { gap: 4.0, pad: ui.Insets.xy(10.0, 8.0), style: panel_st }) { mut v =>
+        if show_header {
+            v.row("ansi-head", ui.Box { align: .Center, gap: 6.0, h: .Fixed { pt: 22.0 } }) { mut v =>
+                icons.icon(mut v, "ic", .Terminal, 13.0, if focused { t.accent } else { t.muted })
+                let heading = if !node.title.is_empty() { node.title.clone() }
+                    else if !entry.title.is_empty() { entry.title.clone() }
+                    else { "ANSI 面板" }
+                v.text_box("title", heading, .Fill, .Hug, v.style(ui.Style {
+                    font: theme_font(s, 12.0, true)
+                    color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                }))
+                v.text_box("dims", "${grid.cols}×${grid.rows}", .Hug, .Hug, v.style(ui.Style {
+                    font: tabular_font(10.5, false)
+                    color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                }))
+                if node.interactive {
+                    icon_button(mut v, "ansi-resize", .Expand, "同步终端尺寸", t,
+                        bloodlineui.Action { kind: .Ghost, height: 22.0 },
+                        plugin_ui(.AnsiResize {
+                            plugin_id: entry.plugin_id.clone(), slot: entry.slot.clone()
+                            view_id: entry.view_id.clone(), node_id: nid.clone()
+                            width: grid.cols, height: grid.rows
+                        }))
+                    icon_button(mut v, "ansi-close", .Close, "关闭面板", t,
+                        bloodlineui.Action { kind: .Ghost, height: 22.0 },
+                        plugin_ui(.AnsiClose {
+                            plugin_id: entry.plugin_id.clone(), slot: entry.slot.clone()
+                            view_id: entry.view_id.clone(), node_id: nid.clone()
+                        }))
+                }
+            }
+        }
+        let body_h = std.f32.min(eff_rows.to_f32() * ANSI_ROW_H + 4.0, 260.0)
+        v.scroll("ansi-grid", ui.Box { h: .Fixed { pt: body_h }, gap: 0.0 }) { mut v =>
+            for r in 0..grid.rows {
+                let spans = ansi_row_spans(grid, r, node.interactive && focused, node.cursorRow, node.cursorCol)
+                v.row("r:$r", ui.Box { h: .Fixed { pt: ANSI_ROW_H }, gap: 0.0, align: .Center }) { mut v =>
+                    for si in 0..spans.len() {
+                        let sp = spans[si]
+                        let (fg, bg) = ansi_cell_colors(sp.style, sp.cursor, t)
+                        let font = ui.Font {
+                            size_pt: 12.0
+                            face: ui.FACE_MONO
+                        }
+                        let st = v.style(ui.Style {
+                            font, color: .Some(fg), bg
+                            border_w: if sp.style.underline { 0.75 } else { 0.0 }
+                            border: if sp.style.underline { .Some(fg) } else { .None }
+                        })
+                        v.text_box("s:$si", sp.text, .Hug, .Hug, st)
+                    }
+                    v.spacer("eol", .Fill, .Fixed { pt: 1.0 })
+                }
+            }
+        }
+        if node.interactive {
+            let hint_txt = if focused { "键盘已聚焦 · Esc 或点击关闭退出" } else { "点击聚焦键盘输入" }
+            v.text_box("ansi-hint", hint_txt, .Fill, .Hug, v.style(ui.Style {
+                font: theme_font(s, 10.5, false)
+                color: .Some(bloodlineui.color(if focused { t.accent } else { t.muted })), text_trim: .Cap
+            }))
+        }
+    }
+    if node.interactive {
+        let pid = entry.plugin_id.clone()
+        let sl = entry.slot.clone()
+        let vid = entry.view_id.clone()
+        let node_id = nid.clone()
+        let fkey = focus_key.clone()
+        v.on_click(plugin_ui(.AnsiFocus { key: fkey.clone() }))
+        v.describe_label(if !node.title.is_empty() { node.title.clone() } else { "交互式 ANSI 面板" })
+        v.describe(ui.SELECTABLE | (if focused { ui.SELECTED } else { 0u8 }), "ANSI 终端组件")
+        v.on_input { move ev =>
+            match ev.kind {
+                .Focus => .Send(plugin_ui(.AnsiFocus { key: fkey.clone() }))
+                .Blur => .Send(plugin_ui(.AnsiBlur { key: fkey.clone() }))
+                .Text { text } => {
+                    if text.is_empty() { .Pass }
+                    else {
+                        .Send(plugin_ui(.AnsiKey {
+                            plugin_id: pid.clone(), slot: sl.clone(), view_id: vid.clone(), node_id: node_id.clone()
+                            data: text.clone()
+                        }))
+                    }
+                }
+                .Key { key: k, .. } => {
+                    let encoded = encode_ansi_key(k, ev.mods)
+                    if encoded.is_empty() { .Pass }
+                    else {
+                        .Send(plugin_ui(.AnsiKey {
+                            plugin_id: pid.clone(), slot: sl.clone(), view_id: vid.clone(), node_id: node_id.clone()
+                            data: move encoded
+                        }))
+                    }
+                }
+                _ => .Pass
+            }
+        }
+    }
+}

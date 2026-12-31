@@ -55,6 +55,7 @@ priv enum Msg {
     Projects { action: ProjectAction }
     CreateProject { action: CreateProject }
     Control { action: ControlAction }
+    PluginUi { action: PluginUiAction }
     ContextMenu { action: ContextMenuAction }
     PickText { index: u64, action: PickAction }
     Draft { action: DraftAction }
@@ -105,6 +106,7 @@ priv struct State {
     declarative: DeclarativeSpec = DeclarativeSpec {}
     theme_studio: ThemeStudioState = ThemeStudioState {}
     ext_manager: ExtensionManagerState = ExtensionManagerState {}
+    plugin_ui: PluginUiState = PluginUiState {}
     voice: VoiceInputState = VoiceInputState {}
     gateway: GatewayPanelState = GatewayPanelState {}
     controls: ControlState = ControlState {}
@@ -237,7 +239,13 @@ priv fn navigate(mut s: State, session: str, folder: str) {
     s.book.folder = folder.clone()
     if s.book.chat { reset_conversation(mut s) }
     reset_controls_for_session(mut s)
+    s.plugin_ui.focused_ansi_key = ""
+    if s.online && s.book.chat && s.plugin_ui.broadcast_armed {
+        s.plugin_ui.views_dirty = true
+        s.plugin_ui.dialogs_dirty = true
+    }
     sync_voice_destination(mut s)
+    sync_plugin_state_broadcasts(mut s)
     s.note = editor(draft_for(s.book))
     s.focus_on_open = true
     s.view = .None
@@ -441,6 +449,8 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.confirm.is_some() && !finishing_input(msg) { return }
     if msg is .CreateProject { action } { handle_creation(mut s, action, mut cmds); return }
     if s.creation.is_some() && !(msg is .Blur | .CancelMark | .Release) { return }
+    if msg is .PluginUi { action } { plugin_ui_action(mut s, action); return }
+    if has_plugin_dialog(s) && !finishing_input(msg) { return }
     if msg is .ContextMenu { action } { handle_context_menu(mut s, action, mut cmds); return }
     if s.context_menu.open && !(msg is .Tick | .Hint { .. } | .Focus | .Blur | .Release) {
         close_context_menu(mut s)
@@ -473,7 +483,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let picker_open = s.model_picker.open
     let catalog_open = s.model_picker.layer == "catalog"
     match msg {
-        .CreateProject { .. } | .Draft { .. } | .Confirm { .. } | .Connection { .. } | .PickText { .. } | .ContextMenu { .. } => {}
+        .CreateProject { .. } | .Draft { .. } | .Confirm { .. } | .PluginUi { .. } | .Connection { .. } | .PickText { .. } | .ContextMenu { .. } => {}
         .Hint { .. } => {}
         .Control { action } => control_action(mut s, action)
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
@@ -541,7 +551,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if inspecting(s) { close_inspector(mut s) }
             navigate(mut s, session, folder)
         }
-        .Theme => { s.book.dark = !s.book.dark; s.dirty = true }
+        .Theme => { s.book.dark = !s.book.dark; s.dirty = true; sync_plugin_state_broadcasts(mut s) }
         .Sidebar => s.nav = !s.nav
         .ToggleSidebar => {
             if s.conversation.viewport < BREAKPOINT {
@@ -631,6 +641,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.note.doc.rev() != rev && (msg is .Typed { .. } | .Edit { .. } | .Return { .. }) {
         remember(mut s)
         refresh_slash(mut s, edit_at)
+        sync_plugin_state_broadcasts(mut s)
     }
     if s.slash.ticket != 0 && !same_composer(s) { s.slash = Slash {} }
     sync_voice_destination(mut s)

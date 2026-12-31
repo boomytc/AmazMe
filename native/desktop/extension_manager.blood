@@ -26,8 +26,86 @@ priv struct ExtensionEntry {
     origin_path: str = ""
 }
 
+// --- Wave 2 Package Management, Project Trust & Pi-Compat Node Wire Payloads (#40) ---
+
+@derive(std.Json, Eq)
+priv struct InstalledPackageItem {
+    id: str = ""
+    kind: str = "pi_package"
+    title: str = ""
+    version: str = ""
+    source_spec: str = ""
+    install_path: str = ""
+    data_owner: str = ""
+    manifest_json: str = ""
+    enabled: bool = true
+    trusted: bool = true
+    installed_at: u64 = 0
+    updated_at: u64 = 0
+}
+
+@derive(std.Json, Eq)
+priv struct PackageInstallPreview {
+    preview: bool = true
+    source: str = ""
+    kind: str = "pi_package"
+    resolved_name: str = ""
+    version_or_ref: str = ""
+    target_dir: str = ""
+    requires_trust_confirmation: bool = true
+    extensions: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+priv struct PiImportCandidate {
+    source: str = ""
+    kind: str = "pi_package"
+    resolved_name: str = ""
+    version_or_ref: str = ""
+    already_installed: bool = false
+}
+
+@derive(std.Json, Eq)
+priv struct PiImportPreviewPayload {
+    settings_path: str = ""
+    settings_exists: bool = false
+    credentials_excluded: bool = true
+    candidates: Vec<PiImportCandidate> = []
+}
+
+@derive(std.Json, Eq)
+priv struct ProjectTrustRecord {
+    project_root: str = ""
+    package_path: str = "*"
+    fingerprint: str = ""
+    trusted: bool = false
+    decided_at: u64 = 0
+}
+
+@derive(std.Json, Eq)
+priv struct ProjectTrustDiscoverPayload {
+    trusted: bool = false
+    project_dir: str = ""
+    candidate_dirs: Vec<str> = []
+    discovered_extensions: Vec<str> = []
+    blocked_reason: str = ""
+    records: Vec<ProjectTrustRecord> = []
+}
+
+@derive(std.Json, Eq)
+priv struct PiCompatConfigPayload {
+    node_path: str = ""
+    detected_node_path: str = ""
+    node_version: str = ""
+    node_ok: bool = false
+    min_version: str = "22.19.0"
+    picompat_enabled: bool = false
+    service_running: bool = false
+    error: str = ""
+}
+
 /// Unified Plugin Platform Manager (built-in modules, providers, native external plugins, Pi packages, MCP & skills)
-/// with round-trip draft & scroll preservation.
+/// with round-trip draft & scroll preservation, Pi package installer, Pi import preview, project trust & Node config.
 priv struct ExtensionManagerState {
     open: bool = false
     source_filter: str = "all"
@@ -44,6 +122,17 @@ priv struct ExtensionManagerState {
     entries: Vec<ExtensionEntry> = []
     saved_draft: str = ""
     saved_scroll: f32 = 0.0
+    // Package Installer & Pi Import state
+    install_source: str = ""
+    install_preview: Option<PackageInstallPreview> = .None
+    installed_packages: Vec<InstalledPackageItem> = []
+    pi_import_preview: Option<PiImportPreviewPayload> = .None
+    package_busy: bool = false
+    // Project Trust (.pi/ & .amazme/)
+    project_trust: ProjectTrustDiscoverPayload = ProjectTrustDiscoverPayload {}
+    // Pi-Compat Node (>= 22.19) config
+    picompat: PiCompatConfigPayload = PiCompatConfigPayload {}
+    node_path_draft: str = ""
 }
 
 priv fn extension_entry_id(e: ExtensionEntry) -> str {
@@ -155,6 +244,197 @@ priv fn extension_badge_pill(s: State, mut v: ui.View<Msg>, key: str, label: str
         v.text_box("t", label, .Hug, .Hug, v.style(ui.Style {
             font: theme_font(s, 10.5, false), color: .Some(bloodlineui.color(fg)), text_trim: .Cap
         }))
+    }
+}
+
+priv fn pi_package_installer_card(s: State, mgr: ExtensionManagerState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    v.col("pkg-installer", ui.Box {
+        gap: 10.0, pad: ui.Insets.all(14.0)
+        style: v.style(glass_inner_card_style(s, t, false))
+    }) { mut v =>
+        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            icons.icon(mut v, "ic", .Download, 15.0, t.accent)
+            line(mut v, "title", "安装 Pi 扩展包或原生插件", t.text, 13.5, true)
+            if !mgr.installed_packages.is_empty() {
+                icon_button(mut v, "update-all", .Refresh, "更新全部已安装包", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: mgr.package_busy || !s.online },
+                    control(.UpdatePackage { id: "" }))
+            }
+        }
+        v.row("source-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            v.field("pkg-source", "输入 npm:<包名>、git:<仓库> 或本地路径…", mgr.install_source,
+                ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move val =>
+                control(.EditPackageSource { source: move val })
+            }
+            bloodlineui.action(mut v, "preview-install", "预览安装", t,
+                bloodlineui.Action {
+                    kind: .Primary, height: 30.0
+                    disabled: mgr.package_busy || mgr.install_source.trim().is_empty() || !s.online
+                },
+                control(.PreviewPackageInstall))
+        }
+        if mgr.install_preview is .Some(pv) {
+            v.col("install-confirm", ui.Box {
+                gap: 8.0, pad: ui.Insets.all(12.0)
+                style: v.style(ui.Style {
+                    radius: row_radius(s), squircle: true, corners: .Squircle
+                    bg: .Some(glass_accent_fill(t))
+                    border_w: 0.75, border: .Some(glass_accent_border(t))
+                })
+            }) { mut v =>
+                line(mut v, "title", "确认安装来源与版本", t.text, 13.0, true)
+                line(mut v, "name", "名称：${pv.resolved_name}  ·  版本/引用：${if pv.version_or_ref.is_empty() { "latest" } else { pv.version_or_ref.clone() }}", t.text, 12.0, false)
+                line(mut v, "src", "来源：${pv.source}", t.muted, 11.5, false)
+                if !pv.target_dir.is_empty() {
+                    line(mut v, "dir", "安装位置：${pv.target_dir}（仅限当前实例）", t.muted, 11.5, false)
+                }
+                line(mut v, "trust-note", "安装即视为信任该扩展包在当前实例中运行。", t.warning, 11.5, false)
+                v.row("ops", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                    bloodlineui.action(mut v, "cancel", "取消", t,
+                        bloodlineui.Action { kind: .Ghost, height: 28.0 },
+                        control(.CancelPackageInstall))
+                    bloodlineui.action(mut v, "confirm", "确认安装", t,
+                        bloodlineui.Action { kind: .Primary, height: 28.0, disabled: mgr.package_busy || !s.online },
+                        control(.ConfirmPackageInstall))
+                }
+            }
+        }
+        // Explicit user-confirmed "从 Pi 导入包列表" preview + confirm
+        bloodlineui.divider(mut v, "sep-import", t, false)
+        v.row("pi-import-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.col("info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                line(mut v, "title", "从 Pi 导入包列表", t.text, 13.0, true)
+                line(mut v, "desc", "仅读取 ~/.pi/agent/settings.json 的包来源清单，不读取凭据、不改动 ~/.pi", t.muted, 11.5, false)
+            }
+            bloodlineui.action(mut v, "scan-pi", "扫描清单", t,
+                bloodlineui.Action { kind: .Secondary, height: 28.0, disabled: mgr.package_busy || !s.online },
+                control(.PreviewPiImport))
+        }
+        if mgr.pi_import_preview is .Some(imp) {
+            v.col("pi-import-confirm", ui.Box {
+                gap: 6.0, pad: ui.Insets.all(10.0)
+                style: v.style(ui.Style {
+                    radius: row_radius(s), squircle: true, corners: .Squircle
+                    bg: .Some(bloodlineui.color(t.page))
+                    border_w: 0.75, border: .Some(glass_hairline(t))
+                })
+            }) { mut v =>
+                let heading = if !imp.settings_exists { "未检测到 ~/.pi/agent/settings.json" }
+                    else if imp.candidates.is_empty() { "清单中未发现可导入的 Pi 包" }
+                    else { "发现 ${imp.candidates.len()} 个 Pi 包来源（已排除凭据）" }
+                line(mut v, "head", heading, t.text, 12.5, true)
+                for ci in 0..imp.candidates.len() {
+                    let cand = imp.candidates[ci]
+                    let status = if cand.already_installed { "已安装" } else { "待导入" }
+                    let ink = if cand.already_installed { t.muted } else { t.accent }
+                    v.row("cand:$ci", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        line(mut v, "src", "${cand.resolved_name} (${cand.source})", t.text, 11.5, false)
+                        v.text_box("st", status, .Hug, .Hug, v.style(ui.Style {
+                            font: theme_font(s, 11.0, false), color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+                        }))
+                    }
+                }
+                v.row("ops", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                    bloodlineui.action(mut v, "cancel-import", "取消", t,
+                        bloodlineui.Action { kind: .Ghost, height: 26.0 },
+                        control(.CancelPiImport))
+                    if !imp.candidates.is_empty() {
+                        bloodlineui.action(mut v, "apply-import", "确认导入", t,
+                            bloodlineui.Action { kind: .Primary, height: 26.0, disabled: mgr.package_busy || !s.online },
+                            control(.ConfirmPiImport))
+                    }
+                }
+            }
+        }
+        // Installed Packages Management List
+        if !mgr.installed_packages.is_empty() {
+            bloodlineui.divider(mut v, "sep-installed", t, false)
+            line(mut v, "inst-head", "已安装扩展包 (${mgr.installed_packages.len()})", t.muted, 12.0, true)
+            for i in 0..mgr.installed_packages.len() {
+                let pkg = mgr.installed_packages[i]
+                v.row("pkg:$i", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.col("meta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                        let name = if pkg.title.is_empty() { pkg.id.clone() } else { pkg.title.clone() }
+                        line(mut v, "name", "$name ${if pkg.version.is_empty() { "" } else { "v${pkg.version}" }}", t.text, 12.5, true)
+                        line(mut v, "src", pkg.source_spec, t.muted, 11.0, false)
+                    }
+                    icon_button(mut v, "upd", .Refresh, "更新此包", t,
+                        bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: mgr.package_busy || !s.online },
+                        control(.UpdatePackage { id: pkg.id.clone() }))
+                    icon_button(mut v, "rm", .Trash, "移除此包", bloodlineui.Theme { text: t.danger, ..t },
+                        bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: mgr.package_busy || !s.online },
+                        control(.RemovePackage { id: pkg.id.clone() }))
+                }
+            }
+        }
+    }
+}
+
+priv fn project_trust_card(s: State, mgr: ExtensionManagerState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let pt = mgr.project_trust
+    let folder = if !pt.project_dir.is_empty() { pt.project_dir.clone() } else { s.book.folder.clone() }
+    v.col("project-trust-card", ui.Box {
+        gap: 8.0, pad: ui.Insets.all(14.0)
+        style: v.style(glass_inner_card_style(s, t, false))
+    }) { mut v =>
+        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            icons.icon(mut v, "ic", .Shield, 15.0, if pt.trusted { t.success } else { t.warning })
+            v.col("info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                line(mut v, "title", "项目包信任（.pi/ 与 .amazme/）", t.text, 13.5, true)
+                let desc = if folder.is_empty() { "选择项目目录后可管理项目级扩展包信任" }
+                    else if pt.trusted { "已信任项目 ${visible_name(project(folder))} 的本地扩展包" }
+                    else { "默认隔离：需显式信任后才加载项目内的 .pi/ 或 .amazme/ 包" }
+                line(mut v, "desc", desc, t.muted, 11.5, false)
+            }
+            if !folder.is_empty() {
+                toggle_switch(mut v, "trust-toggle", pt.trusted, "信任当前项目包", t,
+                    control(.SetProjectTrust { project_root: folder.clone(), trusted: !pt.trusted }),
+                    !s.online)
+            }
+        }
+        if !pt.discovered_extensions.is_empty() {
+            line(mut v, "disc", "检测到 ${pt.discovered_extensions.len()} 个项目扩展", t.muted, 11.5, false)
+        }
+    }
+}
+
+priv fn picompat_node_card(s: State, mgr: ExtensionManagerState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let pc = mgr.picompat
+    let ok = pc.node_ok
+    let badge_ink = if ok { t.success } else { t.warning }
+    let badge_txt = if ok {
+        if pc.service_running { "Node ${pc.node_version} · 运行中" } else { "Node ${pc.node_version} · 按需启动" }
+    } else if !pc.error.is_empty() {
+        pc.error.clone()
+    } else {
+        "需要用户本机 Node >= ${pc.min_version}"
+    }
+    v.col("picompat-node-card", ui.Box {
+        gap: 8.0, pad: ui.Insets.all(14.0)
+        style: v.style(glass_inner_card_style(s, t, false))
+    }) { mut v =>
+        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            icons.icon(mut v, "ic", .Terminal, 15.0, badge_ink)
+            v.col("info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                line(mut v, "title", "Pi 兼容运行时 (amazme.pi-compat)", t.text, 13.5, true)
+                line(mut v, "status", badge_txt, badge_ink, 11.5, false)
+            }
+            icon_button(mut v, "refresh-node", .Refresh, "重新检测 Node 路径", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: !s.online },
+                control(.RefreshPiCompatConfig))
+        }
+        v.row("node-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            let placeholder = if !pc.detected_node_path.is_empty() { pc.detected_node_path.clone() } else { "自动探测 PATH 中的 node (>= 22.19)" }
+            v.field("node-path", placeholder, mgr.node_path_draft,
+                ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move val =>
+                control(.EditPiCompatNodePath { path: move val })
+            }
+            bloodlineui.action(mut v, "save-node", "保存路径", t,
+                bloodlineui.Action { kind: .Secondary, height: 30.0, disabled: !s.online },
+                control(.SavePiCompatNodePath))
+        }
     }
 }
 
@@ -290,6 +570,10 @@ priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.V
                 }
             }
         }
+        // Pi Package Installer, Pi Import, Project Trust & Node Runtime Config
+        pi_package_installer_card(s, mgr, mut v, t)
+        project_trust_card(s, mgr, mut v, t)
+        picompat_node_card(s, mgr, mut v, t)
         // Unified Plugin Runtime & Pi Packages Directory Card (isolated to current AmazMe instance)
         let pi_reveal = if !mgr.pi_packages_dir.is_empty() {
             if mgr.pi_packages_dir_exists { mgr.pi_packages_dir.clone() }

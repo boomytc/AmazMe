@@ -7,7 +7,7 @@ priv enum KeyStage { Idle, Confirm, Requested, Saving, Saved, Deleted, Invalid, 
 
 priv fn key_provider_slug(provider: str) -> str {
     let trimmed = provider.trim()
-    if trimmed.is_empty() { "deepseek" } else { trimmed }
+    if trimmed.is_empty() { "deepseek" } else { providers.canonical_provider_id(trimmed) }
 }
 
 priv fn key_provider_label(provider: str) -> str {
@@ -17,7 +17,7 @@ priv fn key_provider_label(provider: str) -> str {
         "deepseek" => "DeepSeek"
         "openai" => "OpenAI"
         "anthropic" => "Anthropic"
-        "gemini" => "Google Gemini"
+        "google" => "Google Gemini"
         "custom" => "自定义兼容"
         _ => slug
     }
@@ -179,8 +179,10 @@ priv fn key_recheck(mut s: State) {
 priv fn provider_is_configured(s: State, provider: str) -> bool {
     let slug = key_provider_slug(provider)
     if providers.is_local_provider(slug) { return true }
-    let found: Option<bool> = try { .Some(s.controls.provider_configured.get(slug)?) } catch { std.NotFound {} => .None }
-    if found is .Some(v) { return v }
+    for candidate in providers.provider_lookup_ids(slug) {
+        let found: Option<bool> = try { .Some(s.controls.provider_configured.get(candidate)?) } catch { std.NotFound {} => .None }
+        if found is .Some(v) { return v }
+    }
     if slug == "deepseek" { return s.conversation.configured }
     false
 }

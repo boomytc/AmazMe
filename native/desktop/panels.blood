@@ -23,10 +23,18 @@ priv fn right_sidebar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         if tab == "list" { right_directory(s, mut v, t); return }
         if tab.starts_with("file:") || (tab == "changes" && !s.side_search.preview.op.is_empty()) { right_file(s, mut v, t); return }
         v.scroll("right-body:$tab", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.all(18.0) }) { mut v =>
-            match tab {
-                "changes" => right_changes_tab(s, mut v, t)
-                "activity" => right_activity_tab(s, mut v, t)
-                _ => right_overview_tab(s, mut v, t)
+            if tab.starts_with("plugin:") {
+                if find_plugin_right_tab(s, tab) is .Some(pe) {
+                    render_plugin_node(s, pe, pe.node, "plugin-right-tab", 0, mut v, t, RIGHT_SIDEBAR_WIDTH - 36.0)
+                } else {
+                    render_plugin_slot(s, "panel.right_tab", mut v, t, RIGHT_SIDEBAR_WIDTH - 36.0, false, true)
+                }
+            } else {
+                match tab {
+                    "changes" => right_changes_tab(s, mut v, t)
+                    "activity" => right_activity_tab(s, mut v, t)
+                    _ => right_overview_tab(s, mut v, t)
+                }
             }
         }
     }
@@ -88,6 +96,10 @@ priv fn right_overview_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
             if !c.goal.is_empty() { body_text(mut v, "text", c.goal, t) }
             overview_value(mut v, t, "proofs", "工具回执", "${c.evidence.len()} 份")
         }
+    }
+    if has_slot_views(s, "session.side") {
+        bloodlineui.divider(mut v, "before-plugin-side", t, false)
+        render_plugin_slot(s, "session.side", mut v, t, RIGHT_SIDEBAR_WIDTH - 36.0, false, true)
     }
 }
 
@@ -251,7 +263,9 @@ priv fn sample(mut v: ui.View<Msg>, key: str, body: str, t: bloodlineui.Theme) {
 // ---------------------------------------------------------------------------
 
 priv fn settings_section_title(tab: str) -> str {
-    match normalize_settings_tab(tab) {
+    let norm = normalize_settings_tab(tab)
+    if norm.starts_with("plugin_page:") { return "插件设置" }
+    match norm {
         "appearance" => "外观"
         "shortcuts" => "快捷键"
         "providers" => "供应商与模型"
@@ -265,7 +279,9 @@ priv fn settings_section_title(tab: str) -> str {
 }
 
 priv fn settings_section_subtitle(tab: str) -> str {
-    match normalize_settings_tab(tab) {
+    let norm = normalize_settings_tab(tab)
+    if norm.starts_with("plugin_page:") { return "扩展注册的原生声明式设置页" }
+    match norm {
         "appearance" => "外观模式、应用图标、强调色、圆角密度与字体"
         "shortcuts" => "全局键盘快捷键速查（⌘/ 打开）"
         "providers" => "管理模型供应商、钥匙串密钥与端点测试"
@@ -283,7 +299,7 @@ priv fn settings_section_keywords(tab: str) -> str {
         "general" => "常规 发送 回车 任务 进度 自动标题 动态 语音 校对 general send voice title"
         "appearance" => "外观 主题 图标 底色 色盘 连笔 Dock 菜单栏 icon 浅色 深色 配色 圆角 字体 工作室 appearance theme dark light font palette"
         "shortcuts" => "快捷键 键盘 热键 shortcuts keyboard keymap"
-        "providers" => "供应商 模型 密钥 钥匙串 api key deepseek openai anthropic gemini ollama lmstudio custom zdr base url"
+        "providers" => "供应商 模型 密钥 钥匙串 oauth api key deepseek openai anthropic google gemini moonshotai ollama lmstudio custom zdr base url"
         "agent" => "智能体 权限 策略 预算 轮次 审计 撤销 agent policy permission budget rounds"
         "extensions" => "扩展 技能 mcp 工具 插件 extensions skills"
         "workspace" => "工作区 git 分支 worktree 差异 目录 workspace branch diff"
@@ -401,6 +417,39 @@ priv fn settings_rail(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compa
                 if settings_rail_matches(q, "usage") { settings_rail_item(s, mut v, t, "usage", .Clock, active_tab) }
                 if settings_rail_matches(q, "remote") { settings_rail_item(s, mut v, t, "remote", .Globe, active_tab) }
             }
+            // Dynamic Plugin Settings Pages (`settings.page` slot)
+            let p_pages = plugin_settings_pages(s)
+            if !p_pages.is_empty() {
+                any_match = true
+                v.row("grp-plugin-pages", ui.Box { pad: ui.Insets { left: 10.0, top: 12.0, bottom: 4.0 } }) { mut v =>
+                    line(mut v, "lbl", "插件设置页", t.muted, 11.5, true)
+                }
+                for pi in 0..p_pages.len() {
+                    let pe = p_pages[pi]
+                    let pkey = plugin_settings_page_key(pe)
+                    let selected = active_tab == pkey
+                    let title = if !pe.title.is_empty() { pe.title.clone() } else { pe.view_id.clone() }
+                    let rkey = "psec:$pi"
+                    v.row(rkey, ui.Box {
+                        h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center
+                        pad: ui.Insets.xy(10.0, 0.0)
+                        style: v.style(ui.Style {
+                            radius: row_radius(s), squircle: true, corners: .Squircle
+                            bg: .Some(glass_pill_bg(t, selected))
+                            hover_bg: .Some(if selected { glass_pill_bg(t, true) } else { glass_hover_bg(t) })
+                            pressed_bg: .Some(glass_pressed_bg(t))
+                        })
+                    }) { mut v =>
+                        icons.icon(mut v, "ic", .Box, 14.5, if selected { t.accent } else { t.muted })
+                        v.text_box("lbl", title.clone(), .Fill, .Hug, v.style(ui.Style {
+                            font: ui.Font { size_pt: 13.5, face: ui.FACE_MEDIUM }
+                            color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                        }))
+                    }
+                    v.on_click(control(.SelectSettingsTab { tab: pkey }))
+                    v.describe_label(title)
+                }
+            }
             if !any_match {
                 v.row("no-match", ui.Box { pad: ui.Insets.xy(10.0, 12.0) }) { mut v =>
                     body_text(mut v, "hint", "未找到匹配的设置分类。", t)
@@ -458,16 +507,30 @@ priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         }
     }
     v.scroll("settings", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets { top: 4.0, bottom: 20.0 } }) { mut v =>
-        match tab {
-            "appearance" => settings_appearance_page(s, mut v, t)
-            "shortcuts" => settings_shortcuts_page(s, mut v, t)
-            "providers" => settings_providers_page(s, mut v, t)
-            "agent" => settings_agent_page(s, mut v, t)
-            "extensions" => settings_extensions_page(s, mut v, t)
-            "workspace" => settings_workspace_page(s, mut v, t)
-            "usage" => settings_usage_page(s, mut v, t)
-            "remote" => settings_remote_page(s, mut v, t)
-            _ => settings_general_page(s, mut v, t)
+        if tab.starts_with("plugin_page:") {
+            if find_plugin_settings_page(s, tab) is .Some(pe) {
+                let page_w = content_width_for(s, v.width())
+                render_plugin_node(s, pe, pe.node, "plugin-settings-page", 0, mut v, t, page_w)
+            } else {
+                body_text(mut v, "empty", "该插件设置页已卸载。", t)
+            }
+        } else {
+            match tab {
+                "appearance" => settings_appearance_page(s, mut v, t)
+                "shortcuts" => settings_shortcuts_page(s, mut v, t)
+                "providers" => settings_providers_page(s, mut v, t)
+                "agent" => settings_agent_page(s, mut v, t)
+                "extensions" => settings_extensions_page(s, mut v, t)
+                "workspace" => settings_workspace_page(s, mut v, t)
+                "usage" => settings_usage_page(s, mut v, t)
+                "remote" => settings_remote_page(s, mut v, t)
+                _ => settings_general_page(s, mut v, t)
+            }
+        }
+        if has_slot_views(s, "settings.section") {
+            let sec_w = content_width_for(s, v.width())
+            settings_group_label(mut v, "grp-plugin-sections", "插件扩展设置", t)
+            render_plugin_slot(s, "settings.section", mut v, t, sec_w, false, true)
         }
     }
 }
@@ -780,7 +843,7 @@ priv fn models_for_provider(s: State, provider: str) -> Vec<providers.ModelSpec>
         cfg.overrides.clone()
     } else { [] }
     for m in providers.builtin_catalog() {
-        if m.provider == provider {
+        if providers.same_provider(m.provider, provider) {
             out.push(providers.apply_override(m, overrides.view_of()))
         }
     }
@@ -810,10 +873,10 @@ priv fn provider_matches_filter(s: State, p: providers.ProviderPreset) -> bool {
 priv fn provider_protocol_label(proto: str) -> str {
     match proto {
         "deepseek" => "DeepSeek"
-        "openai_compat" => "OpenAI 兼容"
-        "openai_responses" => "OpenAI Responses"
-        "anthropic" => "Anthropic"
-        "gemini" => "Gemini"
+        "openai_compat" | "openai-completions" => "OpenAI 兼容"
+        "openai_responses" | "openai-responses" => "OpenAI Responses"
+        "anthropic" | "anthropic-messages" => "Anthropic"
+        "google" | "google-generative-ai" | "gemini" => "Google Gemini"
         _ => proto.clone()
     }
 }
@@ -853,6 +916,8 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                     let proto = provider_protocol_label(p.protocol)
                     let meta = provider_group_label(p.group)
                     if !proto.is_empty() && proto != p.name { meta.push(" · $proto") }
+                    if !p.native_dispatch { meta.push(" · Pi 兼容") }
+                    if !p.overridden_by.is_empty() { meta.push(" · 已由 ${p.overridden_by} 覆盖") }
                     if !host_badge.is_empty() { meta.push(" · $host_badge") }
                     line(mut v, "meta", meta, t.muted, 12.0, false)
                 }
@@ -877,8 +942,38 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
             v.col("drawer", ui.Box {
                 gap: 12.0, pad: ui.Insets.all(16.0)
             }) { mut v =>
-                // Row 1: Keychain Credential
+                // Row 1: Keychain Credential + OAuth Login/Refresh
                 provider_credential_row(s, mut v, t, pid, p.env_hint)
+                if !local {
+                    let oauth_opt: Option<ProviderOAuthState> = try { .Some(s.controls.oauth_states.get(pid)?.clone()) } catch { std.NotFound {} => .None }
+                    v.row("oauth-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        icon_pill(mut v, "oauth-login", .Globe, "OAuth 登录", t,
+                            bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: !s.online },
+                            control(.StartProviderOAuth { provider: pid.clone() }),
+                            "通过 OAuth 完成授权并将凭据仅存入 macOS 钥匙串")
+                        if configured {
+                            icon_button(mut v, "oauth-refresh", .Refresh, "刷新 OAuth 令牌", t,
+                                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: !s.online },
+                                control(.RefreshProviderOAuth { provider: pid.clone() }))
+                        }
+                        v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                    }
+                    if oauth_opt is .Some(ost) {
+                        if !ost.auth_url.is_empty() {
+                            v.row("oauth-url", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                                line(mut v, "url", "授权地址：${short(ost.auth_url, 64)}", t.accent, 11.5, false)
+                                icon_button(mut v, "copy-oauth-url", .Copy, "复制授权链接", t,
+                                    bloodlineui.Action { kind: .Ghost, height: 24.0 },
+                                    control(.CopySettingsText { value: ost.auth_url.clone() }))
+                            }
+                        }
+                        if !ost.instructions.is_empty() {
+                            line(mut v, "oauth-hint", ost.instructions, t.muted, 11.5, false)
+                        } else if !ost.error.is_empty() {
+                            line(mut v, "oauth-err", ost.error, t.warning, 11.5, false)
+                        }
+                    }
+                }
                 bloodlineui.divider(mut v, "d-sep-1", t, false)
 
                 // Row 2: Base URL & Live Probe / Model Discovery
@@ -903,6 +998,11 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                                 bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: probing || !s.online },
                                 control(.DiscoverModels { provider: pid.clone() }))
                         }
+                        let refreshing = s.controls.refreshing_models_provider == pid
+                        icon_button(mut v, "refresh-models", if refreshing { .Busy } else { .Refresh },
+                            if refreshing { "正在刷新模型目录…" } else { "刷新模型目录" }, t,
+                            bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: refreshing || !s.online },
+                            control(.RefreshProviderModels { provider: pid.clone() }))
                     }
                     let probe_opt: Option<ProviderProbeResult> = try { .Some(s.controls.provider_probes.get(pid)?.clone()) } catch { std.NotFound {} => .None }
                     if probe_opt is .Some(pr) {
@@ -1050,7 +1150,12 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
 }
 
 priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let presets = providers.builtin_providers()
+    let all_presets = providers.all_builtin_providers()
+    let featured_presets = providers.builtin_providers()
+    let extended_presets = Vec.new<providers.ProviderPreset>()
+    for p in all_presets {
+        if !p.featured { extended_presets.push(p.clone()) }
+    }
     // Collect any user-added custom providers from prefs.providers not in presets
     let custom_presets = Vec.new<providers.ProviderPreset>()
     for cfg in s.model_picker.prefs.providers {
@@ -1065,7 +1170,7 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
             })
         }
     }
-    let total_count = presets.len() + custom_presets.len()
+    let total_count = all_presets.len() + custom_presets.len()
 
     // Inline "+ 自定义供应商" Form
     if s.controls.adding_custom_provider {
@@ -1095,7 +1200,7 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                 }
             }
             v.row("protocol", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                for proto in ["openai_compat", "anthropic", "gemini"] {
+                for proto in ["openai_compat", "anthropic", "google-generative-ai"] {
                     bloodlineui.action(mut v, "proto:$proto", provider_protocol_label(proto), t,
                         bloodlineui.Action { kind: .Ghost, height: 28.0, selected: s.controls.custom_prov_proto == proto },
                         control(.EditCustomProviderField { field: "protocol", value: proto.clone() }))
@@ -1131,9 +1236,11 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
             Msg.Keychain { action: .CheckAll })
     }
 
-    // Expandable Provider Accordion Cards
+    // Expandable Provider Accordion Cards (Featured 19 + Searchable/Expandable Extended Pi-AI Providers = all 50)
+    let searching_or_filtered = !s.controls.provider_query.trim().is_empty() ||
+        active_grp != "all" || s.controls.provider_only_configured
     let rendered = 0u64
-    for p in presets {
+    for p in featured_presets {
         if !provider_matches_filter(s, p) { continue }
         rendered += 1
         provider_accordion_card(s, mut v, t, p, false)
@@ -1142,6 +1249,33 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
         if !provider_matches_filter(s, cp) { continue }
         rendered += 1
         provider_accordion_card(s, mut v, t, cp, true)
+    }
+    // Extended Pi-AI built-in providers (auto-included on search/filter, or expandable via "更多供应商")
+    let matching_extended = Vec.new<providers.ProviderPreset>()
+    for ep in extended_presets {
+        if provider_matches_filter(s, ep) { matching_extended.push(ep.clone()) }
+    }
+    if !matching_extended.is_empty() {
+        if !searching_or_filtered {
+            v.row("more-providers-toggle", ui.Box {
+                align: .Center, gap: 8.0, pad: ui.Insets.xy(14.0, 10.0)
+                style: v.style(glass_inner_card_style(s, t, false))
+            }) { mut v =>
+                icons.icon(mut v, "chev", if s.controls.show_more_providers { .ChevronDown } else { .ChevronRight }, 14.0, t.muted)
+                line(mut v, "lbl", "更多供应商（Pi-AI 内置 +${matching_extended.len()}）", t.text, 13.0, true)
+                v.text_box("hint", if s.controls.show_more_providers { "收起" } else { "展开" }, .Hug, .Hug, v.style(ui.Style {
+                    font: theme_font(s, 12.0, false), color: .Some(bloodlineui.color(t.accent)), text_trim: .Cap
+                }))
+            }
+            v.on_click(control(.ToggleMoreProviders))
+            v.describe_label("更多供应商")
+        }
+        if searching_or_filtered || s.controls.show_more_providers {
+            for ep in matching_extended {
+                rendered += 1
+                provider_accordion_card(s, mut v, t, ep, false)
+            }
+        }
     }
     if rendered == 0 {
         v.row("prov-empty", ui.Box {
@@ -1233,7 +1367,7 @@ priv fn settings_agent_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme)
             }
         }
         v.col("grants", ui.Box { gap: 6.0 }) { mut v =>
-            for pair in [("r1", ["deepseek", "openai", "anthropic"]), ("r2", ["gemini", "openrouter", "ollama"])] {
+            for pair in [("r1", ["deepseek", "openai", "anthropic"]), ("r2", ["google", "openrouter", "ollama"])] {
                 v.row(pair.0, ui.Box { gap: 6.0, align: .Center }) { mut v =>
                     for pid in pair.1 {
                         let granted = for g in s.model_picker.prefs.cross_provider_grants {

@@ -33,6 +33,10 @@ priv enum ControlAction {
     SaveProviderBaseUrl { provider: str }
     TestProvider { provider: str }
     DiscoverModels { provider: str }
+    ToggleMoreProviders
+    RefreshProviderModels { provider: str }
+    StartProviderOAuth { provider: str }
+    RefreshProviderOAuth { provider: str }
     ShowProviderForm { show: bool }
     EditCustomProviderField { field: str, value: str }
     SaveCustomProvider
@@ -54,6 +58,20 @@ priv enum ControlAction {
     RefreshExtensions
     SearchExtensions { query: str }
     ToggleExtension { id: str }
+    // Wave 2 Package Manager, Pi Import, Project Trust & Pi-Compat Node Config
+    EditPackageSource { source: str }
+    PreviewPackageInstall
+    ConfirmPackageInstall
+    CancelPackageInstall
+    RemovePackage { id: str }
+    UpdatePackage { id: str }
+    PreviewPiImport
+    ConfirmPiImport
+    CancelPiImport
+    SetProjectTrust { project_root: str, trusted: bool }
+    RefreshPiCompatConfig
+    EditPiCompatNodePath { path: str }
+    SavePiCompatNodePath
     // Right Sidebar Inline Git
     RefreshRightGit
     PickImage
@@ -166,6 +184,54 @@ priv struct ProviderProbeResult {
 }
 
 @derive(std.Json, Eq)
+priv struct ProviderRefreshModelsPayload {
+    provider: str = ""
+    ok: bool = false
+    models: Vec<providers.ModelSpec> = []
+    default_model_id: str = ""
+    error: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct ProviderOAuthState {
+    provider: str = ""
+    ok: bool = false
+    status: str = ""
+    auth_url: str = ""
+    instructions: str = ""
+    stored_in_keychain: bool = false
+    error: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct ProviderOAuthRefreshPayload {
+    provider: str = ""
+    ok: bool = false
+    expires: u64 = 0
+    stored_in_keychain: bool = false
+    error: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct PackagesRemovePayload {
+    id: str = ""
+    removed: bool = false
+}
+
+@derive(std.Json, Eq)
+priv struct PackagesUpdatePayload {
+    updated: Vec<InstalledPackageItem> = []
+    errors: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+priv struct PiImportApplyPayload {
+    imported: Vec<InstalledPackageItem> = []
+    skipped: Vec<str> = []
+    errors: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
 priv struct ExtensionsListPayload {
     host_version: str = providers.AMAZME_ENGINE_VERSION
     mcp_config_path: str = ""
@@ -208,6 +274,9 @@ priv struct ControlState {
     provider_probes: Map<str, ProviderProbeResult> = Map.new<str, ProviderProbeResult>()
     probing_provider: str = ""
     discover_target: str = ""
+    show_more_providers: bool = false
+    refreshing_models_provider: str = ""
+    oauth_states: Map<str, ProviderOAuthState> = Map.new<str, ProviderOAuthState>()
     providers_status_loaded: bool = false
     provider_url_drafts: Map<str, str> = Map.new<str, str>()
     adding_custom_provider: bool = false
@@ -306,7 +375,7 @@ priv fn next_control_id(mut s: State, tag: str) -> str {
 
 priv fn enqueue_control_rpc(mut s: State, move req: agent.Request) {
     if s.controls.pending_rpc.len() >= 16 { return }
-    if !agent.mutates(req.op) {
+    if req.id.is_empty() && !agent.mutates(req.op) {
         for existing in s.controls.pending_rpc {
             if existing.op == req.op && existing.session == req.session && existing.call == req.call && existing.after == req.after {
                 return
@@ -330,12 +399,20 @@ priv fn is_control_rpc_op(op: str) -> bool {
         "bg_jobs" | "bg_read" | "bg_write" | "bg_stop" |
         "swarm_list" | "swarm_show" | "swarm_board" | "swarm_cancel" |
         "schedules" | "schedule_save" | "schedule_delete" |
-        "automation_get" | "automation_set" => true
+        "automation_get" | "automation_set" |
+        "packages_list" | "packages_install" | "packages_remove" | "packages_update" |
+        "packages_import_pi_preview" | "packages_import_pi_apply" |
+        "project_trust_list" | "project_trust_set" |
+        "provider_refresh_models" | "provider_oauth_login" | "provider_oauth_refresh" |
+        "provider_models_json" | "picompat_config" |
+        "plugin_views_list" | "plugin_ui_event" | "plugin_dialog_pending" |
+        "plugin_dialog_reply" | "plugin_state_push" | "plugin_contract_call" => true
         _ => false
     }
 }
 
 priv fn normalize_settings_tab(tab: str) -> str {
+    if tab.starts_with("plugin_page:") { return tab.clone() }
     match tab {
         "general" | "appearance" | "shortcuts" | "providers" | "agent" | "extensions" | "workspace" | "usage" | "remote" => tab.clone()
         "models" => "providers"
@@ -405,20 +482,21 @@ priv fn save_model_prefs(mut s: State, tag: str = "prefs") {
 }
 
 priv fn ensure_provider_config(mut prefs: providers.ModelPrefs, provider: str) -> u64 {
+    let canon = providers.canonical_provider_id(provider)
     for i in 0..prefs.providers.len() {
-        if prefs.providers[i].id == provider { return i }
+        if providers.same_provider(prefs.providers[i].id, canon) { return i }
     }
-    let name = key_provider_label(provider)
-    let proto = if providers.provider_preset(provider) is .Some(p) { p.protocol.clone() } else { "openai_compat" }
+    let name = key_provider_label(canon)
+    let proto = if providers.provider_preset(canon) is .Some(p) { p.protocol.clone() } else { "openai_compat" }
     prefs.providers.push(providers.ProviderConfig {
-        id: provider.clone(), name, protocol: proto, enabled: true
+        id: canon, name, protocol: proto, enabled: true
     })
     prefs.providers.len() - 1
 }
 
 priv fn provider_config_for(prefs: providers.ModelPrefs, provider: str) -> Option<providers.ProviderConfig> {
     for cfg in prefs.providers {
-        if cfg.id == provider { return .Some(cfg.clone()) }
+        if providers.same_provider(cfg.id, provider) { return .Some(cfg.clone()) }
     }
     .None
 }
@@ -436,7 +514,7 @@ priv fn model_is_disabled(prefs: providers.ModelPrefs, provider: str, model_id: 
 }
 
 priv fn enqueue_balance_fetches(mut s: State) {
-    let candidates = ["deepseek", "openrouter", "moonshot-cn", "minimax-cn"]
+    let candidates = ["deepseek", "openrouter", "moonshotai-cn", "minimax-cn"]
     let queued = false
     for prov in candidates {
         if provider_is_configured(s, prov) {
@@ -541,6 +619,7 @@ priv fn pending_model_switch(s: State) -> bool {
 }
 
 priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent.Reply) {
+    if req.op == "plugin_state_push" { pop_plugin_state_push(mut s, req) }
     pop_matching_rpc(mut s, req)
     if !req.session.is_empty() && req.session != s.book.session { return }
     if req.op == "checkpoints" && (!s.rewind.open || req.at != s.rewind.selected_turn ||
@@ -566,6 +645,13 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             }
         }
         if req.op == "test_provider" { s.controls.probing_provider = ""; s.controls.discover_target = "" }
+        if req.op == "provider_refresh_models" { s.controls.refreshing_models_provider = "" }
+        if req.op == "packages_install" || req.op == "packages_remove" || req.op == "packages_update" ||
+            req.op == "packages_import_pi_preview" || req.op == "packages_import_pi_apply" {
+            s.ext_manager.package_busy = false
+        }
+        if req.op == "plugin_views_list" { s.plugin_ui.views_dirty = false }
+        if req.op == "plugin_dialog_pending" { s.plugin_ui.dialogs_dirty = false }
         if req.op == "fetch_balance" { s.controls.balance_loading = false }
         if req.op == "prefs" && req.text == "ui_prefs" { s.controls.ui_prefs_loaded = true; s.controls.ui_prefs_pending = false }
         if req.op == "prefs" && req.text == "extensions" { s.controls.ext_prefs_loaded = true; s.controls.ext_prefs_pending = false }
@@ -689,6 +775,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 let now_ms = std.perf.now_ns() / 1_000_000
                 let _ = providers.begin_balance_fetch(mut s.context_monitor.quota, snap.provider, "default", now_ms)
                 providers.finish_balance_fetch(mut s.context_monitor.quota, snap.provider, reply.seq, snap, now_ms)
+                sync_plugin_state_broadcasts(mut s)
             }
         }
         "extensions_list" => {
@@ -764,6 +851,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 s.context_monitor.metrics.cache_hit_bps = hit_bps
                 s.context_monitor.metrics.recent_tps_tenths = ud.recent_tps_tenths.clone()
                 s.context_monitor.global_tokens = ud.global_tokens
+                sync_plugin_state_broadcasts(mut s)
             }
         }
         "policy" | "set_policy" | "revoke_policy" => {
@@ -899,6 +987,158 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 }
             }
         }
+        "packages_list" => {
+            if decode_opt<Vec<InstalledPackageItem>>(reply.content) is .Some(items) {
+                s.ext_manager.installed_packages = move items
+            }
+        }
+        "packages_install" => {
+            s.ext_manager.package_busy = false
+            if decode_opt<PackageInstallPreview>(reply.content) is .Some(pv) {
+                if pv.preview {
+                    s.ext_manager.install_preview = .Some(move pv)
+                    s.controls.status_line = "请核对扩展包来源与版本后确认安装"
+                } else {
+                    s.ext_manager.install_preview = .None
+                    s.ext_manager.install_source = ""
+                    s.controls.status_line = "已安装扩展包 ${pv.resolved_name}"
+                    enqueue_control_rpc(mut s, agent.Request { op: "packages_list" })
+                    enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+                }
+            }
+        }
+        "packages_remove" => {
+            s.ext_manager.package_busy = false
+            if decode_opt<PackagesRemovePayload>(reply.content) is .Some(rm) && rm.removed {
+                s.ext_manager.installed_packages.retain(|p: InstalledPackageItem| -> bool { p.id != rm.id })
+                s.controls.status_line = "已移除扩展包 ${rm.id}"
+                enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+            }
+        }
+        "packages_update" => {
+            s.ext_manager.package_busy = false
+            if decode_opt<PackagesUpdatePayload>(reply.content) is .Some(upd) {
+                s.controls.status_line = if upd.errors.is_empty() {
+                    "已更新 ${upd.updated.len()} 个扩展包"
+                } else {
+                    "更新完成 ${upd.updated.len()} 个，${upd.errors.len()} 个失败"
+                }
+                enqueue_control_rpc(mut s, agent.Request { op: "packages_list" })
+                enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+            }
+        }
+        "packages_import_pi_preview" => {
+            s.ext_manager.package_busy = false
+            if decode_opt<PiImportPreviewPayload>(reply.content) is .Some(pv) {
+                s.ext_manager.pi_import_preview = .Some(move pv)
+            }
+        }
+        "packages_import_pi_apply" => {
+            s.ext_manager.package_busy = false
+            s.ext_manager.pi_import_preview = .None
+            if decode_opt<PiImportApplyPayload>(reply.content) is .Some(res) {
+                s.controls.status_line = "已导入 ${res.imported.len()} 个 Pi 包（跳过 ${res.skipped.len()} 个）"
+                enqueue_control_rpc(mut s, agent.Request { op: "packages_list" })
+                enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+            }
+        }
+        "project_trust_list" => {
+            if decode_opt<ProjectTrustDiscoverPayload>(reply.content) is .Some(pt) {
+                s.ext_manager.project_trust = move pt
+            } else if decode_opt<Vec<ProjectTrustRecord>>(reply.content) is .Some(recs) {
+                s.ext_manager.project_trust.records = move recs
+            }
+        }
+        "project_trust_set" => {
+            if decode_opt<ProjectTrustRecord>(reply.content) is .Some(rec) {
+                s.ext_manager.project_trust.trusted = rec.trusted
+                s.controls.status_line = if rec.trusted { "已信任当前项目的本地扩展包" } else { "已取消当前项目扩展包信任" }
+                enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+            }
+        }
+        "picompat_config" => {
+            if decode_opt<PiCompatConfigPayload>(reply.content) is .Some(pc) {
+                s.ext_manager.node_path_draft = pc.node_path.clone()
+                s.ext_manager.picompat = move pc
+            }
+        }
+        "provider_refresh_models" => {
+            s.controls.refreshing_models_provider = ""
+            if decode_opt<ProviderRefreshModelsPayload>(reply.content) is .Some(res) {
+                let pid = providers.canonical_provider_id(if res.provider.is_empty() { req.model.clone() } else { res.provider.clone() })
+                if res.ok {
+                    let idx = ensure_provider_config(mut s.model_picker.prefs, pid)
+                    let added = 0u64
+                    for m in res.models {
+                        let exists_b = for bm in providers.builtin_catalog() {
+                            if providers.same_provider(bm.provider, pid) && bm.id == m.id { break true }
+                        } else { false }
+                        let exists_c = for cm in s.model_picker.prefs.providers[idx].custom_models {
+                            if cm.id == m.id { break true }
+                        } else { false }
+                        if !exists_b && !exists_c {
+                            let item = m.clone()
+                            item.provider = pid.clone()
+                            item.source_quality = "discovered"
+                            s.model_picker.prefs.providers[idx].custom_models.push(move item)
+                            added += 1
+                        }
+                    }
+                    if added > 0 {
+                        save_model_prefs(mut s, "rfmod")
+                        s.controls.status_line = "已刷新 $pid 目录并新增 $added 个模型"
+                    } else {
+                        s.controls.status_line = "已刷新 $pid 目录（${res.models.len()} 个模型）"
+                    }
+                } else {
+                    s.controls.status_line = if res.error.is_empty() { "刷新模型目录失败" } else { "刷新模型失败：${res.error}" }
+                }
+            }
+        }
+        "provider_oauth_login" => {
+            if decode_opt<ProviderOAuthState>(reply.content) is .Some(ost) {
+                let pid = providers.canonical_provider_id(if ost.provider.is_empty() { req.model.clone() } else { ost.provider.clone() })
+                s.controls.oauth_states.insert(pid.clone(), ost.clone())
+                if ost.stored_in_keychain || ost.status == "completed" {
+                    s.controls.provider_configured.insert(pid.clone(), true)
+                    s.controls.status_line = "$pid OAuth 凭据已存入 macOS 钥匙串"
+                } else if !ost.auth_url.is_empty() {
+                    s.controls.status_line = "请在浏览器完成 $pid OAuth 授权"
+                } else if !ost.error.is_empty() {
+                    s.controls.status_line = "OAuth 登录失败：${ost.error}"
+                }
+            }
+        }
+        "provider_oauth_refresh" => {
+            if decode_opt<ProviderOAuthRefreshPayload>(reply.content) is .Some(or) {
+                let pid = providers.canonical_provider_id(if or.provider.is_empty() { req.model.clone() } else { or.provider.clone() })
+                if or.ok {
+                    s.controls.provider_configured.insert(pid.clone(), true)
+                    s.controls.status_line = "已刷新 $pid OAuth 令牌并更新钥匙串"
+                } else if !or.error.is_empty() {
+                    s.controls.status_line = "刷新 OAuth 失败：${or.error}"
+                }
+            }
+        }
+        "plugin_views_list" => {
+            s.plugin_ui.views_dirty = false
+            s.plugin_ui.broadcast_armed = true
+            if decode_opt<PluginViewsPayload>(reply.content) is .Some(payload) {
+                apply_plugin_views_payload(mut s, payload)
+            }
+            sync_plugin_state_broadcasts(mut s)
+        }
+        "plugin_dialog_pending" => {
+            s.plugin_ui.dialogs_dirty = false
+            if decode_opt<PluginDialogsPayload>(reply.content) is .Some(payload) {
+                apply_plugin_dialogs_payload(mut s, payload)
+            }
+        }
+        "plugin_ui_event" | "plugin_dialog_reply" => {
+            s.plugin_ui.views_dirty = true
+            s.plugin_ui.dialogs_dirty = true
+        }
+        "plugin_state_push" | "provider_models_json" | "plugin_contract_call" => {}
         _ => {}
     }
 }
@@ -925,6 +1165,7 @@ priv fn sync_controls_with_session(mut s: State, c: agent.Session) {
         s.controls.synced_session = c.id.clone()
         load_right_pane(mut s)
     }
+    sync_plugin_state_broadcasts(mut s)
 }
 
 priv fn queue_set_model_rpc(mut s: State) {
@@ -948,6 +1189,7 @@ priv fn queue_set_model_rpc(mut s: State) {
     enqueue_control_rpc(mut s, agent.Request {
         op: "set_prefs", id: pref_id, text: std.json.encode(s.model_picker.prefs)
     })
+    sync_plugin_state_broadcasts(mut s)
 }
 
 priv fn control_action(mut s: State, action: ControlAction) {
@@ -974,6 +1216,13 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 "extensions" => {
                     s.ext_manager.open = true
                     enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+                    enqueue_control_rpc(mut s, agent.Request { op: "packages_list" })
+                    enqueue_control_rpc(mut s, agent.Request { op: "picompat_config", text: "{\"action\":\"get\"}" })
+                    if !s.book.folder.is_empty() {
+                        enqueue_control_rpc(mut s, agent.Request {
+                            op: "project_trust_list", folder: s.book.folder.clone(), call: "discover"
+                        })
+                    }
                 }
                 "usage" => {
                     let period = s.usage.period.clone()
@@ -1030,6 +1279,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             if s.book.dark != dark {
                 s.book.dark = dark
                 s.dirty = true
+                sync_plugin_state_broadcasts(mut s)
             }
         }
         .SetFollowupMode { mode } => {
@@ -1131,6 +1381,35 @@ priv fn control_action(mut s: State, action: ControlAction) {
             s.controls.discover_target = provider.clone()
             let body = "{\"base_url\":${std.json.encode(base_url)},\"protocol\":${std.json.encode(proto)}}"
             enqueue_control_rpc(mut s, agent.Request { op: "test_provider", model: provider.clone(), text: move body })
+        }
+        .ToggleMoreProviders => {
+            s.controls.show_more_providers = !s.controls.show_more_providers
+        }
+        .RefreshProviderModels { provider } => {
+            let pid = providers.canonical_provider_id(provider)
+            if !vault.valid_provider(pid) { return }
+            let draft_url = (s.controls.provider_url_drafts.get(pid) ?? "").trim()
+            let base_url = if !draft_url.is_empty() { draft_url }
+                else if provider_config_for(s.model_picker.prefs, pid) is .Some(cfg) { cfg.base_url }
+                else { "" }
+            let api = if providers.provider_preset(pid) is .Some(p) { p.api } else { "openai-completions" }
+            s.controls.refreshing_models_provider = pid.clone()
+            let body = "{\"provider\":${std.json.encode(pid)},\"base_url\":${std.json.encode(base_url)},\"api\":${std.json.encode(api)}}"
+            enqueue_control_rpc(mut s, agent.Request { op: "provider_refresh_models", model: pid, text: move body })
+        }
+        .StartProviderOAuth { provider } => {
+            let pid = providers.canonical_provider_id(provider)
+            if !vault.valid_provider(pid) { return }
+            let id = next_control_id(mut s, "oauth")
+            let body = "{\"provider\":${std.json.encode(pid)},\"action\":\"start\"}"
+            enqueue_control_rpc(mut s, agent.Request { op: "provider_oauth_login", id, model: pid, text: move body })
+        }
+        .RefreshProviderOAuth { provider } => {
+            let pid = providers.canonical_provider_id(provider)
+            if !vault.valid_provider(pid) { return }
+            let id = next_control_id(mut s, "oauthr")
+            let body = "{\"provider\":${std.json.encode(pid)}}"
+            enqueue_control_rpc(mut s, agent.Request { op: "provider_oauth_refresh", id, model: pid, text: move body })
         }
         .ShowProviderForm { show } => {
             s.controls.adding_custom_provider = show
@@ -1326,6 +1605,75 @@ priv fn control_action(mut s: State, action: ControlAction) {
             enqueue_control_rpc(mut s, agent.Request {
                 op: "set_prefs", id: rid, expected: "extensions", text: std.json.encode(s.ext_manager.prefs)
             })
+        }
+        .EditPackageSource { source } => {
+            s.ext_manager.install_source = source.clone()
+            s.ext_manager.install_preview = .None
+        }
+        .PreviewPackageInstall => {
+            let src = s.ext_manager.install_source.trim()
+            if src.is_empty() { return }
+            s.ext_manager.package_busy = true
+            let body = "{\"source\":${std.json.encode(src)},\"confirm\":false}"
+            enqueue_control_rpc(mut s, agent.Request { op: "packages_install", text: move body })
+        }
+        .ConfirmPackageInstall => {
+            let .Some(pv) = s.ext_manager.install_preview.clone() else { return }
+            s.ext_manager.package_busy = true
+            let id = next_control_id(mut s, "pkginst")
+            let body = "{\"source\":${std.json.encode(pv.source)},\"confirm\":true,\"kind\":${std.json.encode(pv.kind)}}"
+            enqueue_control_rpc(mut s, agent.Request { op: "packages_install", id, text: move body })
+        }
+        .CancelPackageInstall => {
+            s.ext_manager.install_preview = .None
+        }
+        .RemovePackage { id: pkg_id } => {
+            if pkg_id.is_empty() { return }
+            s.ext_manager.package_busy = true
+            let rid = next_control_id(mut s, "pkgrm")
+            let body = "{\"id\":${std.json.encode(pkg_id)}}"
+            enqueue_control_rpc(mut s, agent.Request { op: "packages_remove", id: rid, text: move body })
+        }
+        .UpdatePackage { id: pkg_id } => {
+            s.ext_manager.package_busy = true
+            let rid = next_control_id(mut s, "pkgupd")
+            let body = if pkg_id.is_empty() { "{}" } else { "{\"id\":${std.json.encode(pkg_id)}}" }
+            enqueue_control_rpc(mut s, agent.Request { op: "packages_update", id: rid, text: move body })
+        }
+        .PreviewPiImport => {
+            s.ext_manager.package_busy = true
+            enqueue_control_rpc(mut s, agent.Request { op: "packages_import_pi_preview", text: "{}" })
+        }
+        .ConfirmPiImport => {
+            let .Some(imp) = s.ext_manager.pi_import_preview.clone() else { return }
+            let sources = Vec.new<str>()
+            for c in imp.candidates {
+                if !c.already_installed { sources.push(c.source.clone()) }
+            }
+            s.ext_manager.package_busy = true
+            let rid = next_control_id(mut s, "piimp")
+            let body = "{\"confirmed\":true,\"sources\":${std.json.encode(sources)},\"settings_path\":${std.json.encode(imp.settings_path)}}"
+            enqueue_control_rpc(mut s, agent.Request { op: "packages_import_pi_apply", id: rid, text: move body })
+        }
+        .CancelPiImport => {
+            s.ext_manager.pi_import_preview = .None
+        }
+        .SetProjectTrust { project_root, trusted } => {
+            if project_root.is_empty() { return }
+            let rid = next_control_id(mut s, "ptrust")
+            let body = "{\"project_root\":${std.json.encode(project_root)},\"package_path\":\"*\",\"trusted\":${if trusted { "true" } else { "false" }}}"
+            enqueue_control_rpc(mut s, agent.Request { op: "project_trust_set", id: rid, text: move body })
+        }
+        .RefreshPiCompatConfig => {
+            enqueue_control_rpc(mut s, agent.Request { op: "picompat_config", text: "{\"action\":\"get\"}" })
+        }
+        .EditPiCompatNodePath { path } => {
+            s.ext_manager.node_path_draft = path.clone()
+        }
+        .SavePiCompatNodePath => {
+            let p = s.ext_manager.node_path_draft.trim()
+            let body = "{\"action\":\"set\",\"node_path\":${std.json.encode(p)}}"
+            enqueue_control_rpc(mut s, agent.Request { op: "picompat_config", text: move body })
         }
         .RefreshRightGit => {
             if !s.book.session.is_empty() {
@@ -1687,11 +2035,13 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .SelectThemeAxis { palette, shape, font } => {
             if select_theme_axis(mut s.theme_studio, palette, shape, font) {
                 save_ui_prefs(mut s)
+                sync_plugin_state_broadcasts(mut s)
             }
         }
         .RestoreNativeTheme => {
             restore_native_theme(mut s.theme_studio)
             save_ui_prefs(mut s)
+            sync_plugin_state_broadcasts(mut s)
         }
         .ToggleExtManager => {
             if s.ext_manager.open {
@@ -1976,6 +2326,13 @@ priv fn inline_strip_height(s: State, width: f32, height: f32) -> f32 {
     if running_tasks_count(s) > 0 && s.conversation.feed.task_y.is_none() && !activity_visible(s, width) { total += 24.0 + gap }
     if show_quick_replies(s, width) { total += REPLY_HEIGHT + gap }
     if !s.media_preview.items.is_empty() { total += 40.0 + gap }
+    let ctrl_h = plugin_slot_strip_height(s, "composer.controls")
+    if ctrl_h > 0.0 { total += ctrl_h + gap }
+    let below_h = plugin_slot_strip_height(s, "composer.below")
+    if below_h > 0.0 { total += below_h + gap }
+    let foot_h = plugin_slot_strip_height(s, "composer.footer")
+    if foot_h > 0.0 { total += foot_h + gap }
+    if !s.plugin_ui.statuses.is_empty() { total += 22.0 + gap }
     total
 }
 
@@ -2042,6 +2399,8 @@ priv fn running_tasks_popover_view(s: State, mut v: ui.View<Msg>, t: bloodlineui
 }
 
 priv fn composer_inline_strips(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let strip_w = content_width_for(s, v.width())
+    render_plugin_slot(s, "composer.controls", mut v, t, strip_w, false, true)
     running_tasks_trigger_view(s, mut v, t)
     reply_dock_view(s, mut v, t)
     media_preview_strip(s.media_preview, mut v, t)

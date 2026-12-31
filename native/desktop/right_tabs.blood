@@ -24,7 +24,7 @@ priv fn save_tabs(mut book: Book, move tabs: RightTabs) {
 }
 
 priv fn valid_tab(session: str, key: str) -> bool {
-    key == "overview" || key == "changes" || key == "activity" ||
+    key == "overview" || key == "changes" || key == "activity" || key.starts_with("plugin:") ||
         (!session.is_empty() && (key == "list" || key == "details")) ||
         (!session.is_empty() && key.starts_with("file:") && agent.relative_source(key[5..key.len()].clone()))
 }
@@ -107,7 +107,9 @@ priv fn tab_title(key: str) -> str {
         "details" => "管理"
         "artifacts" => "成果"
         "resources" => "技能"
-        _ => if key.starts_with("file:") { visible_name(project(key[5..key.len()].clone())) } else { "" }
+        _ => if key.starts_with("file:") { visible_name(project(key[5..key.len()].clone())) }
+            else if key.starts_with("plugin:") { key[7..key.len()].clone() }
+            else { "" }
     }
 }
 
@@ -121,7 +123,7 @@ priv fn tab_icon(key: str) -> icons.Symbol {
         "details" => .More
         "artifacts" => .Box
         "resources" => .Book
-        _ => .File
+        _ => if key.starts_with("plugin:") { .Box } else { .File }
     }
 }
 
@@ -140,6 +142,10 @@ priv fn right_switch(mut v: ui.View<Msg>, t: bloodlineui.Theme, open: bool) {
 priv fn right_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let tabs = tab_set(s.book)
     let selected = s.book.right_pane
+    for pe in plugin_right_tab_entries(s) {
+        let pkey = plugin_right_tab_key(pe)
+        if !tabs.items.contains(pkey) { tabs.items.push(pkey) }
+    }
     if !tabs.items.contains(selected) { tabs.items.push(selected.clone()) }
     let count = tabs.items.len()
     let at = for i in 0..count { if tabs.items[i] == selected { break i } } else { 0u64 }
@@ -156,7 +162,9 @@ priv fn right_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         for i in start..end {
             let key = tabs.items[i]
             let active = key == selected
-            let label = tab_title(key)
+            let label = if find_plugin_right_tab(s, key) is .Some(pe) {
+                if !pe.title.is_empty() { pe.title.clone() } else { pe.view_id.clone() }
+            } else { tab_title(key) }
             let full = if key.starts_with("file:") { visible_name(key[5..key.len()].clone()) } else { label.clone() }
             let ink = if active { t.text } else { t.muted }
             let id = "rt:$key"

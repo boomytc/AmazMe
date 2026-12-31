@@ -149,6 +149,11 @@ priv fn slash_menu(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         for i in first..std.num.min(first + limit, count) {
             completion_row(s, mut v, t, menu.rows[i], i == menu.index, menu.generation)
         }
+        if has_slot_views(s, "composer.suggestions") {
+            let sug_w = content_width_for(s, v.width()) - 16.0
+            bloodlineui.divider(mut v, "sug-edge", t, false)
+            render_plugin_slot(s, "composer.suggestions", mut v, t, sug_w, false, false)
+        }
     }
     v.on_input { move ev =>
         match ev.kind {

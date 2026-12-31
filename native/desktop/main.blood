@@ -42,7 +42,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     spec.capacity = 4096
     spec.theme = if s.book.dark { .Dark } else { .Light }
     spec.motion = if reduced_motion(s) { .Reduced } else { .Full }
-    sh.window_with(ui.app.MAIN, "AmazMe", spec)
+    sh.window_with(ui.app.MAIN, effective_window_title(s), spec)
     let tick_ms = if s.icon_editor.picker.is_some() { 16 }
         else if s.busy || (s.side_search.pending.is_some() && right_pane_shown(s, s.conversation.viewport) && s.online) || s.safety.wait_until != 0 { 24 }
         else if running(s) { 100 }

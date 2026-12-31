@@ -164,7 +164,7 @@ priv fn needs_model_choice(s: State) -> bool {
     let p = s.model_picker
     if !picker_provider_ready(s, p.selected_provider) { return true }
     for m in effective_picker_catalog(p) {
-        if m.provider == p.selected_provider && m.id == p.selected_model { return false }
+        if providers.same_provider(m.provider, p.selected_provider) && m.id == p.selected_model { return false }
     }
     true
 }
@@ -502,5 +502,11 @@ priv fn model_picker_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, s
         v.key(.Escape, ui.Mods {}, control(.RewindEscape))
         if in_catalog { model_catalog(s, mut v, t, catalog, scope_label, card_w) }
         else { model_effort_view(s, mut v, t, active_model_spec(picker), card_w, scope_label) }
+        if has_slot_views(s, "popover.model") {
+            bloodlineui.divider(mut v, "plugin-model-edge", t, false)
+            v.col("plugin-model-slot", ui.Box { pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+                render_plugin_slot(s, "popover.model", mut v, t, card_w - 20.0, false, false)
+            }
+        }
     }
 }

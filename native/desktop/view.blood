@@ -264,6 +264,12 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
         if s.book.chat && s.conversation.archive {
             archived_dock(s, mut v, t)
         }
+        if s.book.chat && has_slot_views(s, "rail.section") {
+            bloodlineui.divider(mut v, "rail-plugin-edge", t, false)
+            v.col("rail-plugin-host", ui.Box { pad: ui.Insets.xy(NAV_PAD, 6.0) }) { mut v =>
+                render_plugin_slot(s, "rail.section", mut v, t, SIDEBAR_WIDTH - 2.0 * NAV_PAD, false, true)
+            }
+        }
         if s.book.chat {
             bloodlineui.divider(mut v, "manage-edge", t, false)
             v.row("manage", ui.Box {
@@ -430,10 +436,12 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         }
         popover_overlay(s, mut v, t)
         context_menu_overlay(s, mut v, t)
+        plugin_notifications_overlay(s, mut v, t)
         if s.safety.closing { draft_dialog(s, mut v, t) }
         else if connection_alert(s) { connection_dialog(s, mut v, t) }
         else if s.confirm.is_some() { confirm_dialog(s, mut v, t) }
         else if s.creation.is_some() { creation_dialog(s, mut v, t) }
+        else if has_plugin_dialog(s) { plugin_dialog_overlay(s, mut v, t) }
         else if s.feedback is .Some(item) { feedback_overlay(item, mut v, t) }
         else { hint_overlay(s.hint, mut v, t) }
         if s.buffer is .Some(b) { file_page(s, b, mut v, t); return }
@@ -474,7 +482,24 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                 else { welcome(s, mut v, t) }
                 if chat_welcome(s) { project_strip(s, mut v, t) }
                 if (s.book.chat || !s.book.folder.is_empty()) && !inspecting(s) && !showing_graph(s) &&
-                    s.conversation.panel != "authors" && !in_settings(s) && !showing_evidence(s) { composer(s, mut v, t) }
+                    s.conversation.panel != "authors" && !in_settings(s) && !showing_evidence(s) {
+                    if s.book.chat && !completing(s) && has_slot_views(s, "composer.suggestions") {
+                        render_plugin_slot(s, "composer.suggestions", mut v, t, content_width_for(s, vw), false, true)
+                    }
+                    composer(s, mut v, t)
+                    if s.book.chat {
+                        if has_slot_views(s, "composer.footer") {
+                            render_plugin_slot(s, "composer.footer", mut v, t, content_width_for(s, vw), false, false)
+                        }
+                        plugin_status_strip_view(s, mut v, t)
+                        if has_slot_views(s, "composer.below") {
+                            render_plugin_slot(s, "composer.below", mut v, t, content_width_for(s, vw), false, true)
+                        }
+                    }
+                }
+                if s.book.chat && !in_settings(s) && !show_right && has_slot_views(s, "panel.right_tab") {
+                    render_plugin_slot(s, "panel.right_tab", mut v, t, content_width_for(s, vw), false, true)
+                }
             }
         }
         if show_right {
@@ -482,7 +507,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
             right_sidebar(s, mut v, t)
         }
     }
-    if s.buffer.is_some() || connection_alert(s) || s.safety.closing || s.confirm.is_some() || s.creation.is_some() { return }
+    if s.buffer.is_some() || connection_alert(s) || s.safety.closing || s.confirm.is_some() || s.creation.is_some() || has_plugin_dialog(s) { return }
     let cmd = ui.Mods { cmd: true }
     v.key(.Char { ch: '\\' }, cmd, .ToggleSidebar)
     if right_pane_available(s, vw) {
