@@ -138,7 +138,9 @@ test "branch destinations remain aligned with the composer at every sidebar widt
         let folder = box(scene, branch.child("folder"))
         let start = box(scene, input.child("commands").child("start"))
         assert aligned(title.x, area.x) && aligned(title.w, area.w)
-        assert aligned(note.x, model.x) && aligned(model.x + bloodlineui.CONTROL_INSET, area.x + MESSAGE_INSET)
+        let insert = box(scene, input.child("commands").child("attach-image"))
+        assert aligned(note.x, insert.x) && aligned(insert.x + bloodlineui.CONTROL_INSET, area.x + MESSAGE_INSET)
+        assert aligned(model.x, area.x + model_trigger_inset(s, width)) && insert.x + insert.w <= model.x
         assert aligned(start.y, model.y) && start.x + start.w <= area.x + area.w
         assert folder.w > 40.0 && folder.x + folder.w <= box(scene, header.child("files")).x
         click(mut scene, mut s, branch)

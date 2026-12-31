@@ -5,7 +5,8 @@ priv const MENU_CHROME: f32 = 10.0
 
 priv fn menu_count(s: State, height: f32, width: f32) -> u64 {
     let gap = body_gap(height)
-    let room = transcript_slot(s, height, width) - 60.0 - gap - MENU_CHROME
+    let margin = composer_margin(s, width, height) - BODY_BOTTOM
+    let room = transcript_slot(s, height, width) - margin - 60.0 - gap - MENU_CHROME
     let visible = std.f32.max(1.0, std.f32.min(6.0, room / PICK_HEIGHT)).to_u64()
     std.num.max(1u64, std.num.min(visible, s.slash.rows.len()))
 }

@@ -2399,72 +2399,77 @@ priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, f
     let rev = if g.revoked { " · 已撤销" } else { "" }
     let card_w = std.f32.min(340.0, std.f32.max(280.0, v.width() - 24.0))
     let st = if floating {
-        v.style(glass_popover_style(s, t, popover_radius(s)))
+        v.style(solid_popover_style(s, t))
     } else {
         v.style(glass_inner_card_style(s, t, false))
     }
     let row_r = row_radius(s)
-    v.col("policy-panel", ui.Box {
-        w: if floating { .Fixed { pt: card_w } } else { .Fill }, gap: 8.0, pad: ui.Insets.all(14.0), style: st
-    }) { mut v =>
-        if floating { v.key(.Escape, ui.Mods {}, control(.ClosePopovers)) }
-        v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            icons.icon(mut v, "shield", .Shield, 15.0, if g.revoked { t.warning } else { t.accent })
-            line(mut v, "title", "权限策略", t.text, 14.0, true)
-            hint_for(mut v, policy_mode_desc(g.mode), t)
-            v.text_box("state", "${policy_mode_label(g.mode)}$rev", .Hug, .Hug, v.style(ui.Style {
-                overlay: floating, font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
-                color: .Some(bloodlineui.color(if g.revoked { t.warning } else { t.muted })), text_trim: .Cap
-            }))
-            if floating {
-                icon_button(mut v, "close", .Close, "关闭", t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
-            }
+    let card = ui.Box {
+        w: if floating { .Fixed { pt: card_w } } else { .Fill }, gap: if floating { 6.0 } else { 8.0 }
+        pad: ui.Insets.all(if floating { 10.0 } else { 14.0 }), style: st
+    }
+    let panel = if floating {
+        card.max_h = command_popover_room(s, v.width(), v.height())
+        v.open_scroll("policy-panel", card)
+    } else { v.open_col("policy-panel", card) }
+    defer v.end(move panel)
+    if floating { v.key(.Escape, ui.Mods {}, control(.ClosePopovers)) }
+    v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        icons.icon(mut v, "shield", .Shield, 15.0, if g.revoked { t.warning } else { t.accent })
+        line(mut v, "title", "权限策略", t.text, 14.0, true)
+        hint_for(mut v, policy_mode_desc(g.mode), t)
+        v.text_box("state", "${policy_mode_label(g.mode)}$rev", .Hug, .Hug, v.style(ui.Style {
+            overlay: floating, font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+            color: .Some(bloodlineui.color(if g.revoked { t.warning } else { t.muted })), text_trim: .Cap
+        }))
+        if floating {
+            icon_button(mut v, "close", .Close, "关闭", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
         }
-        v.col("modes", ui.Box { gap: 4.0 }) { mut v =>
-            for m in ["readonly", "ask_each", "workspace_auto", "isolated_auto"] {
-                let active = g.mode == m && !g.revoked
-                let m_key = "mode:$m"
-                v.row(m_key, ui.Box {
-                    h: if floating { .Fixed { pt: 32.0 } } else { .Fixed { pt: 36.0 } }
-                    gap: 8.0, align: .Center
-                    pad: ui.Insets.xy(10.0, 0.0)
-                    style: v.style(ui.Style {
-                        overlay: floating, radius: row_r, squircle: true, corners: .Squircle
-                        bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
-                        hover_bg: .Some(if active { glass_accent_fill(t) } else { glass_hover_bg(t) })
-                        pressed_bg: .Some(glass_pressed_bg(t))
-                        border_w: if active { 0.75 } else { 0.0 }
-                        border: .Some(if active { glass_accent_border(t) } else { ui.Color.clear() })
-                    })
-                }) { mut v =>
-                    v.text_box("name", policy_mode_label(m), .Fill, .Hug, v.style(ui.Style {
-                        overlay: floating, font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM }
-                        color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
-                    }))
-                    if active { icons.icon(mut v, "check", .Check, 13.0, t.accent) }
-                }
-                v.on_click(control(.SetPolicyMode { mode: m.clone() }))
-                v.describe_label(policy_mode_label(m))
-                hint_for(mut v, policy_mode_desc(m), t, m_key)
+    }
+    v.col("modes", ui.Box { gap: 4.0 }) { mut v =>
+        for m in ["readonly", "ask_each", "workspace_auto", "isolated_auto"] {
+            let active = g.mode == m && !g.revoked
+            let m_key = "mode:$m"
+            v.row(m_key, ui.Box {
+                h: if floating { .Fixed { pt: 30.0 } } else { .Fixed { pt: 36.0 } }
+                gap: 8.0, align: .Center
+                pad: ui.Insets.xy(10.0, 0.0)
+                style: v.style(ui.Style {
+                    overlay: floating, radius: row_r, squircle: true, corners: .Squircle
+                    bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
+                    hover_bg: .Some(if active { glass_accent_fill(t) } else { glass_hover_bg(t) })
+                    pressed_bg: .Some(glass_pressed_bg(t))
+                    border_w: if active { 0.75 } else { 0.0 }
+                    border: .Some(if active { glass_accent_border(t) } else { ui.Color.clear() })
+                })
+            }) { mut v =>
+                v.text_box("name", policy_mode_label(m), .Fill, .Hug, v.style(ui.Style {
+                    overlay: floating, font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM }
+                    color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
+                }))
+                if active { icons.icon(mut v, "check", .Check, 13.0, t.accent) }
             }
-            bloodlineui.divider(mut v, "ops-edge", t, false)
-            v.row("ops", ui.Box { gap: 4.0, align: .Center, pad: ui.Insets { top: 2.0 } }) { mut v =>
-                v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-                icon_button(mut v, "revoke", .Undo, "即时撤销", t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RevokePolicy),
-                    "立即撤销自动授权并切回逐次确认")
-                icon_button(mut v, "refresh", .Refresh, "刷新审计", t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RefreshPolicy))
-            }
+            v.on_click(control(.SetPolicyMode { mode: m.clone() }))
+            v.describe_label(policy_mode_label(m))
+            hint_for(mut v, policy_mode_desc(m), t, m_key)
         }
-        let shown = std.num.min(s.controls.policy_audits.len(), 3)
-        for i in 0..shown {
-            let a = s.controls.policy_audits[i]
-            let dec = if a.decision == "deny" { "拦截" } else { "放行" }
-            line(mut v, "audit:$i", "[$dec] ${a.action} · ${a.reason}",
-                if a.decision == "deny" { t.warning } else { t.muted }, 11.5, false)
+        bloodlineui.divider(mut v, "ops-edge", t, false)
+        v.row("ops", ui.Box { gap: 4.0, align: .Center, pad: ui.Insets { top: if floating { 0.0 } else { 2.0 } } }) { mut v =>
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+            icon_button(mut v, "revoke", .Undo, "即时撤销", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RevokePolicy),
+                "立即撤销自动授权并切回逐次确认")
+            icon_button(mut v, "refresh", .Refresh, "刷新审计", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RefreshPolicy))
         }
+    }
+    let shown = std.num.min(s.controls.policy_audits.len(), 3)
+    for i in 0..shown {
+        let a = s.controls.policy_audits[i]
+        let dec = if a.decision == "deny" { "拦截" } else { "放行" }
+        line(mut v, "audit:$i", "[$dec] ${a.action} · ${a.reason}",
+            if a.decision == "deny" { t.warning } else { t.muted }, 11.5, false)
     }
 }
 
@@ -2577,12 +2582,19 @@ priv fn inline_strip_height(s: State, width: f32, height: f32) -> f32 {
     let total = 0.0f32
     if s.voice.phase != .Idle { total += 40.0 + gap }
     else if s.voice.manual_edit_conflict && !s.voice.pending_candidate.is_empty() { total += 34.0 + gap }
-    if completing(s) { return total }
+    if completing(s) { return total + composer_footer_height(s, height) }
     if running_tasks_count(s) > 0 && s.conversation.feed.task_y.is_none() && !activity_visible(s, width) { total += 24.0 + gap }
     if show_quick_replies(s, width) { total += REPLY_HEIGHT + gap }
     if !s.media_preview.items.is_empty() { total += 40.0 + gap }
     let ctrl_h = plugin_slot_strip_height(s, "composer.controls")
     if ctrl_h > 0.0 { total += ctrl_h + gap }
+    if has_slot_views(s, "composer.suggestions") { total += plugin_slot_strip_height(s, "composer.suggestions") + gap }
+    total + composer_footer_height(s, height)
+}
+
+priv fn composer_footer_height(s: State, height: f32) -> f32 {
+    let gap = body_gap(height)
+    let total = 0.0f32
     let below_h = plugin_slot_strip_height(s, "composer.below")
     if below_h > 0.0 { total += below_h + gap }
     let foot_h = plugin_slot_strip_height(s, "composer.footer")
@@ -2591,8 +2603,17 @@ priv fn inline_strip_height(s: State, width: f32, height: f32) -> f32 {
     total
 }
 
+priv fn command_popover_bottom(s: State, width: f32, height: f32) -> f32 {
+    if chat_welcome(s) { return project_menu_bottom(s, width, height) }
+    BODY_BOTTOM + composer_footer_height(s, height) + COMPOSER_PAD + bloodlineui.CONTROL_HEIGHT + 5.0
+}
+
+priv fn command_popover_room(s: State, width: f32, height: f32) -> f32 {
+    std.f32.max(80.0, height - NAV_BAR_HEIGHT - command_popover_bottom(s, width, height) - 10.0)
+}
+
 priv fn composer_popover_bottom(s: State, width: f32, height: f32) -> f32 {
-    BODY_BOTTOM + composer_height(s, width) + inline_strip_height(s, width, height) + 8.0
+    composer_margin(s, width, height) + composer_height(s, width) + inline_strip_height(s, width, height) + 8.0
 }
 
 priv fn child_task_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: agent.Session) {
@@ -2687,13 +2708,13 @@ priv fn popover_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         else if s.controls.policy_open { std.f32.min(340.0, std.f32.max(280.0, vw - 24.0)) }
         else if s.controls.running_tasks_open { std.f32.min(356.0, std.f32.max(296.0, vw - 24.0)) }
         else { std.f32.min(440.0, std.f32.max(300.0, vw - 24.0)) }
-    let raw_x = if s.projects.open { col_left + PROJECT_X } else if detail || panels { vw - card_w - 12.0 } else if s.model_picker.open { col_left + MESSAGE_INSET - bloodlineui.CONTROL_INSET }
+    let raw_x = if s.projects.open { col_left + PROJECT_X } else if detail || panels { vw - card_w - 12.0 } else if s.model_picker.open { col_left + model_trigger_inset(s, vw) }
         else if s.controls.running_tasks_open && s.conversation.feed.task_y.is_some() { col_left + MESSAGE_INSET }
         else if right_aligned { col_right - card_w }
         else if s.controls.policy_open { col_left + 120.0 }
         else { col_left }
     let anchor_x = std.f32.max(12.0, std.f32.min(vw - card_w - 12.0, raw_x))
-    let bottom_y = if s.projects.open { project_menu_bottom(s, vw, vh) } else if detail || panels { 12.0f32 } else if s.model_picker.open { MODEL_POPOVER_BOTTOM }
+    let bottom_y = if s.projects.open { project_menu_bottom(s, vw, vh) } else if detail || panels { 12.0f32 } else if s.model_picker.open || s.context_monitor.open || s.controls.policy_open { command_popover_bottom(s, vw, vh) }
         else if s.controls.running_tasks_open { task_layout(s, vw, vh).bottom }
         else { composer_popover_bottom(s, vw, vh) }
     let host_st = v.style(ui.Style { overlay: true, transition: .Snap })

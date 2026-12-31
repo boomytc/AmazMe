@@ -97,7 +97,7 @@ priv fn context_ring_trigger(mon: ContextMonitorState, mut v: ui.View<Msg>, t: b
     let fill_bps = std.num.min(mon.metrics.fill_bps, 10_000)
     let frac = fill_bps.to_f32() / 10_000.0
     let ring_color = bloodlineui.color(context_ring_ink(mon, t))
-    let track_color = bloodlineui.color(t.border)
+    let track_color = ui.Color.from_rgb(t.muted, if t.dark { 0.72 } else { 0.64 })
     let btn_st = v.style(ui.Style {
         radius: bloodlineui.CONTROL_RADIUS, squircle: true, corners: .Squircle
         bg: .Some(glass_pill_bg(t, mon.open))
@@ -206,9 +206,10 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
     let fill_ink = context_ring_ink(mon, t)
     let inner_st = v.style(glass_inner_card_style(s, t, true))
 
-    v.col("context-monitor", ui.Box {
+    v.scroll("context-monitor", ui.Box {
+        max_h: command_popover_room(s, v.width(), v.height())
         w: .Fixed { pt: card_w }, gap: 10.0, pad: ui.Insets.all(14.0)
-        style: v.style(glass_popover_style(s, t, popover_radius(s)))
+        style: v.style(solid_popover_style(s, t))
     }) { mut v =>
         v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
         // 1. Header: 上下文 + % badge + one-click 压缩 (auto_compact) + refresh + close

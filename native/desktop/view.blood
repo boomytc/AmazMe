@@ -372,7 +372,7 @@ priv fn composer(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         let width = draft_width_for(s, v.width())
         draw_note(s.note, mut v, t, width, if s.book.chat { "对话输入" } else { "检查备注" },
             if s.book.chat { prompt_hint(s.book) } else { "添加检查备注（可选）" }, completing(s))
-        let gap = if content_width_for(s, v.width()) < 560.0 { bloodlineui.SPACE_XS } else { bloodlineui.SPACE_SM }
+        let gap = commands_gap(s, v.width())
         v.row("commands", ui.Box { gap, align: .Center }) { mut v =>
             if s.book.chat { chat_controls(s, mut v, t, gap) }
             else {
@@ -466,7 +466,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                     v.decorative()
                 }
             }
-            v.col("body", ui.Box { h: .Fill, gap: body_gap(v.height()), pad: ui.Insets { left: pad, right: pad, top: 0.0, bottom: BODY_BOTTOM } }) { mut v =>
+            v.col("body", ui.Box { h: .Fill, gap: body_gap(v.height()), pad: ui.Insets { left: pad, right: pad, top: 0.0, bottom: composer_margin(s, vw, v.height()) } }) { mut v =>
                 toolbar(s, mut v, t, compact)
                 if finding_text(s) { lookup_panel(s, mut v, t); return }
                 if s.book.chat {

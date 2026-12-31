@@ -224,7 +224,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         pause_controls(s, mut v, t, c)
         return
     }
-    let voice = !compact_bar && voice_available(s)
+    let voice = (!compact_bar || (ordinary && !active)) && voice_available(s)
     let context = ordinary && !in_ime && ext_enabled(s, "amazme.context-monitor")
     let detach = ordinary && !in_ime && !active && attached(s) > 0
     let followup = ordinary && !in_ime && !pending && active && !s.note.doc.text().trim().is_empty() &&
@@ -237,7 +237,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         let pol = s.controls.policy_grant
         let pol_label = if pol.revoked { "已撤销" } else { policy_mode_short(pol.mode) }
         let archived = s.conversation.view is .Some(c) && c.archived
-        let send_options = !s.book.folder.is_empty() && !active && !archived && !compact_bar && !in_ime
+        let send_options = show_composer_insert(s)
         // Count the same controls we draw. Reserve the trailing action and the flexible status slot first.
         let last = if archived {
             if s.conversation.panel == "details" { 0.0f32 } else { bloodlineui.action_width(mut v, "恢复会话") }
@@ -253,13 +253,22 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         }
         if followup { room -= bloodlineui.action_width(mut v, "插话") + bloodlineui.action_width(mut v, "排队") + gap * 2.0 }
         if !hint.is_empty() { room -= v.measure_text(hint, ui.Font { size_pt: 12.5 }).ceil() }
+        if send_options {
+            icon_button(mut v, "attach-image", .Plus, "附带图片", t,
+                bloodlineui.Action { kind: .Ghost, disabled: pending }, control(.PickImage))
+            if s.book.goal_mode {
+                icon_button(mut v, "goal-toggle", .Target, "目标验证：已开启", t,
+                    bloodlineui.Action { kind: .Ghost, selected: true, disabled: pending }, chat(.ToggleGoalMode),
+                    "关闭目标复核")
+            }
+        }
         let model_ready = !needs_model_choice(s)
         let spec = active_model_spec(s.model_picker)
         let model_lbl = if model_ready { spec.name.clone() } else { "选择模型" }
         let effort = if model_ready && spec.thinking_levels.len() > 1 { s.model_picker.selected_thinking.clone() } else { "" }
         let detail = if model_ready && s.model_picker.zdr_required {
-            if effort.is_empty() { "ZDR" } else { "$effort · ZDR" }
-        } else if effort == "off" { "" } else { effort.clone() }
+            if effort.is_empty() || effort == "off" { "ZDR" } else { "${thinking_label(effort)} · ZDR" }
+        } else if effort == "off" { "" } else { thinking_label(effort) }
         composer_dropdown_trigger(s, mut v, "model", model_lbl, s.model_picker.open,
             if model_ready { t.text } else { t.warning }, bloodlineui.CONTROL_INSET, TRIGGER_PAD, t, control(.ToggleModelPicker),
             .None, model_ready && s.model_picker.fast_mode && spec.fast_eligible, detail, room)
@@ -273,15 +282,6 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
             composer_dropdown_trigger(s, mut v, "policy-pill", pol_label, s.controls.policy_open, pol_ink,
                 TRIGGER_PAD, TRIGGER_PAD, t, control(.TogglePolicyPopover), .Some(.Shield), false)
             hint_for(mut v, "权限模式：${policy_mode_label(pol.mode)} — 点击切换", t, "policy-pill")
-            if send_options {
-                icon_button(mut v, "attach-image", .Plus, "附带图片", t,
-                    bloodlineui.Action { kind: .Ghost, disabled: pending }, control(.PickImage))
-                if s.book.goal_mode {
-                    icon_button(mut v, "goal-toggle", .Target, "目标验证：已开启", t,
-                        bloodlineui.Action { kind: .Ghost, selected: true, disabled: pending }, chat(.ToggleGoalMode),
-                        "关闭目标复核")
-                }
-            }
         }
     }
     if hint.is_empty() { v.spacer("help", .Fill, .Hug) }
@@ -316,7 +316,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         let disabled = if active { pending || in_ime || !s.online } else { !can_post(s) }
         if active || ordinary {
             let shortcut = if active { "⌘." } else if s.book.command_enter { "⌘回车" } else { "回车发送，⇧回车换行" }
-            icon_button(mut v, "start", if active { .Stop } else { .Send }, if active { "停止" } else { "发送" }, t,
+            icon_button(mut v, "start", if active { .Stop } else { .ArrowUp }, if active { "停止" } else { "发送" }, t,
                 bloodlineui.Action { kind: if active { .Secondary } else { .Primary }, disabled }, move action, shortcut)
         } else {
             bloodlineui.action(mut v, "start", submit_label(s.book.intent), t,
@@ -368,5 +368,5 @@ priv fn conversation(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             return
         }
         dialogue(s, mut v, t, c)
-    } else { greeting(s, mut v, t) }
+    } else { v.spacer("opening-session", .Fill, .Fill) }
 }

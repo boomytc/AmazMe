@@ -43,7 +43,7 @@ def window(fixture, clients):
             ui.visible("选择模型，当前 Orchard Two")
             ui.act("right")
             ui.act("escape")
-            ui.visible("Orchard Two", "· high")
+            ui.visible("Orchard Two", "· 高")
             ui.act("type", "检查所选模型")
             until(lambda: ui.drafts() == ["检查所选模型"], "first draft")
             ui.act("press", "发送")
@@ -54,9 +54,9 @@ def window(fixture, clients):
             assert (state["provider"], state["model"], state["thinking"]) == ("ollama", "orchard:two", "high")
             assert state["phase"] == "done" and state["turn"] == 1
             ui.act("press", "新建对话")
-            ui.visible("切换工作区，当前 project", "Orchard Two", "· high")
+            ui.visible("切换工作区，当前 project", "Orchard Two", "· 高")
         with ui.open("--folder", lab.folder, isolated=True):
-            ui.visible("Orchard Two", "· high")
+            ui.visible("Orchard Two", "· 高")
             assert len(lab.agent("list")["sessions"]) == 1
     print("ok • first send used the picked local-only model and effort, restored on the next draft and restart")
 

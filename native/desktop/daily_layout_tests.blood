@@ -116,7 +116,7 @@ test "the native drag region stays clear and a resting conversation uses no stat
             assert aligned(hit.y + hit.h / 2.0, title.y + title.h / 2.0)
         }
         let initial = box(scene, input)
-        assert initial.h == 82.0 && initial.y + initial.h == 520.0 - BODY_BOTTOM
+        assert initial.h == 90.0 && initial.y + initial.h == 520.0 - BODY_BOTTOM
         let field = input.child("note")
         click(mut scene, mut s, field)
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -395,8 +395,7 @@ test "composer keeps follow-up controls and the stop button in bounds for wide m
                 assert steer.w >= 46.0 && queue.w >= 46.0
                 assert policy_name.w + 0.5 >= win.measure_text("确认", 13.5, ui.FACE_MEDIUM, "")
                 if custom {
-                    let suffix = if width == 1080.0 || width == 1098.0 { "中 · ZDR" } else { "· medium · ZDR" }
-                    assert aligned(box(scene, detail).w, win.measure_text(suffix, 13.0, ui.FACE_REGULAR, ""))
+                    assert aligned(box(scene, detail).w, win.measure_text("· 中 · ZDR", 13.0, ui.FACE_REGULAR, ""))
                 } else { assert scene.rect_of(detail).is_none() }
                 assert model.x + model.w <= policy.x && policy.x + policy.w <= steer.x
                 assert steer.x + steer.w <= queue.x && queue.x + queue.w <= stop.x

@@ -1,0 +1,90 @@
+namespace desktop
+
+test "the empty editor, project and mark form one centered group and keep the first line still" {
+    for size in [(600.0f32,520.0f32), (824.0,680.0), (1080.0,520.0), (1120.0,760.0), (1520.0,1040.0)] {
+        let (width, height) = size
+        let s = chat_demo()
+        s.book.folder = "/demo"
+        s.book.right_pane = "new"
+        s.conversation.viewport = width
+        s.conversation.viewport_h = height
+        s.controls.providers_status_loaded = true
+        s.controls.provider_configured.insert("deepseek", true)
+        let scene = ui.Scene.open<Msg>(4096, width, height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let body = ui.key("root").child("body")
+        let input = body.child("composer")
+        let commands = input.child("commands")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let first = box(scene, input)
+        let mark = box(scene, body.child("welcome").child("emblem"))
+        let title = box(scene, body.child("welcome").child("title"))
+        let project = box(scene, body.child("location").child("workspace-pill"))
+        let add = box(scene, commands.child("attach-image"))
+        let model = box(scene, commands.child("model"))
+        assert mark.y >= NAV_BAR_HEIGHT && mark.y+mark.h <= title.y
+        assert aligned(mark.x + mark.w/2.0, first.x + first.w/2.0)
+        assert title.y + title.h <= project.y && project.y + project.h <= first.y
+        assert project.y - title.y - title.h < 48.0
+        assert ((mark.y + first.y + first.h) / 2.0 - (height + NAV_BAR_HEIGHT) / 2.0).abs() < 32.0
+        assert add.x + add.w <= model.x && aligned(model.x, first.x + model_trigger_inset(s, width))
+        act(mut s, .Typed { value: "第一行\n第二行\n第三行\n第四行" })
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let full = box(scene, input)
+        assert aligned(first.y, full.y) && full.h == input_height(4)
+        assert full.y + full.h <= height - BODY_BOTTOM
+        act(mut s, control(.ToggleModelPicker))
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let pop = box(scene, popover_anchor().child("model-picker"))
+        let trigger = box(scene, commands.child("model"))
+        assert pop.y >= NAV_BAR_HEIGHT && pop.x+pop.w <= width
+        assert aligned(pop.x, trigger.x) && pop.y + pop.h <= project.y && box(scene, input) == full
+    }
+}
+
+test "short welcome windows keep menus above the draft and expose the last permission controls" {
+    let body = ui.key("root").child("body")
+    let input = body.child("composer")
+    for menu in ["policy-panel", "context-monitor", "model-picker", "slash"] {
+        let s = chat_demo()
+        s.conversation.viewport = 600.0
+        s.conversation.viewport_h = 520.0
+        s.controls.providers_status_loaded = true
+        s.controls.provider_configured.insert("deepseek", true)
+        let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let field = box(scene, input.child("note"))
+        let location = box(scene, body.child("location").child("workspace-pill"))
+        if menu == "policy-panel" { act(mut s, control(.TogglePolicyPopover)) }
+        else if menu == "context-monitor" { s.context_monitor.open = true }
+        else if menu == "model-picker" { act(mut s, control(.OpenModelCatalog)) }
+        else { act(mut s, .Typed { value: "/" }) }
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let id = if menu == "slash" { body.child("slash") } else { popover_anchor().child(menu) }
+        let rect = box(scene, id)
+        let bottom = rect.y + rect.h
+        assert rect.y >= NAV_BAR_HEIGHT && bottom <= field.y
+        assert rect.x >= 8.0 && rect.x + rect.w <= 592.0
+        assert box(scene, input.child("note")) == field
+        if menu != "slash" {
+            assert bottom <= location.y && box(scene, body.child("location").child("workspace-pill")) == location
+            assert scene.rect_of(body.child("welcome").child("title")).is_none()
+        }
+        if menu == "policy-panel" {
+            let last = box(scene, id.child("modes").child("ops").child("refresh"))
+            assert last.y + last.h <= bottom
+        }
+        if menu == "model-picker" {
+            let footer = box(scene, id.child("foot"))
+            assert footer.y + footer.h <= bottom + 1.0
+        }
+    }
+}

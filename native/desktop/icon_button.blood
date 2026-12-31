@@ -118,7 +118,7 @@ priv fn icon_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: 
     let owner = v.scope_id().child(key)
     let filled = style.kind == .Primary || style.kind == .Danger
     let quiet = style.kind == .Ghost && !style.selected
-    let primary = style.kind == .Primary && symbol is .Send | .Play | .Check | .Forward
+    let primary = style.kind == .Primary && symbol is .Send | .ArrowUp | .Play | .Check | .Forward
     let interrupt = symbol == .Stop && style.kind != .Danger
     let accent = bloodlineui.color(if primary { t.panel } else { t.text })
     let base = if quiet { ui.Color.clear() }

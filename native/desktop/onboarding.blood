@@ -5,8 +5,10 @@ priv fn project_picker(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, disabled: blocked(s) }, Msg.Pick, "⌘O")
 }
 
-priv fn chat_welcome(s: State) -> bool {
-    if !conversation_page(s) || completing(s) { return false }
+priv fn chat_welcome(s: State) -> bool { welcome_canvas(s) && !completing(s) }
+
+priv fn welcome_canvas(s: State) -> bool {
+    if !conversation_page(s) { return false }
     if s.conversation.view is .Some(c) { return is_empty_session(s, c) }
     s.book.session.is_empty()
 }
@@ -19,14 +21,35 @@ priv fn needs_model_setup(s: State) -> bool {
     (s.conversation.config_known || s.controls.providers_status_loaded) && !any_provider_ready(s)
 }
 
+@derive(Copy)
+priv struct GreetingSize {
+    mark: f32
+    title: f32
+    gap: f32 = 10.0
+    bottom: f32
+}
+
+priv fn greeting_size(height: f32) -> GreetingSize {
+    if height < 620.0 { GreetingSize { mark: 40.0, title: 22.0, bottom: 12.0 } }
+    else { GreetingSize { mark: 46.0, title: 26.0, bottom: 22.0 } }
+}
+
 priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let compact = v.height() < 620.0
+    if s.model_picker.open || s.projects.open || s.context_monitor.open || s.controls.policy_open {
+        v.spacer("welcome", .Fill, .Fill)
+        return
+    }
+    let size = greeting_size(v.height())
     let setup = needs_model_setup(s)
-    v.col("welcome", ui.Box { h: .Fill, gap: 16.0, align: .Center, justify: .Center }) { mut v =>
-        icons.icon(mut v, "emblem", .Mark, if compact { 36.0 } else { 48.0 }, t.muted)
+    v.col("welcome", ui.Box {
+        h: .Fill, gap: size.gap, align: .Center, justify: .End, pad: ui.Insets { bottom: size.bottom }
+    }) { mut v =>
+        let brand = icon_tone(s.book.icon.colors, t.dark)
+        let ink = if icon_contrast(brand.ink, t.panel) >= 3.0 { brand.ink } else { t.text }
+        draw_mark(mut v, "emblem", s.book.icon.pen, size.mark, ink)
         v.decorative()
         v.text_box("title", if setup { "配置模型后开始对话" } else { "今天想构建什么？" }, .Hug, .Hug, v.style(ui.Style {
-            font: theme_font(s, if compact { 22.0 } else { 26.0 }, false)
+            font: theme_font(s, size.title)
             color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
         }))
         v.describe_heading()
@@ -38,7 +61,7 @@ priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }
 }
 
-priv const PROJECT_X: f32 = 44.0
+priv const PROJECT_X: f32 = 6.0
 priv const PROJECT_H: f32 = 36.0
 priv const PROJECT_W: f32 = 272.0
 
@@ -48,12 +71,7 @@ priv fn project_strip(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let disabled = blocked(s) || composing(s.note)
     let font = theme_font(s, 13.0, false)
     let label = nav_label(mut v, name, content_width_for(s, v.width()) - PROJECT_X - 76.0, font)
-    v.row("location", ui.Box { h: .Fixed { pt: PROJECT_H }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        v.row("local", ui.Box { w: .Fixed { pt: PROJECT_X - 8.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            icons.icon(mut v, "device", .Terminal, 16.0, t.muted)
-        }
-        v.describe_label("此计算机")
-        hint_for(mut v, "此计算机", t, "local")
+    v.row("location", ui.Box { h: .Fixed { pt: PROJECT_H }, align: .Center, pad: ui.Insets.xy(PROJECT_X, 0.0) }) { mut v =>
         v.row("workspace-pill", ui.Box {
             w: .Hug, h: .Fixed { pt: 30.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
             style: v.style(ui.Style {
@@ -64,7 +82,7 @@ priv fn project_strip(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         }) { mut v =>
             icons.icon(mut v, "folder", .Folder, 15.0, t.muted)
             v.text_box("proj", label, .Hug, .Hug, v.style(ui.Style {
-                font, color: .Some(bloodlineui.color(if disabled || !chosen { t.muted } else { t.text })), text_trim: .Cap
+                font, color: .Some(bloodlineui.color(if disabled { t.muted } else { t.text })), text_trim: .Cap
             }))
             icons.icon(mut v, "caret", .ChevronDown, 12.0, t.muted)
             v.decorative()
