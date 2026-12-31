@@ -552,6 +552,12 @@ priv fn theme_for(s: State) -> bloodlineui.Theme {
 // Dense menus and logs need an opaque surface over the conversation.
 priv fn solid_popover_style(s: State, t: bloodlineui.Theme, tint: f32 = 0.0) -> ui.Style {
     let style = display_surface(true, glass_popover_style(s, t, 17.0))
+    // The anchor owns the entrance. A second layout spring would move the
+    // search field and result rows as filtering changes the card's height.
+    style.transition = .Snap
+    style.animate = false
+    style.fade_enter = false
+    style.enter_dy = 0.0
     style.border = .Some(ui.Color.from_rgb(t.text, 0.12))
     style.bg = .Some(bloodlineui.color(popover_surface(t)).mix_srgb(bloodlineui.color(t.accent), tint))
     style

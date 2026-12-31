@@ -1,0 +1,81 @@
+namespace desktop
+
+test "menu entrance moves the whole surface without losing readability, input coverage or a settled layout" {
+    for flags in [0u32, 1, 2, 3] {
+        let s = chat_demo()
+        s.conversation.viewport = 600.0
+        s.conversation.viewport_h = 520.0
+        let _ = apply_display_options(mut s, flags)
+        let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+        defer scene.close()
+        scene.prefer(window_spec(s).motion)
+        let sh = ui.FakeShell {}
+        let start = 1_000_000_000u64
+        scene.input(mut s, .Tick { now_ns: start })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let body = ui.key("root").child("body").child("composer")
+        let resting = box(scene, body)
+        click(mut scene, mut s, body.child("commands").child("model"))
+        let menu = picker_id()
+        let shade = ui.key("root").child("popover-host").child("backdrop").child("scrim")
+        let initial = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+        let last_y = 520.0f32
+        let last_alpha = 0.0f32
+        let spacing = 0.0f32
+        for frame in 0..18u64 {
+            scene.input(mut s, .Tick { now_ns: start + frame * 16_666_667 })
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            let .Some(ix) = scene.slab.shown.find(menu) else { assert false; return }
+            let alpha = scene.slab.shown.alpha[ix]
+            let card = box(scene, menu)
+            let header = box(scene, menu.child("header"))
+            if frame == 0 {
+                initial = card
+                spacing = header.y - card.y
+                assert (alpha < 1.0) == (flags == 0)
+            }
+            assert alpha >= 0.83 && alpha >= last_alpha && alpha <= 1.0 && card.y <= last_y
+            assert aligned(header.y - card.y, spacing)
+            assert card.w == initial.w && card.h == initial.h && card.x == initial.x
+            assert box(scene, shade) == ui.Rect.new(0.0, 0.0, 600.0, 520.0)
+            assert box(scene, body) == resting
+            if frame >= 7 { assert initial.y - card.y <= 3.01 && alpha > 0.99 }
+            if s.host_reduced_transparency || reduced_motion(s) { assert alpha == 1.0 }
+            if reduced_motion(s) { assert initial == card }
+            last_y = card.y
+            last_alpha = alpha
+        }
+        assert last_alpha == 1.0 && !scene.wants_frame()
+        if !reduced_motion(s) { assert initial.y - last_y > 1.0 }
+    }
+}
+
+test "an immediate catalog click and typing during menu entrance stay in the focused search field" {
+    let s = chat_demo()
+    s.conversation.viewport = 600.0
+    s.conversation.viewport_h = 520.0
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    let sh = ui.FakeShell {}
+    scene.input(mut s, .Tick { now_ns: 1_000_000_000 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let body = ui.key("root").child("body").child("composer")
+    click(mut scene, mut s, body.child("commands").child("model"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let menu = picker_id()
+    click(mut scene, mut s, menu.child("header").child("open-catalog"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let search = menu.child("search-row").child("box").child("search")
+    assert scene.focused() == search
+    scene.input(mut s, .Commit { text: "flash", composed: false })
+    scene.input(mut s, .Tick { now_ns: 1_016_666_667 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.model_picker.query == "flash" && s.note.doc.len() == 0 && scene.focused() == search
+    assert apply_display_options(mut s, 1)
+    scene.prefer(window_spec(s).motion)
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let .Some(i) = scene.slab.shown.find(menu) else { assert false; return }
+    assert scene.slab.shown.alpha[i] == 1.0 && scene.focused() == search
+    assert !scene.wants_frame() && s.conversation.plan.is_none()
+}
