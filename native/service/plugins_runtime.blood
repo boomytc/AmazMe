@@ -377,41 +377,17 @@ priv fn flush_plugin_host_mutations(mut a: Assistant)
         }
     }
 
-    // Flush session.append_usage into usage_ledger and drain unbounded host vec
+    // Each accepted callback is an independent ledger entry.
     let dirty_usage = std.mem.take(mut a.plugins.sup.host.dirty_session_usage)
-    a.plugins.sup.host.session_usage_records.clear()
-    for raw_u in dirty_usage {
-        let doc = std.json.Cursor.new(raw_u)
-        let sid = (try doc.str_or("sessionId", "")).ok() ?? ""
-        if sid.is_empty() { continue }
-        let rec_opt = (try doc.get_field("record")).ok() ?? .None
-        let .Some(rec) = rec_opt else { continue }
-        let kind = (try rec.str_or("kind", "plugin")).ok() ?? "plugin"
-        let prov = (try rec.str_or("provider", "")).ok() ?? ""
-        let mod_id = (try rec.str_or("model", "")).ok() ?? ""
-        let in_tok = 0u64
-        let out_tok = 0u64
-        let cr_tok = 0u64
-        let cw_tok = 0u64
-        let cost_micros = 0u64
-        if (try rec.get_field("usage")) is .Ok(.Some(u)) {
-            in_tok = ((try u.opt_u64("input")).ok() ?? .None) ?? 0u64
-            out_tok = ((try u.opt_u64("output")).ok() ?? .None) ?? 0u64
-            cr_tok = ((try u.opt_u64("cacheRead")).ok() ?? .None) ?? 0u64
-            cw_tok = ((try u.opt_u64("cacheWrite")).ok() ?? .None) ?? 0u64
-            if (try u.get_field("cost")) is .Ok(.Some(cobj)) {
-                if (try cobj.get_field("total")) is .Ok(.Some(tv)) {
-                    let f = (try tv.as_f64()).ok() ?? 0.0
-                    if f > 0.0 { cost_micros = (f * 1_000_000.0 + 0.5).to_u64() }
-                }
-            }
-        }
-        let seq = a.plugins.next_msg_seq
-        a.plugins.next_msg_seq += 1
-        agentdb.record_usage_entry(
-            mut a.db, sid, 1_000_000_000 + seq, "plugin-$seq", 0,
-            prov, mod_id, kind, in_tok + out_tok, in_tok, out_tok, cr_tok, cw_tok, 0, cost_micros, false, now,
-        )?
+    let rejected_usage = false
+    for item in dirty_usage {
+        if !agentdb.append_plugin_usage(mut a.db, item.session_id, item.record, now)? { rejected_usage = true }
+    }
+    if rejected_usage {
+        a.plugins.sup.host.notifications.push(plugins.RpcFrame {
+            kind: .Notification, method: "ui.notify"
+            params_json: "{\"message\":\"插件用量未保存，请核对目标会话。\",\"level\":\"warning\"}"
+        })
     }
 
     let dirty_ed = std.mem.take(mut a.plugins.sup.host.dirty_editor_actions)

@@ -195,6 +195,47 @@ pub enum RpcPollStatus {
 // Host Callback Runtime (Capability-Checked, data_owner-Scoped)
 // ============================================================================
 
+pub struct SessionUsageMutation {
+    pub session_id: str
+    pub record: providers.UsageRecord
+}
+
+priv fn usage_amount(doc: std.json.Cursor, key: str) -> u64 fails { std.json.Bad } {
+    let .Some(value) = doc.get_field(key)? else { return 0 }
+    if value.kind()? is .Null { return 0 }
+    value.as_u64()?
+}
+
+priv fn usage_mutation(doc: std.json.Cursor, origin: str) -> Option<SessionUsageMutation> fails { std.json.Bad } {
+    let sid = doc.str_or("sessionId", "")?
+    if sid.is_empty() || (!origin.is_empty() && sid != origin) { return .None }
+    let .Some(record) = doc.get_field("record")? else { return .None }
+    if !(record.kind()? is .Object) { return .None }
+    let r = providers.UsageRecord {
+        provider: (try record.str_or("provider", "")).ok() ?? ""
+        model: (try record.str_or("model", "")).ok() ?? ""
+        role: (try record.str_or("kind", "plugin")).ok() ?? "plugin"
+    }
+    if record.get_field("usage")? is .Some(u) && !(u.kind()? is .Null) {
+        if !(u.kind()? is .Object) { return .None }
+        r.input_tokens = usage_amount(u, "input")?
+        r.output_tokens = usage_amount(u, "output")?
+        r.cache_read = usage_amount(u, "cacheRead")?
+        r.cache_write = usage_amount(u, "cacheWrite")?
+        if u.get_field("cost")? is .Some(cost) && !(cost.kind()? is .Null) {
+            if !(cost.kind()? is .Object) { return .None }
+            if cost.get_field("total")? is .Some(value) && !(value.kind()? is .Null) {
+                let amount = value.as_f64()?
+                let micros = amount * 1_000_000.0 + 0.5
+                if !(amount >= 0.0 && micros < std.i64.MAX.to_u64().to_f64()) { return .None }
+                r.cost_micros = micros.to_u64()
+            }
+        }
+    }
+    if !providers.valid_plugin_usage(r) { return .None }
+    .Some(SessionUsageMutation { session_id: sid, record: move r })
+}
+
 pub struct HostRuntime {
     pub instance_home: str = ""
     pub slots: SlotRegistry = SlotRegistry.new()
@@ -216,7 +257,6 @@ pub struct HostRuntime {
     pub session_models: Map<str, str> = Map.new()
     pub session_thinking_levels: Map<str, str> = Map.new()
     pub session_messages: Vec<str> = []
-    pub session_usage_records: Vec<str> = []
     pub dialog_responses: Map<str, UiDialogResult> = Map.new()
     pub dynamic_providers: Map<str, str> = Map.new()
     pub unregistered_providers: Vec<str> = []
@@ -232,7 +272,7 @@ pub struct HostRuntime {
     pub dirty_session_thinking: Vec<SessionThinkingMutation> = []
     pub dirty_active_tools: Vec<SessionActiveToolsMutation> = []
     pub dirty_session_messages: Vec<SessionMessageMutation> = []
-    pub dirty_session_usage: Vec<str> = []
+    pub dirty_session_usage: Vec<SessionUsageMutation> = []
     pub dirty_dynamic_providers: Vec<DynamicProviderMutation> = []
     pub ui_dirty: bool = false
 }
@@ -315,8 +355,9 @@ pub fn HostRuntime.dispatch_callback(
         "session.snapshot" => rt.handle_session_snapshot(doc)
         "session.append_entry" => rt.handle_session_append_entry(doc)
         "session.append_usage" => {
-            rt.session_usage_records.push(params_json.clone())
-            rt.dirty_session_usage.push(params_json.clone())
+            let item = usage_mutation(doc, session_id) catch { std.json.Bad { .. } => .None }
+            let .Some(mutation) = item else { return .Err((ERR_INVALID_PARAMS, "invalid session usage record")) }
+            rt.dirty_session_usage.push(mutation.clone())
             .Ok("{\"ok\":true}")
         }
         "session.set_label" => rt.handle_session_set_label(doc)

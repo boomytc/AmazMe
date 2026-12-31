@@ -336,6 +336,8 @@ All Pi 1.12.0 lifecycle & mutating hooks are supported:
 
 ---
 
+Each accepted `session.append_usage` queues a separate report, including repeated values. A session-bound caller must use its own session ID. The host checks `usage.input`, `output`, `cacheRead` and `cacheWrite` as integers from 0 through 1,000,000,000 each. It rounds the nonnegative USD amount in `usage.cost.total` to the nearest microdollar, up to 9,223,372,036,854 microdollars. Missing or null amounts count as zero. Invalid values return `ERR_INVALID_PARAMS`. A successful reply confirms queuing. If the destination is missing when the queue drains, the host warns the user.
+
 A plugin withdrawing an unanswered dialog with a string request ID may send a `ui.dialog_cancel` notification with `{"id": string}` on the same connection. It has no reply. An explicit `timeoutMs` still applies while the host pauses the execution budget of an interactive command, shortcut or UI event. A dialog belonging to a session can only be listed and answered in that session. A selection must match a supplied option exactly.
 
 ## 7. Read-Only State Topics (`StateTopic`)

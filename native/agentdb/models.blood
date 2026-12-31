@@ -116,11 +116,52 @@ priv fn list_attachments(mut db: bsqlite.Database, req: agent.Request)
     agent.Reply { status: "ok", attachments: move out }
 }
 
+priv const PLUGIN_USAGE_BASE: u64 = 1_000_000_000
+
+// Reserve a new key above both the durable ledger and any native attempt
+// already issued. The service's in-memory callback IDs restart at one.
+priv fn next_plugin_usage(mut db: bsqlite.Database, sid: str) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let session = db.query_params("SELECT seq FROM sessions WHERE sid=?", [text(sid)])?
+    if session.is_empty() { return 0 }
+    let prior = db.query_params("SELECT seq FROM usage_ledger WHERE sid=? ORDER BY seq DESC LIMIT 1", [text(sid)])?
+    let last = std.num.max(PLUGIN_USAGE_BASE, integer(session, 0, 0)?)
+    if !prior.is_empty() { last = std.num.max(last, integer(prior, 0, 0)?) }
+    if last >= std.i64.MAX.to_u64() { 0 } else { last + 1 }
+}
+
+pub fn append_plugin_usage(mut store: Store, sid: str, record: providers.UsageRecord, now: u64)
+    -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !agentcore.identifier(sid) || !providers.valid_plugin_usage(record) || now > std.i64.MAX.to_u64() { return false }
+    store.db.transaction_immediate(|mut db: bsqlite.Database| -> bool {
+        let seq = next_plugin_usage(mut db, sid)?
+        if seq == 0 { return false }
+        record_usage_tx(mut db, sid, seq, "plugin-${seq - PLUGIN_USAGE_BASE}", 0, record.provider, record.model,
+            record.role, record.input_tokens + record.output_tokens, record.input_tokens, record.output_tokens,
+            record.cache_read, record.cache_write, 0, record.cost_micros, false, now, true)?
+        true
+    })?
+}
+
 priv fn record_usage_tx(mut db: bsqlite.Database, sid: str, seq: u64, run: str, turn: u64,
     provider: str, model: str, role: str, context_tokens: u64, input_tokens: u64, output_tokens: u64,
-    cache_read: u64, cache_write: u64, duration_ms: u64, cost_micros: u64, compacted: bool, now: u64)
+    cache_read: u64, cache_write: u64, duration_ms: u64, cost_micros: u64, compacted: bool, now: u64, append: bool = false)
     needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = db.exec_params("INSERT OR REPLACE INTO usage_ledger VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
+    // If a native attempt eventually reaches a historical plugin key, only
+    // re-key that report in this transaction. Never alter the attempt ID.
+    if !append && seq >= PLUGIN_USAGE_BASE {
+        let tag = "plugin-${seq - PLUGIN_USAGE_BASE}"
+        let collision = db.query_params("SELECT 1 FROM usage_ledger WHERE sid=? AND seq=? AND run=?",
+            [text(sid),num(seq),text(tag)])?
+        if !collision.is_empty() {
+            let free = next_plugin_usage(mut db, sid)?
+            if free == 0 { fail .Full }
+            let changed = db.exec_params("UPDATE usage_ledger SET seq=?,run=? WHERE sid=? AND seq=? AND run=?",
+                [num(free),text("plugin-${free - PLUGIN_USAGE_BASE}"),text(sid),num(seq),text(tag)])?
+            if changed != 1 { fail .Corrupt }
+        }
+    }
+    let verb = if append { "INSERT" } else { "INSERT OR REPLACE" }
+    let _ = db.exec_params("$verb INTO usage_ledger VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
         text(sid), num(seq), text(run), num(turn), text(provider), text(model), text(role),
         num(context_tokens), num(input_tokens), num(output_tokens), num(cache_read), num(cache_write),
         num(duration_ms), num(cost_micros), bsqlite.OwnedVal.bool(compacted), num(now)
@@ -131,8 +172,10 @@ pub fn record_usage_entry(mut store: Store, sid: str, seq: u64, run: str, turn: 
     provider: str, model: str, role: str, context_tokens: u64, input_tokens: u64, output_tokens: u64,
     cache_read: u64, cache_write: u64, duration_ms: u64, cost_micros: u64, compacted: bool, now: u64)
     needs { std.sys.Fs } fails { bsqlite.Error } {
-    record_usage_tx(mut store.db, sid, seq, run, turn, provider, model, role,
-        context_tokens, input_tokens, output_tokens, cache_read, cache_write, duration_ms, cost_micros, compacted, now)?
+    store.db.transaction_immediate(|mut db: bsqlite.Database| {
+        record_usage_tx(mut db, sid, seq, run, turn, provider, model, role,
+            context_tokens, input_tokens, output_tokens, cache_read, cache_write, duration_ms, cost_micros, compacted, now)?
+    })?
 }
 
 // The same children occur in many activity snapshots. Collapse identical

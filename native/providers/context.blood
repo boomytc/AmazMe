@@ -19,6 +19,14 @@ pub struct UsageRecord {
     pub compacted: bool = false
 }
 
+// Match the native model's token ceiling. Leave room in SQL's signed sum
+// for at least a million maximum-sized monetary reports.
+pub fn valid_plugin_usage(r: UsageRecord) -> bool {
+    let limit = 1_000_000_000u64
+    r.input_tokens <= limit && r.output_tokens <= limit && r.cache_read <= limit &&
+        r.cache_write <= limit && r.cost_micros <= std.i64.MAX.to_u64() / 1_000_000
+}
+
 /// Three-perspective context and usage summary:
 /// 1. Context occupancy (resets on compaction)
 /// 2. Current turn usage (since latest human message seq, including subagents)

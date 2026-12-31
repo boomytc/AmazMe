@@ -1,0 +1,56 @@
+namespace agentdb
+
+test "plugin usage keys persist per session without replacing attempts or same-time additions" {
+    provide { std.sys.MemFs } {
+        let d = open("/plugin-ledger.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        start_session(mut d, "other")?
+        let rec = providers.UsageRecord { role: "plugin", input_tokens: 8, output_tokens: 2, cost_micros: 12 }
+        assert append_plugin_usage(mut d, "s", rec, 5)?
+        assert append_plugin_usage(mut d, "s", rec, 5)?
+        assert append_plugin_usage(mut d, "other", rec, 5)?
+        let original = d.db.query("SELECT sid,run FROM usage_ledger WHERE seq=1000000001 ORDER BY sid")?
+        assert original.len() == 2 && cell(original, 0, 1)? == "plugin-1" && cell(original, 1, 1)? == "plugin-1"
+        let _ = d.db.exec("""
+            INSERT INTO attempts(sid,attempt,run,branch,kind,writing,resource,folder,phase,reserved,started,billed,input,output)
+            VALUES ('s',1000000001,'native','main','model',0,'','','done',0,20,1,100,10);
+            """)?
+        record_usage_entry(mut d, "s", 1_000_000_001, "native", 1, "openai", "gpt-5.4", "main",
+            110, 100, 10, 0, 0, 20, 200, false, 40)?
+        let saved = d.db.query("SELECT run,created FROM usage_ledger WHERE sid='s' ORDER BY seq")?
+        assert saved.len() == 3 && cell(saved, 0, 0)? == "native" && cell(saved, 1, 0)? == "plugin-2"
+        assert cell(saved, 2, 0)? == "plugin-3" && integer(saved, 2, 1)? == 5
+        let all = totals(mut d)?
+        assert all.settled == 1 && all.input == 100 && all.output == 10 && all.plugin_entries == 3
+        assert all.plugin_input == 24 && all.plugin_output == 6 && all.cost.reported_micros == 236
+        assert totals(mut d, "24h", 86_400_006)?.plugin_entries == 0
+        let req = agent.Request { op: "usage_detail", session: "s" }
+        let .Some(u) = request(mut d, req, 41)?.usage_detail else { assert false; return }
+        assert u.turn_input == 100 && u.session_input == 116 && u.global_tokens == 140
+    }
+}
+
+test "plugin usage rejects unrepresentable totals and exhausted keys without changing history" {
+    provide { std.sys.MemFs } {
+        let d = open("/usage-bounds.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let limit = std.i64.MAX.to_u64()
+        assert !append_plugin_usage(mut d, "missing", providers.UsageRecord {}, 1)?
+        for bad in [
+            providers.UsageRecord { input_tokens: limit },
+            providers.UsageRecord { input_tokens: limit, output_tokens: 1 },
+            providers.UsageRecord { cache_read: limit, cache_write: 1 },
+            providers.UsageRecord { cost_micros: limit },
+            providers.UsageRecord { cost_micros: std.u64.MAX }
+        ] { assert !append_plugin_usage(mut d, "s", bad, 1)? }
+        assert table_count(mut d.db, "usage_ledger", "s")? == 0
+        let valid = providers.UsageRecord { input_tokens: 1, cost_micros: 1 }
+        assert append_plugin_usage(mut d, "s", valid, 2)?
+        assert totals(mut d)?.plugin_input == 1
+        record_usage_entry(mut d, "s", limit, "old", 1, "local", "test", "main", 10, 5, 5, 0, 0, 0, 0, false, 2)?
+        assert !append_plugin_usage(mut d, "s", providers.UsageRecord {}, 3)?
+        assert table_count(mut d.db, "usage_ledger", "s")? == 2
+    }
+}

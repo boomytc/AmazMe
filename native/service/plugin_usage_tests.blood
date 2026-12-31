@@ -1,0 +1,66 @@
+namespace service
+
+test "plugin usage appends through host restart and reports a missing destination" {
+    provide { std.sys.SystemEnv, std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        for incarnation in 1..=2u64 {
+            let a = Assistant {
+                db: agentdb.open("/plugin-usage.db")?, plugins: new_plugin_manager("/demo")
+                home: "/demo", bin: "", steps: Vec.new<Attempt>(), wake: false
+            }
+            defer close_assistant(move a)
+            if incarnation == 1 {
+                let setup = agent.Request { op: "create", id: "open", session: "s", folder: "/demo" }
+                assert agentdb.request(mut a.db, setup, 1, "root")?.status == "ok"
+            }
+            let input = incarnation * 100
+            let req = """
+                {"sessionId":"s","record":{"kind":"plugin","provider":"custom","model":"manual","usage":{"input":$input,"output":5,"cost":{"total":0.01}}}}
+                """
+            let caps: Vec<str> = ["session:write"]
+            let key = plugins.session_key("probe", "s")
+            let ack = a.plugins.sup.host.dispatch_callback("p", "owner", key, caps, "session.append_usage", req, "s")
+            assert ack == .Ok("{\"ok\":true}")
+            flush_plugin_host_mutations(mut a)?
+            let all = agent.Request { op: "usage", text: "all" }
+            let .Some(u) = agentdb.request(mut a.db, all, 42)?.usage else { assert false; return }
+            assert u.plugin_entries == incarnation && u.plugin_input == (if incarnation == 1 { 100u64 } else { 300u64 })
+            assert u.cost.plugin_micros == incarnation * 10_000 && !a.wake && a.steps.is_empty()
+            assert a.plugins.sup.host.dirty_session_usage.is_empty() && a.plugins.notifications.is_empty()
+            let missing = "{\"sessionId\":\"missing\",\"record\":{\"usage\":{}}}"
+            assert a.plugins.sup.host.dispatch_callback("p", "owner", key, caps, "session.append_usage", missing, "") is .Ok(_)
+            flush_plugin_host_mutations(mut a)?
+            assert a.plugins.notifications.len() == 1 && a.plugins.notifications[0].level == "warning"
+            assert agentdb.request(mut a.db, all, 42)?.usage == .Some(u.clone())
+        }
+    }
+}
+
+test "plugin usage rejects invalid numbers before acknowledgment and accepts legacy empty fields" {
+    provide { std.sys.SystemProcess } {
+        let host = plugins.HostRuntime.new("/demo")
+        let caps: Vec<str> = ["session:write"]
+        let key = plugins.session_key("probe", "s")
+        for bad in [
+            "{\"input\":1000000001}", "{\"cost\":{\"total\":100000000}}",
+            "{\"input\":-1}", "{\"output\":18446744073709551615}", "{\"input\":9223372036854775807,\"output\":5}",
+            "{\"cacheRead\":9223372036854775807,\"cacheWrite\":2}", "{\"cost\":{\"total\":-1}}",
+            "{\"cost\":{\"total\":1e300}}", "{\"input\":\"bad\"}"
+        ] {
+            let req = "{\"sessionId\":\"s\",\"record\":{\"usage\":$bad}}"
+            let result = host.dispatch_callback("p", "owner", key, caps, "session.append_usage", req, "s")
+            assert result is .Err(pair) && pair.0 == plugins.ERR_INVALID_PARAMS
+        }
+        let cross_session = "{\"sessionId\":\"other\",\"record\":{\"usage\":{\"input\":1}}}"
+        let mismatch = host.dispatch_callback("p", "owner", key, caps, "session.append_usage", cross_session, "s")
+        assert mismatch is .Err(pair) && pair.0 == plugins.ERR_INVALID_PARAMS
+        assert host.dirty_session_usage.is_empty()
+        for record in ["{}", "{\"usage\":null}", "{\"kind\":null,\"usage\":{\"input\":null,\"cost\":{\"total\":null}}}"] {
+            let req = "{\"sessionId\":\"s\",\"record\":$record}"
+            assert host.dispatch_callback("p", "owner", key, caps, "session.append_usage", req, "s") is .Ok(_)
+        }
+        assert host.dirty_session_usage.len() == 3
+        for item in host.dirty_session_usage {
+            assert item.session_id == "s" && item.record.input_tokens == 0 && item.record.cost_micros == 0
+        }
+    }
+}
