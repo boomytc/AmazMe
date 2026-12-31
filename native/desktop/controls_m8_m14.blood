@@ -10,7 +10,7 @@ priv enum ControlAction {
     SearchSettings { query: str }
     CopySettingsText { value: str }
     RevealPath { path: str }
-    SetThemeMode { dark: bool }
+    SetThemeMode { mode: AppearanceMode }
     SetFollowupMode { mode: str }
     ToggleAutoTitle
     SetTitleModel { model: str }
@@ -1454,13 +1454,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .RevealPath { path } => {
             if !path.is_empty() { s.reveal_path = path.clone() }
         }
-        .SetThemeMode { dark } => {
-            if s.book.dark != dark {
-                s.book.dark = dark
-                s.dirty = true
-                sync_plugin_state_broadcasts(mut s)
-            }
-        }
+        .SetThemeMode { mode } => choose_appearance(mut s, mode)
         .SetFollowupMode { mode } => {
             if mode == "queue" || mode == "steer" {
                 s.controls.ui_prefs.followup_mode = mode.clone()

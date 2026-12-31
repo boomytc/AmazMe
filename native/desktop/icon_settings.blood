@@ -69,7 +69,7 @@ priv fn icon_edit(mut s: State, action: IconAction, sampled: bool = false) {
     match action {
         .Editor { show } => {
             s.icon_editor.editing = show
-            s.icon_editor.dark = s.book.dark
+            s.icon_editor.dark = dark_appearance(s)
             return
         }
         .Select { dark: target } => { s.icon_editor.dark = target; return }

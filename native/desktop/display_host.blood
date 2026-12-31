@@ -7,16 +7,51 @@ priv extern service DisplayHost {
     fn close() = "amazme_display_close"
 }
 
+@derive(Copy, Eq)
+priv enum AppearanceMode { System, Light, Dark }
+
+priv fn appearance_mode(s: State) -> AppearanceMode {
+    if s.launch_dark { return .Dark }
+    if s.book.follow_system { return .System }
+    if s.book.dark { .Dark } else { .Light }
+}
+
+priv fn dark_appearance(s: State) -> bool {
+    match appearance_mode(s) {
+        .System => s.host_dark
+        .Light => false
+        .Dark => true
+    }
+}
+
+priv fn choose_appearance(mut s: State, mode: AppearanceMode) {
+    let was_dark = dark_appearance(s)
+    // An explicit choice ends --dark, even when it matches the saved choice.
+    s.launch_dark = false
+    if appearance_mode(s) != mode {
+        s.book.follow_system = mode == .System
+        if mode != .System { s.book.dark = mode == .Dark }
+        s.dirty = true
+    }
+    if was_dark != dark_appearance(s) { sync_plugin_state_broadcasts(mut s) }
+}
+
 priv fn reduced_motion(s: State) -> bool {
     s.book.reduced_motion || s.host_reduced_motion
 }
 
-// A user who has explicitly reduced motion can later switch back to the latest
-// system setting. Only a visible change needs to invalidate the window.
+// Keep the latest host values even behind an explicit preference. Passive
+// changes only invalidate visible effects and never rewrite the draft book.
 priv fn apply_display_options(mut s: State, flags: u32) -> bool {
     let motion = reduced_motion(s)
     let transparent = s.host_reduced_transparency
+    let was_dark = dark_appearance(s)
     s.host_reduced_motion = flags & 1 != 0
     s.host_reduced_transparency = flags & 2 != 0
+    s.host_dark = flags & 4 != 0
+    if was_dark != dark_appearance(s) {
+        sync_plugin_state_broadcasts(mut s)
+        return true
+    }
     motion != reduced_motion(s) || transparent != s.host_reduced_transparency
 }

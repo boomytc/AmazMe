@@ -702,7 +702,7 @@ priv fn settings_appearance_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.T
     if s.icon_editor.editing { icon_editor_view(s, mut v, t); return }
     v.row("app-icon", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 8.0),
         style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
-        icon_tile(mut v, "icon", icon_tone(s.book.icon.colors, s.book.dark), s.book.dark, s.book.icon.pen, 40.0)
+        icon_tile(mut v, "icon", icon_tone(s.book.icon.colors, t.dark), t.dark, s.book.icon.pen, 40.0)
         v.col("description", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
             line(mut v, "name", "应用图标", t.text, 13.0, true)
             line(mut v, "caption", "深浅配色、连笔风格与菜单栏", t.muted, 12.0, false)

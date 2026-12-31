@@ -1,0 +1,142 @@
+namespace desktop
+
+test "only a new profile follows system appearance by default, and a launch override never leaks into drafts" {
+    provide { std.sys.MemFs } {
+        let file = "/drafts.json"
+        let .Some(blank) = load_book(file) else { assert false; return }
+        let s = new_state(move blank)
+        assert appearance_mode(s) == .System && apply_display_options(mut s, 4)
+        assert !s.dirty && theme_for(s).dark && window_spec(s).theme is .Dark
+        act(mut s, control(.SetThemeMode { mode: .Dark }))
+        assert s.dirty && s.book.dark && !s.book.follow_system
+        save_book(file, mut s, 1)
+        assert !s.dirty && !apply_display_options(mut s, 0) && dark_appearance(s)
+        let .Some(explicit) = load_book(file) else { assert false; return }
+        assert appearance_mode(new_state(move explicit)) == .Dark
+        act(mut s, control(.SetThemeMode { mode: .System }))
+        assert s.dirty && !dark_appearance(s)
+        save_book(file, mut s, 2)
+        let .Some(saved) = load_book(file) else { assert false; return }
+        assert saved.follow_system && !s.dirty
+        let .Some(opts) = options(["--dark", "--snap", "/sample.png"]) else { assert false; return }
+        let forced = new_state(move saved)
+        forced.launch_dark = opts.dark
+        assert window_spec(forced).theme is .Dark && !apply_display_options(mut forced, 4)
+        assert !apply_display_options(mut forced, 0) && !forced.dirty
+        act(mut forced, .Typed { value: "保留这段草稿" })
+        save_book(file, mut forced, 3)
+        let .Some(reloaded) = load_book(file) else { assert false; return }
+        let restored = new_state(move reloaded)
+        assert restored.note.doc.text() == "保留这段草稿" && appearance_mode(restored) == .System
+        assert window_spec(restored).theme is .Light
+        act(mut forced, control(.SetThemeMode { mode: .System }))
+        assert !forced.launch_dark && !forced.dirty && !dark_appearance(forced)
+    }
+    for raw in ["{}", "{\"dark\":false}", "{\"dark\":true}"] {
+        let legacy = new_state(std.json.decode<Book>(raw)?)
+        let dark = raw.contains("true")
+        assert !legacy.book.follow_system && !apply_display_options(mut legacy, if dark { 0u32 } else { 4u32 })
+        assert dark_appearance(legacy) == dark && !legacy.dirty
+        act(mut legacy, .Theme)
+        assert dark_appearance(legacy) != dark && legacy.dirty
+    }
+}
+
+test "only visible system tone changes publish a theme, independent of palette, motion and icon editing" {
+    let s = plugin_demo_state()
+    s.book.follow_system = true
+    s.dirty = false
+    assert select_theme_axis(mut s.theme_studio, "ocean", "compact", "mono")
+    let prefs = ui_prefs_from(s)
+    let saved = std.json.encode(s.book)
+    s.plugin_ui.broadcast_armed = true
+    sync_plugin_state_broadcasts(mut s)
+    s.plugin_ui.pending_state_pushes.clear()
+    assert apply_display_options(mut s, 7) && reduced_motion(s) && s.host_reduced_transparency
+    assert theme_for(s).dark && s.plugin_ui.pending_state_pushes.len() == 1
+    let change = s.plugin_ui.pending_state_pushes[0]
+    assert change.call == "theme" && change.text.contains("\"dark\":true")
+    s.plugin_ui.pending_state_pushes.clear()
+    assert !apply_display_options(mut s, 7) && s.plugin_ui.pending_state_pushes.is_empty()
+    icon_edit(mut s, .Editor { show: true })
+    assert s.icon_editor.dark && mark_svg(s.book.icon, dark_appearance(s), false).contains("#A99BFF")
+    assert apply_display_options(mut s, 3) && !theme_for(s).dark && s.icon_editor.dark
+    assert s.plugin_ui.pending_state_pushes.len() == 1 && build_state_topic_json(s, "theme").contains("\"name\":\"light\"")
+    assert !s.dirty && std.json.encode(s.book) == saved && ui_prefs_from(s) == prefs
+    icon_edit(mut s, .Editor { show: false })
+    icon_edit(mut s, .Editor { show: true })
+    assert !s.icon_editor.dark
+    s.plugin_ui.pending_state_pushes.clear()
+    choose_appearance(mut s, .Light)
+    assert !apply_display_options(mut s, 7) && s.plugin_ui.pending_state_pushes.is_empty()
+    choose_appearance(mut s, .System)
+    assert theme_for(s).dark && s.plugin_ui.pending_state_pushes.len() == 1
+}
+
+test "opening a terminal samples the current appearance without affecting the active shell or the draft" {
+    let c = agent.Session { id: "s", folder: "/demo", root: "3:21", seq: 3 }
+    let queue = std.sync.Channel.new<Query>(1)
+    defer queue.release()
+    for host in [false, true] {
+        let s = seeded_chat(c.clone())
+        s.book.dark = !host
+        s.book.follow_system = true
+        let _ = apply_display_options(mut s, if host { 4u32 } else { 0u32 })
+        act(mut s, browse(.Open {}))
+        inspected_reply(mut s, agent.Reply { status: "ok" })
+        act(mut s, browse(.Terminal { target: terminal_target(c) }))
+        assert request_terminal(mut s, queue)
+        let .Ok(.Terminal { dark, target }) = queue.try_recv() else { assert false; return }
+        assert dark == host && target == terminal_target(c)
+        assert apply_display_options(mut s, if host { 0u32 } else { 4u32 }) && queue.len() == 0
+    }
+}
+
+test "appearance mode buttons retain their labels, keyboard target and geometry across a system change" {
+    provide { ui.WindowHost } {
+        for width in [600.0f32, 823.0f32, 824.0f32, 1120.0f32] {
+            let w = ui.Window.open(width, 520.0, "Appearance", .Light, .Headless { scale: .Retina2x })
+            defer w.close()
+            let s = appearance_demo(width, true)
+            s.book.follow_system = true
+            let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let _ = scene.step_host(s, mut w)
+            let page = ui.key("root").child("body").child("settings")
+            let row = page.child("theme-modes")
+            let system = row.child("mode-system")
+            let light = row.child("mode-light")
+            let dark = row.child("mode-dark")
+            let area = box(scene, row)
+            let original = box(scene, light.child("lbl"))
+            let y = box(scene, page.child("theme-studio")).y
+            scene.input(mut s, .Focus { id: light })
+            assert apply_display_options(mut s, 6)
+            let _ = w.set_theme(window_spec(s).theme)
+            scene.invalidate()
+            let _ = scene.step_host(s, mut w)
+            assert scene.focused() == light && box(scene, light.child("lbl")) == original
+            for item in [(system, "跟随系统"), (light, "浅色外观"), (dark, "深色外观")] {
+                let frame = box(scene, item.0)
+                let label = box(scene, item.0.child("lbl"))
+                assert frame.w >= 155.0 && frame.h == 52.0 && frame.x + frame.w <= area.x + area.w + 0.5
+                assert label.w >= w.measure_text(item.1, 13.0, ui.FACE_REGULAR, "")
+                assert sidebar_button(scene, item.0, item.1)
+                let .Some(ax) = scene.a11y.node(item.0) else { assert false; return }
+                assert ax.flags & ui.SELECTABLE != 0u8 && (ax.flags & ui.SELECTED != 0u8) == (item.0 == system)
+                assert ax.value_len == 0u32
+                assert scene.rect_of(item.0.child("ok")).is_some() == (ax.flags & ui.SELECTED != 0u8)
+            }
+            scene.input(mut s, .Key { key: .Enter })
+            assert appearance_mode(s) == .Light
+            let _ = scene.step_host(s, mut w)
+            assert box(scene, light.child("lbl")) == original && box(scene, page.child("theme-studio")).y == y
+            assert scene.a11y.node(light) is .Some(chosen) && chosen.flags & ui.SELECTED != 0u8
+            assert scene.a11y.node(system) is .Some(previous) && previous.flags & ui.SELECTED == 0u8
+            assert scene.rect_of(light.child("ok")).is_some() && scene.rect_of(system.child("ok")).is_none()
+            click(mut scene, mut s, system)
+            assert appearance_mode(s) == .System && theme_for(s).dark
+        }
+    }
+}

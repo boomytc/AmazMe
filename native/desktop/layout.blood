@@ -503,7 +503,7 @@ priv fn glass_inner_card_style(s: State, t: bloodlineui.Theme, overlay: bool = f
 }
 
 priv fn theme_for(s: State) -> bloodlineui.Theme {
-    theme_variant(s.theme_studio, s.theme_studio.palette, s.book.dark)
+    theme_variant(s.theme_studio, s.theme_studio.palette, dark_appearance(s))
 }
 
 // Previews and the workbench resolve the very same colors, independently of

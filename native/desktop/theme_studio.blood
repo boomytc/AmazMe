@@ -89,10 +89,30 @@ priv fn theme_choice_style(s: State, v: ui.View<Msg>, t: bloodlineui.Theme, key:
     }
 }
 
+priv fn theme_mode_preview(s: State, mut v: ui.View<Msg>, mode: AppearanceMode) {
+    let split = mode == .System
+    let r = row_radius(s)
+    v.row("preview", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 30.0 }, gap: 0.0 }) { mut v =>
+        for night in [false, true] {
+            if !split && night != (mode == .Dark) { continue }
+            let colors = theme_variant(s.theme_studio, s.theme_studio.palette, night)
+            let left = if split && night { 0.0 } else { r }
+            let right = if split && !night { 0.0 } else { r }
+            v.row(if night { "dark" } else { "light" }, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center,
+                style: v.style(ui.Style {
+                    radii: .Some(ui.CornerRadii.new(left, right, right, left)), squircle: true, corners: .Squircle
+                    bg: .Some(bloodlineui.color(colors.panel)), border_w: 0.75, border: .Some(bloodlineui.color(colors.border))
+                }) }) { mut v =>
+                icons.icon(mut v, "ic", if night { .Moon } else { .Sun }, if split { 13.0 } else { 17.0 }, colors.accent)
+            }
+        }
+    }
+}
+
 priv fn theme_mode_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, label: str, desc: str,
-    preview_dark: bool, selected: bool)
+    mode: AppearanceMode)
 {
-    let colors = theme_variant(s.theme_studio, s.theme_studio.palette, preview_dark)
+    let selected = appearance_mode(s) == mode
     let style = ui.Style {
         radius: card_radius(s)
         bg: .Some(bloodlineui.color(if selected { t.accent_soft } else { t.page }))
@@ -102,25 +122,21 @@ priv fn theme_mode_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, key
     }
     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 52.0 }, gap: 10.0, align: .Center,
         pad: ui.Insets.xy(12.0, 0.0), style: v.style(style) }) { mut v =>
-        v.row("preview", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center,
-            style: v.style(ui.Style {
-                radius: row_radius(s), squircle: true, corners: .Squircle
-                bg: .Some(bloodlineui.color(colors.panel)), border_w: 0.75, border: .Some(bloodlineui.color(colors.border))
-            }) }) { mut v =>
-            icons.icon(mut v, "ic", if preview_dark { .Moon } else { .Sun }, 17.0, colors.accent)
-        }
+        theme_mode_preview(s, mut v, mode)
         line(mut v, "lbl", label, t.text, 13.0, false)
         if selected { icons.icon(mut v, "ok", .Check, 14.0, t.accent) }
+        else { v.spacer("space", .Fixed { pt: 14.0 }, .Hug) }
         v.decorative()
     }
-    appearance_option(mut v, label, selected, control(.SetThemeMode { dark: preview_dark }))
+    appearance_option(mut v, label, selected, control(.SetThemeMode { mode }))
     hint_for(mut v, desc, t, key)
 }
 
 priv fn appearance_mode_cards(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     v.row("theme-modes", ui.Box { gap: 10.0 }) { mut v =>
-        theme_mode_card(s, mut v, t, "mode-light", "浅色外观", "使用浅色外观", false, !s.book.dark)
-        theme_mode_card(s, mut v, t, "mode-dark", "深色外观", "使用深色外观", true, s.book.dark)
+        theme_mode_card(s, mut v, t, "mode-system", "跟随系统", "与 macOS 的浅色和深色外观同步", .System)
+        theme_mode_card(s, mut v, t, "mode-light", "浅色外观", "使用浅色外观", .Light)
+        theme_mode_card(s, mut v, t, "mode-dark", "深色外观", "使用深色外观", .Dark)
     }
 }
 
@@ -136,9 +152,10 @@ priv fn theme_swatch(mut v: ui.View<Msg>, colors: bloodlineui.Theme, selected: b
 }
 
 priv fn theme_pair(s: State, mut v: ui.View<Msg>, name: str, active: bool) {
+    let dark = dark_appearance(s)
     v.row("pair", ui.Box { w: .Hug, gap: 0.0, align: .Center }) { mut v =>
-        theme_swatch(mut v, theme_variant(s.theme_studio, name, false), active && !s.book.dark)
-        theme_swatch(mut v, theme_variant(s.theme_studio, name, true), active && s.book.dark)
+        theme_swatch(mut v, theme_variant(s.theme_studio, name, false), active && !dark)
+        theme_swatch(mut v, theme_variant(s.theme_studio, name, true), active && dark)
     }
 }
 

@@ -226,7 +226,7 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
                 icon_button(mut v, "find", .Search, "搜索", t,
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: s.conversation.searching }, chat(.Search), "⌘F")
             } else {
-                icon_button(mut v, "theme", if s.book.dark { .Sun } else { .Moon }, if s.book.dark { "浅色" } else { "深色" }, t,
+                icon_button(mut v, "theme", if t.dark { .Sun } else { .Moon }, if t.dark { "浅色" } else { "深色" }, t,
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.Theme)
             }
             if !s.book.chat && !s.book.folder.is_empty() && !s.book.session.is_empty() {

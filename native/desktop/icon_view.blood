@@ -193,7 +193,7 @@ priv fn icon_editor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             } else if warn {
                 icon_action(mut v, "other", if e.dark { "浅色对比偏低，去调整" } else { "深色对比偏低，去调整" }, t, .Select { dark: !e.dark })
             } else {
-                icon_caption(mut v, "hint", if !e.notice.is_empty() { e.notice.clone() } else if s.book.dark { "Dock 正在使用深色外观" } else { "Dock 正在使用浅色外观" }, t.muted, 12.0, false)
+                icon_caption(mut v, "hint", if !e.notice.is_empty() { e.notice.clone() } else if t.dark { "Dock 正在使用深色外观" } else { "Dock 正在使用浅色外观" }, t.muted, 12.0, false)
             }
             v.spacer("fill", .Fill, .Hug)
             icon_caption(mut v, "ratio", "对比度 ${std.text.fmt_f64_fixed(cr, 2)} ∶ 1", t.muted, 12.0, false)

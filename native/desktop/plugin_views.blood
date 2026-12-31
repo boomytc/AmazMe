@@ -688,8 +688,9 @@ priv fn build_state_topic_json(s: State, topic: str) -> str {
             "{\"balances\":${std.json.encode(balance_snapshots(s))}}"
         }
         "theme" => {
-            let dark = if s.book.dark { "true" } else { "false" }
-            let name = if s.book.dark { "dark" } else { "light" }
+            let night = dark_appearance(s)
+            let dark = if night { "true" } else { "false" }
+            let name = if night { "dark" } else { "light" }
             "{\"name\":${std.json.encode(name)},\"dark\":$dark,\"palette\":${std.json.encode(s.theme_studio.palette)},\"shape\":${std.json.encode(s.theme_studio.shape)},\"font\":${std.json.encode(s.theme_studio.font)}}"
         }
         _ => "{}"

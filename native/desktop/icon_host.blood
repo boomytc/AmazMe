@@ -63,20 +63,21 @@ priv fn icon_pump(mut s: State, mut prev: IconOutput, mut runner: ui.app.Runner<
         refocus_after_panel(mut runner)
         changed = true
     }
-    let tone = icon_tone(p.colors, s.book.dark)
+    let dark = dark_appearance(s)
+    let tone = icon_tone(p.colors, dark)
     let size = if p.menu_visible { p.menu_size } else { 0u64 }
     let editing = s.icon_editor.editing
     let retry = prev.failed && editing && !prev.editing
     prev.editing = editing
-    if retry || !prev.attempted || prev.tone != tone || prev.dark != s.book.dark || prev.pen != p.pen || prev.size != size {
-        let dock = mark_svg(p, s.book.dark, false)
+    if retry || !prev.attempted || prev.tone != tone || prev.dark != dark || prev.pen != p.pen || prev.size != size {
+        let dock = mark_svg(p, dark, false)
         let menu = if p.menu_visible { mark_svg(p, false, true) } else { "" }
         let ok = IconHost.apply(std.bytes.of_str(dock), dock.len(), std.bytes.of_str(menu), menu.len())
         if ok != 1 {
             s.icon_editor.notice = "系统未能更新图标"
             changed = true
         }
-        prev = IconOutput { attempted: true, failed: ok != 1, editing, tone, dark: s.book.dark, pen: p.pen, size }
+        prev = IconOutput { attempted: true, failed: ok != 1, editing, tone, dark, pen: p.pen, size }
     }
     changed
 }

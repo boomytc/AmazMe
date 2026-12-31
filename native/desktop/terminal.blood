@@ -36,7 +36,7 @@ priv fn request_terminal(mut s: State, queries: std.sync.Channel<Query>) -> bool
     if s.busy { return false }
     let .Some(target) = s.inspector.terminal else { return false }
     let allowed = can_open_terminal(s, target)
-    let start = allowed && queries.try_send(.Terminal { target: target.clone(), dark: s.book.dark }) is .Ok(_)
+    let start = allowed && queries.try_send(.Terminal { target: target.clone(), dark: dark_appearance(s) }) is .Ok(_)
     s.inspector.terminal = .None
     if !start {
         if allowed { s.notice = "暂时无法打开终端，请重试。" }

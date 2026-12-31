@@ -40,7 +40,7 @@ priv fn window_spec(s: State) -> ui.app.WindowSpec {
     let spec = ui.app.WindowSpec.standard(s.width, s.height)
     spec.kind = .Standard { close: .Ask, initial_size: ui.Size { w: s.width, h: s.height }, min: .Some(ui.Size { w: 600.0, h: 520.0 }) }
     spec.capacity = 4096
-    spec.theme = if s.book.dark { .Dark } else { .Light }
+    spec.theme = if dark_appearance(s) { .Dark } else { .Light }
     // Blood's Reduced preset still animates scroll and opacity.
     spec.motion = if reduced_motion(s) { .Instant } else { .Full }
     spec
@@ -56,7 +56,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
 }
 
 priv fn load_book(file: str) -> Option<Book> needs { std.sys.Fs } {
-    if !(std.sys.Fs.exists(file) ?? true) { return .Some(Book {}) }
+    if !(std.sys.Fs.exists(file) ?? true) { return .Some(Book { follow_system: true }) }
     let data = std.sys.Fs.read_regular_bounded_nofollow(file, BOOK_LIMIT) catch { std.sys.IoError { .. } => return .None }
     let book = std.json.decode<Book>(data.to_str() catch { std.Malformed { .. } => return .None }) catch { std.json.Bad { .. } => return .None }
     .Some(move book)
@@ -603,7 +603,7 @@ priv fn snapshot(mut s: State, file: str) -> u8
             received(mut s, show, rev, client.call(show), 0)
         }
     }
-    let w = ui.Window.open(s.width, s.height, "AmazMe", if s.book.dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
+    let w = ui.Window.open(s.width, s.height, "AmazMe", window_spec(s).theme, .Headless { scale: .Scale1x })
     if !w.is_open() { return 3 }
     defer w.close()
     let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
@@ -623,13 +623,17 @@ priv fn launch(opts: Options, file: str, root: str) -> u8
     s.conversation.viewport = s.width
     s.height = opts.height.to_f32()
     s.conversation.viewport_h = s.height
-    if opts.dark { s.book.dark = true }
+    s.launch_dark = opts.dark
     if !blocked(s) || !opts.snap.is_empty() {
         if s.book.chat == opts.check { change_mode(mut s) }
         if !opts.session.is_empty() && opts.session != s.book.session { navigate(mut s, opts.session, "") }
         if !opts.folder.is_empty() { select_folder(mut s, opts.folder) }
     }
-    if !opts.snap.is_empty() { return snapshot(mut s, opts.snap) }
+    if !opts.snap.is_empty() {
+        let _ = apply_display_options(mut s, DisplayHost.flags())
+        DisplayHost.close()
+        return snapshot(mut s, opts.snap)
+    }
     // Service startup can release an existing window's unacknowledged
     // requests. It belongs only to the window holding a readable draft book.
     let pid = 0u32

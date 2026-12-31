@@ -1443,11 +1443,35 @@ def palette_persistence(bindir):
 def icon_appearance(bindir):
     with Lab(bindir) as lab:
         ui = Workbench(lab)
+
+        def selected(label):
+            return any(row.get("title") == label and row.get("selected") == "yes"
+                       for row in ui.info()["ax"])
+
+        def saved(label):
+            if not ui.book.exists() or not selected(label):
+                return False
+            book = json.loads(ui.book.read_text())
+            if label == "跟随系统":
+                return book["follow_system"]
+            return not book["follow_system"] and book["dark"] == (label == "深色外观")
+
         for first in (True, False):
             with ui.open("--width", "824", "--height", "760", isolated=True):
-                for label in ("设置", "外观", "自定义图标"):
+                for label in ("设置", "外观"):
                     ui.visible(label)
                     ui.act("press", label)
+                ui.visible("跟随系统", "浅色外观", "深色外观", "自定义图标")
+                if first:
+                    until(lambda: selected("跟随系统"), "new profile follows system appearance")
+                    # End in light mode so the editor exercises the same linked
+                    # color pair on a Mac with either system appearance.
+                    for label in ("深色外观", "跟随系统", "浅色外观"):
+                        ui.act("press", label)
+                        until(lambda: saved(label), "saved appearance " + label)
+                else:
+                    until(lambda: saved("浅色外观"), "reopened explicit appearance")
+                ui.act("press", "自定义图标")
                 if first:
                     ui.visible("回环 · 暖橙", "菜单栏")
                     ui.act("press", "菜单栏")
@@ -1472,7 +1496,7 @@ def icon_appearance(bindir):
                     ui.visible("显示图标")
             prefs = json.loads(ui.book.read_text())["icon"]
             assert prefs["menu_size"] == 20 and prefs["menu_visible"] == first
-    print("ok • native icon editor, linked backgrounds, undo/redo and restart")
+    print("ok • appearance modes, native icon editor, linked backgrounds, undo/redo and restart")
 
 
 if __name__ == "__main__":

@@ -35,7 +35,10 @@ priv struct Book {
     budget: u64 = agent.DEFAULT_BUDGET
     rounds: u64 = agent.DEFAULT_ROUNDS
     outgoing: Option<Outgoing> = .None
+    // Existing books contain an explicit light/dark choice. Only a brand
+    // new profile opts in to following the host by default.
     dark: bool = false
+    follow_system: bool = false
     sidebar_collapsed: bool = false
     right_pane: str = ""
     right_tabs: Vec<RightTabs> = []
@@ -156,6 +159,8 @@ priv struct State {
     confirm: Option<ConfirmTarget> = .None
     host_reduced_motion: bool = false
     host_reduced_transparency: bool = false
+    host_dark: bool = false
+    launch_dark: bool = false
     safety: DraftSafety = DraftSafety {}
     dirty: bool = false
     picking: bool = false
@@ -616,7 +621,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if inspecting(s) { close_inspector(mut s) }
             navigate(mut s, session, folder)
         }
-        .Theme => { s.book.dark = !s.book.dark; s.dirty = true; sync_plugin_state_broadcasts(mut s) }
+        .Theme => choose_appearance(mut s, if dark_appearance(s) { .Light } else { .Dark })
         .Sidebar => if s.navigation.revealed { finish_navigation(mut s) } else { s.nav = !s.nav }
         .ToggleSidebar => {
             if s.navigation.revealed {
