@@ -839,17 +839,28 @@ priv fn format_price_pair(in_m: u64, out_m: u64) -> str {
 
 priv fn models_for_provider(s: State, provider: str) -> Vec<providers.ModelSpec> {
     let out = Vec.new<providers.ModelSpec>()
+    let seen = Set.new<str>()
     let overrides: Vec<providers.ModelOverride> = if provider_config_for(s.model_picker.prefs, provider) is .Some(cfg) {
         cfg.overrides.clone()
     } else { [] }
-    for m in providers.builtin_catalog() {
-        if providers.same_provider(m.provider, provider) {
-            out.push(providers.apply_override(m, overrides.view_of()))
+    if live_contract_for(s, provider) is .Some(contract) {
+        for m in contract.models {
+            if seen.insert(m.id.clone()) {
+                out.push(providers.apply_override(m, overrides.view_of()))
+            }
+        }
+    } else {
+        for m in providers.builtin_catalog() {
+            if providers.same_provider(m.provider, provider) && seen.insert(m.id.clone()) {
+                out.push(providers.apply_override(m, overrides.view_of()))
+            }
         }
     }
     if provider_config_for(s.model_picker.prefs, provider) is .Some(cfg) {
         for cm in cfg.custom_models {
-            out.push(providers.apply_override(cm, overrides.view_of()))
+            if seen.insert(cm.id.clone()) {
+                out.push(providers.apply_override(cm, overrides.view_of()))
+            }
         }
     }
     move out
@@ -881,14 +892,26 @@ priv fn provider_protocol_label(proto: str) -> str {
     }
 }
 
+priv fn provider_meta_line(p: providers.ProviderPreset, host_badge: str) -> str {
+    let proto = provider_protocol_label(p.protocol)
+    let meta = provider_group_label(p.group)
+    if !proto.is_empty() && proto != p.name { meta.push(" · $proto") }
+    if !p.native_dispatch { meta.push(" · Pi 兼容") }
+    if p.source == "models_json" { meta.push(" · models.json") }
+    else if p.source.starts_with("extension:") { meta.push(" · 插件扩展") }
+    if !p.overridden_by.is_empty() { meta.push(" · 已由 ${p.overridden_by} 覆盖") }
+    if !host_badge.is_empty() { meta.push(" · $host_badge") }
+    move meta
+}
+
 priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, p: providers.ProviderPreset, is_custom: bool) {
     let pid = p.id
     let expanded = s.controls.expanded_provider == pid
     let enabled = provider_is_enabled(s.model_picker.prefs, pid)
-    let local = providers.is_local_provider(pid)
-    let configured = provider_is_configured(s, pid)
     let cfg_opt = provider_config_for(s.model_picker.prefs, pid)
     let active_url = if cfg_opt is .Some(cfg) && !cfg.base_url.is_empty() { cfg.base_url } else { p.default_base_url.clone() }
+    let local = p.auth_kind == "none_local" || providers.is_local_provider(pid) || providers.is_loopback_http_url(active_url)
+    let configured = local || provider_is_configured(s, pid)
     let host_badge = host_from_url(active_url)
     let status_lbl = if local { "本机免密钥" } else if configured { "已配置" } else { "未配置" }
     let status_ink = if local { t.accent } else if configured { t.success } else { t.muted }
@@ -913,12 +936,7 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                     v.text_box("name", p.name, .Fill, .Hug, v.style(ui.Style {
                         font: theme_font(s, 14.0, true), color: .Some(bloodlineui.color(if enabled { t.text } else { t.muted })), text_trim: .Cap
                     }))
-                    let proto = provider_protocol_label(p.protocol)
-                    let meta = provider_group_label(p.group)
-                    if !proto.is_empty() && proto != p.name { meta.push(" · $proto") }
-                    if !p.native_dispatch { meta.push(" · Pi 兼容") }
-                    if !p.overridden_by.is_empty() { meta.push(" · 已由 ${p.overridden_by} 覆盖") }
-                    if !host_badge.is_empty() { meta.push(" · $host_badge") }
+                    let meta = provider_meta_line(p, host_badge)
                     line(mut v, "meta", meta, t.muted, 12.0, false)
                 }
                 v.row("status-badge", ui.Box { w: .Hug, h: .Fill, gap: 5.0, align: .Center }) { mut v =>
@@ -1149,17 +1167,133 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
     }
 }
 
-priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let all_presets = providers.all_builtin_providers()
-    let featured_presets = providers.builtin_providers()
-    let extended_presets = Vec.new<providers.ProviderPreset>()
-    for p in all_presets {
-        if !p.featured { extended_presets.push(p.clone()) }
+priv fn contract_to_provider_preset(c: providers.ProviderContract) -> providers.ProviderPreset {
+    let builtin_opt = providers.provider_preset(c.info.id)
+    let featured = if builtin_opt is .Some(bp) { bp.featured } else { true }
+    let env_hint = if !c.info.env_hint.is_empty() { c.info.env_hint.clone() }
+        else if builtin_opt is .Some(bp) { bp.env_hint } else { "" }
+    providers.ProviderPreset {
+        id: c.info.id.clone()
+        name: if c.info.name.is_empty() { c.info.id.clone() } else { c.info.name.clone() }
+        group: if c.info.group.is_empty() { "custom" } else { c.info.group.clone() }
+        protocol: c.info.protocol.clone()
+        api: c.info.api.clone()
+        default_base_url: c.info.default_base_url.clone()
+        auth_kind: c.info.auth_kind.clone()
+        env_hint
+        compat: c.info.compat.clone()
+        headers: c.info.headers.clone()
+        auth_header: c.info.auth_header
+        native_dispatch: c.info.native_dispatch
+        featured
+        source: c.info.source.clone()
+        overridden_by: c.info.overridden_by.clone()
     }
-    // Collect any user-added custom providers from prefs.providers not in presets
+}
+
+priv fn models_json_management_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let status_lbl = if !s.controls.models_json_ok && !s.controls.models_json_errors.is_empty() {
+        "校验失败 (${s.controls.models_json_errors.len()})"
+    } else if s.controls.models_json_exists || s.controls.models_json_providers_count > 0 {
+        "已生效 · ${s.controls.models_json_providers_count} 个供应商"
+    } else {
+        "未配置"
+    }
+    let status_ink = if !s.controls.models_json_ok && !s.controls.models_json_errors.is_empty() {
+        t.danger
+    } else if s.controls.models_json_exists || s.controls.models_json_providers_count > 0 {
+        t.success
+    } else {
+        t.muted
+    }
+    let path_disp = if s.controls.models_json_path.is_empty() {
+        "<instance>/models.json"
+    } else {
+        short(s.controls.models_json_path, 52)
+    }
+    v.col("models-json-card", ui.Box {
+        gap: 8.0, pad: ui.Insets.xy(14.0, 12.0)
+        style: v.style(glass_inner_card_style(s, t, false))
+    }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.col("info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                line(mut v, "title", "models.json 高级配置（第 3 层）", t.text, 13.0, true)
+                line(mut v, "path", path_disp, t.muted, 11.5, false)
+            }
+            v.row("status", ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                dot(mut v, status_ink)
+                line(mut v, "lbl", status_lbl, status_ink, 11.5, true)
+            }
+            icon_button(mut v, "reload", .Refresh, "重新加载并校验 models.json", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: !s.online },
+                control(.ReloadModelsJson))
+            icon_button(mut v, "edit", .Sliders, "编辑 models.json", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0, selected: s.controls.models_json_editing },
+                control(.ToggleEditModelsJson))
+            if !s.controls.models_json_path.is_empty() {
+                icon_button(mut v, "reveal", .Folder, "在 Finder 中显示 models.json", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0 },
+                    control(.RevealPath { path: s.controls.models_json_path.clone() }))
+            }
+        }
+        if !s.controls.models_json_errors.is_empty() {
+            let err_limit = std.num.min(s.controls.models_json_errors.len(), 3u64)
+            for ei in 0..err_limit {
+                line(mut v, "err:$ei", "· ${s.controls.models_json_errors[ei]}", t.danger, 11.5, false)
+            }
+        }
+        if s.controls.models_json_editing {
+            v.col("editor-box", ui.Box { gap: 6.0 }) { mut v =>
+                v.field("mj-raw", "{\"providers\": { ... }}", s.controls.models_json_draft,
+                    ui.FieldSpec { h: .Fixed { pt: 64.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
+                    control(.EditModelsJsonDraft { raw: move value })
+                }
+                v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                    bloodlineui.action(mut v, "validate", "校验", t,
+                        bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: !s.online },
+                        control(.ValidateModelsJson))
+                    bloodlineui.action(mut v, "save", "保存并应用", t,
+                        bloodlineui.Action { kind: .Primary, height: 26.0, disabled: !s.online },
+                        control(.SaveModelsJson))
+                }
+            }
+        }
+    }
+}
+
+priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let featured_presets = Vec.new<providers.ProviderPreset>()
+    let extended_presets = Vec.new<providers.ProviderPreset>()
     let custom_presets = Vec.new<providers.ProviderPreset>()
+    let seen_ids = Set.new<str>()
+
+    if !s.controls.provider_catalog.is_empty() {
+        for c in s.controls.provider_catalog {
+            let preset = contract_to_provider_preset(c)
+            let canon = providers.canonical_provider_id(preset.id)
+            if !seen_ids.insert(canon.clone()) { continue }
+            let is_builtin = providers.provider_preset(canon).is_some()
+            if !is_builtin {
+                custom_presets.push(move preset)
+            } else if preset.featured {
+                featured_presets.push(move preset)
+            } else {
+                extended_presets.push(move preset)
+            }
+        }
+    } else {
+        for p in providers.all_builtin_providers() {
+            let canon = providers.canonical_provider_id(p.id)
+            let _ = seen_ids.insert(canon)
+            if p.featured { featured_presets.push(p.clone()) }
+            else { extended_presets.push(p.clone()) }
+        }
+    }
+    // Collect any user-added custom providers from prefs.providers not yet in catalog/presets
     for cfg in s.model_picker.prefs.providers {
-        if providers.provider_preset(cfg.id).is_none() && !cfg.id.is_empty() {
+        let canon = providers.canonical_provider_id(cfg.id)
+        if !canon.is_empty() && seen_ids.insert(canon) {
             custom_presets.push(providers.ProviderPreset {
                 id: cfg.id.clone()
                 name: if cfg.name.is_empty() { cfg.id.clone() } else { cfg.name.clone() }
@@ -1167,10 +1301,14 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                 protocol: if cfg.protocol.is_empty() { "openai_compat" } else { cfg.protocol.clone() }
                 default_base_url: cfg.base_url.clone()
                 auth_kind: "keychain"
+                source: "settings"
             })
         }
     }
-    let total_count = all_presets.len() + custom_presets.len()
+    let total_count = featured_presets.len() + extended_presets.len() + custom_presets.len()
+
+    // Layer 3 `<instance>/models.json` Management Card
+    models_json_management_card(s, mut v, t)
 
     // Inline "+ 自定义供应商" Form
     if s.controls.adding_custom_provider {
@@ -1248,7 +1386,7 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
     for cp in custom_presets {
         if !provider_matches_filter(s, cp) { continue }
         rendered += 1
-        provider_accordion_card(s, mut v, t, cp, true)
+        provider_accordion_card(s, mut v, t, cp, cp.source == "settings")
     }
     // Extended Pi-AI built-in providers (auto-included on search/filter, or expandable via "更多供应商")
     let matching_extended = Vec.new<providers.ProviderPreset>()

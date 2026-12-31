@@ -12,6 +12,7 @@ priv struct ModelPickerState {
     account_key: str = "default"
     prefs: providers.ModelPrefs = providers.ModelPrefs {}
     catalog: Vec<providers.ModelSpec> = providers.builtin_catalog()
+    live_contracts: Vec<providers.ProviderContract> = []
     selected_provider: str = "deepseek"
     selected_model: str = agent.MODEL
     selected_thinking: str = "off"
@@ -22,6 +23,48 @@ priv struct ModelPickerState {
 }
 
 priv fn effective_picker_catalog(picker: ModelPickerState) -> Vec<providers.ModelSpec> {
+    if !picker.live_contracts.is_empty() {
+        let out = Vec.new<providers.ModelSpec>()
+        let present = Map.new<str, bool>()
+        for c in picker.live_contracts {
+            let pid = providers.canonical_provider_id(c.info.id)
+            if !provider_is_enabled(picker.prefs, pid) { continue }
+            let overrides: Vec<providers.ModelOverride> = if provider_config_for(picker.prefs, pid) is .Some(cfg) {
+                cfg.overrides.clone()
+            } else { [] }
+            for m in c.models {
+                if model_is_disabled(picker.prefs, pid, m.id) { continue }
+                let spec = providers.apply_override(m, overrides.view_of())
+                let key = "${spec.provider}:${spec.id}"
+                if present.lookup(key).is_some() { continue }
+                present.insert(key, true)
+                out.push(move spec)
+            }
+            if provider_config_for(picker.prefs, pid) is .Some(cfg) {
+                for cm in cfg.custom_models {
+                    if model_is_disabled(picker.prefs, pid, cm.id) { continue }
+                    let spec = providers.apply_override(cm, overrides.view_of())
+                    let key = "${spec.provider}:${spec.id}"
+                    if present.lookup(key).is_some() { continue }
+                    present.insert(key, true)
+                    out.push(move spec)
+                }
+            }
+        }
+        for cfg in picker.prefs.providers {
+            let pid = providers.canonical_provider_id(cfg.id)
+            if pid.is_empty() || !cfg.enabled { continue }
+            for cm in cfg.custom_models {
+                if model_is_disabled(picker.prefs, pid, cm.id) { continue }
+                let spec = providers.apply_override(cm, cfg.overrides.view_of())
+                let key = "${spec.provider}:${spec.id}"
+                if present.lookup(key).is_some() { continue }
+                present.insert(key, true)
+                out.push(move spec)
+            }
+        }
+        return move out
+    }
     let out = providers.effective_catalog(picker.prefs)
     let builtins = providers.builtin_catalog()
     let builtin_keys = Map.new<str, bool>()
@@ -127,9 +170,24 @@ priv fn format_window_badge(tokens: u64) -> str {
     "$tokens"
 }
 
+priv fn live_contract_for(s: State, provider: str) -> Option<providers.ProviderContract> {
+    let canon = providers.canonical_provider_id(provider)
+    for c in s.controls.provider_catalog {
+        if providers.canonical_provider_id(c.info.id) == canon {
+            return .Some(c.clone())
+        }
+    }
+    .None
+}
+
 priv fn picker_provider_ready(s: State, provider: str) -> bool {
     let slug = key_provider_slug(provider)
     if !provider_is_enabled(s.model_picker.prefs, slug) { return false }
+    if live_contract_for(s, slug) is .Some(c) {
+        if c.info.auth_kind == "none_local" || providers.is_loopback_http_url(c.info.default_base_url) {
+            if !providers.is_local_provider(slug) { return true }
+        }
+    }
     if providers.is_local_provider(slug) {
         let probed_ok = try {
             s.controls.provider_probes.get(slug)?.ok

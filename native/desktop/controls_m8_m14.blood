@@ -37,6 +37,11 @@ priv enum ControlAction {
     RefreshProviderModels { provider: str }
     StartProviderOAuth { provider: str }
     RefreshProviderOAuth { provider: str }
+    ReloadModelsJson
+    ToggleEditModelsJson
+    EditModelsJsonDraft { raw: str }
+    ValidateModelsJson
+    SaveModelsJson
     ShowProviderForm { show: bool }
     EditCustomProviderField { field: str, value: str }
     SaveCustomProvider
@@ -213,6 +218,32 @@ priv struct ProviderOAuthRefreshPayload {
 }
 
 @derive(std.Json, Eq)
+priv struct ProviderCatalogPayload {
+    contracts: Vec<providers.ProviderContract> = []
+    models_json_path: str = ""
+    models_json_errors: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+priv struct ModelsJsonGetPayload {
+    path: str = ""
+    exists: bool = false
+    raw: str = ""
+    ok: bool = true
+    errors: Vec<str> = []
+    providers_count: u64 = 0
+}
+
+@derive(std.Json, Eq)
+priv struct ModelsJsonSetPayload {
+    path: str = ""
+    ok: bool = false
+    saved: bool = false
+    errors: Vec<str> = []
+    providers_count: u64 = 0
+}
+
+@derive(std.Json, Eq)
 priv struct PackagesRemovePayload {
     id: str = ""
     removed: bool = false
@@ -277,7 +308,20 @@ priv struct ControlState {
     show_more_providers: bool = false
     refreshing_models_provider: str = ""
     oauth_states: Map<str, ProviderOAuthState> = Map.new<str, ProviderOAuthState>()
+    oauth_poll_due: u64 = 0
     providers_status_loaded: bool = false
+    provider_catalog: Vec<providers.ProviderContract> = []
+    provider_catalog_loaded: bool = false
+    provider_catalog_pending: bool = false
+    models_json_loaded: bool = false
+    models_json_path: str = ""
+    models_json_exists: bool = false
+    models_json_ok: bool = true
+    models_json_errors: Vec<str> = []
+    models_json_providers_count: u64 = 0
+    models_json_raw: str = ""
+    models_json_editing: bool = false
+    models_json_draft: str = ""
     provider_url_drafts: Map<str, str> = Map.new<str, str>()
     adding_custom_provider: bool = false
     custom_prov_id: str = ""
@@ -377,12 +421,31 @@ priv fn enqueue_control_rpc(mut s: State, move req: agent.Request) {
     if s.controls.pending_rpc.len() >= 16 { return }
     if req.id.is_empty() && !agent.mutates(req.op) {
         for existing in s.controls.pending_rpc {
-            if existing.op == req.op && existing.session == req.session && existing.call == req.call && existing.after == req.after {
+            if existing.op == req.op && existing.session == req.session && existing.call == req.call &&
+                existing.after == req.after && existing.text == req.text && existing.model == req.model &&
+                existing.expected == req.expected
+            {
                 return
             }
         }
     }
     s.controls.pending_rpc.push(move req)
+}
+
+priv fn pending_oauth_provider(s: State) -> Option<str> {
+    for k in s.controls.oauth_states.keys_view() {
+        if s.controls.oauth_states.lookup(k) is .Some(ost) {
+            if ost.status == "started" || ost.status == "pending_auth" {
+                return .Some(if ost.provider.is_empty() { k.clone() } else { ost.provider.clone() })
+            }
+        }
+    }
+    .None
+}
+
+priv fn enqueue_provider_catalog_refresh(mut s: State) {
+    s.controls.provider_catalog_loaded = false
+    enqueue_control_rpc(mut s, agent.Request { op: "provider_models_json", text: "{\"action\":\"catalog\"}" })
 }
 
 priv fn next_control_rpc(s: State) -> Option<agent.Request> {
@@ -1004,6 +1067,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                     s.controls.status_line = "已安装扩展包 ${pv.resolved_name}"
                     enqueue_control_rpc(mut s, agent.Request { op: "packages_list" })
                     enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+                    enqueue_provider_catalog_refresh(mut s)
                 }
             }
         }
@@ -1013,6 +1077,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 s.ext_manager.installed_packages.retain(|p: InstalledPackageItem| -> bool { p.id != rm.id })
                 s.controls.status_line = "已移除扩展包 ${rm.id}"
                 enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+                enqueue_provider_catalog_refresh(mut s)
             }
         }
         "packages_update" => {
@@ -1025,6 +1090,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 }
                 enqueue_control_rpc(mut s, agent.Request { op: "packages_list" })
                 enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+                enqueue_provider_catalog_refresh(mut s)
             }
         }
         "packages_import_pi_preview" => {
@@ -1040,6 +1106,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 s.controls.status_line = "已导入 ${res.imported.len()} 个 Pi 包（跳过 ${res.skipped.len()} 个）"
                 enqueue_control_rpc(mut s, agent.Request { op: "packages_list" })
                 enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+                enqueue_provider_catalog_refresh(mut s)
             }
         }
         "project_trust_list" => {
@@ -1098,14 +1165,83 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         "provider_oauth_login" => {
             if decode_opt<ProviderOAuthState>(reply.content) is .Some(ost) {
                 let pid = providers.canonical_provider_id(if ost.provider.is_empty() { req.model.clone() } else { ost.provider.clone() })
+                let was_pending = if s.controls.oauth_states.lookup(pid) is .Some(prev) {
+                    prev.status == "started" || prev.status == "pending_auth"
+                } else { false }
                 s.controls.oauth_states.insert(pid.clone(), ost.clone())
                 if ost.stored_in_keychain || ost.status == "completed" {
                     s.controls.provider_configured.insert(pid.clone(), true)
                     s.controls.status_line = "$pid OAuth 凭据已存入 macOS 钥匙串"
-                } else if !ost.auth_url.is_empty() {
-                    s.controls.status_line = "请在浏览器完成 $pid OAuth 授权"
+                    s.controls.providers_status_loaded = false
+                    enqueue_control_rpc(mut s, agent.Request { op: "providers_status", expected: "refresh" })
+                    enqueue_provider_catalog_refresh(mut s)
+                } else if ost.status == "started" || ost.status == "pending_auth" {
+                    if !ost.auth_url.is_empty() {
+                        s.controls.status_line = "请在浏览器完成 $pid OAuth 授权"
+                    }
                 } else if !ost.error.is_empty() {
                     s.controls.status_line = "OAuth 登录失败：${ost.error}"
+                } else if was_pending && ost.status == "idle" {
+                    s.controls.providers_status_loaded = false
+                    enqueue_control_rpc(mut s, agent.Request { op: "providers_status", expected: "refresh" })
+                }
+            }
+        }
+        "provider_models_json" => {
+            if req.text.contains("\"catalog\"") {
+                s.controls.provider_catalog_loaded = true
+                s.controls.provider_catalog_pending = false
+                if decode_opt<ProviderCatalogPayload>(reply.content) is .Some(cat) {
+                    s.controls.provider_catalog = cat.contracts.clone()
+                    s.model_picker.live_contracts = move cat.contracts
+                    if !cat.models_json_path.is_empty() {
+                        s.controls.models_json_path = move cat.models_json_path
+                    }
+                    s.controls.models_json_errors = cat.models_json_errors.clone()
+                    s.controls.models_json_ok = cat.models_json_errors.is_empty()
+                }
+            } else if req.text.contains("\"validate\"") {
+                if decode_opt<ModelsJsonSetPayload>(reply.content) is .Some(res) {
+                    if !res.path.is_empty() { s.controls.models_json_path = res.path.clone() }
+                    s.controls.models_json_ok = res.ok
+                    s.controls.models_json_errors = res.errors.clone()
+                    s.controls.models_json_providers_count = res.providers_count
+                    s.controls.status_line = if res.ok {
+                        "models.json 校验通过（${res.providers_count} 个供应商）"
+                    } else if !res.errors.is_empty() {
+                        "models.json 校验失败：${res.errors[0]}"
+                    } else { "models.json 校验失败" }
+                }
+            } else if req.text.contains("\"set\"") {
+                if decode_opt<ModelsJsonSetPayload>(reply.content) is .Some(res) {
+                    if !res.path.is_empty() { s.controls.models_json_path = res.path.clone() }
+                    s.controls.models_json_ok = res.ok
+                    s.controls.models_json_errors = res.errors.clone()
+                    if res.saved {
+                        s.controls.models_json_providers_count = res.providers_count
+                        s.controls.models_json_exists = !s.controls.models_json_draft.trim().is_empty()
+                        s.controls.models_json_raw = s.controls.models_json_draft.clone()
+                        s.controls.models_json_editing = false
+                        s.controls.providers_status_loaded = false
+                        s.controls.status_line = "已保存 models.json 并刷新四层供应商目录"
+                        enqueue_provider_catalog_refresh(mut s)
+                        enqueue_control_rpc(mut s, agent.Request { op: "providers_status", expected: "refresh" })
+                    } else if !res.errors.is_empty() {
+                        s.controls.status_line = "models.json 保存失败：${res.errors[0]}"
+                    }
+                }
+            } else {
+                s.controls.models_json_loaded = true
+                if decode_opt<ModelsJsonGetPayload>(reply.content) is .Some(mg) {
+                    s.controls.models_json_path = mg.path.clone()
+                    s.controls.models_json_exists = mg.exists
+                    s.controls.models_json_ok = mg.ok
+                    s.controls.models_json_errors = mg.errors.clone()
+                    s.controls.models_json_providers_count = mg.providers_count
+                    s.controls.models_json_raw = mg.raw.clone()
+                    if !s.controls.models_json_editing {
+                        s.controls.models_json_draft = move mg.raw
+                    }
                 }
             }
         }
@@ -1138,7 +1274,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             s.plugin_ui.views_dirty = true
             s.plugin_ui.dialogs_dirty = true
         }
-        "plugin_state_push" | "provider_models_json" | "plugin_contract_call" => {}
+        "plugin_state_push" | "plugin_contract_call" => {}
         _ => {}
     }
 }
@@ -1205,6 +1341,8 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 "providers" => {
                     enqueue_control_rpc(mut s, agent.Request { op: "prefs" })
                     enqueue_control_rpc(mut s, agent.Request { op: "providers_status" })
+                    enqueue_control_rpc(mut s, agent.Request { op: "provider_models_json", text: "{\"action\":\"catalog\"}" })
+                    enqueue_control_rpc(mut s, agent.Request { op: "provider_models_json", text: "{\"action\":\"get\"}" })
                 }
                 "appearance" => { s.theme_studio.open = true }
                 "agent" => {
@@ -1247,6 +1385,8 @@ priv fn control_action(mut s: State, action: ControlAction) {
             enter_settings(mut s)
             enqueue_control_rpc(mut s, agent.Request { op: "prefs" })
             enqueue_control_rpc(mut s, agent.Request { op: "providers_status" })
+            enqueue_control_rpc(mut s, agent.Request { op: "provider_models_json", text: "{\"action\":\"catalog\"}" })
+            enqueue_control_rpc(mut s, agent.Request { op: "provider_models_json", text: "{\"action\":\"get\"}" })
         }
         .OpenShortcutsSettings => {
             s.controls.settings_tab = "shortcuts"
@@ -1410,6 +1550,35 @@ priv fn control_action(mut s: State, action: ControlAction) {
             let id = next_control_id(mut s, "oauthr")
             let body = "{\"provider\":${std.json.encode(pid)}}"
             enqueue_control_rpc(mut s, agent.Request { op: "provider_oauth_refresh", id, model: pid, text: move body })
+        }
+        .ReloadModelsJson => {
+            s.controls.models_json_loaded = false
+            enqueue_control_rpc(mut s, agent.Request { op: "provider_models_json", text: "{\"action\":\"get\"}" })
+            enqueue_provider_catalog_refresh(mut s)
+            s.controls.providers_status_loaded = false
+            enqueue_control_rpc(mut s, agent.Request { op: "providers_status", expected: "refresh" })
+        }
+        .ToggleEditModelsJson => {
+            s.controls.models_json_editing = !s.controls.models_json_editing
+            if s.controls.models_json_editing && s.controls.models_json_draft.is_empty() {
+                s.controls.models_json_draft = if s.controls.models_json_raw.is_empty() {
+                    "{\n  \"providers\": {}\n}"
+                } else {
+                    s.controls.models_json_raw.clone()
+                }
+            }
+        }
+        .EditModelsJsonDraft { raw } => {
+            s.controls.models_json_draft = raw.clone()
+        }
+        .ValidateModelsJson => {
+            let body = "{\"action\":\"validate\",\"raw\":${std.json.encode(s.controls.models_json_draft)}}"
+            enqueue_control_rpc(mut s, agent.Request { op: "provider_models_json", text: move body })
+        }
+        .SaveModelsJson => {
+            let id = next_control_id(mut s, "mjset")
+            let body = "{\"action\":\"set\",\"raw\":${std.json.encode(s.controls.models_json_draft)}}"
+            enqueue_control_rpc(mut s, agent.Request { op: "provider_models_json", id, text: move body })
         }
         .ShowProviderForm { show } => {
             s.controls.adding_custom_provider = show
@@ -1577,7 +1746,8 @@ priv fn control_action(mut s: State, action: ControlAction) {
         }
         .RefreshProvidersStatus => {
             s.controls.providers_status_loaded = false
-            enqueue_control_rpc(mut s, agent.Request { op: "providers_status" })
+            enqueue_control_rpc(mut s, agent.Request { op: "providers_status", expected: "refresh" })
+            enqueue_provider_catalog_refresh(mut s)
         }
         .RefreshBalances => {
             enqueue_balance_fetches(mut s)
@@ -1605,6 +1775,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             enqueue_control_rpc(mut s, agent.Request {
                 op: "set_prefs", id: rid, expected: "extensions", text: std.json.encode(s.ext_manager.prefs)
             })
+            enqueue_provider_catalog_refresh(mut s)
         }
         .EditPackageSource { source } => {
             s.ext_manager.install_source = source.clone()
@@ -1756,6 +1927,9 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 if !s.controls.providers_status_loaded {
                     enqueue_control_rpc(mut s, agent.Request { op: "providers_status" })
                 }
+                if !s.controls.provider_catalog_loaded {
+                    s.controls.provider_catalog_pending = true
+                }
             }
         }
         .OpenModelCatalog => {
@@ -1772,6 +1946,9 @@ priv fn control_action(mut s: State, action: ControlAction) {
             }
             if !s.controls.providers_status_loaded {
                 enqueue_control_rpc(mut s, agent.Request { op: "providers_status" })
+            }
+            if !s.controls.provider_catalog_loaded {
+                s.controls.provider_catalog_pending = true
             }
         }
         .CloseModelCatalog => {

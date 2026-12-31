@@ -183,9 +183,14 @@ test "ANSI panel parses 16/256/RGB colors and attributes, forwards keys, resize,
     assert encode_ansi_key(.Tab, ui.Mods { shift: true }) == "\x1b[Z"
     assert encode_ansi_key(.Backspace, ui.Mods {}) == "\x7f"
     assert encode_ansi_key(.Char { ch: 'c' }, ui.Mods { ctrl: true }) == "\x03"
-    assert encode_ansi_key(.Char { ch: 'a' }, ui.Mods {}) == "a"
+    assert encode_ansi_key(.Char { ch: 'a' }, ui.Mods { opt: true }) == "\x1ba"
+    assert encode_ansi_key(.Space, ui.Mods { ctrl: true }) == "\x00"
+    // Unmodified printable chars & Space MUST return "" from .Key so .Text is the sole channel (no double-firing!)
+    assert encode_ansi_key(.Char { ch: 'a' }, ui.Mods {}) == ""
+    assert encode_ansi_key(.Space, ui.Mods {}) == ""
 
-    // 3. Render interactive ANSI panel and click focus, resize, close + forward keystrokes
+    // 3. Render interactive ANSI panel and click focus, drive REAL Scene key/text input (verifying no double-fire!),
+    //    plus resize and close
     let s = plugin_demo_state()
     s.plugin_ui.views.push(slot_entry("composer.below", "tui-1", "交互终端", plugins.ViewNode {
         kind: "ansi_panel", id: "term", title: "Pi Custom UI", cols: 60, rows: 4, interactive: true
@@ -200,7 +205,34 @@ test "ANSI panel parses 16/256/RGB colors and attributes, forwards keys, resize,
     let panel_id = ui.key("root").child("body").child("slot:composer.below").child("v:amazme.ref:tui-1:0")
     assert scene.rect_of(panel_id.child("ansi-grid")).is_some()
     click(mut scene, mut s, panel_id)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert s.plugin_ui.focused_ansi_key == "amazme.ref:composer.below:tui-1:term"
+
+    // Drive REAL macOS key+text sequence through BloodlineUI Scene: unmodified .Key(.Char/.Space) + .Commit MUST emit EXACTLY ONE AnsiKey each!
+    s.controls.pending_rpc.clear()
+    scene.input(mut s, .Key { key: .Char { ch: 'a' } })
+    scene.input(mut s, .Commit { text: "a", composed: false })
+    scene.input(mut s, .Key { key: .Space })
+    scene.input(mut s, .Commit { text: " ", composed: false })
+    scene.input(mut s, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { ctrl: true } })
+    scene.input(mut s, .Key { key: .Up })
+    scene.input(mut s, .Key { key: .Enter })
+    scene.input(mut s, .Key { key: .Escape })
+    let key_rpcs = Vec.new<str>()
+    for req in s.controls.pending_rpc {
+        if req.op == "plugin_ui_event" && req.text.contains("\"kind\":\"ansi_key\"") {
+            key_rpcs.push(req.text.clone())
+        }
+    }
+    assert key_rpcs.len() == 6
+    assert key_rpcs[0].contains("\"data\":\"a\"")
+    assert key_rpcs[1].contains("\"data\":\" \"")
+    assert key_rpcs[2].contains("\\u0003")
+    assert key_rpcs[3].contains("\\u001b[A")
+    assert key_rpcs[4].contains("\\r")
+    assert key_rpcs[5].contains("\\u001b\"")
+    s.controls.pending_rpc.clear()
+
     act(mut s, plugin_ui(.AnsiKey { plugin_id: "amazme.ref", slot: "composer.below", view_id: "tui-1", node_id: "term", data: "\x1b[B" }))
     act(mut s, plugin_ui(.AnsiKey { plugin_id: "amazme.ref", slot: "composer.below", view_id: "tui-1", node_id: "term", data: "中文" }))
     click(mut scene, mut s, panel_id.child("ansi-head").child("ansi-resize"))
@@ -394,4 +426,141 @@ test "package manager (preview/confirm/import/trust/node) and 50-provider UI wit
         if req.op == "provider_refresh_models" && req.model == "google" { has_refresh = true }
     }
     assert has_oauth && has_refresh
+}
+
+test "4-layer provider catalog, models.json management card, and OAuth pending_auth polling work cleanly" {
+    let sh = ui.FakeShell {}
+    let s = plugin_demo_state()
+    s.controls.provider_configured.insert("ext-cloud", true)
+    s.controls.pending_rpc.clear()
+
+    // 1. Feed live 4-layer catalog (Layer 1 overridden by models_json + Layer 2 extension + Layer 3 loopback models.json)
+    let ds_contract = providers.ProviderContract {
+        info: providers.ProviderInfo {
+            id: "deepseek", name: "DeepSeek", group: "china", api: "openai-completions", protocol: "deepseek"
+            default_base_url: "https://mirror.example.com/v1", auth_kind: "keychain"
+            source: "builtin", overridden_by: "models_json"
+        }
+        models: [providers.ModelSpec { id: "deepseek-flash", name: "DeepSeek Flash", provider: "deepseek" }]
+    }
+    let ext_contract = providers.ProviderContract {
+        info: providers.ProviderInfo {
+            id: "ext-cloud", name: "Extension Cloud", group: "custom", api: "custom-ext", protocol: "custom-ext"
+            default_base_url: "https://ext.example.com/v1", auth_kind: "keychain"
+            native_dispatch: false, source: "extension:amazme.ref"
+        }
+        models: [providers.ModelSpec { id: "ext-model-1", name: "Ext Model 1", provider: "ext-cloud", source: "extension:amazme.ref" }]
+    }
+    let mj_contract = providers.ProviderContract {
+        info: providers.ProviderInfo {
+            id: "local-vllm", name: "Local vLLM", group: "local", api: "openai-completions", protocol: "openai_compat"
+            default_base_url: "http://127.0.0.1:8000/v1", auth_kind: "none_local"
+            native_dispatch: true, source: "models_json"
+        }
+        models: [providers.ModelSpec { id: "qwen-local", name: "Qwen Local", provider: "local-vllm", source: "models_json" }]
+    }
+    control_rpc_received(mut s, agent.Request { op: "provider_models_json", text: "{\"action\":\"catalog\"}" }, agent.Reply {
+        status: "ok"
+        content: std.json.encode(ProviderCatalogPayload {
+            contracts: [ds_contract.clone(), ext_contract.clone(), mj_contract.clone()]
+            models_json_path: "/tmp/inst/models.json"
+            models_json_errors: []
+        })
+    })
+    control_rpc_received(mut s, agent.Request { op: "provider_models_json", text: "{\"action\":\"get\"}" }, agent.Reply {
+        status: "ok"
+        content: std.json.encode(ModelsJsonGetPayload {
+            path: "/tmp/inst/models.json", exists: true, raw: "{\"providers\":{}}", ok: true, errors: [], providers_count: 2
+        })
+    })
+
+    // Layer 2 & Layer 3 models are visible and selectable in Model Picker!
+    let vis = picker_visible_catalog(s)
+    let has_ext = for m in vis { if m.provider == "ext-cloud" && m.id == "ext-model-1" { break true } } else { false }
+    let has_mj = for m in vis { if m.provider == "local-vllm" && m.id == "qwen-local" { break true } } else { false }
+    assert has_ext && has_mj
+    assert pick_model(mut s.model_picker, "local-vllm", "qwen-local")
+    assert s.model_picker.selected_provider == "local-vllm" && s.model_picker.selected_model == "qwen-local"
+
+    // 2. Render Settings -> Providers at narrow 600px and verify models.json card + Layer 2/3 cards + override badge
+    act(mut s, chat(.Panel { name: "settings" }))
+    act(mut s, control(.SelectSettingsTab { tab: "providers" }))
+    s.controls.pending_rpc.clear()
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let settings = ui.key("root").child("body").child("settings")
+    for cid in ["models-json-card", "prov:deepseek", "prov:ext-cloud", "prov:local-vllm"] {
+        let r = box(scene, settings.child(cid))
+        assert r.w > 0.0 && r.h > 0.0 && r.x + r.w <= 602.0
+    }
+    // Verify override badge and Layer 2/3 badges are generated cleanly
+    let ds_meta = provider_meta_line(contract_to_provider_preset(ds_contract), "mirror.example.com")
+    assert ds_meta.contains("已由 models_json 覆盖")
+    let ext_meta = provider_meta_line(contract_to_provider_preset(ext_contract), "ext.example.com")
+    assert ext_meta.contains("Pi 兼容") && ext_meta.contains("插件扩展")
+    let mj_meta = provider_meta_line(contract_to_provider_preset(mj_contract), "127.0.0.1:8000")
+    assert mj_meta.contains("models.json")
+
+    // Verify models.json reload / edit / validate / save actions queue proper RPCs
+    act(mut s, control(.ReloadModelsJson))
+    act(mut s, control(.ToggleEditModelsJson))
+    act(mut s, control(.EditModelsJsonDraft { raw: "{\"providers\":{}}" }))
+    act(mut s, control(.ValidateModelsJson))
+    act(mut s, control(.SaveModelsJson))
+    let has_get = false
+    let has_val = false
+    let has_set = false
+    for r in s.controls.pending_rpc {
+        if r.op == "provider_models_json" && r.text.contains("\"get\"") { has_get = true }
+        if r.op == "provider_models_json" && r.text.contains("\"validate\"") { has_val = true }
+        if r.op == "provider_models_json" && r.text.contains("\"set\"") { has_set = true }
+    }
+    assert has_get && has_val && has_set
+
+    // 3. Desktop OAuth pending_auth polling on tick/notice -> refresh providers_status on completion!
+    s.controls.pending_rpc.clear()
+    s.controls.ui_prefs_loaded = true
+    s.controls.model_prefs_loaded = true
+    s.controls.ext_prefs_loaded = true
+    s.controls.providers_status_loaded = true
+    s.controls.provider_catalog_loaded = true
+    s.controls.models_json_loaded = true
+    s.usage.pending = false
+    s.conversation.due_config = 9_999_999_999_999
+    s.due_list = 9_999_999_999_999
+    s.due_view = 9_999_999_999_999
+    s.plugin_ui.views_dirty = false
+    s.plugin_ui.dialogs_dirty = false
+    s.plugin_ui.broadcast_armed = false
+
+    let start_req = agent.Request { op: "provider_oauth_login", model: "google", text: "{\"provider\":\"google\",\"action\":\"start\"}" }
+    chat_received(mut s, start_req, s.revision, agent.Reply {
+        status: "ok"
+        content: std.json.encode(ProviderOAuthState {
+            provider: "google", ok: true, status: "pending_auth", auth_url: "https://auth.example/google"
+        })
+    }, 100)
+    assert pending_oauth_provider(s) == .Some("google")
+    // Before oauth_poll_due (100 + 1s), no premature poll; once due (or after notice), polls status!
+    assert chat_request(s, 500).is_none()
+    let poll_req_opt = chat_request(s, 1_000_000_200)
+    assert poll_req_opt is .Some(preq) && preq.op == "provider_oauth_login" && preq.text.contains("\"status\"")
+    // Notice resets oauth_poll_due immediately for prompt polling!
+    apply_notice(mut s, wire.Notice { kind: "agent", list: true })
+    assert s.controls.oauth_poll_due == 0
+    // Completion updates provider_configured, queues providers_status refresh, and stops polling!
+    chat_received(mut s, agent.Request { op: "provider_oauth_login", model: "google", text: "{\"action\":\"status\"}" }, s.revision, agent.Reply {
+        status: "ok"
+        content: std.json.encode(ProviderOAuthState {
+            provider: "google", ok: true, status: "completed", stored_in_keychain: true
+        })
+    }, 2_000_000_000)
+    assert pending_oauth_provider(s).is_none()
+    assert provider_is_configured(s, "google")
+    let queued_refresh = for r in s.controls.pending_rpc {
+        if r.op == "providers_status" { break true }
+    } else { false }
+    assert queued_refresh
 }

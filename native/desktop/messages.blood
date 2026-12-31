@@ -55,6 +55,18 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     if s.controls.ext_prefs_pending && !s.controls.ext_prefs_loaded && s.online {
         return .Some(agent.Request { op: "prefs", text: "extensions" })
     }
+    if (s.controls.provider_catalog_pending || (in_settings(s) && s.controls.settings_tab == "providers")) &&
+        !s.controls.provider_catalog_loaded && s.online {
+        return .Some(agent.Request { op: "provider_models_json", text: "{\"action\":\"catalog\"}" })
+    }
+    if in_settings(s) && s.controls.settings_tab == "providers" && !s.controls.models_json_loaded && s.online {
+        return .Some(agent.Request { op: "provider_models_json", text: "{\"action\":\"get\"}" })
+    }
+    if s.online && s.controls.oauth_poll_due <= now {
+        if pending_oauth_provider(s) is .Some(opid) {
+            return .Some(agent.Request { op: "provider_oauth_login", model: opid, text: "{\"action\":\"status\"}" })
+        }
+    }
     // File name lookups wait for a typing pause and yield to due state refreshes.
     if completion_request(s, now) is .Some(comp) { return .Some(comp) }
     plugin_ui_poll_request(s)
@@ -423,6 +435,9 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     if is_control_rpc_op(req.op) {
         let before = temporary_sidebar(s)
         control_rpc_received(mut s, req, move reply)
+        if req.op == "provider_oauth_login" && pending_oauth_provider(s).is_some() {
+            s.controls.oauth_poll_due = now + 1_000_000_000
+        }
         sync_detail_width(mut s, before)
         return
     }
@@ -441,6 +456,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         if !s.controls.model_prefs_loaded { s.controls.model_prefs_pending = true }
         if !s.controls.ext_prefs_loaded { s.controls.ext_prefs_pending = true }
         if !s.controls.providers_status_loaded { s.controls.providers_status_pending = true }
+        if !s.controls.provider_catalog_loaded { s.controls.provider_catalog_pending = true }
         s.plugin_ui.views_dirty = true
         s.plugin_ui.dialogs_dirty = true
         return
@@ -514,6 +530,7 @@ priv fn apply_notice(mut s: State, n: wire.Notice) {
             }
         }
         if showing_graph(s) { s.conversation.board.due = 0 }
+        if pending_oauth_provider(s).is_some() { s.controls.oauth_poll_due = 0 }
         s.plugin_ui.views_dirty = true
         s.plugin_ui.dialogs_dirty = true
     } else {

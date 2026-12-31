@@ -145,8 +145,9 @@ priv fn encode_ansi_key(key: ui.KeyIn, mods: ui.Mods) -> str {
         .End => "\x1b[F"
         .PageUp => "\x1b[5~"
         .PageDown => "\x1b[6~"
-        .Space => if mods.ctrl { "\x00" } else { " " }
+        .Space => if mods.ctrl { "\x00" } else if mods.opt { "\x1b " } else { "" }
         .Char { ch } => {
+            if mods.cmd { return "" }
             if mods.ctrl {
                 if ch >= 'a' && ch <= 'z' {
                     let out = ""
@@ -158,11 +159,15 @@ priv fn encode_ansi_key(key: ui.KeyIn, mods: ui.Mods) -> str {
                     if std.text.Char.check(ch - 'A' + 1) is .Some(c) { out.push_char(c) }
                     return move out
                 }
+                return ""
             }
-            if mods.cmd { return "" }
-            let s = ""
-            if std.text.Char.check(ch) is .Some(c) { s.push_char(c) }
-            if mods.opt { "\x1b$s" } else { move s }
+            if mods.opt {
+                let s = ""
+                if std.text.Char.check(ch) is .Some(c) { s.push_char(c) }
+                return if s.is_empty() { "" } else { "\x1b$s" }
+            }
+            // Unmodified printable characters arrive via `.Text { text }`; returning "" avoids double-firing.
+            ""
         }
         _ => ""
     }
@@ -183,6 +188,39 @@ priv struct AnsiPanelTarget {
 
 priv fn ansi_panel_key(target: AnsiPanelTarget) -> str {
     "${target.plugin_id}:${target.slot}:${target.view_id}:${target.node_id}"
+}
+
+priv fn ansi_panel_input(target: AnsiPanelTarget, ev: ui.InputEvent) -> ui.Reply<Msg> {
+    let fkey = ansi_panel_key(target)
+    match ev.kind {
+        .Focus => .Send(plugin_ui(.AnsiFocus { key: move fkey }))
+        .Blur => .Send(plugin_ui(.AnsiBlur { key: move fkey }))
+        .Text { text } => {
+            if text.is_empty() { .Pass }
+            else {
+                .Send(plugin_ui(.AnsiKey {
+                    plugin_id: target.plugin_id.clone(), slot: target.slot.clone()
+                    view_id: target.view_id.clone(), node_id: target.node_id.clone()
+                    data: text.clone()
+                }))
+            }
+        }
+        .Key { key: k, .. } => {
+            if (k is .Char { .. } || k is .Space) && !ev.mods.ctrl && !ev.mods.opt {
+                return .Pass
+            }
+            let encoded = encode_ansi_key(k, ev.mods)
+            if encoded.is_empty() { .Pass }
+            else {
+                .Send(plugin_ui(.AnsiKey {
+                    plugin_id: target.plugin_id.clone(), slot: target.slot.clone()
+                    view_id: target.view_id.clone(), node_id: target.node_id.clone()
+                    data: move encoded
+                }))
+            }
+        }
+        _ => .Pass
+    }
 }
 
 /// Native BloodlineUI monospace ANSI panel rendering `plugins.AnsiGrid` with
@@ -278,39 +316,16 @@ priv fn ansi_panel_view(s: State, entry: PluginSlotEntry, node: plugins.ViewNode
         }
     }
     if node.interactive {
-        let pid = entry.plugin_id.clone()
-        let sl = entry.slot.clone()
-        let vid = entry.view_id.clone()
-        let node_id = nid.clone()
+        let target = AnsiPanelTarget {
+            plugin_id: entry.plugin_id.clone(), slot: entry.slot.clone()
+            view_id: entry.view_id.clone(), node_id: nid.clone()
+        }
         let fkey = focus_key.clone()
-        v.on_click(plugin_ui(.AnsiFocus { key: fkey.clone() }))
+        v.on_click(plugin_ui(.AnsiFocus { key: move fkey }))
         v.describe_label(if !node.title.is_empty() { node.title.clone() } else { "交互式 ANSI 面板" })
         v.describe(ui.SELECTABLE | (if focused { ui.SELECTED } else { 0u8 }), "ANSI 终端组件")
         v.on_input { move ev =>
-            match ev.kind {
-                .Focus => .Send(plugin_ui(.AnsiFocus { key: fkey.clone() }))
-                .Blur => .Send(plugin_ui(.AnsiBlur { key: fkey.clone() }))
-                .Text { text } => {
-                    if text.is_empty() { .Pass }
-                    else {
-                        .Send(plugin_ui(.AnsiKey {
-                            plugin_id: pid.clone(), slot: sl.clone(), view_id: vid.clone(), node_id: node_id.clone()
-                            data: text.clone()
-                        }))
-                    }
-                }
-                .Key { key: k, .. } => {
-                    let encoded = encode_ansi_key(k, ev.mods)
-                    if encoded.is_empty() { .Pass }
-                    else {
-                        .Send(plugin_ui(.AnsiKey {
-                            plugin_id: pid.clone(), slot: sl.clone(), view_id: vid.clone(), node_id: node_id.clone()
-                            data: move encoded
-                        }))
-                    }
-                }
-                _ => .Pass
-            }
+            ansi_panel_input(target, ev)
         }
     }
 }
