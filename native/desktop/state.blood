@@ -19,6 +19,7 @@ priv struct Pending {
 @derive(std.Json)
 priv struct Book {
     icon: IconPrefs = IconPrefs {}
+    projects: Vec<str> = []
     selection: SelectedFolder = SelectedFolder {}
     edits: Vec<LocalEdit> = []
     session: str = ""
@@ -51,6 +52,8 @@ priv struct Book {
 }
 
 priv enum Msg {
+    Projects { action: ProjectAction }
+    CreateProject { action: CreateProject }
     Control { action: ControlAction }
     ContextMenu { action: ContextMenuAction }
     PickText { index: u64, action: PickAction }
@@ -78,6 +81,9 @@ priv enum Msg {
 }
 
 priv struct State {
+    creation: Option<NewProject> = .None
+    projects: ProjectMenu = ProjectMenu {}
+    pending_project: str = ""
     wall_ms: u64 = 0
     tasks_due: u64 = 0
     tasks_checked: str = ""
@@ -433,6 +439,8 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     if msg is .Confirm { action } { handle_confirm(mut s, action); return }
     if s.confirm.is_some() && !finishing_input(msg) { return }
+    if msg is .CreateProject { action } { handle_creation(mut s, action, mut cmds); return }
+    if s.creation.is_some() && !(msg is .Blur | .CancelMark | .Release) { return }
     if msg is .ContextMenu { action } { handle_context_menu(mut s, action, mut cmds); return }
     if s.context_menu.open && !(msg is .Tick | .Hint { .. } | .Focus | .Blur | .Release) {
         close_context_menu(mut s)
@@ -452,6 +460,11 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         if msg is .FileAction { epoch, action } { file_command(mut s, epoch, action, mut cmds) }
         return
     }
+    if s.projects.open && !(msg is .Projects { .. } | .Tick | .Focus | .Blur | .Release | .CancelMark |
+        .Control { action: .ClosePopovers } | .Control { action: .RewindEscape }) {
+        if msg is .Return { .. } | .Start | .Typed { .. } | .Compose { .. } { return }
+        close_composer_popovers(mut s)
+    }
     if settings_gate(mut s, msg) { return }
     if finding_text(s) && (msg is .Focus | .Typed { .. } | .Compose { .. } | .Position { .. } | .Edit { .. } | .Return { .. } | .Start) { return }
     let rev = s.note.doc.rev()
@@ -460,7 +473,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let picker_open = s.model_picker.open
     let catalog_open = s.model_picker.layer == "catalog"
     match msg {
-        .Draft { .. } | .Confirm { .. } | .Connection { .. } | .PickText { .. } | .ContextMenu { .. } => {}
+        .CreateProject { .. } | .Draft { .. } | .Confirm { .. } | .Connection { .. } | .PickText { .. } | .ContextMenu { .. } => {}
         .Hint { .. } => {}
         .Control { action } => control_action(mut s, action)
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
@@ -488,7 +501,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.conversation.focus_search && s.book.chat && s.conversation.searching {
                 cmds.focus(ui.key("root").child("nav").child("search").child("query"))
                 s.conversation.focus_search = false
-            } else if s.focus_on_open && !finding_text(s) && !s.book.folder.is_empty() && !s.nav && !inspecting(s) && !showing_graph(s) {
+            } else if s.focus_on_open && s.creation.is_none() && !s.projects.open && !finding_text(s) && (s.book.chat || !s.book.folder.is_empty()) && !s.nav && !inspecting(s) && !showing_graph(s) {
                 s.focus_on_open = false
                 s.note.focused = true
                 cmds.focus(ui.key("root").child("body").child("composer").child("note"))
@@ -506,7 +519,11 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.note.marked = ""
             if msg is .Blur { s.note.focused = false; s.note.clip = .None } else { s.focus_on_open = true }
         }
-        .Pick => if !composing(s.note) && !blocked(s) { s.picking = true }
+        .Projects { action } => handle_projects(mut s, action, mut cmds)
+        .Pick => if !composing(s.note) && !blocked(s) {
+            close_composer_popovers(mut s)
+            s.picking = true
+        }
         .New => if !composing(s.note) && !blocked(s) {
             if s.book.chat {
                 chat_action(mut s, .SearchDone)
@@ -518,7 +535,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
             let folder = s.book.folder.clone()
             navigate(mut s, "", folder)
-            if !s.book.folder.is_empty() { cmds.focus(ui.key("root").child("body").child("composer").child("note")) }
+            if s.book.chat || !s.book.folder.is_empty() { cmds.focus(ui.key("root").child("body").child("composer").child("note")) }
         }
         .Visit { session, folder } => if !composing(s.note) && !blocked(s) {
             if inspecting(s) { close_inspector(mut s) }

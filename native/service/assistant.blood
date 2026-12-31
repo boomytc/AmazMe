@@ -724,7 +724,9 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
         if !resp.ok || resp.running { return agent.Reply { status: "conflict" } }
     }
     let reply = if req.op == "rewind" { restore_checkpoint(mut a, req)? } else {
-        let root = if req.op == "create" { project.authorize(req.folder, a.home) } else { "" }
+        let root = if req.op != "create" { "" }
+            else if req.folder.is_empty() && req.expected == agent.CHAT_ONLY { agent.CHAT_ONLY }
+            else { project.authorize(req.folder, a.home) }
         agentdb.request(mut a.db, req, wall(), root, expansion)?
     }
     maybe_auto_title(mut a, req, reply)?
@@ -861,13 +863,13 @@ priv fn prepare(w: agent.Work, home: str, prefs: providers.ModelPrefs, mut packe
             if zdr_req {
                 return "当前模型 ${spec.id} 不支持 ZDR 零数据留存，拒绝静默降级。"
             }
-            let names = mcp.names(home)
-            let body = prompt.build_with_runner(w, project.instructions(w), names.view_of())
+            let names = if w.root == agent.CHAT_ONLY { [] } else { mcp.names(home) }
+            let body = prompt.build_with_runner(w, if w.root == agent.CHAT_ONLY { "" } else { project.instructions(w) }, names.view_of())
             if body.is_empty() || body.len() > 4_194_304 { return "当前对话无法构成有效请求，请压缩后重试。" }
             packet.push_str(std.json.encode(Inference { key: key.clone(), body: move body }))
         } else {
-            let names = mcp.names(home)
-            let .Some(norm) = prompt.normalize(w, project.instructions(w)) else {
+            let names = if w.root == agent.CHAT_ONLY { [] } else { mcp.names(home) }
+            let .Some(norm) = prompt.normalize(w, if w.root == agent.CHAT_ONLY { "" } else { project.instructions(w) }) else {
                 return "当前对话无法构成有效请求，请压缩后重试。"
             }
             let turns = Vec.with_capacity<providers.TurnInput>(norm.messages.len())
@@ -879,7 +881,9 @@ priv fn prepare(w: agent.Work, home: str, prefs: providers.ModelPrefs, mut packe
             }
             let encoded = providers.encode_request(providers.RequestOptions {
                 model: spec, system: norm.system, messages: move turns
-                tools: providers.default_tools(providers.ToolCaps { readonly: w.readonly, review: w.review, has_goal: !w.goal.is_empty() }, names.view_of())
+                tools: if w.root == agent.CHAT_ONLY { [] } else {
+                    providers.default_tools(providers.ToolCaps { readonly: w.readonly, review: w.review, has_goal: !w.goal.is_empty() }, names.view_of())
+                }
                 thinking: w.thinking.clone(), fast_mode: w.fast_mode, zdr_required: zdr_req
                 base_url: custom_url, max_output: w.max_output
             })
@@ -938,7 +942,9 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.Pr
     let .Some(w) = agentdb.claim(mut a.db, wall(), true)? else { return }
     a.wake = true
     a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })
-    if project.authorize(w.folder, a.home) != w.root {
+    let allowed = if w.root == agent.CHAT_ONLY { w.folder.is_empty() && (w.kind == "model" || w.kind == "compact") }
+        else { project.authorize(w.folder, a.home) == w.root }
+    if !allowed {
         let _ = agentdb.complete(mut a.db, w, local_failure("项目目录已更换或无法访问，请重新选择项目。"), wall())?
         return
     }

@@ -1,0 +1,294 @@
+namespace desktop
+
+priv struct ProjectMenu {
+    open: bool = false
+    folders: Vec<str> = []
+    query: str = ""
+    cursor: u64 = 0
+    offset: f32 = 0.0
+}
+
+priv enum ProjectAction {
+    Open, Search { query: str }, Step { down: bool }, Scroll { offset: f32 }, Accept, Choose { folder: str }
+}
+
+priv fn project_action(move action: ProjectAction) -> Msg { .Projects { action: move action } }
+
+priv fn project_menu_id() -> ui.Id {
+    ui.key("root").child("popover-host").child("backdrop").child("anchor").child("project-menu")
+}
+
+priv fn same_project(a: str, b: str) -> bool {
+    a == b || (agent.alternate_system_path(a) is .Some(other) && other == b)
+}
+
+priv fn add_folder(mut folders: Vec<str>, path: str) {
+    if path.is_empty() { return }
+    for f in folders { if same_project(f, path) { return } }
+    folders.push(path.clone())
+}
+
+// Freeze the menu order while list updates arrive in the background.
+priv fn project_choices(s: State) -> Vec<str> {
+    let out = Vec.new<str>()
+    add_folder(mut out, s.book.folder)
+    for c in s.conversation.pinned { add_folder(mut out, c.folder) }
+    for c in s.conversation.sessions { add_folder(mut out, c.folder) }
+    for path in s.book.projects { add_folder(mut out, path) }
+    add_folder(mut out, s.book.selection.folder)
+    for c in s.conversation.archived_sessions { add_folder(mut out, c.folder) }
+    move out
+}
+
+priv fn matched_projects(menu: ProjectMenu) -> Vec<str> {
+    let q = std.text.lower(menu.query.trim())
+    if q.is_empty() { return menu.folders.clone() }
+    let out = Vec.new<str>()
+    for path in menu.folders {
+        if std.text.lower(project(path)).contains(q) { out.push(path.clone()) }
+    }
+    for path in menu.folders {
+        if !out.contains(path) && std.text.lower(path).contains(q) { out.push(path.clone()) }
+    }
+    move out
+}
+
+priv fn choose_workspace(mut s: State, folder: str) {
+    close_composer_popovers(mut s)
+    s.focus_on_open = true
+    if folder == s.book.folder { return }
+    if folder.is_empty() { navigate(mut s, "", "") }
+    else { s.pending_project = folder.clone() }
+}
+
+priv fn handle_projects(mut s: State, action: ProjectAction, mut cmds: ui.Cmds<Msg>) {
+    if !chat_welcome(s) || blocked(s) || composing(s.note) { return }
+    if action is .Open {
+        close_composer_popovers(mut s)
+        s.projects = ProjectMenu { open: true, folders: project_choices(s) }
+        s.focus_on_open = false
+        cmds.focus(project_menu_id().child("filter").child("query"))
+        return
+    }
+    if !s.projects.open { return }
+    match action {
+        .Search { query } => {
+            s.projects.query = query.clone()
+            s.projects.cursor = 0
+            s.projects.offset = 0.0
+        }
+        .Choose { folder } => if folder.is_empty() || s.projects.folders.contains(folder) { choose_workspace(mut s, folder) }
+        .Scroll { offset } => s.projects.offset = offset
+        .Step { down } => {
+            let count = matched_projects(s.projects).len()
+            if down && s.projects.cursor + 1 < count { s.projects.cursor += 1 }
+            if !down && s.projects.cursor > 0 { s.projects.cursor -= 1 }
+            let room = project_list_height(s, s.conversation.viewport, s.conversation.viewport_h, count)
+            let top = s.projects.cursor.to_f32() * 30.0
+            s.projects.offset = std.f32.max(top + 30.0 - room, std.f32.min(top, s.projects.offset))
+        }
+        .Accept => {
+            let matches = matched_projects(s.projects)
+            if s.projects.cursor < matches.len() { choose_workspace(mut s, matches[s.projects.cursor]) }
+        }
+        .Open => {}
+    }
+}
+
+priv fn project_option(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, glyph: icons.Symbol, name: str,
+    move msg: Msg, selected: bool, current: bool, path: str = "")
+{
+    let owner = v.scope_id().child(key)
+    let label = nav_label(mut v, name, PROJECT_W - 88.0, ui.Font { size_pt: 13.0 })
+    v.row(key, ui.Box { h: .Fixed { pt: 30.0 }, gap: 7.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0),
+        style: v.style(ui.Style { radius: 9.0, focus_for: owner, pressed_bg: .Some(glass_pressed_bg(t)),
+            hover_bg: .Some(glass_hover_bg(t)), bg: .Some(if selected { glass_hover_bg(t) } else { ui.Color.clear() }) })
+    }) { mut v =>
+        icons.icon(mut v, "icon", glyph, 15.0, t.muted)
+        line(mut v, "name", label, t.text, 13.0, false)
+        if current { icons.icon(mut v, "check", .Check, 15.0, t.text) }
+        v.decorative()
+    }
+    v.on_click(move msg)
+    v.describe_label(if key == "add" { "新建项目…" } else if path.is_empty() { name.clone() } else { "选择项目，$name" })
+    v.describe(if current { ui.SELECTED } else { 0u8 }, path)
+    if !path.is_empty() { hint_for(mut v, visible_name(path), t, key) }
+}
+
+priv fn project_menu_bottom(s: State, width: f32, height: f32) -> f32 {
+    composer_popover_bottom(s, width, height) + PROJECT_H
+}
+
+priv fn project_list_height(s: State, width: f32, height: f32, count: u64) -> f32 {
+    let room = height - project_menu_bottom(s, width, height) - NAV_BAR_HEIGHT - 124.0
+    std.f32.min(std.f32.max(30.0, room), std.f32.min(210.0, count.to_f32() * 30.0))
+}
+
+priv fn project_menu(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let menu = s.projects
+    let matches = matched_projects(menu)
+    let list_h = project_list_height(s, v.width(), v.height(), matches.len())
+    v.col("project-menu", ui.Box { w: .Fixed { pt: PROJECT_W }, pad: ui.Insets.all(6.0), style: v.style(solid_popover_style(s, t)) }) { mut v =>
+        v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
+        v.row("filter", ui.Box { h: .Fixed { pt: 34.0 }, gap: 7.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            icons.icon(mut v, "icon", .Search, 14.0, t.muted)
+            v.field("query", "搜索项目", menu.query, ui.FieldSpec {
+                h: .Fixed { pt: 30.0 }, style: v.style(ui.Style { overlay: true, font: ui.Font { size_pt: 13.0 },
+                    color: .Some(bloodlineui.color(if menu.query.is_empty() { t.muted } else { t.text })),
+                    caret_ink: .Some(bloodlineui.color(t.accent)), bg: .Some(ui.Color.clear()) })
+            }) { move value => project_action(.Search { query: move value }) }
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Key { key: .Up, .. } => .Send(project_action(.Step { down: false }))
+                    .Key { key: .Down, .. } => .Send(project_action(.Step { down: true }))
+                    .Key { key: .Enter, .. } => .Send(project_action(.Accept))
+                    .Key { key: .Escape, .. } => .Send(control(.ClosePopovers))
+                    _ => .Pass
+                }
+            }
+        }
+        bloodlineui.divider(mut v, "line", t, false)
+        if !matches.is_empty() {
+            let limit = std.f32.max(0.0, matches.len().to_f32() * 30.0 - list_h)
+            let offset = std.f32.min(menu.offset, limit)
+            let at = visible_rows(matches.len(), offset, 30.0, list_h)
+            v.list("list", ui.Box { h: .Fixed { pt: list_h } }, at) { mut v =>
+                for i in at.first..at.end {
+                    let folder = matches[i]
+                    let name = visible_name(project_title_for(s, folder))
+                    // Virtual list rows have their own accessibility role. Keep the button inside the row.
+                    v.col("row:$i", ui.Box { h: .Fixed { pt: 30.0 } }) { mut v =>
+                        project_option(mut v, t, "choose", .Folder, name, project_action(.Choose { folder: folder.clone() }),
+                            menu.cursor == i, s.book.folder == folder, folder)
+                    }
+                }
+            }
+            v.on_input { move ev =>
+                match ev.kind {
+                    .Wheel { dy, .. } => .Send(project_action(.Scroll { offset: std.f32.max(0.0, std.f32.min(limit, offset + dy)) }))
+                    _ => .Pass
+                }
+            }
+            bloodlineui.divider(mut v, "end", t, false)
+        } else if !menu.query.is_empty() {
+            v.row("empty", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                line(mut v, "label", "未找到匹配的项目", t.muted, 13.0, false)
+            }
+        }
+        project_option(mut v, t, "add", .Plus, "新建项目", new_project(.Open), false, false)
+        project_option(mut v, t, "none", .Close, "不在项目中工作", project_action(.Choose { folder: "" }), false, s.book.folder.is_empty())
+    }
+}
+
+priv struct NewProject {
+    name: str = ""
+    error: str = ""
+}
+
+priv enum CreateProject { Open, Cancel, Name { value: str }, Existing, Create }
+
+priv fn new_project(move action: CreateProject) -> Msg { .CreateProject { action: move action } }
+
+priv fn valid_project_name(name: str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains("/") && !name.contains(":") &&
+        !name.contains("\0") && !name.contains("\n") && !name.contains("\r") && name.len() <= 255
+}
+
+priv fn handle_creation(mut s: State, action: CreateProject, mut cmds: ui.Cmds<Msg>) {
+    if !s.book.chat || s.buffer.is_some() || blocked(s) || composing(s.note) { return }
+    if action is .Open {
+        close_composer_popovers(mut s)
+        s.creation = .Some(NewProject {})
+        s.focus_on_open = false
+        cmds.focus(ui.key("root").child("create-host").child("shade").child("card").child("name"))
+        return
+    }
+    let .Some(form) = s.creation else { return }
+    match action {
+        .Cancel => { s.creation = .None; s.focus_on_open = true }
+        .Existing => { s.creation = .None; s.picking = true }
+        .Name { value } => s.creation = .Some(NewProject { name: value.clone() })
+        .Create => if valid_project_name(form.name.trim()) { s.picking = true }
+        .Open => {}
+    }
+}
+
+priv fn create_project_at(mut s: State, parent: str) needs { std.sys.Fs } {
+    let .Some(form) = s.creation else { return }
+    let name = form.name.trim()
+    if !valid_project_name(name) || !parent.starts_with("/") { return }
+    let path = std.path.join(parent, name)
+    std.sys.Fs.create_dir_mode(path, 0o700) catch { std.sys.IoError { .. } => {
+        s.creation = .Some(NewProject { name: form.name.clone(), error: "无法创建文件夹，请检查是否重名或更换位置。" })
+        return
+    } }
+    s.creation = .None
+    open_project(mut s, path)
+}
+
+priv fn creation_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let .Some(form) = s.creation else { return }
+    let valid = valid_project_name(form.name.trim())
+    let host = v.style(ui.Style { overlay: true, transition: .Snap })
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, transition: .Snap,
+        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.52 } else { 0.22 })) })
+    v.col("create-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
+        v.col("shade", ui.Box { w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+            v.key(.Escape, ui.Mods {}, new_project(.Cancel))
+            v.col("card", ui.Box { w: .Fixed { pt: 428.0 }, gap: 14.0, pad: ui.Insets.all(20.0), style: v.style(solid_popover_style(s, t)) }) { mut v =>
+                line(mut v, "title", "新建项目", t.text, 16.0, true)
+                v.describe_heading()
+                v.field("name", "项目名称", form.name, ui.FieldSpec { h: .Fixed { pt: 36.0 },
+                    style: v.style(ui.Style { font: ui.Font { size_pt: 14.0 }, radius: 8.0, color: .Some(bloodlineui.color(t.text)),
+                        caret_ink: .Some(bloodlineui.color(t.accent)), bg: .Some(ui.Color.from_rgb(t.text, 0.065)) })
+                }) { move value => new_project(.Name { value: move value }) }
+                v.on_input { move ev =>
+                    match ev.kind {
+                        .Key { key: .Enter, .. } => .Send(new_project(.Create))
+                        .Key { key: .Escape, .. } => .Send(new_project(.Cancel))
+                        _ => .Pass
+                    }
+                }
+                if !form.error.is_empty() { line(mut v, "failure", form.error, t.danger, 13.0, false) }
+                else if !valid && !form.name.is_empty() { line(mut v, "invalid", "请输入有效的文件夹名称。", t.danger, 13.0, false) }
+                v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    icon_pill(mut v, "existing", .FolderOpen, "打开已有文件夹…", t, bloodlineui.Action { kind: .Ghost }, new_project(.Existing))
+                    v.spacer("gap", .Fill, .Hug)
+                    bloodlineui.action(mut v, "cancel", "取消", t, bloodlineui.Action { kind: .Ghost }, new_project(.Cancel))
+                    bloodlineui.action(mut v, "create", "选择位置并创建…", t, bloodlineui.Action { kind: .Primary, disabled: !valid }, new_project(.Create))
+                }
+            }
+        }
+    }
+}
+
+priv fn open_project(mut s: State, folder: str) needs { std.sys.Fs } {
+    let root = selected_root(folder)
+    if root.is_empty() {
+        s.notice = "无法打开项目目录，请检查位置和访问权限。"
+        return
+    }
+    let source = if s.book.session.is_empty() && s.book.folder.is_empty() && s.book.intent == "send" &&
+        !s.note.doc.text().is_empty() { draft_key(s.book) } else { "" }
+    chat_action(mut s, .SearchDone)
+    s.navigation.attention = false
+    s.session_offset = 0
+    s.due_list = 0
+    expand_group(mut s, folder)
+    navigate(mut s, "", folder)
+    remember_folder(mut s, folder, root)
+    if !source.is_empty() && s.note.doc.text().is_empty() {
+        let dest = draft_key(s.book)
+        for draft in mut s.book.drafts { if draft.key == source { draft.key = dest.clone() } }
+        s.note = editor(draft_for(s.book))
+    }
+    let recent = Vec.new<str>()
+    recent.push(folder.clone())
+    for path in s.book.projects {
+        if recent.len() >= 64 { break }
+        add_folder(mut recent, path)
+    }
+    s.book.projects = move recent
+    s.dirty = true
+    s.focus_on_open = true
+}

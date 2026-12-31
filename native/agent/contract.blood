@@ -1,5 +1,7 @@
 namespace agent
 
+// A deliberate text-only binding, distinct from missing or rejected filesystem identity.
+pub const CHAT_ONLY: str = "chat-only"
 pub const MODEL: str = "deepseek-flash"
 pub const PAGE: u64 = 32
 pub const DEFAULT_BUDGET: u64 = 120_000

@@ -41,7 +41,7 @@ priv fn chat_ink(c: agent.Session, t: bloodlineui.Theme) -> u32 {
 }
 
 priv fn chat_title(c: agent.Session) -> str {
-    if c.title.is_empty() { project(c.folder) }
+    if c.title.is_empty() { if c.folder.is_empty() { "新对话" } else { project(c.folder) } }
     else { short(c.title, std.num.min(140u64, line_end(c.title, 0))) }
 }
 
@@ -52,10 +52,6 @@ priv fn chat_sessions(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         if s.session_more && filtering(s) { body_text(mut v, "limit", "显示前 128 条，请缩小搜索范围。", t) }
         if s.conversation.sessions.is_empty() && filtering(s) {
             body_text(mut v, "miss", if s.due_list == 0 { "搜索中…" } else if s.navigation.attention { "暂无待处理会话" } else { "未找到匹配会话" }, t)
-        } else if s.conversation.sessions.is_empty() && s.conversation.pinned.is_empty() {
-            v.col("empty", ui.Box { pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
-                bloodlineui.text(mut v, "hint", "暂无会话", t, bloodlineui.Text { muted: true, fill: true, size: 13.0 })
-            }
         }
         project_list(s, mut v, t)
     }
@@ -63,7 +59,7 @@ priv fn chat_sessions(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 
 priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     v.row("project", ui.Box { h: .Fill, gap: 8.0, align: .Center }) { mut v =>
-        if s.conversation.view is .Some(c) && !c.readonly {
+        if s.conversation.view is .Some(c) && !c.readonly && !c.folder.is_empty() {
             branch_identity(s, mut v, t, c)
             if !c.title.is_empty() && c.title != project(c.folder) {
                 bloodlineui.text(mut v, "divider", "/", t, bloodlineui.Text { muted: true, size: 14.0 })
@@ -71,7 +67,7 @@ priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             }
         }
         let title = if s.conversation.view is .Some(c) {
-            if !c.readonly && (c.title.is_empty() || c.title == project(c.folder)) { "" } else { visible_name(chat_title(c)) }
+            if !c.folder.is_empty() && !c.readonly && (c.title.is_empty() || c.title == project(c.folder)) { "" } else { visible_name(chat_title(c)) }
         } else if s.book.folder.is_empty() || chat_welcome(s) { "新对话" } else { visible_name(project(s.book.folder)) }
         if !title.is_empty() {
             v.text_box("title", title, .Fill, .Hug, v.style(ui.Style {
@@ -122,7 +118,7 @@ priv fn prompt_hint(b: Book) -> str {
         "compact" => "输入已核对的上下文摘要"
         "resolve" => "记录你实际核实的结果，不会自动重复执行"
         "child" => "说明子任务和交付要求"
-        _ => if b.goal_mode { "目标模式已开启：输入任务，完成后自动执行目标复核…" } else { "描述任务，@ 引用文件，/ 选择操作…" }
+        _ => if b.folder.is_empty() { "随心输入…" } else if b.goal_mode { "目标模式已开启：输入任务，完成后自动执行目标复核…" } else { "描述任务，@ 引用文件，/ 选择操作…" }
     }
 }
 
@@ -233,13 +229,13 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         let pol = s.controls.policy_grant
         let pol_label = if pol.revoked { "已撤销" } else { policy_mode_short(pol.mode) }
         let archived = s.conversation.view is .Some(c) && c.archived
-        let send_options = !active && !archived && !compact_bar && !in_ime
+        let send_options = !s.book.folder.is_empty() && !active && !archived && !compact_bar && !in_ime
         // Count the same controls we draw. Reserve the trailing action and the flexible status slot first.
         let last = if archived {
             if s.conversation.panel == "details" { 0.0f32 } else { bloodlineui.action_width(mut v, "恢复会话") }
         } else { bloodlineui.CONTROL_HEIGHT }
         let room = width - COMPOSER_INSETS.left - COMPOSER_INSETS.right - last - gap * 2.0
-        if !in_ime {
+        if !in_ime && !s.book.folder.is_empty() {
             room -= 2.0 * TRIGGER_PAD + POLICY_ICON + TRIGGER_CARET + 2.0 * TRIGGER_GAP + v.measure_text(pol_label, TRIGGER_FONT).ceil() + gap
         }
         if send_options { room -= bloodlineui.CONTROL_HEIGHT + gap }
@@ -261,7 +257,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
             .None, model_ready && s.model_picker.fast_mode && spec.fast_eligible, detail, room)
         let info = if effort.is_empty() { model_lbl.clone() } else { "$model_lbl · 思考强度 ${thinking_label(effort)}" }
         hint_for(mut v, if model_ready && s.model_picker.zdr_required { "$info · ZDR" } else { info.clone() }, t, "model")
-        if !in_ime {
+        if !in_ime && !s.book.folder.is_empty() {
             let pol_ink = if pol.revoked { t.warning }
                 else if pol.mode == "workspace_auto" { t.success }
                 else if pol.mode == "isolated_auto" { t.accent }
@@ -323,8 +319,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
 }
 
 priv fn is_empty_session(s: State, c: agent.Session) -> bool {
-    !s.book.folder.is_empty() &&
-        s.conversation.messages.is_empty() &&
+    s.conversation.messages.is_empty() &&
         s.conversation.feed.rows.is_empty() &&
         !agent.active(c) &&
         !c.archived &&

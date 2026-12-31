@@ -5,7 +5,6 @@ priv fn project_picker(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, disabled: blocked(s) }, Msg.Pick, "⌘O")
 }
 
-// The main area and the sidebar share one decision about who owns ⌘O.
 priv fn chat_welcome(s: State) -> bool {
     if !conversation_page(s) || completing(s) { return false }
     if s.conversation.view is .Some(c) { return is_empty_session(s, c) }
@@ -13,80 +12,7 @@ priv fn chat_welcome(s: State) -> bool {
 }
 
 priv fn main_workspace_picker(s: State) -> bool {
-    if s.book.chat { return chat_welcome(s) }
     s.book.folder.is_empty() && ((s.book.session.is_empty() && s.view.is_none()) || s.view is .Some(c) && c.phase == "idle")
-}
-
-priv fn push_recent_folder(mut out: Vec<str>, folder: str, visible: Set<str>) {
-    if folder.is_empty() || out.len() >= 5 || visible.contains(folder) || out.contains(folder) { return }
-    out.push(folder.clone())
-}
-
-priv fn recent_workspaces(s: State, nav_visible: bool) -> Vec<str> {
-    let visible = Set.new<str>()
-    if nav_visible && !filtering(s) {
-        for c in s.conversation.sessions {
-            if !shown_pinned(s, c.id) { visible.insert(c.folder.clone()) }
-        }
-    }
-    let out = Vec.new<str>()
-    for c in s.conversation.pinned { push_recent_folder(mut out, c.folder, visible) }
-    for c in s.conversation.sessions { push_recent_folder(mut out, c.folder, visible) }
-    for c in s.conversation.archived_sessions { push_recent_folder(mut out, c.folder, visible) }
-    push_recent_folder(mut out, s.book.selection.folder, visible)
-    push_recent_folder(mut out, s.book.alternate_folder, visible)
-    move out
-}
-
-priv fn recent_workspaces_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folders: [str], card_w: f32, rad: f32) {
-    if folders.len == 0 { return }
-    let card_st = v.style(ui.Style {
-        radius: rad, squircle: true, corners: .Squircle
-        bg: .Some(bloodlineui.color(t.page))
-        border_w: 0.75, border: .Some(glass_hairline(t))
-    })
-    let row_r = row_radius(s)
-    v.col("recent-workspaces", ui.Box {
-        w: .Fixed { pt: card_w }, gap: 2.0, pad: ui.Insets.xy(8.0, 8.0), style: card_st
-    }) { mut v =>
-        v.row("head", ui.Box { pad: ui.Insets { left: 8.0, right: 8.0, top: 2.0, bottom: 4.0 }, align: .Center }) { mut v =>
-            bloodlineui.text(mut v, "label", "最近项目", t, bloodlineui.Text { size: 11.5, strong: true, muted: true })
-        }
-        for i in 0..folders.len {
-            let folder = folders[i]
-            let title = visible_name(project_title_for(s, folder))
-            let path = visible_name(folder)
-            if i > 0 { bloodlineui.divider(mut v, "div:$i", t, false) }
-            let row_key = "recent:$i"
-            let row_st = v.style(ui.Style {
-                radius: row_r, squircle: true, corners: .Squircle
-                bg: .Some(ui.Color.clear())
-                hover_bg: .Some(glass_hover_bg(t))
-                pressed_bg: .Some(glass_pressed_bg(t))
-                focus_for: v.scope_id().child(row_key)
-            })
-            v.row(row_key, ui.Box {
-                h: .Fixed { pt: 40.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: row_st
-            }) { mut v =>
-                icons.icon(mut v, "icon", .FolderCode, 15.0, if blocked(s) { t.muted } else { t.accent })
-                v.col("meta", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-                    v.text_box("name", title.clone(), .Fill, .Hug, v.style(ui.Style {
-                        font: theme_font(s, 13.0, true)
-                        color: .Some(bloodlineui.color(if blocked(s) { t.muted } else { t.text })), text_trim: .Cap
-                    }))
-                    v.text_box("path", path.clone(), .Fill, .Hug, v.style(ui.Style {
-                        font: tabular_font(11.0, false)
-                        color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-                    }))
-                }
-                icons.icon(mut v, "go", .ChevronRight, 13.0, t.muted)
-                v.decorative()
-            }
-            if !blocked(s) { v.on_click(navigation(.Project { folder: folder.clone() })) }
-            v.describe_label("打开最近项目 $title")
-            v.describe(if blocked(s) { ui.DISABLED } else { 0u8 }, path)
-        }
-    }
 }
 
 priv fn needs_model_setup(s: State) -> bool {
@@ -94,69 +20,58 @@ priv fn needs_model_setup(s: State) -> bool {
 }
 
 priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let selected = !s.book.folder.is_empty()
-    let loading = !s.book.session.is_empty() && s.conversation.view.is_none()
-    let setup = needs_model_setup(s)
-    let rad = card_radius(s)
-    let card_w = content_width_for(s, v.width())
-    let title = if loading { "正在恢复对话…" } else if !selected { "选择一个项目开始" }
-        else if setup { "配置模型后开始对话" } else { "今天想做什么？" }
-    let nav_visible = sidebar_shown(s, v.width())
-    let recent = if !selected && !loading { recent_workspaces(s, nav_visible) } else { [] }
     let compact = v.height() < 620.0
-    v.col("welcome", ui.Box { h: .Fill, gap: if compact { 16.0 } else { 24.0 }, align: .Center, justify: .Center }) { mut v =>
-        v.col("intro", ui.Box { w: .Fixed { pt: card_w }, gap: 10.0, align: .Center }) { mut v =>
-            v.text_box("title", title, .Hug, .Hug, v.style(ui.Style {
-                font: theme_font(s, if compact { 22.0 } else { 26.0 }, true)
-                color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+    let setup = needs_model_setup(s)
+    v.col("welcome", ui.Box { h: .Fill, gap: 16.0, align: .Center, justify: .Center }) { mut v =>
+        icons.icon(mut v, "emblem", .Mark, if compact { 36.0 } else { 48.0 }, t.muted)
+        v.decorative()
+        v.text_box("title", if setup { "配置模型后开始对话" } else { "今天想构建什么？" }, .Hug, .Hug, v.style(ui.Style {
+            font: theme_font(s, if compact { 22.0 } else { 26.0 }, false)
+            color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+        }))
+        v.describe_heading()
+        if setup {
+            v.row("actions", ui.Box { justify: .Center }) { mut v =>
+                bloodlineui.action(mut v, "settings", "配置模型密钥", t, bloodlineui.Action { kind: .Primary }, control(.OpenModelSettings))
+            }
+        }
+    }
+}
+
+priv const PROJECT_X: f32 = 44.0
+priv const PROJECT_H: f32 = 36.0
+priv const PROJECT_W: f32 = 272.0
+
+priv fn project_strip(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let chosen = !s.book.folder.is_empty()
+    let name = if chosen { visible_name(project_title_for(s, s.book.folder)) } else { "选择项目" }
+    let disabled = blocked(s) || composing(s.note)
+    let font = theme_font(s, 13.0, false)
+    let label = nav_label(mut v, name, content_width_for(s, v.width()) - PROJECT_X - 76.0, font)
+    v.row("location", ui.Box { h: .Fixed { pt: PROJECT_H }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.row("local", ui.Box { w: .Fixed { pt: PROJECT_X - 8.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            icons.icon(mut v, "device", .Terminal, 16.0, t.muted)
+        }
+        v.describe_label("此计算机")
+        hint_for(mut v, "此计算机", t, "local")
+        v.row("workspace-pill", ui.Box {
+            w: .Hug, h: .Fixed { pt: 30.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
+            style: v.style(ui.Style {
+                radius: 14.0, bg: .Some(if s.projects.open { glass_hover_bg(t) } else { ui.Color.clear() })
+                hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t))
+                focus_for: v.scope_id().child("workspace-pill")
+            })
+        }) { mut v =>
+            icons.icon(mut v, "folder", .Folder, 15.0, t.muted)
+            v.text_box("proj", label, .Hug, .Hug, v.style(ui.Style {
+                font, color: .Some(bloodlineui.color(if disabled || !chosen { t.muted } else { t.text })), text_trim: .Cap
             }))
-            v.describe_heading()
-            if selected && !loading {
-                let folder = visible_name(project_title_for(s, s.book.folder))
-                let font = theme_font(s, 14.0, false)
-                let folder_label = nav_label(mut v, folder, card_w - 72.0, font)
-                let disabled = blocked(s) || composing(s.note)
-                v.row("workspace-pill", ui.Box {
-                    w: .Hug, h: .Fixed { pt: 34.0 }, gap: 7.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0)
-                    style: v.style(ui.Style {
-                        radius: row_radius(s), squircle: true, corners: .Squircle
-                        bg: .Some(ui.Color.clear())
-                        hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t))
-                        focus_for: v.scope_id().child("workspace-pill")
-                    })
-                }) { mut v =>
-                    icons.icon(mut v, "folder", .FolderOpen, 16.0, t.muted)
-                    v.text_box("proj", folder_label, .Hug, .Hug, v.style(ui.Style {
-                        font, color: .Some(bloodlineui.color(if disabled { t.muted } else { t.text })), text_trim: .Cap
-                    }))
-                    icons.icon(mut v, "caret", .ChevronDown, 13.0, t.muted)
-                    v.decorative()
-                }
-                if !disabled { v.on_click(Msg.Pick) }
-                v.describe_label("切换工作区，当前 $folder")
-                v.describe(if disabled { ui.DISABLED } else { 0u8 }, s.book.folder)
-                hint_for(mut v, "切换工作区  ⌘O\n${visible_name(s.book.folder)}", t, "workspace-pill")
-            }
+            icons.icon(mut v, "caret", .ChevronDown, 12.0, t.muted)
+            v.decorative()
         }
-        if !loading {
-            if !selected {
-                v.row("actions", ui.Box { align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
-                    bloodlineui.action(mut v, "choose", "选择项目目录…", t, bloodlineui.Action { kind: .Primary }, Msg.Pick)
-                    hint_for(mut v, "打开项目  ⌘O", t)
-                    if setup {
-                        bloodlineui.action(mut v, "settings", "配置模型密钥", t, bloodlineui.Action {}, control(.OpenModelSettings))
-                    } else if !nav_visible {
-                        bloodlineui.action(mut v, "settings", "偏好设置", t, bloodlineui.Action {}, chat(.Panel { name: "settings" }))
-                    }
-                }
-                if !recent.is_empty() {
-                    recent_workspaces_card(s, mut v, t, recent.view_of(), std.f32.min(460.0, card_w), rad)
-                }
-            } else if setup {
-                v.row("actions", ui.Box { align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
-                    bloodlineui.action(mut v, "settings", "配置模型密钥", t, bloodlineui.Action { kind: .Primary }, control(.OpenModelSettings))
-                }
-            }
-        }
+        if !disabled { v.on_click(project_action(.Open)) }
+        v.describe_label(if chosen { "切换工作区，当前 $name" } else { name.clone() })
+        v.describe(if disabled { ui.DISABLED } else if s.projects.open { ui.EXPANDED } else { 0u8 }, s.book.folder)
+        if chosen { hint_for(mut v, visible_name(s.book.folder), t, "workspace-pill") }
     }
 }

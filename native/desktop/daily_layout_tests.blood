@@ -244,18 +244,18 @@ test "project chooser stays within the composer edges even with both sidebars an
         let commands = body.child("composer").child("commands")
         let send = box(scene, commands.child("start"))
         assert send.x + send.w <= composer.x + composer.w
-        let pill = box(scene, welcome.child("intro").child("workspace-pill"))
+        let pill = box(scene, body.child("location").child("workspace-pill"))
         assert pill.x >= composer.x && pill.x + pill.w <= composer.x + composer.w
         assert scene.rect_of(welcome.child("actions")).is_none()
     }
 }
 
-test "one folder chooser follows the visible surface through onboarding, navigation and conversation" {
+test "new project stays visible in the sidebar while the picker belongs only to the empty composer" {
     let root = ui.key("root")
-    let pick = root.child("nav").child("top").child("pick")
+    let pick = root.child("nav").child("create").child("add")
     let body = root.child("body")
     let welcome = body.child("welcome")
-    let switcher = welcome.child("intro").child("workspace-pill")
+    let switcher = body.child("location").child("workspace-pill")
     let actions = welcome.child("actions")
     for width in [600.0f32, 823.0f32, 824.0f32, 1080.0f32, 1440.0f32] {
         let s = chat_demo()
@@ -266,13 +266,13 @@ test "one folder chooser follows the visible surface through onboarding, navigat
         scene.prefer(.Instant)
         let sh = ui.FakeShell {}
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        assert scene.rect_of(actions.child("choose")).is_some() && scene.rect_of(pick).is_none()
-        assert scene.rect_of(actions.child("settings")).is_some() == (width < BREAKPOINT)
+        assert scene.rect_of(switcher).is_some() && scene.rect_of(pick).is_some() == (width >= BREAKPOINT)
+        assert scene.rect_of(body.child("composer")).is_some()
         s.book.folder = "/demo"
         scene.invalidate()
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        assert scene.rect_of(pick).is_none() && scene.rect_of(switcher).is_some()
-        assert scene.rect_of(welcome.child("emblem")).is_none()
+        assert scene.rect_of(pick).is_some() == (width >= BREAKPOINT) && scene.rect_of(switcher).is_some()
+        assert scene.rect_of(welcome.child("emblem")).is_some()
         assert scene.rect_of(actions).is_none()
         if width < BREAKPOINT {
             click(mut scene, mut s, body.child("header").child("nav"))
@@ -410,4 +410,30 @@ test "composer keeps follow-up controls and the stop button in bounds for wide m
             assert status.w >= win.measure_text("等待确认", 12.5, ui.FACE_REGULAR, "") - 1.0
         }
     }
+}
+
+test "project keyboard selection follows the visible rows on short screens without moving the draft" {
+    let s = chat_demo()
+    s.conversation.viewport = 600.0
+    s.conversation.viewport_h = 520.0
+    for i in 0..22 { s.book.projects.push("/demo/project-$i") }
+    act(mut s, .Typed { value: "one\ntwo\nthree\nfour" })
+    let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let composer = ui.key("root").child("body").child("composer")
+    let old = box(scene, composer)
+    act(mut s, project_action(.Open))
+    for _ in 0..18 { act(mut s, project_action(.Step { down: true })) }
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let menu = project_menu_id()
+    assert box(scene, menu).y >= NAV_BAR_HEIGHT && box(scene, composer) == old
+    let list = box(scene, menu.child("list"))
+    let selected = box(scene, menu.child("list").child("row:18"))
+    assert selected.y >= list.y && selected.y + selected.h <= list.y + list.h + 0.5
+    act(mut s, project_action(.Accept))
+    assert s.pending_project == "/demo/project-17" && !s.picking && s.note.doc.text() == "one\ntwo\nthree\nfour"
 }

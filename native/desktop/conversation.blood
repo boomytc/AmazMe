@@ -196,7 +196,7 @@ priv fn current_review(s: State, c: agent.Session, call: agent.Call) -> bool {
 
 priv fn writable(s: State) -> bool {
     if save_failed(s) || showing_inbox(s) || s.conversation.panel == "authors" || in_settings(s) || showing_evidence(s) { return false }
-    if !s.book.chat || inspecting(s) || showing_graph(s) || s.conversation.search_focused || s.side_search.focused || !s.online || blocked(s) || composing(s.note) || s.book.folder.is_empty() { return false }
+    if !s.book.chat || inspecting(s) || showing_graph(s) || s.conversation.search_focused || s.side_search.focused || !s.online || blocked(s) || composing(s.note) { return false }
     if s.book.session.is_empty() { return true }
     s.conversation.view is .Some(c) && !c.archived && !c.readonly && !s.conversation.stale && c.id == s.book.session && c.branch == s.book.branch
 }
@@ -484,10 +484,10 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
         let first_line = std.text.trim(req.text)
         let title = if just_open { project(s.book.folder) } else if req.op == "plan" { "只读任务计划" }
             else { short(first_line[0..line_end(first_line, 0)].clone(), 120) }
-        let goal_text = if req.op == "send" && s.book.goal_mode { short(first_line, 8192) } else { "" }
+        let goal_text = if req.op == "send" && !s.book.folder.is_empty() && s.book.goal_mode { short(first_line, 8192) } else { "" }
         let create = agent.Request { op: "create", session: session_id.clone(), id: create_id.clone(), title: move title,
             initial_model: .Some(picker_selection(s.model_picker)), folder: s.book.folder.clone(), goal: move goal_text
-            expected: if s.book.folder == s.book.selection.folder { s.book.selection.root.clone() } else { "" } }
+            expected: if s.book.folder.is_empty() { agent.CHAT_ONLY } else if s.book.folder == s.book.selection.folder { s.book.selection.root.clone() } else { "" } }
         req.session = session_id.clone()
         s.book.session = session_id.clone()
         reset_conversation(mut s)
@@ -498,7 +498,7 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
         s.book.outgoing = .Some(Outgoing { request: move create, then_send: if just_open { .None } else { .Some(move req) },
             generation, key: next_key.clone(), previous: key.clone() })
         s.revision += 1
-    } else if req.op == "send" && s.conversation.view is .Some(c) && (s.book.goal_mode && c.goal.is_empty() || !s.book.goal_mode && !c.goal.is_empty()) {
+    } else if req.op == "send" && !s.book.folder.is_empty() && s.conversation.view is .Some(c) && (s.book.goal_mode && c.goal.is_empty() || !s.book.goal_mode && !c.goal.is_empty()) {
         let goal_req = agent.Request {
             op: "goal", id: "$id-goal", session: req.session.clone(), branch: req.branch.clone()
             text: if s.book.goal_mode { short(std.text.trim(req.text), 8192) } else { "" }

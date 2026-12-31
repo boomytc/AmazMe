@@ -37,21 +37,25 @@ test "sidebar shares its title band, keeps native window controls clear and need
         assert header.y + header.h / 2.0 == TRAFFIC_LIGHT_CENTER_Y
         let top_edge = box(scene, nav.child("top-edge"))
         assert top_edge.y == NAV_BAR_HEIGHT && top_edge.h == 1.0
-        assert band.y == box(scene, nav.child("chats-0-false").child("projects")).y + 34.0 + bloodlineui.SPACE_XS && band.h == 32.0
+        assert band.y >= box(scene, nav.child("create")).y + 32.0 && band.h == 32.0
         assert scene.rect_of(nav.child("device")).is_none() && scene.rect_of(top.child("brand")).is_none()
         let ax = scene.a11y.curr.name_bytes()
         assert std.bytes.find(ax, 0, ax.len(), std.bytes.of_str("本机已连接")) == ax.len()
-        for k in ["pick", "find"] {
+        for k in ["find"] {
             let button = box(scene, top.child(k))
             assert button.y >= HEADER_TOP && button.w == NAV_CONTROL && button.h == NAV_CONTROL
             assert aligned(button.y + button.h/2.0, header.y + header.h/2.0)
         }
         if s.nav { assert box(scene, top.child("back")).y >= HEADER_TOP }
         else { assert sidebar_button(scene, top.child("collapse-nav"), "收起侧栏") }
-        assert sidebar_button(scene, top.child("pick"), "打开项目")
+        assert sidebar_button(scene, nav.child("create").child("add"), "新建项目")
         assert sidebar_button(scene, top.child("find"), "搜索")
         assert sidebar_button(scene, nav.child("create").child("new"), "新建对话")
-        assert box(scene, nav.child("create").child("new")).w == box(scene, nav).w - 2.0 * NAV_PAD
+        let new_chat = box(scene, nav.child("create").child("new"))
+        let add = box(scene, nav.child("create").child("add"))
+        assert add.w == add.h && aligned(add.y, new_chat.y) && new_chat.x + new_chat.w < add.x
+        assert aligned(add.x + add.w, box(scene, nav).w - NAV_PAD)
+        assert scene.rect_of(nav.child("create").child("add").child("lbl")).is_none()
         let manage = nav.child("manage")
         assert sidebar_button(scene, manage.child("pending"), "待处理") && sidebar_button(scene, manage.child("prefs"), "设置")
         assert box(scene, nav.child("manage-edge")).h == 1.0

@@ -144,7 +144,7 @@ pub fn account(mut s: State, run: str, reserved: u64, r: agent.Result) {
 }
 
 priv fn valid_calls(s: State, calls: Vec<agent.Call>) -> bool {
-    if calls.len() > 32 { return false }
+    if (s.view.root == agent.CHAT_ONLY && !calls.is_empty()) || calls.len() > 32 { return false }
     let ids = Set.new<str>()
     let size = 0u64
     for c in calls {

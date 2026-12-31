@@ -250,8 +250,18 @@ def picker_panels(bindir):
             ui.visible(first)
             ui.act("type", draft)
             until(lambda: ui.drafts() == [draft], "initial workspace draft")
-            for trigger, title, extra in [(first, "打开项目", "继续"), ("附带图片", "选择图片附件", "补充")]:
+            ui.act("press", first)
+            ui.visible("选择项目，Orchard", "不在项目中工作", "新建项目…")
+            assert "打开项目" not in ui.labels()
+            ui.act("type", "missing")
+            ui.visible("未找到匹配的项目")
+            ui.act("escape")
+            until(lambda: ui.note() == draft, "dismissed the project menu without touching the draft")
+            for trigger, title, extra in [("新建项目", "打开项目", "继续"), ("附带图片", "选择图片附件", "补充")]:
                 ui.act("press", trigger)
+                if trigger == "新建项目":
+                    ui.visible("打开已有文件夹…")
+                    ui.act("press", "打开已有文件夹…")
                 ui.visible(title)
                 ui.act("cancel-panel", title)
                 ui.visible(first)
@@ -260,6 +270,10 @@ def picker_panels(bindir):
                 draft += extra
                 until(lambda: ui.drafts() == [draft], "typing resumed without clicking")
             ui.act("press", first)
+            ui.visible("新建项目…")
+            ui.act("press", "新建项目…")
+            ui.visible("打开已有文件夹…")
+            ui.act("press", "打开已有文件夹…")
             # Never confirm a chooser unless it shows the unique private fixture.
             ui.visible("打开项目", marker)
             ui.act("press", "选择目录")
@@ -272,9 +286,32 @@ def picker_panels(bindir):
         with ui.open("--folder", lab.folder, isolated=True):
             ui.visible(first)
             until(lambda: ui.note() == draft, "original workspace draft restored")
+            ui.act("press", "新建项目")
+            ui.visible("打开已有文件夹…")
+            ui.act("type", "Orchard")
+            ui.act("press", "选择位置并创建…")
+            ui.visible("选择项目存放位置", marker)
+            ui.act("press", "创建项目")
+            ui.visible("无法创建文件夹，请检查是否重名或更换位置。")
+            ui.act("select-all")
+            ui.act("type", "Sapling")
+            ui.act("press", "选择位置并创建…")
+            ui.visible("选择项目存放位置", marker)
+            ui.act("press", "创建项目")
+            ui.visible("切换工作区，当前 Sapling", "项目，Sapling")
+            assert (parent / "Sapling").is_dir() and not list((parent / "Sapling").iterdir())
         with ui.open("--folder", parent, isolated=True):
             ui.visible("切换工作区，当前 " + parent.name)
             until(lambda: ui.note() == "第二个项目", "picker and launch path share a draft")
+            ui.act("press", "切换工作区，当前 " + parent.name)
+            ui.visible("不在项目中工作")
+            ui.act("press", "不在项目中工作")
+            ui.visible("选择项目", "新建项目")
+            ui.act("press", "选择项目")
+            ui.visible("选择项目，" + parent.name, "选择项目，Sapling")
+            ui.act("type", "Projects-")
+            ui.act("return")
+            until(lambda: ui.note() == "第二个项目", "selected existing project by keyboard")
             assert not lab.agent("list")["sessions"]
     print("ok • directory and image picker cancellation, workspace selection, keyboard focus and isolated drafts")
 

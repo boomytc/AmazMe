@@ -198,7 +198,7 @@ priv fn input_cursor(s: State, info: ui.WindowInfo, window: ui.Window) -> ui.Ime
     if connection_alert(s) { return ui.ImeCursor.inactive() }
     if s.buffer is .Some(b) { return file_cursor(b, info, window) }
     if s.book.chat && s.conversation.view is .Some(c) && c.readonly { return ui.ImeCursor.inactive() }
-    if s.book.folder.is_empty() || !s.note.focused || (info.w < BREAKPOINT && s.nav) { return ui.ImeCursor.inactive() }
+    if (!s.book.chat && s.book.folder.is_empty()) || !s.note.focused || (info.w < BREAKPOINT && s.nav) { return ui.ImeCursor.inactive() }
     let doc = s.note.doc.text()
     let bytes = std.bytes.of_str(doc)
     let selection = s.note.selected

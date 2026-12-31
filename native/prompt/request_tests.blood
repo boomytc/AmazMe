@@ -247,3 +247,10 @@ test "normalize applies system prompt, byte budgeting, orphan pairing and line-s
         assert !std.json.encode(norm).contains("PRIVATE_") && !std.json.encode(norm).contains("evicted-turn")
     }
 }
+
+test "a deliberate chat-only binding exposes neither local instructions nor tool schemas" {
+    let w = agent.Work { root: agent.CHAT_ONLY, messages: [user("hello")] }
+    let body = build_with_runner(w, "PRIVATE_RULES", ["private_alias"])
+    assert body.contains("hello") && !body.contains("\"tools\"") && !body.contains("private_alias")
+    assert !body.contains("PRIVATE_RULES") && body.contains("No project")
+}

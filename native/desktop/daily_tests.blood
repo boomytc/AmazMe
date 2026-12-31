@@ -5,7 +5,7 @@ test "group disclosure uses the keyboard and is independent of visiting a projec
     let b = agent.Session { id: "b", folder: "/test/common/demo", title: "测试" }
     let s = seeded_chat(a.clone())
     s.conversation.sessions = [a.clone(), b.clone()]
-    assert project_title(a.folder, s.conversation.sessions.view_of()) != project_title(b.folder, s.conversation.sessions.view_of())
+    assert project_title_for(s, a.folder) != project_title_for(s, b.folder)
     act(mut s, .Typed { value: "主项目草稿" })
     let scene = ui.Scene.open<Msg>(1024, 1120.0, 720.0)
     scene.prefer(.Instant)
@@ -98,11 +98,15 @@ test "the first project offers local tools without a model and no canned message
     let body = ui.key("root").child("body")
     let actions = body.child("welcome").child("actions")
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    assert scene.rect_of(actions.child("choose")).is_some()
+    let pill = body.child("location").child("workspace-pill")
+    assert scene.rect_of(pill).is_some()
     assert scene.rect_of(body.child("header").child("change")).is_none()
-    click(mut scene, mut s, actions.child("choose"))
-    assert s.picking
-    s.picking = false
+    click(mut scene, mut s, pill)
+    assert s.projects.open && !s.picking
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, project_menu_id().child("add"))
+    assert s.creation.is_some() && !s.picking
+    act(mut s, new_project(.Cancel))
     navigate(mut s, "", "/demo")
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -180,4 +184,47 @@ test "the send shortcut preference persists without changing composition or loca
     local.book.command_enter = true
     act(mut local, .Return { mods: ui.Mods {}, stamp: 0 })
     assert local.start
+}
+
+test "chat without a project binds explicitly, never carries goal mode and rejects a send from behind search" {
+    let s = chat_demo()
+    s.book.folder = ""
+    s.book.goal_mode = true
+    act(mut s, .Typed { value: "hello" })
+    act(mut s, project_action(.Open))
+    act(mut s, .Start)
+    assert s.conversation.plan.is_none() && s.note.doc.text() == "hello"
+    act(mut s, control(.ClosePopovers))
+    act(mut s, .Start)
+    let .Some(send) = std.mem.replace(mut s.conversation.plan, .None) else { assert false; return }
+    submit_agent(mut s, move send, "send", "chat", "create")
+    let .Some(p) = s.book.outgoing else { assert false; return }
+    assert p.request.expected == agent.CHAT_ONLY && p.request.folder.is_empty() && p.request.goal.is_empty()
+    assert p.then_send is .Some(req) && req.text == "hello"
+}
+
+test "project creation refuses path components, retains the draft on cancel and opens only by explicit choice" {
+    let s = chat_demo()
+    act(mut s, .Typed { value: "unsent" })
+    act(mut s, new_project(.Open))
+    for name in [".", "..", " ", "path/child", "/outside", "a:b", std.text.repeat("A", 256)] {
+        act(mut s, new_project(.Name { value: name.clone() }))
+        act(mut s, new_project(.Create))
+        assert !s.picking && s.creation.is_some()
+    }
+    act(mut s, new_project(.Cancel))
+    assert s.creation.is_none() && s.note.doc.text() == "unsent" && !s.picking
+    act(mut s, new_project(.Open))
+    act(mut s, new_project(.Name { value: "新应用" }))
+    act(mut s, new_project(.Create))
+    assert s.picking && s.creation.is_some()
+}
+
+test "alternate macOS spellings share a single project and name hits precede matches in parent directories" {
+    let s = chat_demo()
+    s.book.folder = "/private/tmp/lab/Orchard"
+    s.book.projects = ["/tmp/lab/Orchard", "/tmp/lab/Orchard/Sapling", "/tmp/lab"]
+    let paths = project_choices(s)
+    assert paths.len() == 3 && project_title_for(s, s.book.folder) == "Orchard"
+    assert matched_projects(ProjectMenu { folders: paths, query: "LAB" })[0] == "/tmp/lab"
 }

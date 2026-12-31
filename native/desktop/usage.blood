@@ -203,7 +203,7 @@ priv fn archived_manager_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
     let matched = Vec.new<agent.Session>()
     for c in s.conversation.archived_sessions {
         let seen = for p in projects { if p == c.folder { break true } } else { false }
-        if !seen { projects.push(c.folder.clone()) }
+        if !seen && !c.folder.is_empty() { projects.push(c.folder.clone()) }
         if !proj_filter.is_empty() && c.folder != proj_filter { continue }
         if !q.is_empty() && !std.text.lower(c.title).contains(q) && !std.text.lower(c.folder).contains(q) { continue }
         matched.push(c.clone())
@@ -253,7 +253,7 @@ priv fn archived_manager_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
                         if item.folder != folder { continue }
                         if row_idx > 0 { bloodlineui.divider(mut v, "arch-div:$row_idx", t, false) }
                         row_idx += 1
-                        let title = visible_name(if item.title.trim().is_empty() { project(item.folder) } else { item.title.trim() })
+                        let title = visible_name(if item.title.trim().is_empty() { project_title_for(s, item.folder) } else { item.title.trim() })
                         v.row("row:${item.id}", ui.Box {
                             gap: 8.0, align: .Center, h: .Fixed { pt: 40.0 }, pad: ui.Insets.xy(6.0, 0.0)
                             style: v.style(ui.Style {

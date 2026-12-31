@@ -1,7 +1,6 @@
 namespace desktop
 
 priv enum Destination {
-    Project { folder: str }
     NewInProject { folder: str }
     Fold { folder: str }
     FoldArchived { folder: str }
@@ -186,21 +185,6 @@ priv fn point_to(mut s: State, item: Destination, mut _cmds: ui.Cmds<Msg>) {
         .Pending { session, folder, run, phase } => {
             direct_request(mut s, Reminder { session: session.clone(), run: run.clone(), phase: phase.clone() }, folder)
         }
-        .Project { folder } => {
-            expand_group(mut s, folder)
-            if folder == s.book.folder {
-                s.nav = false
-                return
-            }
-            let id = for record in s.conversation.sessions {
-                if record.folder == folder && !shown_pinned(s, record.id) { break record.id.clone() }
-            } else {
-                for record in s.conversation.pinned {
-                    if record.folder == folder { break record.id.clone() }
-                } else { "" }
-            }
-            navigate(mut s, id, folder)
-        }
         .NewInProject { folder } => {
             expand_group(mut s, folder)
             navigate(mut s, "", folder)
@@ -227,27 +211,28 @@ priv fn has_attention(s: State) -> bool {
         has_pending(s.conversation.pinned.view_of())
 }
 
-priv fn project_title(folder: str, items: [agent.Session]) -> str {
+priv fn folder_collision(items: [agent.Session], folder: str, suffix: str) -> bool {
+    for c in items { if c.folder.ends_with(suffix) && !same_project(c.folder, folder) { return true } }
+    false
+}
+
+priv fn project_title_for(s: State, folder: str) -> str {
+    if folder.is_empty() { return "对话" }
     let name = project(folder)
     let suffix = "/$name"
     let hint = ""
     let parent = std.path.parent(folder) ?? ""
     loop {
-        let collision = for c in items { if c.folder != folder && c.folder.ends_with(suffix) { break true } } else { false }
+        let recent = for path in s.book.projects { if path.ends_with(suffix) && !same_project(path, folder) { break true } } else { false }
+        let collision = recent || folder_collision(s.conversation.pinned.view_of(), folder, suffix) ||
+            folder_collision(s.conversation.sessions.view_of(), folder, suffix) ||
+            folder_collision(s.conversation.archived_sessions.view_of(), folder, suffix)
         if !collision { return if hint.is_empty() { name } else { "$name  ·  $hint" } }
         if parent.is_empty() || parent == "/" { return "$name  ·  /" }
         hint = project(parent)
         suffix = "/$hint$suffix"
         parent = std.path.parent(parent) ?? ""
     }
-}
-
-priv fn project_title_for(s: State, folder: str) -> str {
-    let combined = Vec.new<agent.Session>()
-    for c in s.conversation.pinned { combined.push(c.clone()) }
-    for c in s.conversation.sessions { combined.push(c.clone()) }
-    for c in s.conversation.archived_sessions { combined.push(c.clone()) }
-    project_title(folder, combined.view_of())
 }
 
 priv fn nav_label(mut v: ui.View<Msg>, name: str, room: f32, font: ui.Font, tail: bool = false) -> str {
@@ -265,7 +250,7 @@ priv fn nav_space(width: f32) -> f32 {
 }
 
 priv fn chat_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session, show_project: bool = false) {
-    let title = visible_name(if c.title.trim().is_empty() { project(c.folder) } else { c.title.trim() })
+    let title = visible_name(if c.title.trim().is_empty() { project_title_for(s, c.folder) } else { c.title.trim() })
     let context = chat_phase(c)
     if !c.branch.is_empty() && c.branch != "main" { context.push("  ·  ${visible_name(c.branch)}") }
     if filtering(s) || show_project { context.push("  ·  ${visible_name(project_title_for(s, c.folder))}") }
@@ -313,7 +298,7 @@ priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folde
     let room = nav_space(v.width()) - 2.0 * 24.0 - bloodlineui.SPACE_SM - 31.0
     let group = nav_label(mut v, name, room, font)
     let waiting = for c in s.conversation.sessions {
-        if !shown_pinned(s, c.id) && c.folder == folder && needs_attention(c) { break true }
+        if !shown_pinned(s, c.id) && same_project(c.folder, folder) && needs_attention(c) { break true }
     } else { false }
     let proj_menu = ContextMenuTarget.Project { folder: folder.clone(), name: name.clone(), expanded }
     let header_st = v.style(ui.Style {
@@ -371,7 +356,7 @@ priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folde
         if expanded {
             v.col("items", ui.Box { pad: ui.Insets { left: NAV_INDENT } }) { mut v =>
                 for c in s.conversation.sessions {
-                    if !shown_pinned(s, c.id) && c.folder == folder { chat_row(s, mut v, t, c) }
+                    if !shown_pinned(s, c.id) && same_project(c.folder, folder) { chat_row(s, mut v, t, c) }
                 }
             }
         }
@@ -385,21 +370,38 @@ priv fn project_list(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }
     if !s.conversation.pinned.is_empty() {
         pinned_group(s, mut v, t)
-    }
-    let seen: Vec<str> = []
-    for c in s.conversation.sessions {
-        if shown_pinned(s, c.id) { continue }
-        let found = for key in seen { if key == c.folder { break true } } else { false }
-        if found { continue }
-        if seen.is_empty() {
-            v.row("projects", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center,
-                pad: ui.Insets { left: bloodlineui.SPACE_SM, top: 6.0 } }) { mut v =>
+        let grouped = for c in s.conversation.sessions { if !c.folder.is_empty() && !shown_pinned(s, c.id) { break true } } else { false }
+        if grouped || (s.session_offset == 0 && !s.book.projects.is_empty()) {
+            v.row("projects", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
                 line(mut v, "title", "项目", t.muted, 12.0, true)
                 v.describe_heading()
             }
         }
-        seen.push(c.folder.clone())
+    }
+    let seen = Vec.new<str>()
+    let loose = false
+    for c in s.conversation.sessions {
+        if shown_pinned(s, c.id) { continue }
+        if c.folder.is_empty() { loose = true; continue }
+        if seen.contains(agent.system_path(c.folder)) { continue }
+        seen.push(agent.system_path(c.folder))
         project_group(s, mut v, t, c.folder)
+    }
+    if s.session_offset == 0 {
+        for folder in s.book.projects {
+            if folder.is_empty() || seen.contains(agent.system_path(folder)) { continue }
+            seen.push(agent.system_path(folder))
+            project_group(s, mut v, t, folder)
+        }
+    }
+    if loose {
+        v.row("chats", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            line(mut v, "title", "对话", t.muted, 12.0, true)
+            v.describe_heading()
+        }
+        for c in s.conversation.sessions {
+            if c.folder.is_empty() && !shown_pinned(s, c.id) { chat_row(s, mut v, t, c) }
+        }
     }
 }
 

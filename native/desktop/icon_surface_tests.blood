@@ -27,10 +27,10 @@ test "workspace glyphs share centers and hits across both themes at and around t
         assert send.x + send.w <= width - body_padding(width) && send.y + send.h < 520.0
         if width >= BREAKPOINT {
             let nav = ui.key("root").child("nav")
-            let pick = if chat_welcome(s) { body.child("welcome").child("intro").child("workspace-pill") } else { nav.child("top").child("pick") }
+            let pick = nav.child("create").child("add")
             hover_control(mut scene, mut s, pick)
             let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
-            assert hint_present(s.hint, scene) && s.hint.text.contains("⌘O")
+            assert sidebar_button(scene, pick, "新建项目") && hint_present(s.hint, scene) && s.hint.text == "新建项目"
             let row = nav.child("manage")
             let pending = box(scene, row.child("pending"))
             let prefs = box(scene, row.child("prefs"))

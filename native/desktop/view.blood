@@ -220,7 +220,7 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.ToggleSidebar, "⌘\\")
             }
             v.spacer("space", .Fill, .Hug)
-            if compact || !main_workspace_picker(s) { project_picker(s, mut v, t) }
+            if !s.book.chat && (compact || !main_workspace_picker(s)) { project_picker(s, mut v, t) }
             if s.book.chat {
                 icon_button(mut v, "find", .Search, "搜索", t,
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: s.conversation.searching }, chat(.Search), "⌘F")
@@ -235,26 +235,25 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
         }
         bloodlineui.divider(mut v, "top-edge", t, false)
         if s.book.chat {
-            if !s.book.folder.is_empty() {
-                v.col("create", ui.Box { pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: 8.0 } }) { mut v =>
-                    let owner = v.scope_id().child("new")
-                    let ink = if blocked(s) { t.muted } else { t.text }
-                    v.row("new", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0,
-                        pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0), style: v.style(ui.Style {
-                            radius: row_radius(s), squircle: true, corners: .Squircle, focus_for: owner
-                            bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.005 } else { 0.025 })), hover_bg: .Some(glass_hover_bg(t))
-                            border_w: 0.75, border: .Some(glass_hairline(t))
-                            pressed_bg: .Some(glass_pressed_bg(t))
-                        }) }) { mut v =>
-                        icons.icon(mut v, "glyph", .Plus, 16.0, ink)
-                        line(mut v, "title", "新建对话", ink, 13.5, false)
-                        v.decorative()
-                    }
-                    v.on_click(Msg.New)
-                    v.describe_label("新建对话")
-                    v.describe(if blocked(s) { ui.DISABLED } else { 0u8 }, "")
-                    hint_target(mut v, owner, "新建对话", "⌘N")
+            v.row("create", ui.Box { align: .Center, gap: 4.0, pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: 8.0 } }) { mut v =>
+                let owner = v.scope_id().child("new")
+                let ink = if blocked(s) { t.muted } else { t.text }
+                v.row("new", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0,
+                    pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0), style: v.style(ui.Style {
+                        radius: row_radius(s), squircle: true, corners: .Squircle, focus_for: owner
+                        bg: .Some(ui.Color.clear()), hover_bg: .Some(glass_hover_bg(t))
+                        pressed_bg: .Some(glass_pressed_bg(t))
+                    }) }) { mut v =>
+                    icons.icon(mut v, "glyph", .Plus, 16.0, ink)
+                    line(mut v, "title", "新建对话", ink, 13.5, false)
+                    v.decorative()
                 }
+                v.on_click(Msg.New)
+                v.describe_label("新建对话")
+                v.describe(if blocked(s) { ui.DISABLED } else { 0u8 }, "")
+                hint_target(mut v, owner, "新建对话", "⌘N")
+                icon_button(mut v, "add", .FolderPlus, "新建项目", t,
+                    bloodlineui.Action { kind: .Ghost, height: 32.0, disabled: blocked(s) || composing(s.note) }, new_project(.Open))
             }
             if s.conversation.searching { search_field(s, mut v, t) }
             chat_sessions(s, mut v, t)
@@ -271,7 +270,7 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
                 gap: bloodlineui.SPACE_XS, align: .Center, h: .Fixed { pt: NAV_CONTROL + 14.0 }
                 pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: 7.0, bottom: 7.0 }
             }) { mut v =>
-                icon_pill(mut v, "prefs", .Settings, "设置", t,
+                icon_button(mut v, "prefs", .Settings, "设置", t,
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: in_settings(s) }, chat(.Panel { name: "settings" }), "⌘,")
                 v.spacer("space", .Fill, .Hug)
                 let waiting = has_attention(s)
@@ -434,6 +433,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         if s.safety.closing { draft_dialog(s, mut v, t) }
         else if connection_alert(s) { connection_dialog(s, mut v, t) }
         else if s.confirm.is_some() { confirm_dialog(s, mut v, t) }
+        else if s.creation.is_some() { creation_dialog(s, mut v, t) }
         else if s.feedback is .Some(item) { feedback_overlay(item, mut v, t) }
         else { hint_overlay(s.hint, mut v, t) }
         if s.buffer is .Some(b) { file_page(s, b, mut v, t); return }
@@ -472,7 +472,8 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                 }
                 else if s.view is .Some(view) && view.phase != "idle" { report(s, mut v, t, view) }
                 else { welcome(s, mut v, t) }
-                if !s.book.folder.is_empty() && !inspecting(s) && !showing_graph(s) &&
+                if chat_welcome(s) { project_strip(s, mut v, t) }
+                if (s.book.chat || !s.book.folder.is_empty()) && !inspecting(s) && !showing_graph(s) &&
                     s.conversation.panel != "authors" && !in_settings(s) && !showing_evidence(s) { composer(s, mut v, t) }
             }
         }
@@ -481,7 +482,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
             right_sidebar(s, mut v, t)
         }
     }
-    if s.buffer.is_some() || connection_alert(s) || s.safety.closing || s.confirm.is_some() { return }
+    if s.buffer.is_some() || connection_alert(s) || s.safety.closing || s.confirm.is_some() || s.creation.is_some() { return }
     let cmd = ui.Mods { cmd: true }
     v.key(.Char { ch: '\\' }, cmd, .ToggleSidebar)
     if right_pane_available(s, vw) {

@@ -69,3 +69,17 @@ test "set_model accepts xhigh thinking effort and rejects unknown levels" {
     }, "1:1", 11, mut out)
     assert bad == "invalid" && s.view.thinking == "xhigh"
 }
+
+test "only an explicit chat-only binding permits an empty folder and it rejects tools" {
+    let s = State {}
+    let out = Vec.new<agent.Message>()
+    let req = agent.Request { op: "create", id: "create", session: "empty" }
+    assert decide(mut s, req, "invalid", 1, mut out) == "invalid"
+    assert decide(mut s, req, agent.CHAT_ONLY, 1, mut out) == "invalid"
+    req.expected = agent.CHAT_ONLY
+    req.folder = "/demo"
+    assert decide(mut s, req, agent.CHAT_ONLY, 1, mut out) == "invalid"
+    req.folder = ""
+    assert decide(mut s, req, agent.CHAT_ONLY, 1, mut out) == "ok"
+    assert !valid_calls(s, [agent.Call { id: "c", name: "list", arguments: "{}" }])
+}

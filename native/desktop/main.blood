@@ -76,16 +76,24 @@ priv fn refocus_after_panel(mut runner: ui.app.Runner<ui.app.Main, Msg>) needs {
 
 priv fn take_actions(file: str, mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>)
     needs { ui.desktop.Host, ui.WindowHost, std.sys.Random, std.sys.Fs } {
+    if !s.pending_project.is_empty() {
+        let path = std.mem.take(mut s.pending_project)
+        open_project(mut s, path)
+        runner.invalidate_all()
+    }
     if s.picking {
         s.picking = false
         let parent = if s.book.chat && !s.book.folder.is_empty() { std.path.parent(s.book.folder) ?? "" } else { "" }
         let paths = ui.desktop.open_files(ui.desktop.OpenFileOptions {
-            title: .Some(if s.book.chat { "打开项目" } else { "选择要检查的项目" }),
+            title: .Some(if s.creation.is_some() { "选择项目存放位置" } else if s.book.chat { "打开项目" } else { "选择要检查的项目" }),
             directory: if parent.is_empty() { .None } else { .Some(parent) }
-            prompt: .Some("选择目录"), can_choose_files: false, can_choose_directories: true
+            prompt: .Some(if s.creation.is_some() { "创建项目" } else { "选择目录" }), can_choose_files: false, can_choose_directories: true
         }) catch { ui.desktop.Error.Unsupported | ui.desktop.Error.Failed { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.InvalidUrl { .. } => { s.notice = "无法打开系统目录选择器。"; .None } }
-        if paths is .Some(items) && !items.is_empty() { select_folder(mut s, items[0]) }
-        if chat_welcome(s) && !s.book.folder.is_empty() { s.focus_on_open = true }
+        if paths is .Some(items) && !items.is_empty() {
+            if s.creation.is_some() { create_project_at(mut s, items[0]) }
+            else if s.book.chat { open_project(mut s, items[0]) } else { select_folder(mut s, items[0]) }
+        }
+        if chat_welcome(s) { s.focus_on_open = true }
         refocus_after_panel(mut runner)
         runner.invalidate_all()
     }

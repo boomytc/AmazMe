@@ -331,8 +331,12 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
     }
     if req.op == "create" {
         if s.view.seq != 0 || (!req.expected.is_empty() && req.expected != root) { return "conflict" }
-        if root.is_empty() || root == "invalid" || !req.folder.starts_with("/") || req.folder.len() > 4096 ||
-            !req.parent.is_empty() { return "invalid" }
+        if !req.parent.is_empty() { return "invalid" }
+        if root == agent.CHAT_ONLY {
+            if req.expected != root || !req.folder.is_empty() || !req.goal.is_empty() { return "invalid" }
+        } else if root.is_empty() || root == "invalid" || !req.folder.starts_with("/") || req.folder.len() > 4096 {
+            return "invalid"
+        }
         s.view = agent.Session {
             id: req.session.clone(), title: if req.title.is_empty() { "新会话" } else { req.title.clone() }
             folder: req.folder.clone(), root: root.clone(), goal: req.goal.clone()
@@ -348,6 +352,8 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
     if s.view.readonly && req.op != "stop" && req.op != "archive" && req.op != "restore" && req.op != "pin" && req.op != "unpin" {
         return "denied"
     }
+    if s.view.root == agent.CHAT_ONLY && (req.op == "plan" || req.op == "delegate" || req.op == "goal" ||
+        req.op == "handoff" || req.op == "integrate" || req.op == "child") { return "denied" }
     if !agent.matches_branch(req, s.view.branch) { return "conflict" }
     if !s.view.pause_id.is_empty() && req.op != "resume" && req.op != "stop" && req.op != "pin" && req.op != "unpin" { return "conflict" }
     let busy = agent.active(s.view) || s.view.phase == "unknown"

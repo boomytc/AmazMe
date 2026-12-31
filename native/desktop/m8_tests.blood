@@ -192,8 +192,7 @@ test "context monitor renders fixed USD cost, currency balances with usage bar a
     assert scene.rect_of(qrow.child("usage-bar").child("avail")).is_some()
 }
 
-test "empty bound session renders greeting with workspace switcher and welcome shows recent workspaces" {
-    // 1. Welcome state (!selected) renders Recent Workspaces quick-pick card and switches on click.
+test "the project popover selects a fresh destination and never jumps into an old session" {
     let w = chat_demo()
     w.book.folder = ""
     w.conversation.sessions = [
@@ -205,15 +204,22 @@ test "empty bound session renders greeting with workspace switcher and welcome s
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(w, mut sh, ui.OutlineText {})
-    let recent = ui.key("root").child("body").child("welcome").child("recent-workspaces")
-    assert scene.rect_of(recent).is_none()
-    w.conversation.viewport = 1080.0
-    click(mut scene, mut w, ui.key("root").child("nav").child("top").child("collapse-nav"))
+    let body = ui.key("root").child("body")
+    let trigger = body.child("location").child("workspace-pill")
+    let comp = box(scene, body.child("composer"))
+    let pos = box(scene, trigger)
+    click(mut scene, mut w, trigger)
     let _ = scene.step_outline(w, mut sh, ui.OutlineText {})
-    assert scene.rect_of(recent.child("recent:0")).is_some()
-    assert scene.rect_of(recent.child("recent:1")).is_some()
-    click(mut scene, mut w, recent.child("recent:1"))
-    assert w.book.folder == "/work/beta" && w.book.session == "r2"
+    let menu = project_menu_id()
+    let pop = box(scene, menu)
+    assert aligned(pop.x, pos.x) && pop.y + pop.h <= pos.y
+    assert box(scene, body.child("composer")) == comp && pos == box(scene, trigger)
+    assert scene.rect_of(menu.child("none").child("check")).is_some()
+    assert sidebar_button(scene, menu.child("list").child("row:1").child("choose"), "选择项目，beta")
+    act(mut w, project_action(.Search { query: "BETA" }))
+    assert matched_projects(w.projects) == ["/work/beta"]
+    act(mut w, project_action(.Accept))
+    assert w.pending_project == "/work/beta" && w.book.session.is_empty() && !w.picking
 
     // An empty session keeps the workspace switcher available.
     let empty_sess = agent.Session { id: "empty-1", folder: "/demo/app", title: "新会话", phase: "idle", seq: 1 }
@@ -224,12 +230,12 @@ test "empty bound session renders greeting with workspace switcher and welcome s
     let welcome = ui.key("root").child("body").child("welcome")
     assert scene.rect_of(welcome).is_some()
     assert scene.rect_of(welcome.child("actions")).is_none()
-    let pill = welcome.child("intro").child("workspace-pill")
+    let pill = trigger
     assert scene.rect_of(pill.child("model-tag")).is_none()
     assert !s.picking
     click(mut scene, mut s, pill)
-    assert s.picking && !s.model_picker.open
-    s.picking = false
+    assert s.projects.open && !s.picking && !s.model_picker.open
+    act(mut s, control(.ClosePopovers))
 
     // First message transitions cleanly from greeting to dialogue.
     install_chat(mut s, agent.Reply {
