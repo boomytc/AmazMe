@@ -401,6 +401,7 @@ priv fn close_composer_popovers(mut s: State) {
     s.model_picker.layer = "effort"
     s.model_picker.edit_favorites = false
     s.model_picker.query = ""
+    s.model_picker.provider_filter = ""
     s.context_monitor.open = false
     s.context_monitor.quota.visible = false
     s.controls.policy_open = false
@@ -2101,6 +2102,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
         }
         .FilterProvider { provider } => {
             s.model_picker.provider_filter = if provider.is_empty() || s.model_picker.provider_filter == provider { "" } else { provider.clone() }
+            s.model_picker.cursor = 0
         }
         .ToggleContextMonitor => {
             let opening = !s.context_monitor.open
@@ -2201,7 +2203,12 @@ priv fn control_action(mut s: State, action: ControlAction) {
             if s.model_picker.open {
                 if s.model_picker.preview.is_some() { s.model_picker.preview = .None; return }
                 if s.model_picker.edit_favorites { s.model_picker.edit_favorites = false; return }
-                if !s.model_picker.query.is_empty() { s.model_picker.query = ""; return }
+                if !s.model_picker.query.is_empty() || !s.model_picker.provider_filter.is_empty() {
+                    s.model_picker.query = ""
+                    s.model_picker.provider_filter = ""
+                    s.model_picker.cursor = 0
+                    return
+                }
                 if s.model_picker.layer == "catalog" && !needs_model_choice(s) { s.model_picker.layer = "effort"; return }
                 s.model_picker.open = false
                 s.focus_on_open = true

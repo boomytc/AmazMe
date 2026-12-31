@@ -1,0 +1,131 @@
+namespace desktop
+
+@derive(Copy)
+priv struct ScrollExample {}
+
+impl ui.App<Msg> for ScrollExample {
+    fn draw(_s: ScrollExample, mut v: ui.View<Msg>) {
+        v.col("root", ui.Box { h: .Fill }) { mut v =>
+            v.field("query", "Search", "", ui.FieldSpec {}) { move _value => .Theme }
+            v.scroll("items", ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
+                for i in 0..20u64 {
+                    v.row("row:$i", ui.Box { h: .Fixed { pt: 33.0 } }) { _ => }
+                    v.on_click(.Theme)
+                }
+            }
+        }
+    }
+
+    fn on(mut _s: ScrollExample, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+test "explicit scroll targets expose clipped keyboard choices without stealing search focus" {
+    let app = ScrollExample {}
+    let scene = ui.Scene.open<Msg>(256, 400.0, 240.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let query = ui.key("root").child("query")
+    let viewport = ui.key("root").child("items")
+    let _ = scene.step_outline(app, mut host, ui.OutlineText {})
+    scene.input(mut app, .Focus { id: query })
+    let _ = scene.step_outline(app, mut host, ui.OutlineText {})
+    assert scene.focused() == query
+    for index in [15u64, 19u64, 5u64, 0u64] {
+        let target = viewport.child("row:$index")
+        let request = ScrollTarget { viewport, target }
+        assert reveal_scroll_target(mut scene, request)
+        scene.invalidate()
+        let _ = scene.step_outline(app, mut host, ui.OutlineText {})
+        let row = box(scene, target)
+        let view = box(scene, viewport)
+        assert row.y >= view.y && row.y + row.h <= view.y + view.h
+        assert scene.focused() == query && !reveal_scroll_target(mut scene, request)
+    }
+    assert !reveal_scroll_target(mut scene, ScrollTarget { viewport, target: query })
+    assert !reveal_scroll_target(mut scene, ScrollTarget { viewport, target: viewport.child("gone") })
+    assert !reveal_scroll_target(mut scene, ScrollTarget { viewport: query, target: viewport })
+}
+
+test "model keyboard navigation reveals the highlighted row and typing still filters from the same field" {
+    let s = chat_demo()
+    s.conversation.viewport = 600.0
+    s.conversation.viewport_h = 520.0
+    s.controls.providers_status_loaded = true
+    s.controls.provider_configured.insert("openrouter", true)
+    s.controls.provider_configured.insert("deepseek", true)
+    for i in 0..40 {
+        s.model_picker.catalog.push(providers.ModelSpec {
+            id: "demo-$i", name: "Studio $i", provider: "openrouter", protocol: "openai"
+        })
+    }
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let commands = ui.key("root").child("body").child("composer").child("commands")
+    click(mut scene, mut s, commands.child("model"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let card = picker_id()
+    click(mut scene, mut s, card.child("header").child("open-catalog"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let field = card.child("search-row").child("box").child("search")
+    assert scene.focused() == field
+    let original = s.model_picker.selected_model.clone()
+    for i in 0..16 {
+        scene.input(mut s, .Key { key: .Down })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let .Some(request) = s.pending_reveal else { assert false; return }
+        s.pending_reveal = .None
+        if reveal_scroll_target(mut scene, request) { scene.invalidate() }
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let view = box(scene, request.viewport)
+        let item = box(scene, request.target)
+        assert item.y >= view.y && item.y + item.h <= view.y + view.h + 0.1 && scene.focused() == field
+    }
+    assert scene.scroll_of(card.child("results")) > 0.0
+    scene.input(mut s, .Commit { text: "Studio 18", composed: false })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.model_picker.query == "Studio 18" && s.model_picker.cursor == 0
+    assert scene.focused() == field && s.model_picker.selected_model == original && s.note.doc.text().is_empty()
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.model_picker.open && s.model_picker.query.is_empty() && s.model_picker.cursor == 0
+    // Returning to the first candidate also reveals the provider heading above it.
+    let .Some(first) = s.pending_reveal else { assert false; return }
+    assert first.start && scene.focused() == field
+    let _ = reveal_scroll_target(mut scene, first)
+    assert scene.scroll_of(first.viewport) == 0.0
+    act(mut s, control(.FilterProvider { provider: "openrouter" }))
+    act(mut s, control(.StepModelCursor { delta: 1 }))
+    assert s.model_picker.cursor == 1 && !s.model_picker.provider_filter.is_empty()
+    act(mut s, control(.RewindEscape))
+    assert s.model_picker.open && s.model_picker.provider_filter.is_empty() && s.model_picker.cursor == 0
+    assert s.model_picker.selected_model == original && s.conversation.plan.is_none()
+}
+
+test "dismissing a model popover restores the editor immediately before the next service tick" {
+    let s = chat_demo()
+    s.conversation.viewport = 1120.0
+    s.controls.providers_status_loaded = true
+    s.controls.provider_configured.insert("deepseek", true)
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let editor = body.child("composer").child("note")
+    let pill = body.child("composer").child("commands").child("model")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, editor)
+    click(mut scene, mut s, pill)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.model_picker.open && scene.focused() != editor
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert !s.model_picker.open && scene.focused() == editor
+    scene.input(mut s, .Commit { text: "立即输入", composed: false })
+    assert s.note.doc.text() == "立即输入" && draft_for(s.book) == "立即输入"
+    assert s.conversation.plan.is_none()
+}

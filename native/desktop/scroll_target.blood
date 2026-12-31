@@ -1,0 +1,44 @@
+namespace desktop
+
+@derive(Copy)
+priv struct ScrollTarget {
+    viewport: ui.Id
+    target: ui.Id
+    start: bool = false
+}
+
+// A clipped control can receive pending focus but the desktop host does not
+// reveal it. Scroll the requested ancestor only, leaving field focus alone.
+priv fn reveal_scroll_target(mut scene: ui.Scene<Msg>, request: ScrollTarget) -> bool {
+    let .Some(range) = scene.scroll_range_of(request.viewport) else { return false }
+    let .Some(view) = scene.rect_of(request.viewport) else { return false }
+    let .Some(item) = scene.rect_of(request.target) else { return false }
+    if view.h <= 0.0 || item.h <= 0.0 { return false }
+    let .Some(index) = scene.slab.v.decl.find(request.target) else { return false }
+    let parent = scene.slab.v.decl.parent[index.to_u64()]
+    while parent != ui.NO_NODE && scene.slab.v.decl.id[parent.to_u64()] != request.viewport {
+        parent = scene.slab.v.decl.parent[parent.to_u64()]
+    }
+    if parent == ui.NO_NODE { return false }
+    if request.start {
+        let offset = scene.scroll_of(request.viewport)
+        return offset > 0.0 && scene.eph.scroll_by(request.viewport, -offset, range.most, scene.now_ns)
+    }
+    let margin = std.f32.max(0.0, std.f32.min(8.0, (view.h - item.h) / 2.0))
+    let top = item.y - view.y - margin
+    let bottom = item.y + item.h + margin - (view.y + view.h)
+    let dy = if top < 0.0 || item.h >= view.h { top } else if bottom > 0.0 { bottom } else { return false }
+    scene.eph.scroll_by(request.viewport, dy, range.most, scene.now_ns)
+}
+
+// Consume once per navigation request. Wheel input after that belongs to the user.
+priv fn reveal_pending(mut pending: Option<ScrollTarget>, mut runner: ui.app.Runner<ui.app.Main, Msg>) {
+    let .Some(request) = pending else { return }
+    pending = .None
+    let .Some(ix) = runner.find_slot(ui.app.MAIN) else { return }
+    let slot = runner.take_slot(ix)
+    if move slot is .Some(win) {
+        defer runner.restore_slot(ix, move win)
+        if reveal_scroll_target(mut win.session.scene, request) { win.session.invalidate() }
+    }
+}

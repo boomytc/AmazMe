@@ -366,6 +366,17 @@ priv fn picker_id() -> ui.Id {
     ui.key("root").child("popover-host").child("backdrop").child("anchor").child("model-picker")
 }
 
+// The query field keeps its insertion point as the highlighted result changes.
+priv fn request_model_reveal(mut s: State) {
+    let items = picker_filtered_models(s)
+    if s.model_picker.cursor >= items.len() { s.pending_reveal = .None; return }
+    let m = items[s.model_picker.cursor]
+    let viewport = picker_id().child("results")
+    s.pending_reveal = .Some(ScrollTarget {
+        viewport, target: viewport.child("item:${m.provider}:${m.id}"), start: s.model_picker.cursor == 0
+    })
+}
+
 priv fn focus_picker(s: State, mut cmds: ui.Cmds<Msg>) {
     let picker = picker_id()
     if picker_unconfigured(s) {
@@ -486,7 +497,9 @@ priv fn model_option(picker: ModelPickerState, mut v: ui.View<Msg>, t: bloodline
     let vision = if m.supports_vision { " · 视觉" } else { "" }
     let reasoning = if m.supports_reasoning { " · 推理" } else { "" }
     let fast = if m.fast_eligible { " · 极速" } else { "" }
-    v.describe(ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }), "$provider · ${m.id} · ${format_window_badge(m.context_window)}$reasoning$vision$fast")
+    let cursor = if highlighted { "当前候选 · " } else { "" }
+    v.describe(ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }), "$cursor$provider · ${m.id} · ${format_window_badge(m.context_window)}$reasoning$vision$fast")
+    if highlighted { v.describe_live_polite() }
 }
 
 priv fn model_catalog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, catalog: Vec<providers.ModelSpec>, scope: str, width: f32) {

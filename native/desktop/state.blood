@@ -92,6 +92,7 @@ priv struct State {
     icon_editor: IconEditor = IconEditor {}
     pick: ReplyPick = ReplyPick {}
     hint: HintState = HintState {}
+    pending_reveal: Option<ScrollTarget> = .None
     buffer: Option<FileBuffer> = .None
     children: Vec<u32> = []
     usage: UsagePanel = UsagePanel {}
@@ -637,11 +638,15 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if msg is .Control { action: .ShowProviderForm { show: true } } {
         cmds.focus(ui.key("root").child("body").child("settings").child("add-custom-provider-card").child("r1").child("cp-id"))
     }
-    if s.model_picker.open && msg is .Control { action: .StepModelCursor { .. } } {
-        let items = picker_filtered_models(s)
-        if s.model_picker.cursor < items.len() {
-            let m = items[s.model_picker.cursor]
-            cmds.focus(picker_id().child("results").child("item:${m.provider}:${m.id}"))
+    if picker_open && !s.model_picker.open && msg is .Control { action } &&
+        action is .RewindEscape | .ClosePopovers | .ToggleModelPicker {
+        s.pending_reveal = .None
+        cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+    }
+    if s.model_picker.open && s.model_picker.layer == "catalog" && msg is .Control { action } {
+        if action is .StepModelCursor { .. } | .OpenModelCatalog | .SearchModels { .. } |
+            .SetModelTab { .. } | .FilterProvider { .. } | .ToggleModelEditFavorites | .ToggleModelPicker | .RewindEscape {
+            request_model_reveal(mut s)
         }
     }
     if s.model_picker.open && (!picker_open || catalog_open != (s.model_picker.layer == "catalog") ||

@@ -413,6 +413,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         file_clipboard(mut s, mut runner)
         key_pump(mut s, mut runner, writes, saved)
         refresh_pick(mut s, mut runner)
+        reveal_pending(mut s.pending_reveal, mut runner)
         take_actions(file, mut s, mut runner)
         if runner.window(ui.app.MAIN) is .Some(info) {
             if info.h != s.conversation.viewport_h { s.conversation.viewport_h = info.h }
