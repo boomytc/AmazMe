@@ -71,7 +71,16 @@ priv fn c_bytes(s: str) -> std.bytes.Bytes {
     move b
 }
 
-priv fn connect_with(auth: [u8], body: str, protocol: str, url: str, json_get: bool, zdr: bool) -> Transfer needs { Transport } fails { Failure } {
+priv fn connect_with(
+    auth: [u8],
+    body: str,
+    protocol: str,
+    url: str,
+    json_get: bool,
+    zdr: bool,
+    api: str = "",
+    extra_headers: [str] = [],
+) -> Transfer needs { Transport } fails { Failure } {
     if auth.len < 2 || auth.len > 8192 { fail .Input }
     if !json_get && (body.is_empty() || body.len() > MAX_BODY) { fail .Input }
     check_curl(Transport.init(3))?
@@ -87,10 +96,20 @@ priv fn connect_with(auth: [u8], body: str, protocol: str, url: str, json_get: b
     } else {
         add_header(mut t, "Accept: application/json\0")?
     }
-    if protocol == "anthropic" {
+    let has_anthropic_ver = false
+    let has_zdr = false
+    for hdr in extra_headers {
+        let low = ascii_lower_str(hdr)
+        if low.starts_with("anthropic-version:") { has_anthropic_ver = true }
+        if low.starts_with("x-cmd-zdr:") { has_zdr = true }
+        let hb = c_bytes(hdr)
+        add_header(mut t, hb.view_of())?
+    }
+    let effective_api = if !api.is_empty() { normalize_api(api) } else { normalize_api(protocol) }
+    if effective_api == "anthropic-messages" && !has_anthropic_ver {
         add_header(mut t, "anthropic-version: 2023-06-01\0")?
     }
-    if zdr {
+    if zdr && !has_zdr {
         add_header(mut t, "x-cmd-zdr: 1\0")?
     }
     add_header(mut t, "Expect:\0")?

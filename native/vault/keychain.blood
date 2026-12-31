@@ -2,9 +2,22 @@ namespace vault
 
 // The secret belongs to this product and provider. No user-controlled
 // lookup names, shell, command-line secret or credential in the event log.
+// OAuth credentials are stored strictly in macOS Keychain (never plaintext files).
 priv const SERVICE: str = "app.amazingboom.amazme.native.deepseek"
 priv const SERVICE_PREFIX: str = "app.amazingboom.amazme.native.provider."
+priv const OAUTH_SERVICE_PREFIX: str = "app.amazingboom.amazme.native.oauth."
 priv const ACCOUNT: str = "deepseek-flash"
+priv const OAUTH_ACCOUNT: str = "oauth-token"
+
+@derive(std.Json, Eq)
+pub struct OAuthCredential {
+    pub access_token: str = ""
+    pub refresh_token: str = ""
+    pub expires_at_ms: u64 = 0
+    pub token_type: str = "Bearer"
+    pub scope: str = ""
+    pub account_id: str = ""
+}
 
 priv fn command() -> std.sys.Command {
     let cmd = std.sys.command("/usr/bin/security")
@@ -22,12 +35,47 @@ pub fn valid_provider(provider: str) -> bool {
     true
 }
 
+/// Canonical Pi 1.12.0 provider ID for Keychain storage.
+pub fn canonical_provider(provider: str) -> str {
+    match provider {
+        "gemini" => "google"
+        "moonshot-cn" => "moonshotai-cn"
+        "moonshot" => "moonshotai"
+        _ => provider.clone()
+    }
+}
+
+/// Legacy AmazMe provider IDs preserved for read/delete compatibility.
+pub fn legacy_aliases(provider: str) -> Vec<str> {
+    match canonical_provider(provider) {
+        "google" => ["gemini"]
+        "moonshotai-cn" => ["moonshot-cn"]
+        "moonshotai" => ["moonshot"]
+        _ => []
+    }
+}
+
+pub fn lookup_candidates(provider: str) -> Vec<str> {
+    let canon = canonical_provider(provider)
+    let out = Vec.new<str>()
+    if valid_provider(canon) { out.push(canon.clone()) }
+    for alias in legacy_aliases(canon) {
+        if valid_provider(alias) && !out.contains(alias) { out.push(alias.clone()) }
+    }
+    if valid_provider(provider) && !out.contains(provider) { out.push(provider.clone()) }
+    move out
+}
+
 priv fn service_for(provider: str) -> str {
     if provider == "deepseek" { SERVICE } else { "$SERVICE_PREFIX$provider" }
 }
 
 priv fn account_for(provider: str) -> str {
     if provider == "deepseek" { ACCOUNT } else { "api-key" }
+}
+
+priv fn oauth_service_for(provider: str) -> str {
+    "$OAUTH_SERVICE_PREFIX$provider"
 }
 
 pub fn valid(key: str) -> bool {
@@ -39,15 +87,65 @@ pub fn valid(key: str) -> bool {
     true
 }
 
-pub fn read_provider(provider: str) -> Option<str> needs { std.sys.Process } {
-    if !valid_provider(provider) { return .None }
+pub fn valid_oauth(cred: OAuthCredential) -> bool {
+    if cred.access_token.is_empty() || cred.access_token.len() > 4096 { return false }
+    if cred.refresh_token.len() > 4096 || cred.scope.len() > 512 || cred.account_id.len() > 256 { return false }
+    if cred.token_type.len() > 64 { return false }
+    for b in std.bytes.of_str(cred.access_token) {
+        if b <= 32 || b == 127 { return false }
+    }
+    for b in std.bytes.of_str(cred.refresh_token) {
+        if b <= 32 || b == 127 { return false }
+    }
+    true
+}
+
+priv fn read_raw_secret(svc: str, acct: str) -> Option<str> needs { std.sys.Process } {
     let cmd = command()
-    cmd.args = ["find-generic-password", "-s", service_for(provider), "-a", account_for(provider), "-w"]
+    cmd.args = ["find-generic-password", "-s", svc.clone(), "-a", acct.clone(), "-w"]
     let r = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .None }
     if r.timed_out || !(r.status is .Code { code: 0 }) { return .None }
-    let key = r.stdout.trim()
-    if !valid(key) { return .None }
-    .Some(key.clone())
+    .Some(r.stdout.trim().clone())
+}
+
+priv fn delete_raw_secret(svc: str, acct: str) -> bool needs { std.sys.Process } {
+    let cmd = command()
+    cmd.args = ["delete-generic-password", "-s", svc.clone(), "-a", acct.clone()]
+    let r = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
+    !r.timed_out && (r.status is .Code { code: 0 })
+}
+
+priv struct SecretTarget {
+    service: str = ""
+    account: str = ""
+    label: str = ""
+}
+
+priv fn save_raw_secret(target: SecretTarget, secret: str) -> bool needs { std.sys.Process } {
+    let cmd = command()
+    cmd.args = ["-i"]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => return false }
+    let buffer = std.bytes.Bytes.new()
+    defer std.bytes.Bytes.zeroize(mut buffer)
+    buffer.push_str("add-generic-password -U -s ${target.service} -a ${target.account} -l \"${target.label}\" -w \"")
+    buffer.push_str(secret)
+    buffer.push_str("\"\n")
+    child.write_all(buffer.view_of()) catch { std.sys.IoError { .. } => { child.abort(); return false } }
+    let code = child.close_exit() catch { std.sys.IoError { .. } => return false }
+    if !(code is .Code { code: 0 }) { return false }
+    let .Some(saved) = read_raw_secret(target.service, target.account) else { return false }
+    saved == secret
+}
+
+/// Read API key for `provider`, checking canonical Pi 1.12.0 ID first, then legacy aliases.
+pub fn read_provider(provider: str) -> Option<str> needs { std.sys.Process } {
+    if !valid_provider(provider) { return .None }
+    for candidate in lookup_candidates(provider) {
+        if read_raw_secret(service_for(candidate), account_for(candidate)) is .Some(key) {
+            if valid(key) { return .Some(move key) }
+        }
+    }
+    .None
 }
 
 pub fn read() -> Option<str> needs { std.sys.Process } {
@@ -58,34 +156,106 @@ pub fn read() -> Option<str> needs { std.sys.Process } {
 // It may return success when the Keychain operation failed, so read it back.
 pub fn save_provider(provider: str, key: str) -> bool needs { std.sys.Process } {
     if !valid_provider(provider) || !valid(key) { return false }
-    let svc = service_for(provider)
-    let acct = account_for(provider)
-    let label = if provider == "deepseek" { "AmazMe DeepSeek" } else { "AmazMe $provider" }
-    let cmd = command()
-    cmd.args = ["-i"]
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => return false }
-    let buffer = std.bytes.Bytes.new()
-    defer std.bytes.Bytes.zeroize(mut buffer)
-    buffer.push_str("add-generic-password -U -s $svc -a $acct -l \"$label\" -w \"")
-    buffer.push_str(key)
-    buffer.push_str("\"\n")
-    child.write_all(buffer.view_of()) catch { std.sys.IoError { .. } => { child.abort(); return false } }
-    let code = child.close_exit() catch { std.sys.IoError { .. } => return false }
-    if !(code is .Code { code: 0 }) { return false }
-    let .Some(saved) = read_provider(provider) else { return false }
-    saved == key
+    let canon = canonical_provider(provider)
+    let svc = service_for(canon)
+    let acct = account_for(canon)
+    let label = if canon == "deepseek" { "AmazMe DeepSeek" } else { "AmazMe $canon" }
+    save_raw_secret(SecretTarget { service: svc, account: acct, label }, key)
 }
 
 pub fn save(key: str) -> bool needs { std.sys.Process } {
     save_provider("deepseek", key)
 }
 
+/// Delete API key under canonical ID and any legacy alias entries.
 pub fn delete_provider(provider: str) -> bool needs { std.sys.Process } {
     if !valid_provider(provider) { return false }
-    let cmd = command()
-    cmd.args = ["delete-generic-password", "-s", service_for(provider), "-a", account_for(provider)]
-    let r = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
-    !r.timed_out && (r.status is .Code { code: 0 })
+    let deleted_any = false
+    for candidate in lookup_candidates(provider) {
+        if delete_raw_secret(service_for(candidate), account_for(candidate)) {
+            deleted_any = true
+        }
+    }
+    deleted_any
+}
+
+// Hex encode/decode so OAuth JSON stored through `security -i` is strictly [0-9a-f]+
+// with zero possibility of quote, whitespace, or newline command injection.
+priv fn hex_nibble(n: u8) -> u8 {
+    if n < 10 { '0' + n } else { 'a' + (n - 10) }
+}
+
+priv fn from_hex_nibble(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+priv fn encode_hex(raw: str) -> Option<str> {
+    let bytes = std.bytes.of_str(raw)
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2)
+    for b in bytes {
+        out.push_byte(hex_nibble((b >> 4) & 0x0f))
+        out.push_byte(hex_nibble(b & 0x0f))
+    }
+    let text = out.to_str() catch { std.Malformed { .. } => return .None }
+    .Some(move text)
+}
+
+priv fn decode_hex(hex: str) -> Option<str> {
+    let bytes = std.bytes.of_str(hex)
+    if bytes.len() == 0 || (bytes.len() % 2) != 0 { return .None }
+    let out = std.bytes.Bytes.with_capacity(bytes.len() / 2)
+    let i = 0u64
+    while i < bytes.len() {
+        let .Some(hi) = from_hex_nibble(bytes[i]) else { return .None }
+        let .Some(lo) = from_hex_nibble(bytes[i + 1]) else { return .None }
+        out.push_byte((hi << 4) | lo)
+        i += 2
+    }
+    let decoded = out.to_str() catch { std.Malformed { .. } => return .None }
+    .Some(move decoded)
+}
+
+/// Read OAuth credential for `provider` from macOS Keychain (supports canonical + legacy aliases).
+pub fn read_oauth(provider: str) -> Option<OAuthCredential> needs { std.sys.Process } {
+    if !valid_provider(provider) { return .None }
+    for candidate in lookup_candidates(provider) {
+        if read_raw_secret(oauth_service_for(candidate), OAUTH_ACCOUNT) is .Some(encoded) {
+            if decode_hex(encoded) is .Some(json) {
+                let cred = std.json.decode<OAuthCredential>(json) catch { std.json.Bad { .. } => continue }
+                if valid_oauth(cred) { return .Some(move cred) }
+            }
+        }
+    }
+    .None
+}
+
+/// Persist OAuth credential for `provider` in macOS Keychain under canonical ID (never plaintext files).
+pub fn save_oauth(provider: str, cred: OAuthCredential) -> bool needs { std.sys.Process } {
+    if !valid_provider(provider) || !valid_oauth(cred) { return false }
+    let canon = canonical_provider(provider)
+    let payload = std.json.encode(cred)
+    defer std.text.zeroize(mut payload)
+    let .Some(encoded) = encode_hex(payload) else { return false }
+    defer std.text.zeroize(mut encoded)
+    if encoded.is_empty() || encoded.len() > 24_576 { return false }
+    save_raw_secret(SecretTarget {
+        service: oauth_service_for(canon), account: OAUTH_ACCOUNT, label: "AmazMe OAuth $canon"
+    }, encoded)
+}
+
+/// Delete OAuth credential for `provider` from macOS Keychain (canonical + legacy aliases).
+pub fn delete_oauth(provider: str) -> bool needs { std.sys.Process } {
+    if !valid_provider(provider) { return false }
+    let deleted_any = false
+    for candidate in lookup_candidates(provider) {
+        if delete_raw_secret(oauth_service_for(candidate), OAUTH_ACCOUNT) {
+            deleted_any = true
+        }
+    }
+    deleted_any
 }
 
 test "the Keychain command channel cannot be extended by the supplied value or provider id" {
@@ -95,4 +265,34 @@ test "the Keychain command channel cannot be extended by the supplied value or p
     assert valid("header_safe-value_1")
     assert valid_provider("deepseek") && valid_provider("openai") && valid_provider("custom_1")
     assert !valid_provider("") && !valid_provider("OpenAI") && !valid_provider("a b") && !valid_provider("a;rm")
+}
+
+test "canonical provider aliases and OAuth credential hex encoding stay safe and bidirectional" {
+    assert canonical_provider("gemini") == "google"
+    assert canonical_provider("moonshot-cn") == "moonshotai-cn"
+    assert canonical_provider("moonshot") == "moonshotai"
+    assert canonical_provider("zai-coding-cn") == "zai-coding-cn"
+
+    let g_cands = lookup_candidates("google")
+    assert g_cands.len() == 2 && g_cands[0] == "google" && g_cands[1] == "gemini"
+    let gem_cands = lookup_candidates("gemini")
+    assert gem_cands.len() == 2 && gem_cands[0] == "google" && gem_cands[1] == "gemini"
+    let ms_cands = lookup_candidates("moonshot-cn")
+    assert ms_cands.len() == 2 && ms_cands[0] == "moonshotai-cn" && ms_cands[1] == "moonshot-cn"
+
+    let cred = OAuthCredential {
+        access_token: "ya29.a0AfH6SMB_token", refresh_token: "1//0gRefresh"
+        expires_at_ms: 1_900_000_000_000, scope: "openid email", account_id: "acct-1"
+    }
+    assert valid_oauth(cred)
+    assert !valid_oauth(OAuthCredential { access_token: "" })
+    assert !valid_oauth(OAuthCredential { access_token: "bad\ntoken" })
+    let .Some(encoded) = encode_hex(std.json.encode(cred)) else { assert false; return }
+    // Strictly hex characters — safe for security -i pipe.
+    for b in std.bytes.of_str(encoded) {
+        assert (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+    }
+    let .Some(raw_json) = decode_hex(encoded) else { assert false; return }
+    let decoded = std.json.decode<OAuthCredential>(raw_json)?
+    assert decoded == cred
 }

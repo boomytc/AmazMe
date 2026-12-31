@@ -1,0 +1,606 @@
+namespace providers
+
+// Unified provider contract & 4-layer deterministic registry merge:
+//   Layer 1: built-in generated packs (Pi 1.12.0 + AmazMe local/China/custom)
+//   Layer 2: shared-process extension providers (native plugins & pi-compat registerProvider)
+//   Layer 3: user <instance>/models.json
+//   Layer 4: user settings overrides (ModelPrefs)
+
+@derive(std.Json, Eq)
+pub struct CredentialFlow {
+    pub id: str = ""
+    /// "api_key" | "oauth_pkce" | "oauth_device" | "env" | "command" | "none_local"
+    pub kind: str = "api_key"
+    pub label: str = ""
+    pub env_vars: Vec<str> = []
+    pub oauth_provider: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct ProviderInfo {
+    pub id: str = ""
+    pub name: str = ""
+    pub group: str = "global"
+    pub api: str = "openai-completions"
+    pub protocol: str = "openai_compat"
+    pub default_base_url: str = ""
+    pub auth_kind: str = "keychain"
+    pub env_hint: str = ""
+    pub headers: Vec<KeyPair> = []
+    pub auth_header: bool = false
+    pub compat: ModelCompat = ModelCompat {}
+    pub native_dispatch: bool = true
+    /// Layer that currently provides this entry: "builtin" | "extension" | "models_json" | "settings"
+    pub source: str = "builtin"
+    /// Non-empty when an upper layer overrides a lower layer (e.g. "extension:<id>", "models_json", "settings").
+    pub overridden_by: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct RefreshModelsSpec {
+    pub probe_url: str = ""
+    pub api: str = "openai-completions"
+    pub headers: Vec<KeyPair> = []
+    pub auth_header: bool = false
+    pub supported: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct AuthorizedRequest {
+    pub ok: bool = true
+    pub api_key: str = ""
+    pub base_url: str = ""
+    pub headers: Vec<KeyPair> = []
+    pub auth_header: bool = false
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct ProviderUsageSpec {
+    pub supported: bool = false
+    pub endpoint: str = ""
+    /// "deepseek" | "openrouter" | "generic_cny" | "generic_usd" | ""
+    pub format: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct RequestParamsPolicy {
+    pub fast_mode: bool = false
+    pub service_tier: str = ""
+    pub zdr_required: bool = false
+    pub headers: Vec<KeyPair> = []
+}
+
+@derive(std.Json, Eq)
+pub struct ModelFilter {
+    pub enabled: bool = true
+    pub enabled_models: Vec<str> = []
+    pub disabled_models: Vec<str> = []
+}
+
+/// Complete provider contract uniting metadata, models, refresh, auth,
+/// credential flows, usage/quota, request params, filtering, overrides, and default model.
+@derive(std.Json, Eq)
+pub struct ProviderContract {
+    pub info: ProviderInfo = ProviderInfo {}
+    pub models: Vec<ModelSpec> = []
+    pub refresh_models: RefreshModelsSpec = RefreshModelsSpec {}
+    pub authorize: AuthorizeSpec = AuthorizeSpec {}
+    pub credential_flows: Vec<CredentialFlow> = []
+    pub usage: ProviderUsageSpec = ProviderUsageSpec {}
+    pub request_params: RequestParamsPolicy = RequestParamsPolicy {}
+    pub model_filter: ModelFilter = ModelFilter {}
+    pub model_overrides: Vec<ModelOverride> = []
+    pub default_model: str = ""
+}
+
+/// Extension-registered provider contribution (from native service plugin or pi-compat shared process).
+@derive(std.Json, Eq)
+pub struct ExtensionProviderEntry {
+    pub plugin_id: str = ""
+    pub id: str = ""
+    pub name: str = ""
+    pub group: str = "extension"
+    pub api: str = ""
+    pub base_url: str = ""
+    pub api_key: str = ""
+    pub auth_kind: str = "keychain"
+    pub env_hint: str = ""
+    pub headers: Vec<KeyPair> = []
+    pub has_auth_header: bool = false
+    pub auth_header: bool = false
+    pub compat: ModelCompat = ModelCompat {}
+    pub balance_url: str = ""
+    pub balance_format: str = ""
+    pub oauth_flow: Option<CredentialFlow> = .None
+    pub models: Vec<ModelSpec> = []
+    pub enabled: bool = true
+}
+
+/// Layered provider registry. Modifying or removing an upper layer cleanly
+/// restores underlying built-in or extension definitions.
+@derive(std.Json, Eq)
+pub struct ProviderRegistry {
+    pub extension_providers: Vec<ExtensionProviderEntry> = []
+    pub models_json: ModelsJsonConfig = ModelsJsonConfig {}
+    pub prefs: ModelPrefs = ModelPrefs {}
+}
+
+priv fn merge_headers(base: [KeyPair], overlay: [KeyPair]) -> Vec<KeyPair> {
+    let out = Vec.with_capacity<KeyPair>(base.len + overlay.len)
+    for h in base { out.push(h.clone()) }
+    for h in overlay {
+        set_pair(mut out, h.key, h.value)
+    }
+    move out
+}
+
+priv fn default_credential_flows(info: ProviderInfo) -> Vec<CredentialFlow> {
+    let out = Vec.new<CredentialFlow>()
+    if info.auth_kind == "none_local" {
+        out.push(CredentialFlow { id: "local", kind: "none_local", label: "本机免密钥" })
+        return move out
+    }
+    if info.auth_kind == "oauth" {
+        out.push(CredentialFlow {
+            id: "oauth:${info.id}", kind: "oauth_pkce", label: "OAuth 登录", oauth_provider: info.id.clone()
+        })
+    }
+    let env_vars = Vec.new<str>()
+    if !info.env_hint.is_empty() { env_vars.push(info.env_hint.clone()) }
+    out.push(CredentialFlow {
+        id: "api_key:${info.id}", kind: "api_key", label: "API Key (钥匙串)", env_vars: move env_vars
+    })
+    move out
+}
+
+priv fn apply_models_json_override(spec: ModelSpec, ov: ModelsJsonModelOverride) -> ModelSpec {
+    let out = spec.clone()
+    if !ov.name.is_empty() { out.name = ov.name.clone() }
+    if ov.has_reasoning { out.supports_reasoning = ov.reasoning }
+    if ov.has_vision { out.supports_vision = ov.supports_vision }
+    if ov.context_window > 0 && (ov.max_output == 0 || ov.max_output <= ov.context_window) {
+        out.context_window = ov.context_window
+    }
+    if ov.max_output > 0 && ov.max_output <= out.context_window {
+        out.max_output = ov.max_output
+    }
+    if ov.has_input_price { out.input_price_micros = ov.input_price_micros }
+    if ov.has_output_price { out.output_price_micros = ov.output_price_micros }
+    if ov.has_cache_read { out.cache_read_micros = ov.cache_read_micros }
+    if ov.has_cache_write { out.cache_write_micros = ov.cache_write_micros }
+    if !ov.headers.is_empty() {
+        out.headers = merge_headers(out.headers.view_of(), ov.headers.view_of())
+    }
+    if !compat_is_empty(ov.compat) {
+        out.compat = merge_compat(out.compat, ov.compat)
+    }
+    if !thinking_map_is_empty(ov.thinking_level_map) {
+        out.thinking_level_map = merge_thinking_map(out.thinking_level_map, ov.thinking_level_map)
+        out.thinking_levels = derive_thinking_levels(out.supports_reasoning, out.thinking_level_map)
+    }
+    move out
+}
+
+priv fn provider_index_in(contracts: [ProviderContract], id: str) -> Option<u64> {
+    let canon = canonical_provider_id(id)
+    for i in 0..contracts.len {
+        if canonical_provider_id(contracts[i].info.id) == canon { return .Some(i) }
+    }
+    .None
+}
+
+priv fn upsert_model_in(mut models: Vec<ModelSpec>, spec: ModelSpec) {
+    for i in 0..models.len() {
+        if models[i].id == spec.id {
+            models[i] = spec.clone()
+            return
+        }
+    }
+    models.push(spec.clone())
+}
+
+/// Resolve the full ordered list of ProviderContracts across all 4 merge layers:
+///   1. Built-in generated packs
+///   2. Shared-process extension providers (enabled only)
+///   3. User <instance>/models.json
+///   4. User settings overrides (ModelPrefs)
+pub fn resolve_provider_contracts(reg: ProviderRegistry) -> Vec<ProviderContract> {
+    let contracts = Vec.new<ProviderContract>()
+
+    // Layer 1: Built-in generated packs
+    let all_models = generated_catalog()
+    for p in generated_providers() {
+        let eff_api = if !p.api.is_empty() { p.api.clone() } else { canonical_api(p.protocol) }
+        let info = ProviderInfo {
+            id: p.id.clone(), name: p.name.clone(), group: p.group.clone()
+            api: eff_api.clone(), protocol: p.protocol.clone()
+            default_base_url: p.default_base_url.clone(), auth_kind: p.auth_kind.clone()
+            env_hint: p.env_hint.clone(), headers: p.headers.clone(), auth_header: p.auth_header
+            compat: p.compat.clone(), native_dispatch: is_native_api(eff_api), source: "builtin"
+        }
+        let p_models = Vec.new<ModelSpec>()
+        let def_model = ""
+        for m in all_models {
+            if canonical_provider_id(m.provider) == p.id {
+                if m.is_default && def_model.is_empty() { def_model = m.id.clone() }
+                p_models.push(m.clone())
+            }
+        }
+        if def_model.is_empty() && !p_models.is_empty() { def_model = p_models[0].id.clone() }
+        let probe_url = provider_probe_endpoint_for(eff_api, p.default_base_url)
+        let usage = ProviderUsageSpec {
+            supported: !p.balance_url.is_empty()
+            endpoint: p.balance_url.clone()
+            format: p.balance_format.clone()
+        }
+        let flows = default_credential_flows(info)
+        let auth = AuthorizeSpec {
+            kind: if p.auth_kind == "none_local" { "none" } else { "keychain" }
+            auth_header: p.auth_header
+        }
+        contracts.push(ProviderContract {
+            info: move info, models: move p_models
+            refresh_models: RefreshModelsSpec {
+                probe_url: probe_url.clone(), api: eff_api, headers: p.headers.clone()
+                auth_header: p.auth_header, supported: !probe_url.is_empty()
+            }
+            authorize: move auth, credential_flows: move flows, usage: move usage
+            default_model: move def_model
+        })
+    }
+
+    // Layer 2: Shared-process extension providers
+    for ext in reg.extension_providers {
+        if !ext.enabled || ext.id.trim().is_empty() { continue }
+        let pid = canonical_provider_id(ext.id.trim())
+        let tag = if ext.plugin_id.is_empty() { "extension" } else { "extension:${ext.plugin_id}" }
+        if provider_index_in(contracts.view_of(), pid) is .Some(idx) {
+            if !ext.name.is_empty() { contracts[idx].info.name = ext.name.clone() }
+            if !ext.api.is_empty() {
+                let api = canonical_api(ext.api)
+                contracts[idx].info.api = api.clone()
+                contracts[idx].info.protocol = legacy_protocol_for_api(pid, api)
+                contracts[idx].info.native_dispatch = is_native_api(api)
+            }
+            if !ext.base_url.is_empty() { contracts[idx].info.default_base_url = ext.base_url.clone() }
+            if !ext.headers.is_empty() {
+                contracts[idx].info.headers = merge_headers(contracts[idx].info.headers.view_of(), ext.headers.view_of())
+            }
+            if ext.has_auth_header {
+                contracts[idx].info.auth_header = ext.auth_header
+                contracts[idx].authorize.auth_header = ext.auth_header
+            }
+            if !compat_is_empty(ext.compat) {
+                contracts[idx].info.compat = merge_compat(contracts[idx].info.compat, ext.compat)
+            }
+            if !ext.api_key.is_empty() {
+                contracts[idx].authorize = parse_auth_spec(ext.api_key, contracts[idx].info.auth_header)
+            }
+            if !ext.balance_url.is_empty() {
+                contracts[idx].usage = ProviderUsageSpec {
+                    supported: true, endpoint: ext.balance_url.clone()
+                    format: if ext.balance_format.is_empty() { "generic_usd" } else { ext.balance_format.clone() }
+                }
+            }
+            if ext.oauth_flow is .Some(flow) {
+                contracts[idx].credential_flows.push(flow.clone())
+            }
+            contracts[idx].info.overridden_by = tag.clone()
+            let cur_api = contracts[idx].info.api.clone()
+            let cur_compat = contracts[idx].info.compat.clone()
+            for m in ext.models {
+                if m.id.is_empty() { continue }
+                let spec = m.clone()
+                spec.provider = pid.clone()
+                if spec.api.is_empty() { spec.api = cur_api.clone() } else { spec.api = canonical_api(spec.api) }
+                spec.protocol = legacy_protocol_for_api(pid, spec.api)
+                spec.compat = merge_compat(cur_compat, spec.compat)
+                spec.source = tag.clone()
+                upsert_model_in(mut contracts[idx].models, spec)
+            }
+            let probe = provider_probe_endpoint_for(contracts[idx].info.api, contracts[idx].info.default_base_url)
+            contracts[idx].refresh_models.probe_url = probe.clone()
+            contracts[idx].refresh_models.api = contracts[idx].info.api.clone()
+            contracts[idx].refresh_models.headers = contracts[idx].info.headers.clone()
+            contracts[idx].refresh_models.auth_header = contracts[idx].info.auth_header
+            contracts[idx].refresh_models.supported = !probe.is_empty()
+        } else {
+            let api = if ext.api.is_empty() { "openai-completions" } else { canonical_api(ext.api) }
+            let info = ProviderInfo {
+                id: pid.clone(), name: if ext.name.is_empty() { pid.clone() } else { ext.name.clone() }
+                group: if ext.group.is_empty() { "extension" } else { ext.group.clone() }
+                api: api.clone(), protocol: legacy_protocol_for_api(pid, api)
+                default_base_url: ext.base_url.clone()
+                auth_kind: if ext.auth_kind.is_empty() { "keychain" } else { ext.auth_kind.clone() }
+                env_hint: ext.env_hint.clone(), headers: ext.headers.clone()
+                auth_header: ext.auth_header, compat: ext.compat.clone()
+                native_dispatch: is_native_api(api), source: tag.clone()
+            }
+            let flows = default_credential_flows(info)
+            if ext.oauth_flow is .Some(flow) { flows.push(flow.clone()) }
+            let p_models = Vec.new<ModelSpec>()
+            let def_m = ""
+            for m in ext.models {
+                if m.id.is_empty() { continue }
+                let spec = m.clone()
+                spec.provider = pid.clone()
+                if spec.api.is_empty() { spec.api = api.clone() } else { spec.api = canonical_api(spec.api) }
+                spec.protocol = legacy_protocol_for_api(pid, spec.api)
+                spec.compat = merge_compat(ext.compat, spec.compat)
+                spec.source = tag.clone()
+                if def_m.is_empty() { def_m = spec.id.clone() }
+                p_models.push(move spec)
+            }
+            let probe = provider_probe_endpoint_for(api, ext.base_url)
+            contracts.push(ProviderContract {
+                info: move info, models: move p_models
+                refresh_models: RefreshModelsSpec {
+                    probe_url: probe.clone(), api: api.clone(), headers: ext.headers.clone()
+                    auth_header: ext.auth_header, supported: !probe.is_empty()
+                }
+                authorize: parse_auth_spec(ext.api_key, ext.auth_header)
+                credential_flows: move flows
+                usage: ProviderUsageSpec {
+                    supported: !ext.balance_url.is_empty(), endpoint: ext.balance_url.clone()
+                    format: if ext.balance_format.is_empty() { "generic_usd" } else { ext.balance_format.clone() }
+                }
+                default_model: move def_m
+            })
+        }
+    }
+
+    // Layer 3: User <instance>/models.json
+    for mp in reg.models_json.providers {
+        if mp.id.is_empty() { continue }
+        let pid = canonical_provider_id(mp.id)
+        if provider_index_in(contracts.view_of(), pid) is .Some(idx) {
+            if !mp.name.is_empty() { contracts[idx].info.name = mp.name.clone() }
+            if !mp.api.is_empty() {
+                let api = canonical_api(mp.api)
+                contracts[idx].info.api = api.clone()
+                contracts[idx].info.protocol = legacy_protocol_for_api(pid, api)
+                contracts[idx].info.native_dispatch = is_native_api(api)
+            }
+            if !mp.base_url.is_empty() { contracts[idx].info.default_base_url = mp.base_url.clone() }
+            if !mp.headers.is_empty() {
+                contracts[idx].info.headers = merge_headers(contracts[idx].info.headers.view_of(), mp.headers.view_of())
+            }
+            if mp.has_auth_header {
+                contracts[idx].info.auth_header = mp.auth_header
+                contracts[idx].authorize.auth_header = mp.auth_header
+            }
+            if !compat_is_empty(mp.compat) {
+                contracts[idx].info.compat = merge_compat(contracts[idx].info.compat, mp.compat)
+            }
+            if !mp.api_key.is_empty() {
+                contracts[idx].authorize = parse_auth_spec(mp.api_key, contracts[idx].info.auth_header)
+            }
+            contracts[idx].info.overridden_by = "models_json"
+
+            // Propagate provider-level compat / headers / base_url / api to existing models when overridden.
+            for mi in 0..contracts[idx].models.len() {
+                if !mp.api.is_empty() {
+                    contracts[idx].models[mi].api = contracts[idx].info.api.clone()
+                    contracts[idx].models[mi].protocol = contracts[idx].info.protocol.clone()
+                }
+                if !compat_is_empty(mp.compat) {
+                    contracts[idx].models[mi].compat = merge_compat(contracts[idx].models[mi].compat, mp.compat)
+                }
+                if !mp.headers.is_empty() {
+                    contracts[idx].models[mi].headers = merge_headers(contracts[idx].models[mi].headers.view_of(), mp.headers.view_of())
+                }
+            }
+            for m in mp.models {
+                let spec = m.clone()
+                spec.provider = pid.clone()
+                if spec.api.is_empty() { spec.api = contracts[idx].info.api.clone() }
+                spec.protocol = legacy_protocol_for_api(pid, spec.api)
+                spec.compat = merge_compat(contracts[idx].info.compat, spec.compat)
+                spec.headers = merge_headers(contracts[idx].info.headers.view_of(), spec.headers.view_of())
+                spec.source = "models_json"
+                upsert_model_in(mut contracts[idx].models, spec)
+            }
+            for ov in mp.model_overrides {
+                for mi in 0..contracts[idx].models.len() {
+                    if contracts[idx].models[mi].id == ov.model_id {
+                        contracts[idx].models[mi] = apply_models_json_override(contracts[idx].models[mi], ov)
+                    }
+                }
+            }
+            let probe = provider_probe_endpoint_for(contracts[idx].info.api, contracts[idx].info.default_base_url)
+            contracts[idx].refresh_models.probe_url = probe.clone()
+            contracts[idx].refresh_models.api = contracts[idx].info.api.clone()
+            contracts[idx].refresh_models.headers = contracts[idx].info.headers.clone()
+            contracts[idx].refresh_models.auth_header = contracts[idx].info.auth_header
+            contracts[idx].refresh_models.supported = !probe.is_empty()
+        } else {
+            let api = if mp.api.is_empty() { "openai-completions" } else { canonical_api(mp.api) }
+            let info = ProviderInfo {
+                id: pid.clone(), name: if mp.name.is_empty() { pid.clone() } else { mp.name.clone() }
+                group: "custom", api: api.clone(), protocol: legacy_protocol_for_api(pid, api)
+                default_base_url: mp.base_url.clone(), auth_kind: "keychain"
+                headers: mp.headers.clone(), auth_header: mp.auth_header
+                compat: mp.compat.clone(), native_dispatch: is_native_api(api), source: "models_json"
+            }
+            let p_models = Vec.new<ModelSpec>()
+            let def_m = ""
+            for m in mp.models {
+                let spec = m.clone()
+                spec.provider = pid.clone()
+                if spec.api.is_empty() { spec.api = api.clone() }
+                spec.protocol = legacy_protocol_for_api(pid, spec.api)
+                spec.compat = merge_compat(mp.compat, spec.compat)
+                spec.headers = merge_headers(mp.headers.view_of(), spec.headers.view_of())
+                spec.source = "models_json"
+                if def_m.is_empty() { def_m = spec.id.clone() }
+                p_models.push(move spec)
+            }
+            for ov in mp.model_overrides {
+                for mi in 0..p_models.len() {
+                    if p_models[mi].id == ov.model_id {
+                        p_models[mi] = apply_models_json_override(p_models[mi], ov)
+                    }
+                }
+            }
+            let probe = provider_probe_endpoint_for(api, mp.base_url)
+            contracts.push(ProviderContract {
+                info: move info, models: move p_models
+                refresh_models: RefreshModelsSpec {
+                    probe_url: probe.clone(), api: api.clone(), headers: mp.headers.clone()
+                    auth_header: mp.auth_header, supported: !probe.is_empty()
+                }
+                authorize: parse_auth_spec(mp.api_key, mp.auth_header)
+                credential_flows: default_credential_flows(ProviderInfo { id: pid.clone(), auth_kind: "keychain" })
+                default_model: move def_m
+            })
+        }
+    }
+
+    // Layer 4: User settings overrides (ModelPrefs)
+    for cfg in reg.prefs.providers {
+        if cfg.id.is_empty() { continue }
+        let pid = canonical_provider_id(cfg.id)
+        let idx = if provider_index_in(contracts.view_of(), pid) is .Some(found) {
+            found
+        } else {
+            let api = if cfg.protocol.is_empty() { "openai-completions" } else { canonical_api(cfg.protocol) }
+            let info = ProviderInfo {
+                id: pid.clone(), name: if cfg.name.is_empty() { pid.clone() } else { cfg.name.clone() }
+                group: "custom", api: api.clone(), protocol: if cfg.protocol.is_empty() { legacy_protocol_for_api(pid, api) } else { cfg.protocol.clone() }
+                default_base_url: cfg.base_url.clone(), auth_kind: "keychain"
+                native_dispatch: is_native_api(api), source: "settings"
+            }
+            contracts.push(ProviderContract {
+                info: move info
+                credential_flows: default_credential_flows(ProviderInfo { id: pid.clone(), auth_kind: "keychain" })
+            })
+            contracts.len() - 1
+        }
+
+        if !cfg.name.is_empty() { contracts[idx].info.name = cfg.name.clone() }
+        if !cfg.protocol.is_empty() {
+            let api = canonical_api(cfg.protocol)
+            contracts[idx].info.api = api.clone()
+            contracts[idx].info.protocol = cfg.protocol.clone()
+            contracts[idx].info.native_dispatch = is_native_api(api)
+        }
+        if !cfg.base_url.is_empty() {
+            contracts[idx].info.default_base_url = cfg.base_url.clone()
+            if contracts[idx].info.source != "settings" { contracts[idx].info.overridden_by = "settings" }
+        }
+        contracts[idx].model_filter = ModelFilter {
+            enabled: cfg.enabled
+            enabled_models: cfg.enabled_models.clone()
+            disabled_models: cfg.disabled_models.clone()
+        }
+        contracts[idx].model_overrides = cfg.overrides.clone()
+        contracts[idx].request_params = RequestParamsPolicy {
+            fast_mode: cfg.fast_mode || reg.prefs.fast_default
+            zdr_required: cfg.zdr_required || reg.prefs.zdr_default
+            headers: contracts[idx].info.headers.clone()
+        }
+
+        // Apply custom_models & settings overrides on top.
+        for cm in cfg.custom_models {
+            if cm.id.is_empty() { continue }
+            let spec = cm.clone()
+            spec.provider = pid.clone()
+            if spec.name.is_empty() { spec.name = spec.id.clone() }
+            if spec.api.is_empty() {
+                if !cfg.protocol.is_empty() {
+                    spec.api = canonical_api(cfg.protocol)
+                } else if !spec.protocol.is_empty() && !(spec.protocol == "deepseek" && pid != "deepseek") {
+                    spec.api = canonical_api(spec.protocol)
+                } else {
+                    spec.api = contracts[idx].info.api.clone()
+                }
+            } else {
+                spec.api = canonical_api(spec.api)
+            }
+            if spec.protocol.is_empty() || (spec.protocol == "deepseek" && pid != "deepseek") {
+                spec.protocol = if !cfg.protocol.is_empty() { cfg.protocol.clone() } else { legacy_protocol_for_api(pid, spec.api) }
+            }
+            spec.compat = merge_compat(contracts[idx].info.compat, spec.compat)
+            spec.source = "settings"
+            upsert_model_in(mut contracts[idx].models, spec)
+        }
+        for mi in 0..contracts[idx].models.len() {
+            if !cfg.protocol.is_empty() {
+                contracts[idx].models[mi].protocol = cfg.protocol.clone()
+                contracts[idx].models[mi].api = canonical_api(cfg.protocol)
+            }
+            contracts[idx].models[mi] = apply_override(contracts[idx].models[mi], cfg.overrides.view_of())
+        }
+        let probe = provider_probe_endpoint_for(contracts[idx].info.api, contracts[idx].info.default_base_url)
+        contracts[idx].refresh_models.probe_url = probe.clone()
+        contracts[idx].refresh_models.api = contracts[idx].info.api.clone()
+        contracts[idx].refresh_models.supported = !probe.is_empty()
+    }
+
+    move contracts
+}
+
+pub fn lookup_provider_contract(reg: ProviderRegistry, provider: str) -> Option<ProviderContract> {
+    let contracts = resolve_provider_contracts(reg)
+    if provider_index_in(contracts.view_of(), provider) is .Some(idx) {
+        return .Some(contracts[idx].clone())
+    }
+    .None
+}
+
+/// Flatten all enabled and filtered models across the 4-layer registry.
+pub fn effective_registry_catalog(reg: ProviderRegistry) -> Vec<ModelSpec> {
+    let out = Vec.new<ModelSpec>()
+    for contract in resolve_provider_contracts(reg) {
+        if !contract.model_filter.enabled { continue }
+        for spec in contract.models {
+            if contract.model_filter.disabled_models.contains(spec.id) { continue }
+            if !contract.model_filter.enabled_models.is_empty() &&
+                !contract.model_filter.enabled_models.contains(spec.id)
+            {
+                continue
+            }
+            out.push(spec.clone())
+        }
+    }
+    move out
+}
+
+/// Pure single-request authorization resolver.
+/// Service passes resolved keychain/env/command outputs so `providers` stays pure (no Process/Env cap).
+pub fn resolve_authorize(
+    contract: ProviderContract,
+    keychain_key: Option<str> = .None,
+    resolved_env_or_cmd: Option<str> = .None,
+    override_base_url: str = "",
+) -> AuthorizedRequest {
+    let base_url = if !override_base_url.is_empty() {
+        override_base_url.clone()
+    } else {
+        contract.info.default_base_url.clone()
+    }
+    let headers = contract.info.headers.clone()
+    let auth_header = contract.authorize.auth_header || contract.info.auth_header
+    if contract.info.auth_kind == "none_local" || contract.authorize.kind == "none" {
+        return AuthorizedRequest {
+            ok: true, api_key: "", base_url: move base_url, headers: move headers, auth_header
+        }
+    }
+    let key = match contract.authorize.kind {
+        "literal" => contract.authorize.value.clone()
+        "env" | "command" => if resolved_env_or_cmd is .Some(v) { v.clone() }
+            else if keychain_key is .Some(k) { k.clone() }
+            else { "" }
+        _ => if keychain_key is .Some(k) { k.clone() } else { "" }
+    }
+    if key.is_empty() {
+        return AuthorizedRequest {
+            ok: false, base_url: move base_url, headers: move headers, auth_header
+            error: "未配置供应商 ${contract.info.id} 的凭据。"
+        }
+    }
+    AuthorizedRequest {
+        ok: true, api_key: move key, base_url: move base_url, headers: move headers, auth_header
+    }
+}

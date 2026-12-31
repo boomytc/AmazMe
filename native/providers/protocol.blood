@@ -45,6 +45,9 @@ pub struct RequestOptions {
     pub zdr_required: bool = false
     pub base_url: str = ""
     pub max_output: u64 = 0
+    pub headers: Vec<KeyPair> = []
+    pub auth_header: bool = false
+    pub compat: ModelCompat = ModelCompat {}
 }
 
 @derive(Copy, Eq)
@@ -257,9 +260,15 @@ priv fn write_tool_schema(mut out: std.json.Writer, params: [ToolParam], gemini:
 pub struct EncodedRequest {
     pub ok: bool = true
     pub error: str = ""
+    /// Legacy wire protocol tag for backwards-compatible callers ("openai_compat", "openai_responses", "anthropic", "gemini", "local", or non-native api).
     pub protocol: str = ""
+    /// Canonical Pi 1.12.0 API identifier ("openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", or non-native API).
+    pub api: str = ""
+    /// Dispatch target: "native" (Blood model worker) or "pi-compat" (shared Node pi-compat host).
+    pub dispatch: str = "native"
     pub url: str = ""
     pub headers: Vec<KeyPair> = []
+    pub auth_header: bool = false
     pub body: str = ""
 }
 
@@ -278,6 +287,31 @@ pub struct DecodedStream {
     pub cache_write: u64 = 0
 }
 
+/// Resolve effective ModelCompat by layering: provider preset compat < model.compat < request opts.compat.
+pub fn resolve_compat(opts: RequestOptions) -> ModelCompat {
+    let base = provider_compat(opts.model.provider)
+    let with_model = merge_compat(base, opts.model.compat)
+    let merged = merge_compat(with_model, opts.compat)
+    if merged.thinking_format.is_empty() {
+        let tf = provider_thinking_format(opts.model.provider, opts.model.protocol)
+        if !tf.is_empty() { merged.thinking_format = tf }
+    }
+    move merged
+}
+
+priv fn effective_headers(opts: RequestOptions) -> Vec<KeyPair> {
+    let out = Vec.new<KeyPair>()
+    if provider_preset(opts.model.provider) is .Some(p) {
+        for h in p.headers { set_pair(mut out, h.key, h.value) }
+    }
+    for h in opts.model.headers { set_pair(mut out, h.key, h.value) }
+    for h in opts.headers { set_pair(mut out, h.key, h.value) }
+    if opts.zdr_required {
+        set_pair(mut out, "x-cmd-zdr", "1")
+    }
+    move out
+}
+
 pub fn encode_request(opts: RequestOptions) -> EncodedRequest {
     if opts.zdr_required && !opts.model.zdr_supported {
         return EncodedRequest { ok: false, error: "所选模型不支持零数据留存 (ZDR)，已拒绝静默降级。" }
@@ -288,21 +322,31 @@ pub fn encode_request(opts: RequestOptions) -> EncodedRequest {
     if has_images && !opts.model.supports_vision {
         return EncodedRequest { ok: false, error: "所选模型不支持图片多模态输入。" }
     }
-    let max_out = if opts.max_output > 0 { std.num.min(opts.max_output, opts.model.max_output) } else { opts.model.max_output }
+    let api = model_api(opts.model)
     let url = model_endpoint(opts.model, opts.base_url)
-    let headers = Vec.new<KeyPair>()
-    if opts.zdr_required {
-        headers.push(KeyPair { key: "x-cmd-zdr", value: "1" })
+    let headers = effective_headers(opts)
+    let auth_header = opts.auth_header || (if provider_preset(opts.model.provider) is .Some(p) { p.auth_header } else { false })
+
+    // Non-native Pi APIs (e.g., bedrock-converse-stream, google-vertex, openai-codex-responses,
+    // mistral-conversations, azure-openai-responses, custom streamSimple) route to pi-compat!
+    if !is_native_api(api) {
+        return EncodedRequest {
+            ok: true, protocol: api.clone(), api: api.clone(), dispatch: "pi-compat"
+            url: move url, headers: move headers, auth_header, body: ""
+        }
     }
-    match opts.model.protocol {
-        "anthropic" => encode_anthropic(opts, url, move headers, max_out)
-        "gemini" => encode_gemini(opts, url, move headers, max_out)
-        "openai_responses" => encode_openai_responses(opts, url, move headers, max_out)
-        _ => encode_openai_chat(opts, url, move headers, max_out)
+
+    let max_out = if opts.max_output > 0 { std.num.min(opts.max_output, opts.model.max_output) } else { opts.model.max_output }
+    let compat = resolve_compat(opts)
+    match api {
+        "anthropic-messages" => encode_anthropic(opts, compat, url, move headers, auth_header, max_out)
+        "google-generative-ai" => encode_gemini(opts, compat, url, move headers, auth_header, max_out)
+        "openai-responses" => encode_openai_responses(opts, compat, url, move headers, auth_header, max_out)
+        _ => encode_openai_chat(opts, compat, url, move headers, auth_header, max_out)
     }
 }
 
-// Both the native Flash request and the catalog encoder use chat completions.
+// Preserved for native/prompt/request.blood compatibility (used by fast-path DeepSeek builder).
 pub fn write_deepseek_thinking(mut out: std.json.Writer, level: str) {
     let effort = match level {
         "" | "off" | "none" => ""
@@ -314,37 +358,140 @@ pub fn write_deepseek_thinking(mut out: std.json.Writer, level: str) {
     if !effort.is_empty() { out.field_str("reasoning_effort", effort) }
 }
 
-priv fn encode_openai_chat(opts: RequestOptions, url: str, move headers: Vec<KeyPair>, max_out: u64) -> EncodedRequest {
+priv fn thinking_budget_tokens(level: str) -> u64 {
+    match level {
+        "minimal" => 1024u64
+        "low" => 2048u64
+        "medium" => 8192u64
+        "high" => 16384u64
+        "xhigh" => 24576u64
+        "max" => 32768u64
+        _ => 4096u64
+    }
+}
+
+priv fn resolve_effort_string(level: str, tmap: ThinkingLevelMap) -> Option<str> {
+    if level.is_empty() || level == "off" || level == "none" { return .None }
+    mapped_thinking_level(tmap, level)
+}
+
+priv fn encode_openai_chat(
+    opts: RequestOptions,
+    compat: ModelCompat,
+    url: str,
+    move headers: Vec<KeyPair>,
+    auth_header: bool,
+    max_out: u64,
+) -> EncodedRequest {
     let out = std.json.Writer.new()
     out.begin_object()
     out.field_str("model", opts.model.id)
-    out.field_u64("max_tokens", max_out)
+    let max_field = if compat.max_tokens_field == "max_completion_tokens" { "max_completion_tokens" } else { "max_tokens" }
+    out.field_u64(max_field, max_out)
     out.field_bool("stream", true)
-    out.field_object("stream_options") { mut f => f.field_bool("include_usage", true) }
-    let thinking_fmt = provider_thinking_format(opts.model.provider, opts.model.protocol)
+    let include_usage = compat.supports_usage_in_streaming ?? true
+    if include_usage {
+        out.field_object("stream_options") { mut f => f.field_bool("include_usage", true) }
+    }
+
+    let thinking_fmt = if compat.thinking_format == "reasoning_effort" { "openai" } else { compat.thinking_format.clone() }
+    let supports_effort = compat.supports_reasoning_effort ?? (thinking_fmt == "openai" || thinking_fmt == "openrouter" || thinking_fmt == "")
+    let is_off = opts.thinking.is_empty() || opts.thinking == "off" || opts.thinking == "none"
+    let tmap = opts.model.thinking_level_map
+    let mapped_effort = resolve_effort_string(opts.thinking, tmap)
+
     if opts.model.supports_reasoning {
         match thinking_fmt {
-            "deepseek" if opts.model.provider == "deepseek" => write_deepseek_thinking(mut out, opts.thinking)
-            "deepseek" | "zai" => {
-                let mode = if opts.thinking == "off" { "disabled" } else { "enabled" }
-                out.field_object("thinking") { mut f => f.field_str("type", mode) }
+            "deepseek" => {
+                if !is_off {
+                    out.field_object("thinking") { mut f => f.field_str("type", "enabled") }
+                    if supports_effort {
+                        if mapped_effort is .Some(eff) {
+                            out.field_str("reasoning_effort", eff)
+                        }
+                    }
+                } else if !thinking_level_hidden(tmap, "off") {
+                    out.field_object("thinking") { mut f => f.field_str("type", "disabled") }
+                }
+            }
+            "zai" => {
+                if !is_off {
+                    out.field_object("thinking") { mut f =>
+                        f.field_str("type", "enabled")
+                        f.field_bool("clear_thinking", false)
+                    }
+                    if supports_effort {
+                        if mapped_effort is .Some(eff) {
+                            out.field_str("reasoning_effort", eff)
+                        }
+                    }
+                } else if !thinking_level_hidden(tmap, "off") {
+                    out.field_object("thinking") { mut f => f.field_str("type", "disabled") }
+                }
             }
             "qwen" => {
-                out.field_bool("enable_thinking", opts.thinking != "off")
+                out.field_bool("enable_thinking", !is_off)
+                if !is_off && supports_effort {
+                    if mapped_effort is .Some(eff) {
+                        out.field_str("reasoning_effort", eff)
+                    }
+                }
             }
-            "reasoning_effort" => {
-                if opts.thinking != "off" {
-                    out.field_str("reasoning_effort", opts.thinking)
+            "qwen-chat-template" => {
+                out.field_object("chat_template_kwargs") { mut f =>
+                    f.field_bool("enable_thinking", !is_off)
+                    f.field_bool("preserve_thinking", true)
+                }
+            }
+            "openrouter" => {
+                if !is_off {
+                    if mapped_effort is .Some(eff) {
+                        out.field_object("reasoning") { mut f => f.field_str("effort", eff) }
+                    }
+                } else if !thinking_level_hidden(tmap, "off") {
+                    let off_v = if !tmap.off.is_empty() { tmap.off.clone() } else { "none" }
+                    out.field_object("reasoning") { mut f => f.field_str("effort", off_v) }
+                }
+            }
+            "together" => {
+                out.field_object("reasoning") { mut f => f.field_bool("enabled", !is_off) }
+                if !is_off && supports_effort {
+                    if mapped_effort is .Some(eff) {
+                        out.field_str("reasoning_effort", eff)
+                    }
+                }
+            }
+            "string-thinking" => {
+                if !is_off {
+                    if mapped_effort is .Some(eff) { out.field_str("thinking", eff) }
+                } else if !thinking_level_hidden(tmap, "off") {
+                    let off_v = if !tmap.off.is_empty() { tmap.off.clone() } else { "none" }
+                    out.field_str("thinking", off_v)
+                }
+            }
+            "openai" | "" => {
+                if !is_off && supports_effort {
+                    if mapped_effort is .Some(eff) { out.field_str("reasoning_effort", eff) }
+                } else if is_off && supports_effort && !tmap.off.is_empty() && !thinking_level_hidden(tmap, "off") {
+                    out.field_str("reasoning_effort", tmap.off)
                 }
             }
             _ => {}
         }
+        if !is_off && !compat.thinking_token_budget_field.is_empty() && max_out > 1024 {
+            let budget = std.num.min(thinking_budget_tokens(opts.thinking), max_out - 1024)
+            out.field_u64(compat.thinking_token_budget_field, budget)
+        }
     }
+
+    let req_reasoning_field = compat.requires_reasoning_content_on_assistant_messages ?? (thinking_fmt == "deepseek")
+    let use_dev_role = (compat.supports_developer_role ?? false) && opts.model.supports_reasoning
+
     out.key("messages")
     out.begin_array()
     if !opts.system.is_empty() {
         out.begin_object()
-        out.field_str("role", "system")
+        out.field_str("role", if use_dev_role { "developer" } else { "system" })
         out.field_str("content", opts.system)
         out.end_object()
     }
@@ -370,7 +517,7 @@ priv fn encode_openai_chat(opts: RequestOptions, url: str, move headers: Vec<Key
         } else {
             out.field_str("content", m.text)
         }
-        if m.role == "assistant" && (thinking_fmt == "deepseek" || !m.reasoning.is_empty()) {
+        if m.role == "assistant" && (req_reasoning_field || !m.reasoning.is_empty()) {
             out.field_str("reasoning_content", m.reasoning)
         }
         if m.role == "tool" && !m.call_id.is_empty() {
@@ -410,12 +557,26 @@ priv fn encode_openai_chat(opts: RequestOptions, url: str, move headers: Vec<Key
             out.end_object()
         }
         out.end_array()
+        if compat.zai_tool_stream ?? false {
+            out.field_bool("tool_stream", true)
+        }
     }
     out.end_object()
-    EncodedRequest { ok: true, protocol: opts.model.protocol.clone(), url: url.clone(), headers: move headers, body: std.json.Writer.finish(move out) }
+    let wire_proto = if !opts.model.protocol.is_empty() { opts.model.protocol.clone() } else { legacy_protocol_for_api(opts.model.provider, "openai-completions") }
+    EncodedRequest {
+        ok: true, protocol: move wire_proto, api: "openai-completions", dispatch: "native"
+        url: url.clone(), headers: move headers, auth_header, body: std.json.Writer.finish(move out)
+    }
 }
 
-priv fn encode_openai_responses(opts: RequestOptions, url: str, move headers: Vec<KeyPair>, max_out: u64) -> EncodedRequest {
+priv fn encode_openai_responses(
+    opts: RequestOptions,
+    _compat: ModelCompat,
+    url: str,
+    move headers: Vec<KeyPair>,
+    auth_header: bool,
+    max_out: u64,
+) -> EncodedRequest {
     let out = std.json.Writer.new()
     out.begin_object()
     out.field_str("model", opts.model.id)
@@ -424,13 +585,15 @@ priv fn encode_openai_responses(opts: RequestOptions, url: str, move headers: Ve
     if !opts.system.is_empty() {
         out.field_str("instructions", opts.system)
     }
-    if opts.model.supports_reasoning && opts.thinking != "off" {
-        out.field_object("reasoning") { mut f => f.field_str("effort", opts.thinking) }
+    if opts.model.supports_reasoning {
+        if resolve_effort_string(opts.thinking, opts.model.thinking_level_map) is .Some(eff) {
+            out.field_object("reasoning") { mut f => f.field_str("effort", eff) }
+        }
     }
-    // Never overwrite an explicitly provided service_tier.
+    // Never overwrite an explicitly provided service_tier; gate Fast strictly by model.fast_eligible (not provider ID).
     if !opts.existing_service_tier.is_empty() {
         out.field_str("service_tier", opts.existing_service_tier)
-    } else if opts.fast_mode && opts.model.fast_eligible && opts.model.provider == "openai" {
+    } else if opts.fast_mode && opts.model.fast_eligible {
         out.field_str("service_tier", "priority")
     }
     out.key("input")
@@ -491,11 +654,21 @@ priv fn encode_openai_responses(opts: RequestOptions, url: str, move headers: Ve
         out.end_array()
     }
     out.end_object()
-    EncodedRequest { ok: true, protocol: "openai_responses", url: url.clone(), headers: move headers, body: std.json.Writer.finish(move out) }
+    EncodedRequest {
+        ok: true, protocol: "openai_responses", api: "openai-responses", dispatch: "native"
+        url: url.clone(), headers: move headers, auth_header, body: std.json.Writer.finish(move out)
+    }
 }
 
-priv fn encode_anthropic(opts: RequestOptions, url: str, move headers: Vec<KeyPair>, max_out: u64) -> EncodedRequest {
-    headers.push(KeyPair { key: "anthropic-version", value: "2023-06-01" })
+priv fn encode_anthropic(
+    opts: RequestOptions,
+    compat: ModelCompat,
+    url: str,
+    move headers: Vec<KeyPair>,
+    auth_header: bool,
+    max_out: u64,
+) -> EncodedRequest {
+    set_pair(mut headers, "anthropic-version", "2023-06-01")
     let out = std.json.Writer.new()
     out.begin_object()
     out.field_str("model", opts.model.id)
@@ -504,21 +677,29 @@ priv fn encode_anthropic(opts: RequestOptions, url: str, move headers: Vec<KeyPa
     if !opts.system.is_empty() {
         out.field_str("system", opts.system)
     }
-    if opts.model.supports_reasoning && opts.thinking != "off" && max_out > 1024 {
-        let want = match opts.thinking {
-            "minimal" | "low" => 2048u64
-            "medium" => 8192u64
-            "high" => 16384u64
-            "xhigh" => 24576u64
-            "max" => 32768u64
-            _ => 4096u64
-        }
-        // Anthropic requires thinking.budget_tokens < max_tokens.
-        let budget = std.num.min(want, max_out - 1024)
-        if budget >= 1024 {
-            out.field_object("thinking") { mut f =>
-                f.field_str("type", "enabled")
-                f.field_u64("budget_tokens", budget)
+    let is_off = opts.thinking.is_empty() || opts.thinking == "off" || opts.thinking == "none"
+    if opts.model.supports_reasoning && !is_off {
+        if compat.force_adaptive_thinking ?? false {
+            if resolve_effort_string(opts.thinking, opts.model.thinking_level_map) is .Some(eff) {
+                out.field_object("thinking") { mut f => f.field_str("type", "adaptive") }
+                out.field_object("output_config") { mut f => f.field_str("effort", eff) }
+            }
+        } else if max_out > 1024 {
+            let want = match opts.thinking {
+                "minimal" | "low" => 2048u64
+                "medium" => 8192u64
+                "high" => 16384u64
+                "xhigh" => 24576u64
+                "max" => 32768u64
+                _ => 4096u64
+            }
+            // Anthropic requires thinking.budget_tokens < max_tokens.
+            let budget = std.num.min(want, max_out - 1024)
+            if budget >= 1024 {
+                out.field_object("thinking") { mut f =>
+                    f.field_str("type", "enabled")
+                    f.field_u64("budget_tokens", budget)
+                }
             }
         }
     }
@@ -621,10 +802,20 @@ priv fn encode_anthropic(opts: RequestOptions, url: str, move headers: Vec<KeyPa
     }
     out.end_array()
     out.end_object()
-    EncodedRequest { ok: true, protocol: "anthropic", url: url.clone(), headers: move headers, body: std.json.Writer.finish(move out) }
+    EncodedRequest {
+        ok: true, protocol: "anthropic", api: "anthropic-messages", dispatch: "native"
+        url: url.clone(), headers: move headers, auth_header, body: std.json.Writer.finish(move out)
+    }
 }
 
-priv fn encode_gemini(opts: RequestOptions, url: str, move headers: Vec<KeyPair>, max_out: u64) -> EncodedRequest {
+priv fn encode_gemini(
+    opts: RequestOptions,
+    compat: ModelCompat,
+    url: str,
+    move headers: Vec<KeyPair>,
+    auth_header: bool,
+    max_out: u64,
+) -> EncodedRequest {
     let out = std.json.Writer.new()
     out.begin_object()
     if !opts.system.is_empty() {
@@ -639,19 +830,29 @@ priv fn encode_gemini(opts: RequestOptions, url: str, move headers: Vec<KeyPair>
     }
     out.field_object("generationConfig") { mut f =>
         f.field_u64("maxOutputTokens", max_out)
-        if opts.model.supports_reasoning && opts.thinking != "off" {
-            let budget = match opts.thinking {
-                "minimal" => 512u64
-                "low" => 2048u64
-                "medium" => 8192u64
-                "high" => 16384u64
-                "xhigh" => 24576u64
-                "max" => 32768u64
-                _ => 4096u64
-            }
-            f.field_object("thinkingConfig") { mut tc =>
-                tc.field_bool("includeThoughts", true)
-                tc.field_u64("thinkingBudget", budget)
+        let is_off = opts.thinking.is_empty() || opts.thinking == "off" || opts.thinking == "none"
+        if opts.model.supports_reasoning && !is_off {
+            if compat.google_thinking_config == "level" {
+                if resolve_effort_string(opts.thinking, opts.model.thinking_level_map) is .Some(lvl) {
+                    f.field_object("thinkingConfig") { mut tc =>
+                        tc.field_bool("includeThoughts", true)
+                        tc.field_str("thinkingLevel", lvl)
+                    }
+                }
+            } else {
+                let budget = match opts.thinking {
+                    "minimal" => 512u64
+                    "low" => 2048u64
+                    "medium" => 8192u64
+                    "high" => 16384u64
+                    "xhigh" => 24576u64
+                    "max" => 32768u64
+                    _ => 4096u64
+                }
+                f.field_object("thinkingConfig") { mut tc =>
+                    tc.field_bool("includeThoughts", true)
+                    tc.field_u64("thinkingBudget", budget)
+                }
             }
         }
     }
@@ -740,7 +941,10 @@ priv fn encode_gemini(opts: RequestOptions, url: str, move headers: Vec<KeyPair>
     }
     out.end_array()
     out.end_object()
-    EncodedRequest { ok: true, protocol: "gemini", url: url.clone(), headers: move headers, body: std.json.Writer.finish(move out) }
+    EncodedRequest {
+        ok: true, protocol: "gemini", api: "google-generative-ai", dispatch: "native"
+        url: url.clone(), headers: move headers, auth_header, body: std.json.Writer.finish(move out)
+    }
 }
 
 priv fn extract_sse_data_events(raw: str) -> Vec<str> fails { std.Malformed } {
@@ -767,8 +971,8 @@ priv fn extract_sse_data_events(raw: str) -> Vec<str> fails { std.Malformed } {
     move events
 }
 
-/// Pure multi-protocol SSE decoder for DeepSeek / OpenAI Chat / OpenAI Responses /
-/// Anthropic Messages / Gemini SSE streams.
+/// Pure multi-API SSE decoder dispatching strictly by canonical Pi `api`
+/// ("openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai").
 pub fn decode_sse(protocol: str, raw: str) -> DecodedStream {
     decode_sse_inner(protocol, raw) catch {
         std.Malformed { .. } | std.json.Bad { .. } => DecodedStream { ok: false, error: "protocol" }
@@ -777,10 +981,10 @@ pub fn decode_sse(protocol: str, raw: str) -> DecodedStream {
 
 priv fn decode_sse_inner(protocol: str, raw: str) -> DecodedStream fails { std.Malformed, std.json.Bad } {
     let events = extract_sse_data_events(raw)?
-    match protocol {
-        "anthropic" => decode_anthropic_events(events.view_of())?
-        "gemini" => decode_gemini_events(events.view_of())?
-        "openai_responses" => decode_responses_events(events.view_of())?
+    match canonical_api(protocol) {
+        "anthropic-messages" => decode_anthropic_events(events.view_of())?
+        "google-generative-ai" => decode_gemini_events(events.view_of())?
+        "openai-responses" => decode_responses_events(events.view_of())?
         _ => decode_openai_events(events.view_of())?
     }
 }
@@ -812,6 +1016,8 @@ priv fn decode_openai_events(events: [str]) -> DecodedStream fails { std.json.Ba
         let .Some(choice) = choices.next_elem()? else { continue }
         if choice.opt_field("delta")? is .Some(delta) {
             if delta.opt_str("reasoning_content")? is .Some(r) { res.reasoning.push(r) }
+            else if delta.opt_str("reasoning")? is .Some(r) { res.reasoning.push(r) }
+            else if delta.opt_str("reasoning_text")? is .Some(r) { res.reasoning.push(r) }
             if delta.opt_str("content")? is .Some(t) { res.text.push(t) }
             if delta.opt_field("tool_calls")? is .Some(tc) {
                 let parts = tc

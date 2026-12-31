@@ -1,0 +1,496 @@
+namespace providers
+
+// Pi 1.12.0 models.json parser & validator.
+// Supports JSONC (// and /* */ comments) + optional UTF-8 BOM, providers map,
+// baseUrl, apiKey (literal / $ENV / !command), api, headers, authHeader,
+// compat, models[], and modelOverrides{}.
+
+@derive(std.Json, Eq)
+pub struct AuthorizeSpec {
+    /// "none" | "keychain" | "literal" | "env" | "command"
+    pub kind: str = "keychain"
+    /// Literal value, environment variable name (without $), or shell command (without !).
+    pub value: str = ""
+    /// Whether the resolved credential must be sent as Authorization: Bearer.
+    pub auth_header: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct ModelsJsonModelOverride {
+    pub model_id: str = ""
+    pub name: str = ""
+    pub has_reasoning: bool = false
+    pub reasoning: bool = false
+    pub has_vision: bool = false
+    pub supports_vision: bool = false
+    pub context_window: u64 = 0
+    pub max_output: u64 = 0
+    pub has_input_price: bool = false
+    pub input_price_micros: u64 = 0
+    pub has_output_price: bool = false
+    pub output_price_micros: u64 = 0
+    pub has_cache_read: bool = false
+    pub cache_read_micros: u64 = 0
+    pub has_cache_write: bool = false
+    pub cache_write_micros: u64 = 0
+    pub headers: Vec<KeyPair> = []
+    pub compat: ModelCompat = ModelCompat {}
+    pub thinking_level_map: ThinkingLevelMap = ThinkingLevelMap {}
+}
+
+@derive(std.Json, Eq)
+pub struct ModelsJsonProvider {
+    pub id: str = ""
+    pub name: str = ""
+    pub base_url: str = ""
+    pub api_key: str = ""
+    pub api: str = ""
+    pub headers: Vec<KeyPair> = []
+    pub has_auth_header: bool = false
+    pub auth_header: bool = false
+    pub compat: ModelCompat = ModelCompat {}
+    pub models: Vec<ModelSpec> = []
+    pub model_overrides: Vec<ModelsJsonModelOverride> = []
+}
+
+@derive(std.Json, Eq)
+pub struct ModelsJsonConfig {
+    pub providers: Vec<ModelsJsonProvider> = []
+}
+
+@derive(std.Json, Eq)
+pub struct ModelsJsonParseResult {
+    pub ok: bool = true
+    pub config: ModelsJsonConfig = ModelsJsonConfig {}
+    pub errors: Vec<str> = []
+}
+
+/// Parse Pi apiKey / header value syntax:
+/// - "!command ..." -> command execution (resolved by service)
+/// - "$ENV_VAR" or "${ENV_VAR}" -> environment variable lookup (resolved by service)
+/// - literal string -> direct credential
+/// - empty -> keychain / default provider auth
+pub fn parse_auth_spec(raw: str, auth_header: bool = false) -> AuthorizeSpec {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return AuthorizeSpec { kind: "keychain", value: "", auth_header }
+    }
+    if trimmed.starts_with("!") {
+        let cmd = trimmed[1..trimmed.len()].trim()
+        return AuthorizeSpec { kind: "command", value: cmd.clone(), auth_header }
+    }
+    if trimmed.starts_with("$${") && trimmed.ends_with("}") && trimmed.len() > 3 {
+        let env_name = trimmed[2..trimmed.len() - 1].trim()
+        return AuthorizeSpec { kind: "env", value: env_name.clone(), auth_header }
+    }
+    if trimmed.starts_with("$$") && trimmed.len() > 1 {
+        let env_name = trimmed[1..trimmed.len()].trim()
+        return AuthorizeSpec { kind: "env", value: env_name.clone(), auth_header }
+    }
+    AuthorizeSpec { kind: "literal", value: trimmed.clone(), auth_header }
+}
+
+/// Strip UTF-8 BOM and JSONC comments (// and /* */) while keeping string literals intact.
+priv fn strip_jsonc(raw: str) -> str {
+    let bytes = std.bytes.of_str(raw)
+    let start = if bytes.len() >= 3 && bytes[0] == 239 && bytes[1] == 187 && bytes[2] == 191 { 3u64 } else { 0u64 }
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let i = start
+    let in_str = false
+    let escaped = false
+    while i < bytes.len() {
+        let b = bytes[i]
+        if in_str {
+            out.push_byte(b)
+            if escaped {
+                escaped = false
+            } else if b == '\\' {
+                escaped = true
+            } else if b == '"' {
+                in_str = false
+            }
+            i += 1
+            continue
+        }
+        if b == '"' {
+            in_str = true
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        if b == '/' && i + 1 < bytes.len() && bytes[i + 1] == '/' {
+            i += 2
+            while i < bytes.len() && bytes[i] != '\n' { i += 1 }
+            continue
+        }
+        if b == '/' && i + 1 < bytes.len() && bytes[i + 1] == '*' {
+            i += 2
+            while i + 1 < bytes.len() && !(bytes[i] == '*' && bytes[i + 1] == '/') { i += 1 }
+            if i + 1 < bytes.len() { i += 2 } else { i = bytes.len() }
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    out.to_str() catch { std.Malformed { .. } => raw.clone() }
+}
+
+priv fn parse_usd_micros(cur: std.json.Cursor, key: str) -> Option<u64> fails { std.json.Bad } {
+    let .Some(field) = cur.opt_field(key)? else { return .None }
+    match field.kind()? {
+        .Number => {
+            let f = field.as_f64()?
+            if f < 0.0 { return .None }
+            .Some((f * 1_000_000.0 + 0.5).to_u64())
+        }
+        _ => .None
+    }
+}
+
+priv fn parse_headers_object(cur: std.json.Cursor, path: str, mut errors: Vec<str>) -> Vec<KeyPair> fails { std.json.Bad } {
+    let out = Vec.new<KeyPair>()
+    if !(cur.kind()? is .Object) {
+        errors.push("$path: must be an object")
+        return move out
+    }
+    let iter = cur
+    while iter.next_field()? is .Some(f) {
+        let k = f.key_str()?
+        if f.value.kind()? is .Str {
+            out.push(KeyPair { key: move k, value: f.value.as_str()?.clone() })
+        } else {
+            errors.push("$path.$k: header value must be a string")
+        }
+    }
+    move out
+}
+
+priv fn parse_compat_object(cur: std.json.Cursor, path: str, mut errors: Vec<str>) -> ModelCompat fails { std.json.Bad } {
+    let out = ModelCompat {}
+    if !(cur.kind()? is .Object) {
+        errors.push("$path: must be an object")
+        return move out
+    }
+    if cur.opt_str("thinkingFormat")? is .Some(tf) {
+        out.thinking_format = if tf == "ant-ling" { "deepseek" } else { tf.clone() }
+    } else if cur.opt_str("thinking_format")? is .Some(tf) {
+        out.thinking_format = if tf == "ant-ling" { "deepseek" } else { tf.clone() }
+    }
+    if cur.opt_bool("supportsStore")? is .Some(v) { out.supports_store = .Some(v) }
+    if cur.opt_bool("supportsDeveloperRole")? is .Some(v) { out.supports_developer_role = .Some(v) }
+    if cur.opt_bool("supportsReasoningEffort")? is .Some(v) { out.supports_reasoning_effort = .Some(v) }
+    if cur.opt_bool("supportsUsageInStreaming")? is .Some(v) { out.supports_usage_in_streaming = .Some(v) }
+    if cur.opt_str("maxTokensField")? is .Some(v) { out.max_tokens_field = v.clone() }
+    if cur.opt_bool("requiresReasoningContentOnAssistantMessages")? is .Some(v) {
+        out.requires_reasoning_content_on_assistant_messages = .Some(v)
+    }
+    if cur.opt_bool("requiresToolResultName")? is .Some(v) { out.requires_tool_result_name = .Some(v) }
+    if cur.opt_bool("requiresNonNullAssistantContent")? is .Some(v) { out.requires_non_null_assistant_content = .Some(v) }
+    if cur.opt_bool("zaiToolStream")? is .Some(v) { out.zai_tool_stream = .Some(v) }
+    if cur.opt_str("thinkingTokenBudgetField")? is .Some(v) { out.thinking_token_budget_field = v.clone() }
+    if cur.opt_bool("forceAdaptiveThinking")? is .Some(v) { out.force_adaptive_thinking = .Some(v) }
+    if cur.opt_str("thinkingConfig")? is .Some(v) { out.google_thinking_config = v.clone() }
+    move out
+}
+
+priv fn parse_thinking_level_map(cur: std.json.Cursor, path: str, mut errors: Vec<str>) -> ThinkingLevelMap fails { std.json.Bad } {
+    let out = ThinkingLevelMap {}
+    if !(cur.kind()? is .Object) {
+        errors.push("$path: must be an object")
+        return move out
+    }
+    let iter = cur
+    while iter.next_field()? is .Some(f) {
+        let k = f.key_str()?
+        match f.value.kind()? {
+            .Null => {
+                if !out.hidden.contains(k) { out.hidden.push(k.clone()) }
+            }
+            .Str => {
+                let v = f.value.as_str()?.clone()
+                match k {
+                    "off" => out.off = v
+                    "minimal" => out.minimal = v
+                    "low" => out.low = v
+                    "medium" => out.medium = v
+                    "high" => out.high = v
+                    "xhigh" => out.xhigh = v
+                    "max" => out.max = v
+                    _ => {}
+                }
+            }
+            _ => errors.push("$path.$k: thinkingLevelMap entry must be string or null")
+        }
+    }
+    move out
+}
+
+priv fn valid_base_url(url: str) -> bool {
+    let u = url.trim()
+    if u.is_empty() || u.len() > 512 { return false }
+    for b in std.bytes.of_str(u) {
+        if b <= 32 || b == 127 || b == '\\' { return false }
+    }
+    let scheme_end = u.find("://") catch { std.NotFound {} => return false }
+    let scheme = u[0..scheme_end]
+    let after = u[scheme_end + 3..u.len()]
+    let path_at = after.find("/") catch { std.NotFound {} => after.len() }
+    let authority = after[0..path_at]
+    if authority.is_empty() || authority.contains("@") { return false }
+    if scheme == "https" { return true }
+    if scheme == "http" {
+        return authority == "127.0.0.1" || authority == "localhost" ||
+            authority.starts_with("127.0.0.1:") || authority.starts_with("localhost:")
+    }
+    false
+}
+
+priv fn parse_models_json_inner(raw: str) -> ModelsJsonParseResult fails { std.json.Bad } {
+    let cleaned = strip_jsonc(raw)
+    let cur = std.json.Cursor.new(cleaned)
+    let errors = Vec.new<str>()
+    let cfg = ModelsJsonConfig {}
+    if !(cur.kind()? is .Object) {
+        errors.push("root: models.json must be a JSON object")
+        return ModelsJsonParseResult { ok: false, config: move cfg, errors: move errors }
+    }
+    let .Some(providers_cur) = cur.opt_field("providers")? else {
+        errors.push("providers: missing required providers object")
+        return ModelsJsonParseResult { ok: false, config: move cfg, errors: move errors }
+    }
+    if !(providers_cur.kind()? is .Object) {
+        errors.push("providers: must be an object")
+        return ModelsJsonParseResult { ok: false, config: move cfg, errors: move errors }
+    }
+    let piter = providers_cur
+    while piter.next_field()? is .Some(pf) {
+        let raw_pid = pf.key_str()?
+        if raw_pid.trim().is_empty() {
+            errors.push("providers: provider id cannot be empty")
+            continue
+        }
+        let pid = canonical_provider_id(raw_pid.trim())
+        if !(pf.value.kind()? is .Object) {
+            errors.push("providers.$raw_pid: must be an object")
+            continue
+        }
+        let pval = pf.value
+        let entry = ModelsJsonProvider { id: pid.clone() }
+        if pval.opt_str("name")? is .Some(n) { entry.name = n.clone() }
+        if pval.opt_str("baseUrl")? is .Some(bu) {
+            if bu.trim().is_empty() || !valid_base_url(bu) {
+                errors.push("providers.$raw_pid.baseUrl: must start with https:// (or local http loopback)")
+            } else {
+                entry.base_url = bu.trim().clone()
+            }
+        }
+        if pval.opt_str("apiKey")? is .Some(ak) { entry.api_key = ak.clone() }
+        if pval.opt_str("api")? is .Some(api_s) {
+            if api_s.trim().is_empty() {
+                errors.push("providers.$raw_pid.api: cannot be empty")
+            } else {
+                entry.api = canonical_api(api_s.trim())
+            }
+        }
+        if pval.opt_bool("authHeader")? is .Some(ah) {
+            entry.has_auth_header = true
+            entry.auth_header = ah
+        }
+        if pval.opt_field("headers")? is .Some(hc) {
+            entry.headers = parse_headers_object(hc, "providers.$raw_pid.headers", mut errors)?
+        }
+        if pval.opt_field("compat")? is .Some(cc) {
+            entry.compat = parse_compat_object(cc, "providers.$raw_pid.compat", mut errors)?
+        }
+
+        let effective_provider_api = if !entry.api.is_empty() {
+            entry.api.clone()
+        } else if provider_preset(pid) is .Some(pr) && !pr.api.is_empty() {
+            pr.api.clone()
+        } else {
+            "openai-completions"
+        }
+
+        if pval.opt_field("models")? is .Some(mc) {
+            if !(mc.kind()? is .Array) {
+                errors.push("providers.$raw_pid.models: must be an array")
+            } else {
+                let miter = mc
+                let midx = 0u64
+                while miter.next_elem()? is .Some(mcur) {
+                    let mpath = "providers.$raw_pid.models[$midx]"
+                    midx += 1
+                    if !(mcur.kind()? is .Object) {
+                        errors.push("$mpath: must be an object")
+                        continue
+                    }
+                    let mtype = mcur.opt_str("type")? ?? "chat"
+                    if mtype != "chat" && mtype != "image" && mtype != "classifier" {
+                        errors.push("$mpath.type: must be \"chat\", \"image\" or \"classifier\"")
+                        continue
+                    }
+                    if mtype != "chat" {
+                        // Image and classifier definitions are valid in Pi models.json; skip for chat catalog.
+                        continue
+                    }
+                    let mid = mcur.opt_str("id")? ?? ""
+                    if mid.trim().is_empty() {
+                        errors.push("$mpath.id: required non-empty string")
+                        continue
+                    }
+                    let mname = mcur.opt_str("name")? ?? mid.clone()
+                    let mapi = if mcur.opt_str("api")? is .Some(a) && !a.trim().is_empty() {
+                        canonical_api(a.trim())
+                    } else {
+                        effective_provider_api.clone()
+                    }
+                    let mbase = mcur.opt_str("baseUrl")? ?? ""
+                    if !mbase.is_empty() && !valid_base_url(mbase) {
+                        errors.push("$mpath.baseUrl: invalid scheme")
+                        continue
+                    }
+                    let reasoning = mcur.opt_bool("reasoning")? ?? false
+                    let ctx_w = mcur.opt_u64("contextWindow")? ?? 128_000
+                    let max_t = mcur.opt_u64("maxTokens")? ?? 16_384
+                    if ctx_w == 0 || max_t == 0 || max_t > ctx_w {
+                        errors.push("$mpath: contextWindow and maxTokens must be > 0 and maxTokens <= contextWindow")
+                        continue
+                    }
+                    let vision = false
+                    if mcur.opt_field("input")? is .Some(inp) {
+                        if inp.kind()? is .Array {
+                            let iiter = inp
+                            while iiter.next_elem()? is .Some(mod_v) {
+                                if mod_v.kind()? is .Str && mod_v.as_str()? == "image" {
+                                    vision = true
+                                }
+                            }
+                        } else {
+                            errors.push("$mpath.input: must be an array")
+                        }
+                    }
+                    let in_p = 0u64
+                    let out_p = 0u64
+                    let cr_p = 0u64
+                    let cw_p = 0u64
+                    if mcur.opt_field("cost")? is .Some(ccur) {
+                        if ccur.kind()? is .Object {
+                            in_p = parse_usd_micros(ccur, "input")? ?? 0
+                            out_p = parse_usd_micros(ccur, "output")? ?? 0
+                            cr_p = parse_usd_micros(ccur, "cacheRead")? ?? 0
+                            cw_p = parse_usd_micros(ccur, "cacheWrite")? ?? 0
+                        } else {
+                            errors.push("$mpath.cost: must be an object")
+                        }
+                    }
+                    let mheaders = if mcur.opt_field("headers")? is .Some(mh) {
+                        parse_headers_object(mh, "$mpath.headers", mut errors)?
+                    } else {
+                        Vec.new<KeyPair>()
+                    }
+                    let mcompat = if mcur.opt_field("compat")? is .Some(mcc) {
+                        merge_compat(entry.compat, parse_compat_object(mcc, "$mpath.compat", mut errors)?)
+                    } else {
+                        entry.compat.clone()
+                    }
+                    let tmap = if mcur.opt_field("thinkingLevelMap")? is .Some(tmc) {
+                        parse_thinking_level_map(tmc, "$mpath.thinkingLevelMap", mut errors)?
+                    } else {
+                        ThinkingLevelMap {}
+                    }
+                    let levels = derive_thinking_levels(reasoning, tmap)
+                    entry.models.push(ModelSpec {
+                        id: mid.trim().clone(), name: mname.clone(), provider: pid.clone()
+                        protocol: legacy_protocol_for_api(pid, mapi), api: move mapi
+                        base_url: mbase.trim().clone()
+                        context_window: ctx_w, max_output: max_t
+                        supports_vision: vision, supports_reasoning: reasoning
+                        thinking_levels: move levels
+                        input_price_micros: in_p, output_price_micros: out_p
+                        cache_read_micros: cr_p, cache_write_micros: cw_p
+                        headers: move mheaders, compat: move mcompat
+                        thinking_level_map: move tmap, source: "models_json"
+                    })
+                }
+            }
+        }
+
+        if pval.opt_field("modelOverrides")? is .Some(oc) {
+            if !(oc.kind()? is .Object) {
+                errors.push("providers.$raw_pid.modelOverrides: must be an object")
+            } else {
+                let oiter = oc
+                while oiter.next_field()? is .Some(of) {
+                    let mid = of.key_str()?
+                    let opath = "providers.$raw_pid.modelOverrides.$mid"
+                    if !(of.value.kind()? is .Object) {
+                        errors.push("$opath: must be an object")
+                        continue
+                    }
+                    let ov = ModelsJsonModelOverride { model_id: mid.clone() }
+                    let oval = of.value
+                    if oval.opt_str("name")? is .Some(n) { ov.name = n.clone() }
+                    if oval.opt_bool("reasoning")? is .Some(r) { ov.has_reasoning = true; ov.reasoning = r }
+                    if oval.opt_u64("contextWindow")? is .Some(cw) {
+                        if cw == 0 { errors.push("$opath.contextWindow: must be > 0") }
+                        else { ov.context_window = cw }
+                    }
+                    if oval.opt_u64("maxTokens")? is .Some(mt) {
+                        if mt == 0 { errors.push("$opath.maxTokens: must be > 0") }
+                        else { ov.max_output = mt }
+                    }
+                    if ov.context_window > 0 && ov.max_output > 0 && ov.max_output > ov.context_window {
+                        errors.push("$opath: maxTokens cannot exceed contextWindow")
+                    }
+                    if oval.opt_field("input")? is .Some(inp) && inp.kind()? is .Array {
+                        ov.has_vision = true
+                        let iiter = inp
+                        while iiter.next_elem()? is .Some(mod_v) {
+                            if mod_v.kind()? is .Str && mod_v.as_str()? == "image" { ov.supports_vision = true }
+                        }
+                    }
+                    if oval.opt_field("cost")? is .Some(ccur) && ccur.kind()? is .Object {
+                        if parse_usd_micros(ccur, "input")? is .Some(v) { ov.has_input_price = true; ov.input_price_micros = v }
+                        if parse_usd_micros(ccur, "output")? is .Some(v) { ov.has_output_price = true; ov.output_price_micros = v }
+                        if parse_usd_micros(ccur, "cacheRead")? is .Some(v) { ov.has_cache_read = true; ov.cache_read_micros = v }
+                        if parse_usd_micros(ccur, "cacheWrite")? is .Some(v) { ov.has_cache_write = true; ov.cache_write_micros = v }
+                    }
+                    if oval.opt_field("headers")? is .Some(hc) {
+                        ov.headers = parse_headers_object(hc, "$opath.headers", mut errors)?
+                    }
+                    if oval.opt_field("compat")? is .Some(cc) {
+                        ov.compat = parse_compat_object(cc, "$opath.compat", mut errors)?
+                    }
+                    if oval.opt_field("thinkingLevelMap")? is .Some(tmc) {
+                        ov.thinking_level_map = parse_thinking_level_map(tmc, "$opath.thinkingLevelMap", mut errors)?
+                    }
+                    entry.model_overrides.push(move ov)
+                }
+            }
+        }
+
+        // Pi rule: a provider entry must declare at least one meaningful override or model list.
+        let has_compat = !compat_is_empty(entry.compat)
+        if entry.base_url.is_empty() && entry.headers.is_empty() && !has_compat &&
+            entry.models.is_empty() && entry.model_overrides.is_empty() && !entry.has_auth_header && entry.api_key.is_empty()
+        {
+            errors.push("providers.$raw_pid: must specify baseUrl, apiKey, headers, compat, authHeader, modelOverrides, or models")
+            continue
+        }
+        cfg.providers.push(move entry)
+    }
+    ModelsJsonParseResult { ok: errors.is_empty(), config: move cfg, errors: move errors }
+}
+
+pub fn parse_models_json(raw: str) -> ModelsJsonParseResult {
+    if raw.trim().is_empty() {
+        return ModelsJsonParseResult { ok: true, config: ModelsJsonConfig {}, errors: [] }
+    }
+    parse_models_json_inner(raw) catch {
+        std.json.Bad { .. } => ModelsJsonParseResult {
+            ok: false
+            config: ModelsJsonConfig {}
+            errors: ["Failed to parse models.json: invalid JSON syntax"]
+        }
+    }
+}

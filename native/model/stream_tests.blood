@@ -85,14 +85,28 @@ test "usage can be unknown; an interrupted, malformed or rejected response relea
     }
 }
 
-test "only the configured streaming model can be sent and provider errors cannot disclose credentials" {
+test "streaming body validates strictly by Pi API (no hardcoded DeepSeek model names) and errors cannot disclose credentials" {
     let tail = "\"stream\":true,\"stream_options\":{\"include_usage\":true},\"messages\":[{\"role\":\"user\",\"content\":\"test\"}]}"
     let good = "{\"model\":\"deepseek-flash\",$tail"
-    validate_body(good)?
+    validate_body(good, "openai-completions")?
+    // Any non-empty model name is valid for openai-completions (no hardcoded model-name allowlist).
+    validate_body("{\"model\":\"any-custom-model\",$tail", "openai-completions")?
+    validate_body("{\"model\":\"gpt-6-sol\",\"stream\":true,\"input\":[{\"role\":\"user\",\"content\":\"hi\"}]}", "openai-responses")?
+    validate_body("{\"model\":\"claude-sonnet-5-6\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}", "anthropic-messages")?
+    validate_body("{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hi\"}]}]}", "google-generative-ai")?
+
+    // Non-native Pi APIs must be rejected by the native model worker (routed to pi-compat instead).
+    let non_native_rejected = try {
+        validate_body(good, "bedrock-converse-stream")?
+        false
+    } catch { Failure.Input => true, _ => ? }
+    assert non_native_rejected
+
     assert bearer_token("sk-example_only") && !bearer_token("x\r\ny") && !bearer_token("a b")
-    for bad in ["{}", good.replace("flash", "other"), good.replace("true", "false"),
+    for bad in ["{}", "{\"model\":\"\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"x\"}]}",
+                good.replace("true", "false"),
                 "{\"model\":\"deepseek-flash\",\"model\":\"other\",$tail", "$good{}"] {
-        let refused = try { validate_body(bad)?; false } catch { std.json.Bad { .. } => true, Failure.Input | Failure.Protocol => true, _ => ? }
+        let refused = try { validate_body(bad, "openai-completions")?; false } catch { std.json.Bad { .. } => true, Failure.Input | Failure.Protocol => true, _ => ? }
         assert refused
     }
     let secret = "sensitive-sample"
@@ -122,12 +136,17 @@ test "results over the durable field cap and ambiguous argument keys cannot be e
     }
 }
 
-test "deepseek-v4-pro/reasoner/chat pass validation and 5xx/529 HTTP statuses map to overloaded" {
-    let tail = "\"stream\":true,\"stream_options\":{\"include_usage\":true},\"messages\":[{\"role\":\"user\",\"content\":\"test\"}]}"
-    validate_body("{\"model\":\"deepseek-v4-pro\",$tail", "deepseek")?
-    validate_body("{\"model\":\"deepseek-reasoner\",$tail", "deepseek")?
-    validate_body("{\"model\":\"deepseek-chat\",$tail", "deepseek")?
-    validate_body("{\"model\":\"glm-5.4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}", "openai_compat")?
+test "all native Pi APIs normalize cleanly and 5xx/529 HTTP statuses map to overloaded" {
+    assert normalize_api("deepseek") == "openai-completions"
+    assert normalize_api("openai_compat") == "openai-completions"
+    assert normalize_api("openai_responses") == "openai-responses"
+    assert normalize_api("anthropic") == "anthropic-messages"
+    assert normalize_api("gemini") == "google-generative-ai"
+    assert is_native_api("openai-completions") && is_native_api("openai-responses")
+    assert is_native_api("anthropic-messages") && is_native_api("google-generative-ai")
+    assert !is_native_api("bedrock-converse-stream") && !is_native_api("google-vertex") && !is_native_api("openai-codex-responses")
+
+    validate_body("{\"model\":\"glm-5.4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}", "openai-completions")?
     assert error_code(.Http, 429) == "rate_limit"
     assert error_code(.Http, 500) == "overloaded"
     assert error_code(.Http, 502) == "overloaded"
@@ -136,26 +155,31 @@ test "deepseek-v4-pro/reasoner/chat pass validation and 5xx/529 HTTP statuses ma
     assert error_code(.Http, 401) == "auth"
 }
 
-test "allowed_url supports all builtin providers, local loopback, and opt-in public HTTPS while blocking SSRF" {
-    // Built-in providers allowed
-    assert allowed_url("https://api.x.ai/v1/responses", "openai_responses")
-    assert allowed_url("https://open.bigmodel.cn/api/coding/paas/v4/chat/completions", "openai_compat")
-    assert allowed_url("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "openai_compat")
-    assert allowed_url("https://api.siliconflow.cn/v1/models", "openai_compat")
-    assert allowed_url("https://api.xiaomimimo.com/v1/chat/completions", "openai_compat")
-    assert allowed_url("https://api.minimaxi.com/anthropic/v1/messages", "anthropic")
-    assert allowed_url("https://api.kimi.com/coding/v1/chat/completions", "openai_compat")
+test "allowed_url uses generated Pi 1.12.0 allowlist, local loopback, and opt-in public HTTPS while blocking SSRF" {
+    // Generated Pi 1.12.0 + AmazMe built-in providers allowed
+    assert allowed_url("https://api.x.ai/v1/responses", "openai-responses")
+    assert allowed_url("https://open.bigmodel.cn/api/coding/paas/v4/chat/completions", "openai-completions")
+    assert allowed_url("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "openai-completions")
+    assert allowed_url("https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions", "openai-completions")
+    assert allowed_url("https://api.siliconflow.cn/v1/models", "openai-completions")
+    assert allowed_url("https://api.xiaomimimo.com/v1/chat/completions", "openai-completions")
+    assert allowed_url("https://api.minimaxi.com/anthropic/v1/messages", "anthropic-messages")
+    assert allowed_url("https://api.kimi.com/coding/v1/chat/completions", "openai-completions")
+    assert allowed_url("https://api.cerebras.ai/v1/chat/completions", "openai-completions")
+    assert allowed_url("https://api.together.ai/v1/chat/completions", "openai-completions")
+    assert allowed_url("https://router.huggingface.co/v1/chat/completions", "openai-completions")
 
-    // Local Ollama / LM Studio allowed ONLY for local protocol
+    // Local Ollama / LM Studio allowed ONLY for local protocol or explicit allow_local_http
     assert allowed_url("http://127.0.0.1:11434/v1/models", "local")
     assert allowed_url("http://localhost:1234/v1/chat/completions", "local")
-    assert !allowed_url("http://localhost:1234/v1/chat/completions", "openai")
+    assert allowed_url("http://127.0.0.1:11434/v1/chat/completions", "openai-completions", false, true)
+    assert !allowed_url("http://localhost:1234/v1/chat/completions", "openai-completions")
     assert !allowed_url("http://127.0.0.1:11434/v1/models", "custom", true)
 
     // Custom HTTPS opt-in allows public HTTPS domains, rejects private/RFC1918/userinfo/HTTP
-    assert !allowed_url("https://gateway.example.com/v1/chat/completions", "openai", false)
+    assert !allowed_url("https://gateway.example.com/v1/chat/completions", "openai-completions", false)
     assert allowed_url("https://gateway.example.com/v1/chat/completions", "custom", false)
-    assert allowed_url("https://gateway.example.com/v1/chat/completions", "openai_compat", true)
+    assert allowed_url("https://gateway.example.com/v1/chat/completions", "openai-completions", true)
     assert !allowed_url("http://gateway.example.com/v1/chat/completions", "custom", true)
     assert !allowed_url("https://user@gateway.example.com/v1/models", "custom", true)
     assert !allowed_url("https://192.168.1.10/v1/models", "custom", true)
@@ -165,6 +189,11 @@ test "allowed_url supports all builtin providers, local loopback, and opt-in pub
     assert !allowed_url("https://[::1]/v1/models", "custom", true)
     assert !allowed_url("https://localhost/v1/models", "custom", true)
     assert !allowed_url("https://mybox.local/v1/models", "custom", true)
+
+    // Custom header validation rejects hop-by-hop / auth override / control chars.
+    assert valid_custom_header_name("X-Custom-Team") && valid_custom_header_value("team-1")
+    assert !valid_custom_header_name("Host") && !valid_custom_header_name("Authorization")
+    assert !valid_custom_header_value("bad\r\nvalue")
 }
 
 test "probe model extraction parses OpenAI data[], Gemini models[], and deduplicates" {

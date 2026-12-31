@@ -85,7 +85,8 @@ priv const MAX_STREAM: u64 = 32 * 1024 * 1024
 priv const MAX_CALLS: u64 = 32
 
 priv struct Stream {
-    protocol: str = "deepseek"
+    /// Canonical Pi 1.12.0 native API ("openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai").
+    api: str = "openai-completions"
     balance_mode: bool = false
     probe_mode: bool = false
     started_ns: u64 = 0
@@ -374,13 +375,14 @@ priv fn accept_gemini(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio }
     }
 }
 
+/// Dispatch SSE event decoding strictly by canonical Pi `api`.
 priv fn accept(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio }
     fails { std.json.Bad, std.sys.IoError, Failure }
 {
-    match s.protocol {
-        "openai_responses" => { accept_responses(mut s, bytes)?; return }
-        "anthropic" => { accept_anthropic(mut s, bytes)?; return }
-        "gemini" => { accept_gemini(mut s, bytes)?; return }
+    match s.api {
+        "openai-responses" => { accept_responses(mut s, bytes)?; return }
+        "anthropic-messages" => { accept_anthropic(mut s, bytes)?; return }
+        "google-generative-ai" => { accept_gemini(mut s, bytes)?; return }
         _ => {}
     }
     if std.bytes.cmp(bytes, "[DONE]") is .Equal {
@@ -399,6 +401,8 @@ priv fn accept(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio }
     if choice.opt_field("delta")? is .Some(delta) {
         if delta.opt_field("server_tool_calls")?.is_some() { fail .Protocol }
         if delta.opt_str("reasoning_content")? is .Some(content) { preview(mut s, content, true)? }
+        else if delta.opt_str("reasoning")? is .Some(content) { preview(mut s, content, true)? }
+        else if delta.opt_str("reasoning_text")? is .Some(content) { preview(mut s, content, true)? }
         if delta.opt_str("content")? is .Some(content) { preview(mut s, content, false)? }
         if delta.opt_field("tool_calls")? is .Some(calls) {
             let parts = calls

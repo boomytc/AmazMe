@@ -23,16 +23,33 @@ pub struct BalanceEntry {
     pub next_allowed_at: u64 = 0
 }
 
+/// Resolve usage/balance endpoint & parser format from the unified provider registry
+/// (no hardcoded provider ID switches; honors canonical + legacy aliases).
+pub fn provider_usage_spec(provider: str) -> ProviderUsageSpec {
+    if provider_preset(provider) is .Some(p) && !p.balance_url.is_empty() {
+        return ProviderUsageSpec {
+            supported: true
+            endpoint: p.balance_url.clone()
+            format: if p.balance_format.is_empty() { "generic_usd" } else { p.balance_format.clone() }
+        }
+    }
+    ProviderUsageSpec {}
+}
+
+pub fn provider_usage_spec_in(reg: ProviderRegistry, provider: str) -> ProviderUsageSpec {
+    if lookup_provider_contract(reg, provider) is .Some(c) && c.usage.supported {
+        return c.usage
+    }
+    provider_usage_spec(provider)
+}
+
 /// Official read-only balance endpoints only (redirects disabled at transport).
 pub fn balance_endpoint(provider: str) -> Option<str> {
-    match provider {
-        "deepseek" => .Some("https://api.deepseek.com/user/balance")
-        "openrouter" => .Some("https://openrouter.ai/api/v1/credits")
-        "moonshot" | "moonshot-cn" => .Some("https://api.moonshot.cn/v1/users/me/balance")
-        "minimax" | "minimax-cn" => .Some("https://api.minimax.chat/v1/user/balance")
-        "commandcode" => .Some("https://api.commandcode.ai/v1/balance")
-        _ => .None
+    let spec = provider_usage_spec(provider)
+    if spec.supported && !spec.endpoint.is_empty() {
+        return .Some(spec.endpoint)
     }
+    .None
 }
 
 priv fn parse_decimal_micros(raw: str) -> Option<u64> {
@@ -69,43 +86,51 @@ priv fn json_micros(cur: std.json.Cursor, key: str) -> Option<u64> fails { std.j
     }
 }
 
-priv fn parse_balance_inner(provider: str, body: str, now_ms: u64) -> BalanceSnapshot fails { std.json.Bad } {
+priv fn parse_balance_format_inner(provider: str, format: str, body: str, now_ms: u64) -> BalanceSnapshot fails { std.json.Bad } {
     let cur = std.json.Cursor.new(body)
-    match provider {
+    match format {
         "deepseek" => {
             if cur.opt_field("balance_infos")? is .Some(infos_v) {
                 let infos = infos_v
                 if infos.next_elem()? is .Some(first) {
                     let currency = first.opt_str("currency")? ?? "CNY"
                     let avail = json_micros(first, "total_balance")? ?? 0
-                    return BalanceSnapshot { provider: "deepseek", ok: true, currency, available_micros: avail, fetched_at: now_ms }
+                    return BalanceSnapshot { provider: provider.clone(), ok: true, currency, available_micros: avail, fetched_at: now_ms }
                 }
             }
-            BalanceSnapshot { provider: "deepseek", ok: false, error: "malformed", fetched_at: now_ms }
+            BalanceSnapshot { provider: provider.clone(), ok: false, error: "malformed", fetched_at: now_ms }
         }
         "openrouter" => {
             if cur.opt_field("data")? is .Some(d) {
                 let total = json_micros(d, "total_credits")? ?? 0
                 let used = json_micros(d, "total_usage")? ?? 0
                 return BalanceSnapshot {
-                    provider: "openrouter", ok: true, currency: "USD"
+                    provider: provider.clone(), ok: true, currency: "USD"
                     available_micros: total.saturating_sub(used), used_micros: used, fetched_at: now_ms
                 }
             }
-            BalanceSnapshot { provider: "openrouter", ok: false, error: "malformed", fetched_at: now_ms }
+            BalanceSnapshot { provider: provider.clone(), ok: false, error: "malformed", fetched_at: now_ms }
         }
         _ => {
-            let default_cur = if provider == "moonshot-cn" || provider == "minimax-cn" || provider == "moonshot" { "CNY" } else { "USD" }
+            let default_cur = if format == "generic_cny" { "CNY" } else { "USD" }
+            let reset_at = cur.opt_u64("reset_at")? ?? 0
             if json_micros(cur, "available_balance")? is .Some(avail) {
                 let currency = cur.opt_str("currency")? ?? default_cur
                 let used = json_micros(cur, "used_balance")? ?? 0
-                return BalanceSnapshot { provider: provider.clone(), ok: true, currency, available_micros: avail, used_micros: used, fetched_at: now_ms }
+                return BalanceSnapshot {
+                    provider: provider.clone(), ok: true, currency
+                    available_micros: avail, used_micros: used, reset_at, fetched_at: now_ms
+                }
             }
             if cur.opt_field("data")? is .Some(d) {
+                let d_reset = d.opt_u64("reset_at")? ?? reset_at
                 if json_micros(d, "available_balance")? is .Some(avail) {
                     let currency = d.opt_str("currency")? ?? default_cur
                     let used = json_micros(d, "used_balance")? ?? 0
-                    return BalanceSnapshot { provider: provider.clone(), ok: true, currency, available_micros: avail, used_micros: used, fetched_at: now_ms }
+                    return BalanceSnapshot {
+                        provider: provider.clone(), ok: true, currency
+                        available_micros: avail, used_micros: used, reset_at: d_reset, fetched_at: now_ms
+                    }
                 }
             }
             BalanceSnapshot { provider: provider.clone(), ok: false, error: "malformed", fetched_at: now_ms }
@@ -113,10 +138,17 @@ priv fn parse_balance_inner(provider: str, body: str, now_ms: u64) -> BalanceSna
     }
 }
 
-pub fn parse_balance(provider: str, body: str, now_ms: u64) -> BalanceSnapshot {
-    parse_balance_inner(provider, body, now_ms) catch {
+/// Parse balance JSON strictly by declared balance format ("deepseek" | "openrouter" | "generic_cny" | "generic_usd").
+pub fn parse_balance_with_format(provider: str, format: str, body: str, now_ms: u64) -> BalanceSnapshot {
+    parse_balance_format_inner(provider, format, body, now_ms) catch {
         std.json.Bad { .. } => BalanceSnapshot { provider: provider.clone(), ok: false, error: "malformed", fetched_at: now_ms }
     }
+}
+
+pub fn parse_balance(provider: str, body: str, now_ms: u64) -> BalanceSnapshot {
+    let spec = provider_usage_spec(provider)
+    let fmt = if !spec.format.is_empty() { spec.format } else { "generic_usd" }
+    parse_balance_with_format(provider, fmt, body, now_ms)
 }
 
 pub struct QuotaTracker {
@@ -129,10 +161,11 @@ pub struct QuotaTracker {
 /// requests, honoring exponential backoff, and doing zero polling when hidden).
 pub fn begin_balance_fetch(mut tracker: QuotaTracker, provider: str, account_hash: str, now_ms: u64) -> bool {
     if !tracker.visible || balance_endpoint(provider).is_none() { return false }
+    let canon = canonical_provider_id(provider)
     for i in 0..tracker.entries.len() {
-        if tracker.entries[i].provider == provider {
+        if canonical_provider_id(tracker.entries[i].provider) == canon {
             if tracker.entries[i].account_hash != account_hash {
-                tracker.entries[i] = BalanceEntry { provider: provider.clone(), account_hash: account_hash.clone(), in_flight: true }
+                tracker.entries[i] = BalanceEntry { provider: canon.clone(), account_hash: account_hash.clone(), in_flight: true }
                 return true
             }
             if tracker.entries[i].in_flight { return false }
@@ -144,13 +177,14 @@ pub fn begin_balance_fetch(mut tracker: QuotaTracker, provider: str, account_has
             return true
         }
     }
-    tracker.entries.push(BalanceEntry { provider: provider.clone(), account_hash: account_hash.clone(), in_flight: true })
+    tracker.entries.push(BalanceEntry { provider: canon, account_hash: account_hash.clone(), in_flight: true })
     true
 }
 
 pub fn finish_balance_fetch(mut tracker: QuotaTracker, provider: str, status: u64, snap: BalanceSnapshot, now_ms: u64) {
+    let canon = canonical_provider_id(provider)
     for i in 0..tracker.entries.len() {
-        if tracker.entries[i].provider != provider { continue }
+        if canonical_provider_id(tracker.entries[i].provider) != canon { continue }
         tracker.entries[i].in_flight = false
         if snap.ok && status == 200 {
             tracker.entries[i].snapshot = snap.clone()
@@ -169,9 +203,10 @@ pub fn finish_balance_fetch(mut tracker: QuotaTracker, provider: str, status: u6
 }
 
 pub fn invalidate_account(mut tracker: QuotaTracker, provider: str) {
+    let canon = canonical_provider_id(provider)
     let kept = Vec.new<BalanceEntry>()
     for e in tracker.entries {
-        if e.provider != provider { kept.push(e.clone()) }
+        if canonical_provider_id(e.provider) != canon { kept.push(e.clone()) }
     }
     tracker.entries = move kept
 }

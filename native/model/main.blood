@@ -2,7 +2,6 @@ namespace model
 
 // One request on a private pipe. Do not accept a URL, headers or credentials
 // in process arguments. A worker never retries a possibly billable request.
-priv const MODEL: str = "deepseek-flash"
 priv const MAX_BODY: u64 = 4 * 1024 * 1024
 priv const MAX_INPUT: u64 = MAX_BODY * 2
 priv const CONNECT_MS: u64 = 12_000
@@ -12,6 +11,26 @@ priv const IDLE_S: u64 = 60
 
 priv fn check_owner(owner: i32) needs { Transport } fails { Failure } {
     if Transport.parent() != owner { fail .Detached }
+}
+
+/// Normalize canonical Pi 1.12.0 `api` strings and legacy AmazMe `protocol` tags
+/// to the 4 native Pi API identifiers. Non-native APIs are returned unchanged and
+/// rejected here (they are routed by `service` to `pi-compat`).
+priv fn normalize_api(api_or_protocol: str) -> str {
+    match api_or_protocol {
+        "" | "deepseek" | "openai" | "openai_compat" | "local" | "custom" | "openai-completions" => "openai-completions"
+        "openai_responses" | "openai-responses" => "openai-responses"
+        "anthropic" | "anthropic-messages" => "anthropic-messages"
+        "gemini" | "google-generative-ai" => "google-generative-ai"
+        other => other.clone()
+    }
+}
+
+priv fn is_native_api(api: str) -> bool {
+    match api {
+        "openai-completions" | "openai-responses" | "anthropic-messages" | "google-generative-ai" => true
+        _ => false
+    }
 }
 
 priv fn validate_object(doc: std.json.Cursor) fails { std.json.Bad, Failure } {
@@ -24,38 +43,31 @@ priv fn validate_object(doc: std.json.Cursor) fails { std.json.Bad, Failure } {
     }
 }
 
-priv fn validate_body(body: str, protocol: str = "deepseek") fails { std.json.Bad, Failure } {
+/// Validate request JSON strictly by canonical Pi `api` (no hardcoded provider or model-name lists).
+priv fn validate_body(body: str, api_or_protocol: str = "openai-completions") fails { std.json.Bad, Failure } {
     if body.is_empty() || body.len() > MAX_BODY { fail .Input }
     let doc = document(body)?
     validate_object(doc)?
-    match protocol {
-        "deepseek" => {
-            let model_name = doc.field("model")?.as_str()?
-            let allowed = model_name == MODEL || model_name == "deepseek-v4-pro" ||
-                model_name == "deepseek-chat" || model_name == "deepseek-reasoner"
-            if !allowed || !doc.field("stream")?.as_bool()? { fail .Input }
-            let options = doc.field("stream_options")?
-            validate_object(options)?
-            if !options.field("include_usage")?.as_bool()? { fail .Input }
+    match normalize_api(api_or_protocol) {
+        "openai-completions" => {
+            if doc.field("model")?.as_str()?.trim().is_empty() || !doc.field("stream")?.as_bool()? { fail .Input }
+            if doc.opt_field("stream_options")? is .Some(options) {
+                validate_object(options)?
+            }
             let messages = doc.field("messages")?
             if messages.next_elem()?.is_none() { fail .Input }
         }
-        "openai" | "openai_compat" | "local" | "custom" => {
-            if doc.field("model")?.as_str()?.is_empty() || !doc.field("stream")?.as_bool()? { fail .Input }
-            let messages = doc.field("messages")?
-            if messages.next_elem()?.is_none() { fail .Input }
-        }
-        "openai_responses" => {
-            if doc.field("model")?.as_str()?.is_empty() || !doc.field("stream")?.as_bool()? { fail .Input }
+        "openai-responses" => {
+            if doc.field("model")?.as_str()?.trim().is_empty() || !doc.field("stream")?.as_bool()? { fail .Input }
             let input = doc.field("input")?
             if input.next_elem()?.is_none() { fail .Input }
         }
-        "anthropic" => {
-            if doc.field("model")?.as_str()?.is_empty() || !doc.field("stream")?.as_bool()? { fail .Input }
+        "anthropic-messages" => {
+            if doc.field("model")?.as_str()?.trim().is_empty() || !doc.field("stream")?.as_bool()? { fail .Input }
             let messages = doc.field("messages")?
             if messages.next_elem()?.is_none() { fail .Input }
         }
-        "gemini" => {
+        "google-generative-ai" => {
             let contents = doc.field("contents")?
             if contents.next_elem()?.is_none() { fail .Input }
         }
@@ -157,32 +169,7 @@ priv fn is_private_or_invalid_custom_host(authority: str) -> bool {
     !tld_alpha
 }
 
-priv fn builtin_https_host(url: str) -> bool {
-    url.starts_with("https://api.deepseek.com/") ||
-        url.starts_with("https://api.openai.com/") ||
-        url.starts_with("https://api.anthropic.com/") ||
-        url.starts_with("https://generativelanguage.googleapis.com/") ||
-        url.starts_with("https://api.x.ai/") ||
-        url.starts_with("https://api.groq.com/") ||
-        url.starts_with("https://api.mistral.ai/") ||
-        url.starts_with("https://open.bigmodel.cn/") ||
-        url.starts_with("https://api.z.ai/") ||
-        url.starts_with("https://api.moonshot.cn/") ||
-        url.starts_with("https://api.moonshot.ai/") ||
-        url.starts_with("https://api.kimi.com/") ||
-        url.starts_with("https://api.minimaxi.com/") ||
-        url.starts_with("https://api.minimax.io/") ||
-        url.starts_with("https://api.minimax.chat/") ||
-        url.starts_with("https://dashscope.aliyuncs.com/") ||
-        url.starts_with("https://dashscope-intl.aliyuncs.com/") ||
-        url.starts_with("https://token-plan.maas.qianwenaiapi.com/") ||
-        url.starts_with("https://api.siliconflow.cn/") ||
-        url.starts_with("https://api.xiaomimimo.com/") ||
-        url.starts_with("https://openrouter.ai/") ||
-        url.starts_with("https://api.commandcode.ai/")
-}
-
-priv fn allowed_url(url: str, protocol: str = "deepseek", allow_custom_https: bool = false) -> bool {
+priv fn allowed_url(url: str, protocol: str = "openai-completions", allow_custom_https: bool = false, allow_local_http: bool = false) -> bool {
     if url.is_empty() || url.len() > 512 { return false }
     for b in std.bytes.of_str(url) {
         if b <= 32 || b == 127 || b == '\\' { return false }
@@ -194,52 +181,96 @@ priv fn allowed_url(url: str, protocol: str = "deepseek", allow_custom_https: bo
     let authority = after[0..path_at]
     if authority.is_empty() || authority.contains("@") { return false }
     if valid_loopback_prefix(url, "https://127.0.0.1:") { return true }
-    if protocol == "local" && (valid_loopback_prefix(url, "http://127.0.0.1:") || valid_loopback_prefix(url, "http://localhost:")) {
+    if (protocol == "local" || allow_local_http) && (valid_loopback_prefix(url, "http://127.0.0.1:") || valid_loopback_prefix(url, "http://localhost:")) {
         return true
     }
-    if builtin_https_host(url) { return true }
+    if generated_builtin_https_host(url) { return true }
     if (protocol == "custom" || allow_custom_https) && url.starts_with("https://") {
         return !is_private_or_invalid_custom_host(authority)
     }
     false
 }
 
+priv fn valid_custom_header_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 128 { return false }
+    for b in std.bytes.of_str(name) {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+        if !ok { return false }
+    }
+    let low = ascii_lower_str(name)
+    low != "host" && low != "authorization" && low != "content-length" &&
+        low != "transfer-encoding" && low != "connection" && low != "proxy-authorization"
+}
+
+priv fn valid_custom_header_value(val: str) -> bool {
+    if val.len() > 2048 { return false }
+    for b in std.bytes.of_str(val) {
+        if b < 32 || b == 127 { return false }
+    }
+    true
+}
+
+priv fn parse_extra_headers(envelope: std.json.Cursor) -> Vec<str> fails { std.json.Bad, Failure } {
+    let out = Vec.new<str>()
+    let .Some(hdrs) = envelope.opt_field("headers")? else { return move out }
+    if !(hdrs.kind()? is .Array) { fail .Input }
+    let iter = hdrs
+    while iter.next_elem()? is .Some(item) {
+        if out.len() >= 16 { fail .Input }
+        if !(item.kind()? is .Object) { fail .Input }
+        let k = item.opt_str("key")? ?? ""
+        let v = item.opt_str("value")? ?? ""
+        if !valid_custom_header_name(k) || !valid_custom_header_value(v) { fail .Input }
+        out.push("$k: $v")
+    }
+    move out
+}
+
 priv fn begin(request: [u8], mut s: Stream) -> Transfer needs { Transport } fails { std.json.Bad, Failure } {
     let envelope = document(request)?
     validate_object(envelope)?
-    let protocol = envelope.opt_str("protocol")? ?? "deepseek"
+    let raw_api = envelope.opt_str("api")? ?? ""
+    let protocol = envelope.opt_str("protocol")? ?? (if raw_api.is_empty() { "openai-completions" } else { raw_api.clone() })
+    let api = normalize_api(if !raw_api.is_empty() { raw_api } else { protocol })
+    if !is_native_api(api) { fail .Input }
     let mode = envelope.opt_str("mode")? ?? "stream"
     let url = envelope.opt_str("url")? ?? ""
     let zdr = envelope.opt_bool("zdr")? ?? false
     let allow_custom_https = envelope.opt_bool("allow_custom_https")? ?? false
+    let allow_local_http = (envelope.opt_bool("local")? ?? false) || protocol == "local"
+    let auth_header = envelope.opt_bool("auth_header")? ?? false
+    let extra_headers = parse_extra_headers(envelope)?
     if mode != "stream" && mode != "balance" && mode != "probe" { fail .Input }
-    s.protocol = protocol.clone()
+    s.api = api.clone()
     s.balance_mode = mode == "balance"
     s.probe_mode = mode == "probe"
     s.started_ns = std.perf.now_ns()
     let token = envelope.field("key")?.as_str_raw()?
-    if protocol != "local" && !bearer_token(token) { fail .Input }
-    if protocol == "local" && token.len > 0 && !bearer_token(token) { fail .Input }
-    if !url.is_empty() && !allowed_url(url, protocol, allow_custom_https) { fail .Input }
+    if !allow_local_http && !bearer_token(token) { fail .Input }
+    if allow_local_http && token.len > 0 && !bearer_token(token) { fail .Input }
+    if !url.is_empty() && !allowed_url(url, protocol, allow_custom_https, allow_local_http) { fail .Input }
     let json_get = s.balance_mode || s.probe_mode
     if json_get && url.is_empty() { fail .Input }
     let body = if json_get { "" } else { envelope.field("body")?.as_str()? }
     defer std.text.zeroize(mut body)
-    if !json_get { validate_body(body, protocol)? }
+    if !json_get { validate_body(body, api)? }
     let auth = std.bytes.Bytes.with_capacity(token.len + 32)
     defer std.bytes.Bytes.zeroize(mut auth)
-    if protocol == "local" && token.len == 0 {
+    if allow_local_http && token.len == 0 {
         auth.push_str("X-AmazMe-Local: 1")
+    } else if auth_header {
+        auth.push_str("Authorization: Bearer ")
+        auth.push_bytes(token)
     } else {
-        match protocol {
-            "anthropic" => auth.push_str("x-api-key: ")
-            "gemini" => auth.push_str("x-goog-api-key: ")
+        match api {
+            "anthropic-messages" => auth.push_str("x-api-key: ")
+            "google-generative-ai" => auth.push_str("x-goog-api-key: ")
             _ => auth.push_str("Authorization: Bearer ")
         }
         auth.push_bytes(token)
     }
     auth.push_byte(0)
-    connect_with(auth.view_of(), body, protocol, url, json_get, zdr)?
+    connect_with(auth.view_of(), body, protocol, url, json_get, zdr, api, extra_headers.view_of())?
 }
 
 priv fn start(owner: i32, mut s: Stream) -> Transfer needs { std.sys.Stdio, std.os.Libc, Transport } fails { Failure } {

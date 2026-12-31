@@ -46,7 +46,7 @@ priv fn picker_selection(picker: ModelPickerState) -> agent.ModelSelection {
 
 priv fn active_model_spec(picker: ModelPickerState) -> providers.ModelSpec {
     for m in effective_picker_catalog(picker) {
-        if m.provider == picker.selected_provider && m.id == picker.selected_model {
+        if providers.same_provider(m.provider, picker.selected_provider) && m.id == picker.selected_model {
             return m.clone()
         }
     }
@@ -63,9 +63,9 @@ priv fn use_picker_spec(mut picker: ModelPickerState, spec: providers.ModelSpec)
 priv fn pick_model(mut picker: ModelPickerState, provider: str, model_id: str) -> bool {
     if picker.switching_lock { return false }
     for spec in effective_picker_catalog(picker) {
-        if spec.provider != provider || spec.id != model_id { continue }
+        if !providers.same_provider(spec.provider, provider) || spec.id != model_id { continue }
         use_picker_spec(mut picker, spec)
-        picker.prefs.local_memory = "$provider:$model_id"
+        picker.prefs.local_memory = "${spec.provider}:$model_id"
         return true
     }
     false
