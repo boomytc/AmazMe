@@ -37,7 +37,7 @@ test "inverse and cursor spans mount a visible background behind their glyphs" {
     defer scene.close()
     scene.prefer(.Instant)
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    let panel = ui.key("root").child("body").child("slot:composer.below").child("v:amazme.ref:cursor:0")
+    let panel = ui.key("root").child("body").child("extensions-below").child("slot:composer.below").child("v:amazme.ref:cursor:0")
     click(mut scene, mut s, panel)
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     for i in 0..2 {

@@ -1,0 +1,159 @@
+namespace desktop
+
+priv fn sample_extension_list(slot: str) -> PluginSlotEntry {
+    let items = Vec.new<plugins.ViewListItem>()
+    for i in 0..12 {
+        items.push(plugins.ViewListItem { id: "piece:$i", label: "段落 $i", subtitle: "预览", selected: i == 2 })
+    }
+    slot_entry(slot, "snippets", "片段", plugins.ViewNode { kind: "list", id: "pieces", items: move items })
+}
+
+test "long extension cards share space with the last message and every composer line at all sidebar widths" {
+    for width in [600.0f32, 824.0, 1080.0, 1120.0] {
+        let height = 520.0f32
+        let s = plugin_demo_state()
+        s.conversation.viewport = width
+        s.conversation.viewport_h = height
+        s.book.right_pane = "new"
+        let scene = ui.Scene.open<Msg>(8192, width, height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let body = ui.key("root").child("body")
+        let editor = body.child("composer")
+        let below = body.child("extensions-below")
+        let above = body.child("extensions-above")
+        let header = body.child("extensions-header")
+        act(mut s, .Typed { value: "一\n二\n三\n四" })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let before = box(scene, editor)
+        assert scene.rect_of(header).is_none() && scene.rect_of(above).is_none() && scene.rect_of(below).is_none()
+        s.plugin_ui.views = [
+            slot_entry("composer.footer", "bar", "", plugins.ViewNode { kind: "badge", text: "已就绪" })
+            sample_extension_list("composer.below")
+            sample_extension_list("composer.suggestions")
+            sample_extension_list("message.foot")
+            slot_entry("session.header", "head", "", plugins.ViewNode { kind: "text", text: "目录" })
+            sample_extension_list("rail.section")
+        ]
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let list = box(scene, body.child("dialogue"))
+        let input = box(scene, editor)
+        let footer = box(scene, below)
+        assert list.h >= 100.0 && aligned(list.h, transcript_height(s, height, width))
+        assert box(scene, header).y + box(scene, header).h <= list.y
+        assert list.y + list.h <= box(scene, above).y && box(scene, above).y + box(scene, above).h <= input.y
+        assert input.h == input_height(4) && input.y + input.h <= footer.y
+        assert aligned(footer.y + footer.h, height - BODY_BOTTOM)
+        let send = box(scene, editor.child("commands").child("start"))
+        assert send.y + send.h <= footer.y && send.x + send.w <= width
+        if width >= BREAKPOINT {
+            let manage = box(scene, ui.key("root").child("nav").child("manage"))
+            assert manage.y + manage.h <= height
+        }
+        let last = below.child("slot:composer.below").child("v:amazme.ref:snippets:0").child("node").child("it:11")
+        assert box(scene, last).y > footer.y + footer.h
+        scene.input(mut s, .Wheel { x: footer.x + 14.0, y: footer.y + 12.0, dy: 1600.0 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.scroll_of(below) > 0.0 && scene.scroll_of(above) == 0.0
+        assert box(scene, last).y >= footer.y && box(scene, last).y + box(scene, last).h <= footer.y + footer.h + 0.5
+        assert box(scene, editor) == input && box(scene, body.child("dialogue")) == list
+        click(mut scene, mut s, last)
+        assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].text.contains("piece:11")
+        assert s.note.doc.text() == "一\n二\n三\n四" && s.conversation.plan.is_none()
+        s.plugin_ui.views.clear()
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(above).is_none() && scene.rect_of(below).is_none() && box(scene, editor) == before
+    }
+}
+
+test "scrolling extension suggestions keeps the selected slash command and draft independent" {
+    let s = plugin_demo_state()
+    s.conversation.viewport = 600.0
+    s.conversation.viewport_h = 520.0
+    s.plugin_ui.views = [sample_extension_list("composer.suggestions")]
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    act(mut s, .Typed { value: "/" })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let body = ui.key("root").child("body")
+    let host = body.child("slash").child("suggestions")
+    let area = box(scene, host)
+    let original = s.slash.index
+    assert area.y + area.h <= box(scene, body.child("composer")).y
+    assert menu_count(s, 520.0, 600.0) >= 4
+    assert aligned(transcript_height(s, 520.0, 600.0), box(scene, body.child("dialogue")).h)
+    scene.input(mut s, .Wheel { x: area.x + 16.0, y: area.y + 8.0, dy: 1200.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.scroll_of(host) > 0.0 && s.slash.index == original
+    let target = host.child("slot:composer.suggestions").child("v:amazme.ref:snippets:0").child("it:11")
+    assert box(scene, target).y >= area.y && box(scene, target).y + box(scene, target).h <= area.y + area.h + 0.5
+    click(mut scene, mut s, target)
+    assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].text.contains("piece:11")
+    assert s.note.doc.text() == "/" && s.conversation.plan.is_none() && s.slash.index == original
+    let prior = scene.scroll_of(host)
+    let menu = box(scene, body.child("slash"))
+    scene.input(mut s, .Wheel { x: menu.x + 32.0, y: menu.y + 13.0, dy: 48.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.slash.index == original + 1 && scene.scroll_of(host) == prior
+}
+
+test "a dense question or approval leaves the first extension action and all four draft lines intact" {
+    for phase in ["question", "approval", "done"] {
+        let s = plugin_demo_state()
+        s.conversation.viewport = 600.0
+        s.conversation.viewport_h = 520.0
+        let .Some(c) = s.conversation.view.clone() else { assert false; return }
+        c.phase = phase.clone()
+        c.run = "r"
+        if phase == "question" {
+            c.question = .Some(agent.Question { at: 3, call: "q", text: "保留哪些示例？", options: ["全部", "常用"] })
+        } else if phase == "approval" {
+            c.pending = .Some(agent.Call { id: "w", name: "write", preview: "更新说明", seal: "test" })
+        }
+        s.conversation.view = .Some(move c)
+        let button = plugins.ViewNode { kind: "button", id: "create", label: "添加注释" }
+        s.plugin_ui.views = [
+            sample_extension_list("composer.below")
+            sample_extension_list("composer.suggestions")
+            slot_entry("session.header", "head", "", plugins.ViewNode { kind: "text", text: "目录" })
+            slot_entry("message.foot", "foot", "", plugins.ViewNode { kind: "badge", text: "就绪" })
+            slot_entry("tool.card", "tool", "", button)
+            slot_entry("composer.controls", "ctrl", "", button)
+            slot_entry("composer.footer", "bar", "", button)
+        ]
+        act(mut s, .Typed { value: "一\n二\n三\n四" })
+        rebuild_feed(mut s, 600.0)
+        let scene = ui.Scene.open<Msg>(8192, 600.0, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let body = ui.key("root").child("body")
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        let list = box(scene, body.child("dialogue"))
+        assert list.h >= 90.0 && aligned(list.h, transcript_height(s, 520.0, 600.0))
+        let above = body.child("extensions-above")
+        let area = box(scene, above)
+        let first = above.child("slot:tool.card").child("v:amazme.ref:tool:0")
+        let card = box(scene, first)
+        assert area.y <= card.y && card.y + card.h <= area.y + area.h
+        assert box(scene, body.child("composer")).h == input_height(4)
+        let bottom = body.child("extensions-below")
+        let foot = box(scene, bottom)
+        assert aligned(foot.y + foot.h, 520.0 - BODY_BOTTOM)
+        if phase == "question" { assert box(scene, body.child("reply-dock")).y >= area.y + area.h }
+        if phase != "done" { assert box(scene, body.child("status")).y >= area.y + area.h }
+        let target = bottom.child("slot:composer.below").child("v:amazme.ref:snippets:0").child("node").child("it:11")
+        scene.input(mut s, .Wheel { x: foot.x + 15.0, y: foot.y + 8.0, dy: 1234.0 })
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        let last = box(scene, target)
+        assert last.y >= foot.y && last.y + last.h <= foot.y + foot.h
+        click(mut scene, mut s, target)
+        assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].text.contains("piece:11")
+        assert s.conversation.plan.is_none() && s.note.doc.text() == "一\n二\n三\n四"
+    }
+}

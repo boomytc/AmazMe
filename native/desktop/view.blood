@@ -267,7 +267,7 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
         }
         if s.book.chat && has_slot_views(s, "rail.section") {
             bloodlineui.divider(mut v, "rail-plugin-edge", t, false)
-            v.col("rail-plugin-host", ui.Box { pad: ui.Insets.xy(NAV_PAD, 6.0) }) { mut v =>
+            v.scroll("rail-plugin-host", ui.Box { max_h: v.height() * 0.23, pad: ui.Insets.xy(NAV_PAD, 6.0) }) { mut v =>
                 render_plugin_slot(s, "rail.section", mut v, t, SIDEBAR_WIDTH - 2.0 * NAV_PAD, false, true)
             }
         }
@@ -477,7 +477,10 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                 if s.book.chat {
                     if completing(s) && s.conversation.view.is_none() { v.spacer("above-slash", .Fill, .Fill) }
                     else { conversation(s, mut v, t) }
-                    if !in_settings(s) && !inspecting(s) && !completing(s) { composer_inline_strips(s, mut v, t) }
+                    if !in_settings(s) && !inspecting(s) {
+                        extensions_above(s, mut v, t)
+                        if !completing(s) { composer_inline_strips(s, mut v, t) }
+                    }
                     if completing(s) {
                         voice_bar_view(s, s.voice, mut v, t)
                         slash_menu(s, mut v, t)
@@ -488,19 +491,8 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                 if chat_welcome(s) { project_strip(s, mut v, t) }
                 if (s.book.chat || !s.book.folder.is_empty()) && !inspecting(s) && !showing_graph(s) &&
                     s.conversation.panel != "authors" && !in_settings(s) && !showing_evidence(s) {
-                    if s.book.chat && !completing(s) && has_slot_views(s, "composer.suggestions") {
-                        render_plugin_slot(s, "composer.suggestions", mut v, t, content_width_for(s, vw), false, true)
-                    }
                     composer(s, mut v, t)
-                    if s.book.chat {
-                        if has_slot_views(s, "composer.footer") {
-                            render_plugin_slot(s, "composer.footer", mut v, t, content_width_for(s, vw), false, false)
-                        }
-                        plugin_status_strip_view(s, mut v, t)
-                        if has_slot_views(s, "composer.below") {
-                            render_plugin_slot(s, "composer.below", mut v, t, content_width_for(s, vw), false, true)
-                        }
-                    }
+                    if s.book.chat { extensions_below(s, mut v, t) }
                 }
             }
         }

@@ -1,0 +1,231 @@
+namespace desktop
+
+// The transcript, completion and extension scrollers all consume these same
+// point sizes. The scroll content itself remains a normal BloodlineUI tree.
+priv const PLUGIN_LINE: f32 = 16.0
+priv const PLUGIN_GAP: f32 = 6.0
+priv const PLUGIN_CARD_Y: f32 = 8.0
+priv const PLUGIN_ITEM: f32 = 30.0
+
+priv fn plugin_group_gap(node: plugins.ViewNode) -> f32 {
+    std.f32.clamp(node.gap.to_f32(), 2.0, 20.0)
+}
+
+priv fn plugin_node_height(node: plugins.ViewNode, depth: u64 = 0) -> f32 {
+    if depth > plugins.MAX_VIEW_DEPTH { return 0.0 }
+    match node.kind {
+        "button" | "input" => 28.0
+        "text" => PLUGIN_LINE
+        "badge" => 20.0
+        "ring" => 18.0
+        "toggle" => 22.0
+        "slider" => PLUGIN_LINE + 4.0 + 24.0
+        "ansi_panel" => {
+            let header = if node.interactive || !node.title.is_empty() { 26.0f32 } else { 0.0f32 }
+            let hint = if node.interactive { 18.0f32 } else { 0.0f32 }
+            16.0 + header + ansi_viewport(ansi_visible_rows(node)) + hint
+        }
+        "list" => {
+            let title = if node.title.is_empty() { 0.0f32 } else { PLUGIN_LINE }
+            let count = node.items.len().to_f32()
+            let gaps = if title > 0.0 { count } else { std.f32.max(0.0, count - 1.0) }
+            title + count * PLUGIN_ITEM + gaps * 3.0
+        }
+        "group" => {
+            let total = if node.title.is_empty() { 0.0f32 } else { PLUGIN_LINE }
+            for child in node.children {
+                let part = plugin_node_height(child, depth + 1)
+                if node.direction == "row" { total = std.f32.max(total, part) }
+                else { total = stack_height(total, part, plugin_group_gap(node)) }
+            }
+            total
+        }
+        _ => 0.0
+    }
+}
+
+priv fn stack_height(a: f32, b: f32, gap: f32) -> f32 {
+    if a <= 0.0 { b } else if b <= 0.0 { a } else { a + gap + b }
+}
+
+priv fn plugin_card_height(node: plugins.ViewNode, title: str, card: bool) -> f32 {
+    let body = plugin_node_height(node)
+    if !card || node.kind == "ansi_panel" { return body }
+    let head = if title.is_empty() { 0.0f32 } else { PLUGIN_LINE }
+    2.0 * PLUGIN_CARD_Y + stack_height(head, body, PLUGIN_GAP)
+}
+
+priv fn plugin_custom_messages_height(s: State) -> f32 {
+    let total = 0.0f32
+    for item in s.plugin_ui.custom_messages {
+        let .Some(node) = s.plugin_ui.rendered_messages.lookup(item.id) else { continue }
+        let h = 2.0 * PLUGIN_CARD_Y + PLUGIN_LINE + 4.0 + plugin_node_height(node)
+        total = stack_height(total, h, PLUGIN_GAP)
+    }
+    total
+}
+
+@derive(Copy)
+priv struct PluginRegions {
+    header: f32 = 0.0
+    above: f32 = 0.0
+    below: f32 = 0.0
+    menu: f32 = 0.0
+    below_gap: f32 = PLUGIN_GAP
+}
+
+priv fn with_gap(h: f32, gap: f32) -> f32 { if h > 0.0 { h + gap } else { 0.0 } }
+
+// Keep short contributions at their natural height. The remaining groups
+// share the available space. Never allocate a separate scroller per plugin.
+priv fn limit_regions(mut r: PluginRegions, available: f32, gap: f32) {
+    let room = available
+    let count = 0.0f32
+    for h in [r.header, r.above, r.below, r.menu] {
+        if h > 0.0 { count += 1.0; room -= gap }
+    }
+    if count == 0.0 || room >= r.header + r.above + r.below + r.menu { return }
+    let cap = std.f32.max(1.0, room / count)
+    for _ in 0..3 {
+        let small = 0.0f32
+        let large = 0.0f32
+        for h in [r.header, r.above, r.below, r.menu] {
+            if h <= cap { small += h } else { large += 1.0 }
+        }
+        if large <= 0.0 { break }
+        cap = std.f32.max(cap, (room - small) / large)
+    }
+    cap = cap.floor()
+    r.header = std.f32.min(r.header, cap)
+    r.above = std.f32.min(r.above, cap)
+    r.below = std.f32.min(r.below, cap)
+    r.menu = std.f32.min(r.menu, cap)
+}
+
+// In a short window the even split can leave half a button on either
+// side of the editor. Fit a whole first card where a single row of extra
+// space suffices. Keep room to reach the final list item above its inset.
+priv fn first_visible_card(s: State, slots: [str]) -> f32 {
+    for slot in slots {
+        if slot == "composer.below" && !s.plugin_ui.statuses.is_empty() { return 22.0 }
+        for item in s.plugin_ui.views {
+            if in_slot(item, slot, s.book.session) {
+                return plugin_card_height(item.node, item.title, slot != "composer.footer")
+            }
+        }
+    }
+    0.0
+}
+
+priv fn card_viewport(natural: f32, current: f32, first: f32) -> f32 {
+    if current >= natural || current == 0.0 { return current }
+    let edge = std.f32.min(natural, PLUGIN_ITEM + PLUGIN_CARD_Y)
+    if first > 0.0 && first <= current + PLUGIN_LINE && current < first + 2.0 * PLUGIN_ITEM {
+        return std.f32.max(first, edge)
+    }
+    std.f32.max(current, edge)
+}
+
+priv fn fit_plugin_cards(s: State, mut r: PluginRegions, full: PluginRegions, available: f32, gap: f32) {
+    let next = r
+    next.header = card_viewport(full.header, r.header, std.f32.min(full.header, PLUGIN_LINE + 2.0 * PLUGIN_CARD_Y))
+    if r.above < full.above {
+        next.above = card_viewport(full.above, r.above, first_visible_card(s,
+            ["tool.card", "message.foot", "composer.controls", "composer.suggestions"]))
+    }
+    if r.below < full.below {
+        let first = first_visible_card(s, ["composer.footer", "composer.below"])
+        next.below = card_viewport(full.below, r.below, first)
+        // Do not show just the top border of the following card.
+        let spare = next.below - first
+        if spare > PLUGIN_GAP && spare <= PLUGIN_LINE { next.below_gap = spare }
+    }
+    let total = with_gap(next.header, gap) + with_gap(next.above, gap) + with_gap(next.below, gap)
+    if total <= available { r = next }
+}
+
+priv fn plugin_regions(s: State, width: f32, height: f32) -> PluginRegions {
+    let r = PluginRegions {}
+    if !s.book.chat || (s.plugin_ui.views.is_empty() && s.plugin_ui.statuses.is_empty() &&
+        s.plugin_ui.custom_messages.is_empty()) { return r }
+    let gap = body_gap(height)
+    let menu = completing(s)
+    let welcome = welcome_canvas(s)
+    let dialogue = conversation_page(s) && !welcome && s.conversation.view.is_some()
+    for entry in s.plugin_ui.views {
+        if !in_slot(entry, entry.slot, s.book.session) { continue }
+        match entry.slot {
+            "session.header" if dialogue => {
+                r.header = stack_height(r.header, plugin_card_height(entry.node, entry.title, true), PLUGIN_GAP)
+            }
+            "tool.card" | "message.foot" if dialogue => {
+                r.above = stack_height(r.above, plugin_card_height(entry.node, entry.title, true), PLUGIN_GAP)
+            }
+            "composer.controls" if !menu => {
+                r.above = stack_height(r.above, plugin_card_height(entry.node, entry.title, true), PLUGIN_GAP)
+            }
+            "composer.suggestions" if menu && !s.slash.rows.is_empty() => {
+                r.menu = stack_height(r.menu, plugin_node_height(entry.node), PLUGIN_GAP)
+            }
+            "composer.suggestions" if !menu => {
+                r.above = stack_height(r.above, plugin_card_height(entry.node, entry.title, true), PLUGIN_GAP)
+            }
+            "composer.footer" | "composer.below" => {
+                r.below = stack_height(r.below, plugin_card_height(entry.node, entry.title, entry.slot == "composer.below"), PLUGIN_GAP)
+            }
+            _ => {}
+        }
+    }
+    if dialogue { r.above = stack_height(r.above, plugin_custom_messages_height(s), gap) }
+    if !s.plugin_ui.statuses.is_empty() { r.below = stack_height(r.below, 22.0, gap) }
+    // Suggestions supplement the command list. Leave the primary keyboard choices visible.
+    r.menu = std.f32.min(r.menu, if height < 640.0 { 66.0 } else { 99.0 })
+    let bar = if dialogue && s.conversation.view is .Some(c) && needs_status(s, c) { status_height(c) + gap } else { 0.0f32 }
+    let base = body_room(s, height) - composer_height(s, width) - gap - bar - native_strip_height(s, width, height)
+    let protected = if menu { MENU_CHROME + 2.0 * PICK_HEIGHT + 2.0 * gap + 60.0 }
+        else if welcome {
+            let size = greeting_size(height)
+            size.bottom + size.mark + size.gap + size.title + PROJECT_H + 2.0 * gap +
+                (if needs_model_setup(s) { bloodlineui.CONTROL_HEIGHT + size.gap } else { 0.0f32 })
+        } else if dialogue { 112.0f32 } else { 170.0f32 }
+    let full = r
+    limit_regions(mut r, std.f32.max(0.0, std.f32.min(height * 0.46, base - protected)), gap)
+    if !menu && dialogue && (r.header < full.header || r.above < full.above || r.below < full.below) {
+        fit_plugin_cards(s, mut r, full, std.f32.min(height * 0.46, base - 90.0), gap)
+    }
+    r
+}
+
+priv fn plugin_caption(mut v: ui.View<Msg>, key: str, title: str, t: bloodlineui.Theme, size: f32) {
+    v.text_box(key, title, .Fill, .Fixed { pt: PLUGIN_LINE }, v.style(ui.Style {
+        font: ui.Font { size_pt: size, face: ui.FACE_SEMIBOLD }, color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+    }))
+}
+
+priv fn extensions_above(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let width = content_width_for(s, v.width())
+    let height = plugin_regions(s, v.width(), v.height()).above
+    if height <= 0.0 { return }
+    v.scroll("extensions-above", ui.Box { h: .Fixed { pt: height }, gap: PLUGIN_GAP }) { mut v =>
+        if conversation_page(s) && !welcome_canvas(s) && s.conversation.view.is_some() {
+            render_plugin_slot(s, "tool.card", mut v, t, width)
+            render_plugin_slot(s, "message.foot", mut v, t, width)
+            render_plugin_custom_messages(s, mut v, t, width)
+        }
+        if !completing(s) {
+            render_plugin_slot(s, "composer.controls", mut v, t, width)
+            render_plugin_slot(s, "composer.suggestions", mut v, t, width)
+        }
+    }
+}
+
+priv fn extensions_below(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let width = content_width_for(s, v.width())
+    let regions = plugin_regions(s, v.width(), v.height())
+    if regions.below <= 0.0 { return }
+    v.scroll("extensions-below", ui.Box { h: .Fixed { pt: regions.below }, gap: regions.below_gap }) { mut v =>
+        render_plugin_slot(s, "composer.footer", mut v, t, width, false, false)
+        plugin_status_strip_view(s, mut v, t)
+        render_plugin_slot(s, "composer.below", mut v, t, width)
+    }
+}

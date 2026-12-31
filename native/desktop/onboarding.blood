@@ -35,7 +35,8 @@ priv fn greeting_size(height: f32) -> GreetingSize {
 }
 
 priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    if s.model_picker.open || s.projects.open || s.context_monitor.open || s.controls.policy_open {
+    if s.model_picker.open || s.projects.open || s.context_monitor.open || s.controls.policy_open ||
+        compact_panels_shown(s, v.width()) {
         v.spacer("welcome", .Fill, .Fill)
         return
     }

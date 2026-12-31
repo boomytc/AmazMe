@@ -52,7 +52,7 @@ test "all 10 declarative ViewNode primitives render via BloodlineUI and emit can
         defer scene.close()
         scene.prefer(.Instant)
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        let base = ui.key("root").child("body").child("slot:composer.below").child("v:amazme.ref:all-10:0").child("node")
+        let base = ui.key("root").child("body").child("extensions-below").child("slot:composer.below").child("v:amazme.ref:all-10:0").child("node")
         for cid in ["c:txt-1", "c:btn-1", "c:tog-1", "c:sld-1", "c:inp-1", "c:lst-1", "c:bdg-1", "c:rng-1", "c:ansi-1"] {
             let r = box(scene, base.child(cid))
             assert r.w > 0.0 && r.h > 0.0 && r.x >= 0.0 && r.x + r.w <= width + 2.0
@@ -107,7 +107,7 @@ test "plugin fields submit the displayed prefill or an explicit empty edit and f
     defer scene.close()
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
-    let field = ui.key("root").child("body").child("slot:composer.below").child("v:amazme.ref:filter:0").child("node").child("field:0")
+    let field = ui.key("root").child("body").child("extensions-below").child("slot:composer.below").child("v:amazme.ref:filter:0").child("node").child("field:0")
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, field)
     scene.input(mut s, .Key { key: .Enter })
@@ -150,7 +150,7 @@ test "disabled plugin fields and sliders reject focus, typing, activation and dr
     defer scene.close()
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
-    let base = ui.key("root").child("body").child("slot:composer.below").child("v:amazme.ref:settings:0").child("node")
+    let base = ui.key("root").child("body").child("extensions-below").child("slot:composer.below").child("v:amazme.ref:settings:0").child("node")
     let field = base.child("c:q").child("field:0")
     let slider = base.child("c:t")
     let action = slider.child("ctrl").child("action")
@@ -182,7 +182,7 @@ test "plugin slider labels and numeric events agree on decimal increments before
     defer scene.close()
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
-    let slider = ui.key("root").child("body").child("slot:composer.below").child("v:amazme.ref:level:0").child("node")
+    let slider = ui.key("root").child("body").child("extensions-below").child("slot:composer.below").child("v:amazme.ref:level:0").child("node")
     let action = slider.child("ctrl").child("action")
     let label = slider.child("head").child("val")
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -250,13 +250,13 @@ test "all 14 fine-grained UI slots render cleanly at 1120px and narrow 600px wit
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         let body = ui.key("root").child("body")
         assert scene.rect_of(body.child("header").child("slot:titlebar.item")).is_some()
-        assert scene.rect_of(body.child("slot:session.header")).is_some()
-        assert scene.rect_of(body.child("slot:tool.card")).is_some()
-        assert scene.rect_of(body.child("slot:message.foot")).is_some()
-        assert scene.rect_of(body.child("slot:composer.controls")).is_some()
-        assert scene.rect_of(body.child("slot:composer.suggestions")).is_some()
-        assert scene.rect_of(body.child("slot:composer.footer")).is_some()
-        assert scene.rect_of(body.child("slot:composer.below")).is_some()
+        assert scene.rect_of(body.child("extensions-header").child("slot:session.header")).is_some()
+        assert scene.rect_of(body.child("extensions-above").child("slot:tool.card")).is_some()
+        assert scene.rect_of(body.child("extensions-above").child("slot:message.foot")).is_some()
+        assert scene.rect_of(body.child("extensions-above").child("slot:composer.controls")).is_some()
+        assert scene.rect_of(body.child("extensions-above").child("slot:composer.suggestions")).is_some()
+        assert scene.rect_of(body.child("extensions-below").child("slot:composer.footer")).is_some()
+        assert scene.rect_of(body.child("extensions-below").child("slot:composer.below")).is_some()
         if width >= 1120.0 {
             assert scene.rect_of(ui.key("root").child("nav").child("rail-plugin-host").child("slot:rail.section")).is_some()
             assert scene.rect_of(ui.key("root").child("right-pane").child("right-body:overview").child("slot:session.side")).is_some()
@@ -348,7 +348,7 @@ test "ANSI panel parses 16/256/RGB colors and attributes, forwards keys, resize,
     defer scene.close()
     scene.prefer(.Instant)
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    let panel_id = ui.key("root").child("body").child("slot:composer.below").child("v:amazme.ref:tui-1:0")
+    let panel_id = ui.key("root").child("body").child("extensions-below").child("slot:composer.below").child("v:amazme.ref:tui-1:0")
     assert scene.rect_of(panel_id.child("ansi-grid")).is_some()
     click(mut scene, mut s, panel_id)
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -563,7 +563,7 @@ test "a persistent plugin field loses focus and local edits when changing sessio
     defer scene.close()
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
-    let node = ui.key("root").child("body").child("slot:composer.below").child("v:amazme.ref:bar:0").child("node")
+    let node = ui.key("root").child("body").child("extensions-below").child("slot:composer.below").child("v:amazme.ref:bar:0").child("node")
     let field = node.child("field:${s.plugin_ui.session_revision}")
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, field)
@@ -917,7 +917,7 @@ test "desktop wires plugin_shortcut_trigger, plugin_render_message ANSI output, 
     defer scene.close()
     scene.prefer(.Instant)
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    assert scene.rect_of(ui.key("root").child("body").child("plugin-custom-messages")).is_some()
+    assert scene.rect_of(ui.key("root").child("body").child("extensions-above").child("plugin-custom-messages")).is_some()
 
     // 3. Safe data_owner migration RPC (`plugin_migrate_owner`)
     s.controls.pending_rpc.clear()

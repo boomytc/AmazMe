@@ -947,14 +947,7 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
 priv fn transcript_slot(s: State, height: f32, width: f32) -> f32 {
     let gap = body_gap(height)
     let bar = if s.conversation.view is .Some(c) && needs_status(s, c) { status_height(c) + gap } else { 0.0f32 }
-    let hdr_h = plugin_slot_strip_height(s, "session.header")
-    let tool_h = plugin_slot_strip_height(s, "tool.card")
-    let foot_h = plugin_slot_strip_height(s, "message.foot")
-    let cmsg_h = plugin_custom_messages_height(s)
-    let extra = (if hdr_h > 0.0 { hdr_h + gap } else { 0.0f32 }) +
-        (if tool_h > 0.0 { tool_h + gap } else { 0.0f32 }) +
-        (if foot_h > 0.0 { foot_h + gap } else { 0.0f32 }) +
-        (if cmsg_h > 0.0 { cmsg_h + gap } else { 0.0f32 })
+    let extra = with_gap(plugin_regions(s, width, height).header, gap)
     std.f32.max(60.0, body_room(s, height) - composer_height(s, width) - gap - bar - extra - inline_strip_height(s, width, height))
 }
 
@@ -971,19 +964,15 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
     let last = std.f32.max(0.0, feed.total - height)
     let offset = if state.tail { last } else { std.f32.min(state.scroll, last) }
     let col_w = content_width_for(s, v.width())
-    if has_slot_views(s, "session.header") {
-        render_plugin_slot(s, "session.header", mut v, t, col_w, false, true)
+    let header = plugin_regions(s, v.width(), v.height()).header
+    if header > 0.0 {
+        v.scroll("extensions-header", ui.Box { h: .Fixed { pt: header } }) { mut v =>
+            render_plugin_slot(s, "session.header", mut v, t, col_w)
+        }
     }
     if needs_status(s, c) && !dock_request(s, c) { attention_row(s, mut v, t, c) }
     if feed.rows.is_empty() {
         v.spacer("blank", .Fill, .Fill)
-        if has_slot_views(s, "tool.card") {
-            render_plugin_slot(s, "tool.card", mut v, t, col_w, false, true)
-        }
-        if has_slot_views(s, "message.foot") {
-            render_plugin_slot(s, "message.foot", mut v, t, col_w, false, true)
-        }
-        render_plugin_custom_messages(s, mut v, t, col_w)
         return
     }
     let count = feed.rows.len()
@@ -1012,11 +1001,4 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
             _ => .Pass
         }
     }
-    if has_slot_views(s, "tool.card") {
-        render_plugin_slot(s, "tool.card", mut v, t, col_w, false, true)
-    }
-    if has_slot_views(s, "message.foot") {
-        render_plugin_slot(s, "message.foot", mut v, t, col_w, false, true)
-    }
-    render_plugin_custom_messages(s, mut v, t, col_w)
 }

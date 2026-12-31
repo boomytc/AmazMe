@@ -621,26 +621,9 @@ priv fn has_rendered_custom_messages(s: State) -> bool {
     false
 }
 
-priv fn plugin_custom_messages_height(s: State) -> f32 {
-    let total = 0.0f32
-    let shown = 0u64
-    for ce in s.plugin_ui.custom_messages {
-        let .Some(node) = s.plugin_ui.rendered_messages.lookup(ce.id) else { continue }
-        if shown > 0 { total += 6.0 }
-        shown += 1
-        if node.kind == "ansi_panel" {
-            let rows = std.num.min(std.num.max(node.lines.len(), 1u64), 20u64)
-            total += std.f32.min(rows.to_f32() * ANSI_ROW_H + 36.0, 220.0)
-        } else {
-            total += 48.0
-        }
-    }
-    total
-}
-
 priv fn render_plugin_custom_messages(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, avail_w: f32) {
     if !has_rendered_custom_messages(s) { return }
-    v.col("plugin-custom-messages", ui.Box { gap: 6.0 }) { mut v =>
+    v.col("plugin-custom-messages", ui.Box { gap: PLUGIN_GAP }) { mut v =>
         for i in 0..s.plugin_ui.custom_messages.len() {
             let ce = s.plugin_ui.custom_messages[i]
             let .Some(node) = s.plugin_ui.rendered_messages.lookup(ce.id) else { continue }
@@ -649,10 +632,10 @@ priv fn render_plugin_custom_messages(s: State, mut v: ui.View<Msg>, t: bloodlin
                 slot: "message.foot", view_id: ce.id.clone(), title: ce.custom_type.clone(), node: node.clone()
             }
             v.col("cmsg:$i", ui.Box {
-                gap: 4.0, pad: ui.Insets.xy(10.0, 8.0)
+                gap: 4.0, pad: ui.Insets.xy(10.0, PLUGIN_CARD_Y)
                 style: v.style(glass_inner_card_style(s, t, false))
             }) { mut v =>
-                line(mut v, "ctype", ce.custom_type, t.muted, 11.0, true)
+                plugin_caption(mut v, "ctype", ce.custom_type, t, 11.0)
                 render_plugin_node(s, synth, node, "node", 0, mut v, t, avail_w - 20.0)
             }
         }
@@ -803,7 +786,7 @@ priv fn render_plugin_node(s: State, entry: PluginSlotEntry, node: plugins.ViewN
                 theme_font(s, 12.5, node.bold)
             }
             let text_val = if !node.text.is_empty() { node.text.clone() } else { node.label.clone() }
-            v.text_box(key, text_val, .Hug, .Hug, v.style(ui.Style {
+            v.text_box(key, text_val, .Hug, .Fixed { pt: PLUGIN_LINE }, v.style(ui.Style {
                 font, color: .Some(bloodlineui.color(ink)), text_trim: .Cap
             }))
         }
@@ -846,7 +829,7 @@ priv fn render_plugin_node(s: State, entry: PluginSlotEntry, node: plugins.ViewN
             let current = std.f64.clamp(value, lo, hi)
             let slider_w = std.f32.clamp(avail_w, 24.0, 320.0)
             v.col(key, ui.Box { gap: 4.0 }) { mut v =>
-                v.row("head", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.row("head", ui.Box { h: .Fixed { pt: PLUGIN_LINE }, gap: 6.0, align: .Center }) { mut v =>
                     v.text_box("lbl", lbl.clone(), .Hug, .Hug, v.style(ui.Style {
                         font: theme_font(s, 12.0, false), color: .Some(bloodlineui.color(if disabled { t.muted } else { t.text })), text_trim: .Cap
                     }))
@@ -890,13 +873,13 @@ priv fn render_plugin_node(s: State, entry: PluginSlotEntry, node: plugins.ViewN
         "list" => {
             v.col(key, ui.Box { gap: 3.0 }) { mut v =>
                 if !node.title.is_empty() {
-                    line(mut v, "title", node.title, t.muted, 11.5, true)
+                    plugin_caption(mut v, "title", node.title, t, 11.5)
                 }
                 for i in 0..node.items.len() {
                     let it = node.items[i]
                     let row_key = "it:$i"
                     v.row(row_key, ui.Box {
-                        h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0)
+                        h: .Fixed { pt: PLUGIN_ITEM }, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0)
                         style: v.style(ui.Style {
                             radius: row_radius(s), squircle: true, corners: .Squircle
                             bg: .Some(if it.selected { glass_accent_fill(t) } else { ui.Color.clear() })
@@ -978,7 +961,7 @@ priv fn render_plugin_node(s: State, entry: PluginSlotEntry, node: plugins.ViewN
             }
         }
         "group" => {
-            let g = std.f32.min(20.0, std.f32.max(2.0, node.gap.to_f32()))
+            let g = plugin_group_gap(node)
             if node.direction == "row" {
                 let count = std.num.max(1u64, node.children.len()).to_f32()
                 let font = theme_font(s, 12.0, true)
@@ -986,7 +969,7 @@ priv fn render_plugin_node(s: State, entry: PluginSlotEntry, node: plugins.ViewN
                 let cell_w = std.f32.max(0.0, avail_w - title_w - g * (count - 1.0)) / count
                 v.row(key, ui.Box { gap: g, align: .Center }) { mut v =>
                     if !node.title.is_empty() {
-                        v.text_box("title", node.title, .Hug, .Hug, v.style(ui.Style {
+                        v.text_box("title", node.title, .Hug, .Fixed { pt: PLUGIN_LINE }, v.style(ui.Style {
                             font, color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                         }))
                     }
@@ -999,7 +982,7 @@ priv fn render_plugin_node(s: State, entry: PluginSlotEntry, node: plugins.ViewN
             } else {
                 v.col(key, ui.Box { gap: g }) { mut v =>
                     if !node.title.is_empty() {
-                        line(mut v, "title", node.title, t.muted, 12.0, true)
+                        plugin_caption(mut v, "title", node.title, t, 12.0)
                     }
                     for i in 0..node.children.len() {
                         let ch = node.children[i]
@@ -1034,17 +1017,17 @@ priv fn render_plugin_slot(s: State, slot: str, mut v: ui.View<Msg>, t: bloodlin
         }
         return
     }
-    v.col(root_key, ui.Box { gap: 6.0 }) { mut v =>
+    v.col(root_key, ui.Box { gap: PLUGIN_GAP }) { mut v =>
         for i in 0..items.len() {
             let entry = items[i]
             let vk = "v:${entry.plugin_id}:${entry.view_id}:$i"
             if card && entry.node.kind != "ansi_panel" {
                 v.col(vk, ui.Box {
-                    gap: 6.0, pad: ui.Insets.xy(10.0, 8.0)
+                    gap: PLUGIN_GAP, pad: ui.Insets.xy(10.0, PLUGIN_CARD_Y)
                     style: v.style(glass_inner_card_style(s, t, false))
                 }) { mut v =>
                     if !entry.title.is_empty() {
-                        line(mut v, "title", entry.title, t.muted, 11.5, true)
+                        plugin_caption(mut v, "title", entry.title, t, 11.5)
                     }
                     render_plugin_node(s, entry, entry.node, "node", 0, mut v, t, avail_w - 20.0)
                 }
@@ -1053,25 +1036,6 @@ priv fn render_plugin_slot(s: State, slot: str, mut v: ui.View<Msg>, t: bloodlin
             }
         }
     }
-}
-
-/// Compact height estimate for slot strips so virtual transcript viewport agrees with rendered strips.
-priv fn plugin_slot_strip_height(s: State, slot: str) -> f32 {
-    let items = slot_views(s, slot)
-    if items.is_empty() { return 0.0 }
-    let total = 0.0f32
-    for i in 0..items.len() {
-        if i > 0 { total += 6.0 }
-        let n = items[i].node
-        if n.kind == "ansi_panel" {
-            let rows = std.num.min(std.num.max(n.lines.len(), 1u64), 28u64)
-            let body = std.f32.min(rows.to_f32() * ANSI_ROW_H + 4.0, 260.0)
-            total += body + (if n.interactive || !n.title.is_empty() { 48.0 } else { 20.0 })
-        } else {
-            total += 44.0
-        }
-    }
-    total
 }
 
 // ============================================================================

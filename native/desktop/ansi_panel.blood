@@ -267,6 +267,15 @@ priv fn ansi_grid_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, r: u64, spans: 
 
 /// Native BloodlineUI monospace ANSI panel rendering `plugins.AnsiGrid` with
 /// 16/256/RGB fg/bg colors, SGR attributes, keyboard focus, keystroke forwarding, resize & close.
+priv fn ansi_visible_rows(node: plugins.ViewNode) -> u64 {
+    let limit = if node.rows == 0 { 28u64 } else { std.num.min(node.rows, 28u64) }
+    std.num.min(limit, std.num.max(node.lines.len(), 1u64))
+}
+
+priv fn ansi_viewport(rows: u64) -> f32 {
+    std.f32.min(rows.to_f32() * ANSI_ROW_H + 4.0, 260.0)
+}
+
 priv fn ansi_panel_view(s: State, entry: PluginSlotEntry, node: plugins.ViewNode, key: str,
     mut v: ui.View<Msg>, t: bloodlineui.Theme, avail_w: f32)
 {
@@ -276,13 +285,7 @@ priv fn ansi_panel_view(s: State, entry: PluginSlotEntry, node: plugins.ViewNode
     })
     let focused = s.plugin_ui.focused_ansi_key == focus_key
     let cols = ansi_panel_target_cols(avail_w, if node.cols == 0 { 80 } else { node.cols })
-    let line_count = node.lines.len()
-    let rows = if node.rows > 0 {
-        std.num.min(node.rows, std.num.max(line_count, 1u64))
-    } else {
-        std.num.max(line_count, 1u64)
-    }
-    let eff_rows = std.num.min(rows, 28u64)
+    let eff_rows = ansi_visible_rows(node)
     let grid = plugins.parse_ansi_lines(node.lines, cols, eff_rows)
     let owner = v.scope_id().child(key)
     let panel_st = v.style(ui.Style {
@@ -324,7 +327,7 @@ priv fn ansi_panel_view(s: State, entry: PluginSlotEntry, node: plugins.ViewNode
                 }
             }
         }
-        let body_h = std.f32.min(eff_rows.to_f32() * ANSI_ROW_H + 4.0, 260.0)
+        let body_h = ansi_viewport(eff_rows)
         v.scroll("ansi-grid", ui.Box { h: .Fixed { pt: body_h }, gap: 0.0 }) { mut v =>
             for r in 0..grid.rows {
                 let spans = ansi_row_spans(grid, r, node.interactive && focused, node.cursorRow ?? grid.rows, node.cursorCol ?? grid.cols)
@@ -333,7 +336,7 @@ priv fn ansi_panel_view(s: State, entry: PluginSlotEntry, node: plugins.ViewNode
         }
         if node.interactive {
             let hint_txt = if focused { "按键将发送给扩展" } else { "点按面板以输入" }
-            v.text_box("ansi-hint", hint_txt, .Fill, .Hug, v.style(ui.Style {
+            v.text_box("ansi-hint", hint_txt, .Fill, .Fixed { pt: 14.0 }, v.style(ui.Style {
                 font: theme_font(s, 10.5, false)
                 color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
             }))

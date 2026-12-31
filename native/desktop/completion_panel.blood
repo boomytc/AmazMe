@@ -6,12 +6,18 @@ priv const MENU_CHROME: f32 = 10.0
 priv fn menu_count(s: State, height: f32, width: f32) -> u64 {
     let gap = body_gap(height)
     let margin = composer_margin(s, width, height) - BODY_BOTTOM
-    let room = transcript_slot(s, height, width) - margin - 60.0 - gap - MENU_CHROME
+    let room = transcript_slot(s, height, width) - margin - 60.0 - gap - menu_chrome(s, height, width)
     let visible = std.f32.max(1.0, std.f32.min(6.0, room / PICK_HEIGHT)).to_u64()
     std.num.max(1u64, std.num.min(visible, s.slash.rows.len()))
 }
 
-priv fn menu_size(s: State, height: f32, width: f32) -> f32 { MENU_CHROME + menu_count(s, height, width).to_f32() * PICK_HEIGHT }
+priv fn menu_chrome(s: State, height: f32, width: f32) -> f32 {
+    MENU_CHROME + with_gap(plugin_regions(s, width, height).menu, 1.0)
+}
+
+priv fn menu_size(s: State, height: f32, width: f32) -> f32 {
+    menu_chrome(s, height, width) + menu_count(s, height, width).to_f32() * PICK_HEIGHT
+}
 
 priv fn mention_detail_text(s: State) -> str {
     let menu = s.slash
@@ -144,6 +150,12 @@ priv fn completion_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
     } else if session {
         v.describe_click_label("引用 ${row.label}")
     } else { v.describe_click_label("${row.kind} ${row.name} ${row.label}") }
+    v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+        match ev.kind {
+            .Wheel { dy, .. } if dy != 0.0 => .Send(.Edit { key: if dy > 0.0 { .Down } else { .Up }, mods: ui.Mods {} })
+            _ => .Pass
+        }
+    }
 }
 
 priv fn slash_menu(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
@@ -159,16 +171,13 @@ priv fn slash_menu(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         for i in first..std.num.min(first + limit, count) {
             completion_row(s, mut v, t, menu.rows[i], i == menu.index, menu.generation)
         }
-        if has_slot_views(s, "composer.suggestions") {
+        let suggestions = plugin_regions(s, v.width(), v.height()).menu
+        if suggestions > 0.0 {
             let sug_w = content_width_for(s, v.width()) - 16.0
             bloodlineui.divider(mut v, "sug-edge", t, false)
-            render_plugin_slot(s, "composer.suggestions", mut v, t, sug_w, false, false)
-        }
-    }
-    v.on_input { move ev =>
-        match ev.kind {
-            .Wheel { dy, .. } if dy != 0.0 => .Send(.Edit { key: if dy > 0.0 { .Down } else { .Up }, mods: ui.Mods {} })
-            _ => .Pass
+            v.scroll("suggestions", ui.Box { h: .Fixed { pt: suggestions } }) { mut v =>
+                render_plugin_slot(s, "composer.suggestions", mut v, t, sug_w, false, false)
+            }
         }
     }
 }
