@@ -8,26 +8,42 @@ priv struct DraftCluster {
     end: u64
     advance: f32
     wide: bool = false
-    latin: bool = false
+    gap_before: bool = false
+    gap_after: bool = false
+    fallback: bool = false
     han: bool = false
     space: bool = false
     opening: bool = false
     closing: bool = false
 }
 
-priv fn draft_cluster(value: str, index: u64, x: f32) -> DraftCluster {
+priv fn draft_cluster(value: str, index: u64, x: f32, prev: DraftCluster) -> DraftCluster {
+    let item = draft_glyph(value, index, x)
+    // Core Text inserts spacing on both sides of a narrow run. The boundary
+    // belongs to the same advance for wrapping, arrow movement and hit tests.
+    if (prev.gap_after && item.han) || (prev.han && item.gap_before) {
+        item.advance += editor_font().size_pt / 8.0
+    }
+    item
+}
+
+priv fn draft_glyph(value: str, index: u64, x: f32) -> DraftCluster {
     let byte = value.byte(index)
     if byte == 9 {
         let tab = 2.0 * editor_font().size_pt
         return DraftCluster { end: index + 1, advance: ((x / tab).floor() + 1.0) * tab - x, space: true }
     }
-    let ascii = byte < 128 && (index + 1 == value.len() || value.byte(index + 1) < 128)
-    let end = if ascii { index + 1 } else { value.next_grapheme(index) }
+    // A following non-ASCII byte may begin a combining mark or the next
+    // character. Only the grapheme boundary determines the current run.
+    let simple = byte < 128 && (index + 1 == value.len() || value.byte(index + 1) < 128)
+    let end = if simple { index + 1 } else { value.next_grapheme(index) }
     let mono = 8.66f32
-    if ascii {
+    if byte < 128 && end == index + 1 {
+        let spaced = (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9') ||
+            byte == '%' || byte == '+' || byte == '/' || byte == '@' || byte == '{' || byte == '}' || byte == '|' || byte == '~'
         return DraftCluster {
             end, advance: mono, space: byte == ' '
-            latin: (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') || (byte >= '0' && byte <= '9')
+            gap_before: spaced || byte == '(', gap_after: spaced || byte == ')'
             opening: byte == '(' || byte == '[' || byte == '{'
             closing: byte == ')' || byte == ']' || byte == '}' || byte == ',' || byte == '!' || byte == '?'
         }
@@ -35,7 +51,11 @@ priv fn draft_cluster(value: str, index: u64, x: f32) -> DraftCluster {
     let cluster = value[index..end]
     let cells = ui.tokens.cluster_width_with(value, index, end, .Unicode)
     let cp = std.text.decode_char(value, index).c
-    let emoji = cells >= 2 && ((cp >= 0x1f000 && cp <= 0x1faff) || cp < 0x2bff)
+    let emoji = (cp >= 0x1f000 && cp <= 0x1faff) || (cells >= 2 && cp < 0x2bff) ||
+        (end - index > 3 && cluster.contains(std.text.from_scalar(0xfe0f)))
+    // A single terminal cell can use an entire em in the fallback font
+    // (enclosed characters, mathematical alphabets and other symbols).
+    let symbol = (cp >= 0x2460 && cp < 0x3000) || cp >= 0x10000
     let opening = match cluster {
         "（" | "《" | "「" | "『" | "【" | "“" | "‘" | "〈" | "(" | "[" | "{" => true
         _ => false
@@ -45,49 +65,107 @@ priv fn draft_cluster(value: str, index: u64, x: f32) -> DraftCluster {
         "”" | "’" | "】" | "〉" | ")" | "]" | "}" | "," | "!" | "?" => true
         _ => false
     }
+    let narrow = cells == 1 && !emoji && !std.text.is_whitespace(cp)
     DraftCluster {
         han: cells >= 2 && !emoji && !opening && !closing
+        gap_before: narrow, gap_after: narrow
+        fallback: !(cp >= 0x4e00 && cp <= 0x9fff && end - index == 3)
         end, wide: cells >= 2, space: byte == ' ', opening, closing
-        advance: if emoji { 20.0 } else if cells >= 2 { editor_font().size_pt } else if cells == 0 { 0.0 } else { mono }
+        advance: if cells == 0 { 0.0 } else if emoji { 20.0 }
+            else if cells >= 2 || symbol { editor_font().size_pt } else { mono }
     }
+}
+
+// The optional limit is a grapheme boundary measured by the host. The same
+// word and punctuation rules apply to both the first pass and a tighter fit.
+priv fn draft_break(value: str, start: u64, width: f32, limit: u64) -> (u64, u64, bool) {
+    let check = false
+    let at = start
+    let x = 0.0f32
+    let cut = start
+    let prev = DraftCluster { end: start, advance: 0.0 }
+    while at < value.len() {
+        if value.byte(at) == 10 || value.byte(at) == 13 { return (at, value.next_grapheme(at), check) }
+        let next = draft_cluster(value, at, x, prev)
+        if at > start && !prev.opening && !next.closing && !next.space &&
+            (prev.space || prev.wide || next.wide || next.opening || prev.closing) { cut = at }
+        if at > start && (at >= limit || x + next.advance > width) {
+            let end = if cut > start { cut } else { at }
+            return (end, end, check)
+        }
+        if next.fallback { check = true }
+        x += next.advance
+        at = next.end
+        prev = next
+    }
+    (at, at, check)
 }
 
 priv fn note_lines(value: str, width: f32) -> Vec<LineRange> {
     let rows: Vec<LineRange> = []
     let start = 0u64
-    let at = 0u64
-    let x = 0.0f32
-    let cut = 0u64
-    let prev = DraftCluster { end: 0, advance: 0.0 }
-    while at < value.len() {
-        if value.byte(at) == 10 || value.byte(at) == 13 {
-            rows.push(LineRange { start, end: at })
-            at = value.next_grapheme(at)
-            start = at
-            x = 0.0
-            continue
-        }
-        let next = draft_cluster(value, at, x)
-        if at > start && !prev.opening && !next.closing && !next.space &&
-            (prev.space || prev.wide || next.wide || next.opening || prev.closing) { cut = at }
-        // Core Text adds an eighth of an em at unspaced Han/Latin boundaries.
-        let gap = if at > start && ((prev.latin && next.han) || (prev.han && next.latin)) { editor_font().size_pt / 8.0 } else { 0.0 }
-        if at > start && x + gap + next.advance > width {
-            // Reconsider the word on its own line. A word wider than a whole line
-            // still makes progress at grapheme boundaries.
-            let end = if cut > start { cut } else { at }
-            rows.push(LineRange { start, end })
-            start = end
-            at = end
-            x = 0.0
-            continue
-        }
-        x += gap + next.advance
-        at = next.end
-        prev = next
+    loop {
+        let (end, next, _) = draft_break(value, start, width, value.len())
+        rows.push(LineRange { start, end })
+        if end == value.len() { break }
+        start = next
     }
-    rows.push(LineRange { start, end: value.len() })
     move rows
+}
+
+// Resolve unusually wide font substitutions against the same host face used
+// for the field. A byte midpoint may lie inside a grapheme, so always work
+// within the row and make progress by one whole grapheme at a minimum.
+priv fn measured_cut(w: ui.Window, run: str, width: f32) -> u64 needs { ui.WindowHost } {
+    let font = editor_font()
+    if run.len() < 2 || w.measure_text(run, font.size_pt, font.face, "") <= width { return run.len() }
+    let lo = run.next_grapheme(0)
+    let hi = run.len()
+    while hi > lo + 1 {
+        let mid = ui.doc.boundary(run, lo + (hi - lo) / 2, .Before)
+        if mid <= lo { break }
+        if w.measure_text(run[0..mid], font.size_pt, font.face, "") <= width { lo = mid }
+        else { hi = mid }
+    }
+    lo
+}
+
+@derive(Copy)
+priv struct MeasuredRow { start: u64 = 0, end: u64 = 0, cut: u64 = 0 }
+
+priv fn native_draft_rows(mut rows: Vec<LineRange>, value: str, width: f32, w: ui.Window) -> bool needs { ui.WindowHost } {
+    let start = 0u64
+    let changed = false
+    // Repeated fragments can alternate as a soft wrap moves through a word.
+    // This small cache borrows only byte ranges and lives for one layout.
+    let recent = [MeasuredRow {}, MeasuredRow {}, MeasuredRow {}, MeasuredRow {}]
+    let slot = 0u64
+    rows.clear()
+    loop {
+        let (end, next, check) = draft_break(value, start, width, value.len())
+        if check && end > start {
+            let run = value[start..end]
+            let cut = for prior in recent {
+                if run == value[prior.start..prior.end] { break prior.cut }
+            } else {
+                let n = measured_cut(w, run, width)
+                recent[slot] = MeasuredRow { start, end, cut: n }
+                slot = (slot + 1) % 4
+                n
+            }
+            if cut < run.len() {
+                let (fit, _, _) = draft_break(value, start, width, start + cut)
+                rows.push(LineRange { start, end: fit })
+                start = fit
+                changed = true
+                continue
+            }
+        }
+        rows.push(LineRange { start, end })
+        if end == value.len() { break }
+        start = next
+    }
+    changed
 }
 
 priv fn draft_rows(e: Editor, value: str, width: f32) -> Vec<LineRange> {
@@ -103,11 +181,12 @@ priv struct DraftStops {
     xs: Vec<f32>
 }
 
-priv fn refresh_draft_stops(mut e: Editor, width: f32, w: ui.Window) needs { ui.WindowHost } {
-    if composing(e) || e.doc.len() == 0 { return }
+priv fn refresh_draft_stops(mut e: Editor, width: f32, w: ui.Window) -> bool needs { ui.WindowHost } {
+    if composing(e) || e.doc.len() == 0 { return false }
     let value = e.doc.text()
+    let reflowed = false
     if e.wrapped.is_empty() || e.wrap_width != width {
-        e.wrapped = note_lines(value, width)
+        reflowed = native_draft_rows(mut e.wrapped, value, width, w)
         e.wrap_width = width
         e.stops.clear()
     }
@@ -115,7 +194,7 @@ priv fn refresh_draft_stops(mut e: Editor, width: f32, w: ui.Window) needs { ui.
     let top = editor_top(line_for(rows.view_of(), e.selected.caret), rows.len())
     let first = top.saturating_sub(1)
     let last = std.num.min(top + EDITOR_ROWS + 1, rows.len())
-    if e.stops.len() == last - first && e.stops[0].row == rows[first] && e.stops[e.stops.len()-1].row == rows[last-1] { return }
+    if e.stops.len() == last - first && e.stops[0].row == rows[first] && e.stops[e.stops.len()-1].row == rows[last-1] { return false }
     e.stops.clear()
     let font = editor_font()
     for i in first..last {
@@ -132,6 +211,7 @@ priv fn refresh_draft_stops(mut e: Editor, width: f32, w: ui.Window) needs { ui.
         if n != bytes.len() { xs.clear() }
         e.stops.push(DraftStops { row, bytes: move bytes, xs: move xs })
     }
+    reflowed
 }
 
 priv fn draft_x(e: Editor, row: LineRange, caret: u64) -> Option<f32> {
@@ -158,11 +238,13 @@ priv fn note_hit(e: Editor, lines: [LineRange], top: u64, x: f32, y: f32) -> u64
     }
     let offset = row.start
     let pos = 0.0f32
+    let prev = DraftCluster { end: row.start, advance: 0.0 }
     while offset < row.end {
-        let next = draft_cluster(e.doc.text(), offset, pos)
+        let next = draft_cluster(e.doc.text(), offset, pos, prev)
         if pos + next.advance * 0.5 >= wanted { break }
         pos += next.advance
         offset = next.end
+        prev = next
     }
     offset
 }

@@ -426,7 +426,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
                     previous_cursor = ui.ImeCursor.inactive()
                 }
                 let text_width = draft_width_for(s, info.w)
-                refresh_draft_stops(mut s.note, text_width, win.sh)
+                if refresh_draft_stops(mut s.note, text_width, win.sh) { win.session.scene.invalidate() }
                 let cursor = input_cursor(s, info, win.sh, win.session.scene)
                 if cursor != previous_cursor && win.sh.set_ime_cursor(cursor) { previous_cursor = cursor }
             }

@@ -33,7 +33,7 @@ test "native draft hit testing and vertical movement follow shaped text even aft
         let sample = "中A中A中A中A 👩‍💻👩‍💻👩‍💻é\t角色"
         let value = std.text.repeat("$sample\n", 9)
         let e = editor(value)
-        refresh_draft_stops(mut e, 440.0, w)
+        let _ = refresh_draft_stops(mut e, 440.0, w)
         assert e.wrapped.len() == 10 && e.stops.len() <= EDITOR_ROWS + 2
         let picked = e.wrapped[7]
         for text in ["中A中A", "中A中A中A中A 👩‍💻", "中A中A中A中A 👩‍💻👩‍💻👩‍💻é"] {
@@ -43,11 +43,11 @@ test "native draft hit testing and vertical movement follow shaped text even aft
             assert hit == expected && ui.doc.boundary(value, hit, .Before) == hit
             assert vertical(e, hit, true, 440.0) == e.wrapped[8].start + text.len()
         }
-        refresh_draft_stops(mut e, 120.0, w)
+        let _ = refresh_draft_stops(mut e, 120.0, w)
         assert e.wrapped.len() > 10 && e.wrap_width == 120.0
         insert(mut e, "新")
         assert e.stops.is_empty() && e.wrapped.is_empty()
-        refresh_draft_stops(mut e, 440.0, w)
+        let _ = refresh_draft_stops(mut e, 440.0, w)
         assert e.wrapped[9].end == value.len() + "新".len()
         e.marked = "临时拼音"
         assert draft_x(e, e.wrapped[9], value.len()).is_none()
@@ -70,7 +70,7 @@ test "a native pointer, selection and IME position all use the presented field a
         scene.prefer(.Instant)
         let _ = scene.step_host(s, mut w)
         let field = box(scene, ui.key("root").child("body").child("composer").child("note"))
-        refresh_draft_stops(mut s.note, draft_width_for(s, 600.0), w)
+        let _ = refresh_draft_stops(mut s.note, draft_width_for(s, 600.0), w)
         let pos = field.x + bloodlineui.CONTROL_INSET + w.measure_text(icons, 14.0, ui.FACE_MONO, "")
         let y = field.y + field.h * 0.5
         scene.input(mut s, .Down { x: pos, y })
@@ -84,5 +84,53 @@ test "a native pointer, selection and IME position all use the presented field a
         assert s.note.selected.start() == icons.len() && s.note.selected.end() == icons.len() + "工作".len()
         scene.input(mut s, .Commit { text: "前", composed: false })
         assert s.note.doc.text() == "${icons}前台" && draft_for(s.book) == s.note.doc.text()
+    }
+}
+
+test "mixed text fits the native field before cursor stops arrive and both axes agree on the same wraps" {
+    provide { ui.WindowHost } {
+        let w = ui.Window.open(1120.0, 760.0, "Draft", .Light, .Headless { scale: .Scale1x })
+        defer w.close()
+        let font = editor_font()
+        let sample = std.text.repeat("中a", 30)
+        let e = editor(sample)
+        let width = draft_width_for(chat_demo(), 1120.0)
+        let initial = note_lines(sample, width)
+        assert initial.len() == 2 && initial[0].end == initial[1].start
+        assert w.measure_text(sample[0..initial[0].end], font.size_pt, font.face, "") <= width
+        let target = "中a中a中a中a中a中a中a中a中a中a中a中a"
+        let x = w.measure_text(target, font.size_pt, font.face, "") + bloodlineui.CONTROL_INSET
+        assert note_hit(e, initial.view_of(), 0, x, EDITOR_INSET) == target.len()
+        let _ = refresh_draft_stops(mut e, width, w)
+        assert e.wrapped == initial && note_hit(e, initial.view_of(), 0, x, EDITOR_INSET) == target.len()
+        assert vertical(e, initial[0].start, true, width) == initial[1].start
+        e.marked = "拼音"
+        assert draft_rows(e, editor_display(e), width).len() == 2 && e.doc.text() == sample
+    }
+}
+
+test "fallback glyphs wrap at measured grapheme boundaries, including line breaks and cached repeats" {
+    provide { ui.WindowHost } {
+        let w = ui.Window.open(1120.0, 760.0, "Draft", .Light, .Headless { scale: .Scale1x })
+        defer w.close()
+        let font = editor_font()
+        for token in ["a中", "中0", "中/a", "中(文)", "é中", "→文", "🛠字", "⑴中", "꧁字", "𝕬中", "㊙️A", "文🧑🏽‍💻"] {
+            let text = std.text.repeat(token, 65)
+            let input = "$text\n\n$text\n"
+            let e = editor(input)
+            for width in [228.0f32, 468.0, 749.0] {
+                let _ = refresh_draft_stops(mut e, width, w)
+                assert !refresh_draft_stops(mut e, width, w)
+                let next = 0u64
+                for row in e.wrapped {
+                    assert row.start == next && ui.doc.boundary(input, row.end, .Before) == row.end
+                    let line = input[row.start..row.end]
+                    assert !line.contains("\n") && w.measure_text(line, font.size_pt, font.face, "") <= width
+                    next = if row.end < input.len() && input.byte(row.end) == 10 { row.end + 1 } else { row.end }
+                }
+                assert next == input.len() && e.wrapped[e.wrapped.len() - 1].start == input.len()
+                assert e.doc.text() == input && e.stops.len() <= EDITOR_ROWS + 2
+            }
+        }
     }
 }

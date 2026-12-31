@@ -68,10 +68,12 @@ priv fn vertical(e: Editor, at: u64, down: bool, width: f32) -> u64 {
     let x = measured ?? 0.0
     if measured.is_none() {
         let i = rows[source].start
+        let prev = DraftCluster { end: i, advance: 0.0 }
         while i < at {
-            let next = draft_cluster(value, i, x)
+            let next = draft_cluster(value, i, x, prev)
             x += next.advance
             i = next.end
+            prev = next
         }
     }
     let pos = note_hit(e, rows.view_of(), target, bloodlineui.CONTROL_INSET + x, EDITOR_INSET)
