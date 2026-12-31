@@ -337,9 +337,6 @@ priv struct ControlState {
     editing_override_key: str = ""
     override_ctx_draft: str = ""
     override_out_draft: str = ""
-    // Live official balances (zero background polling)
-    balances: Vec<providers.BalanceSnapshot> = []
-    balance_loading: bool = false
     // Shortcuts & Archived Sessions Manager state
     shortcuts_category: str = "all"
     shortcuts_query: str = ""
@@ -420,8 +417,10 @@ priv fn next_control_id(mut s: State, tag: str) -> str {
     "ctl-$tag-${std.perf.now_ns()}-${s.controls.rpc_seq}"
 }
 
+priv const CONTROL_QUEUE_LIMIT: u64 = 16
+
 priv fn enqueue_control_rpc(mut s: State, move req: agent.Request) {
-    if s.controls.pending_rpc.len() >= 16 { return }
+    if s.controls.pending_rpc.len() >= CONTROL_QUEUE_LIMIT { return }
     if req.id.is_empty() && !agent.mutates(req.op) {
         for existing in s.controls.pending_rpc {
             if existing.op == req.op && existing.session == req.session && existing.call == req.call &&
@@ -578,7 +577,7 @@ priv fn model_is_disabled(prefs: providers.ModelPrefs, provider: str, model_id: 
     false
 }
 
-priv fn enqueue_balance_fetches(mut s: State) {
+priv fn enqueue_balance_fetches(mut s: State, reason: providers.BalanceReason = .Settings) {
     let candidates = Vec.new<str>()
     if !s.controls.provider_catalog.is_empty() {
         for c in s.controls.provider_catalog {
@@ -594,14 +593,7 @@ priv fn enqueue_balance_fetches(mut s: State) {
             }
         }
     }
-    let queued = false
-    for prov in candidates {
-        if provider_is_configured(s, prov) {
-            enqueue_control_rpc(mut s, agent.Request { op: "fetch_balance", model: prov.clone() })
-            queued = true
-        }
-    }
-    if queued { s.controls.balance_loading = true }
+    for prov in candidates { request_balance(mut s, prov, reason) }
 }
 
 priv fn load_right_pane(mut s: State) {
@@ -671,6 +663,7 @@ priv fn reset_controls_for_session(mut s: State) {
     s.controls.policy_audits.clear()
     s.controls.schedules.clear()
     s.controls.automation = agent.AutomationRecord {}
+    for e in mut s.context_monitor.quota.entries { e.in_flight = false }
     s.controls.pending_rpc.retain(|r: agent.Request| -> bool { r.op == "set_prefs" || r.op == "set_model" })
     s.controls.status_line = ""
     s.controls.right_git_entries.clear()
@@ -697,6 +690,7 @@ priv fn pending_model_switch(s: State) -> bool {
 }
 
 priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent.Reply) {
+    if req.op == "fetch_balance" { receive_balance(mut s, req, reply); return }
     if req.op == "usage_detail" && stale_usage(s, req, reply) { discard_usage(mut s, req); return }
     if req.op == "plugin_state_push" { pop_plugin_state_push(mut s, req) }
     if req.op == "plugin_commands_load" || req.op == "plugin_command_run" {
@@ -737,7 +731,6 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         }
         if req.op == "plugin_views_list" { s.plugin_ui.views_dirty = false }
         if req.op == "plugin_dialog_pending" { s.plugin_ui.dialogs_dirty = false }
-        if req.op == "fetch_balance" { s.controls.balance_loading = false }
         if req.op == "prefs" && req.text == "ui_prefs" { s.controls.ui_prefs_loaded = true; s.controls.ui_prefs_pending = false }
         if req.op == "prefs" && req.text == "extensions" { s.controls.ext_prefs_loaded = true; s.controls.ext_prefs_pending = false }
         if req.op == "prefs" && req.text.is_empty() { s.controls.model_prefs_loaded = true; s.controls.model_prefs_pending = false }
@@ -802,6 +795,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             s.controls.providers_status_pending = false
             if decode_opt<ProvidersStatusPayload>(reply.content) is .Some(payload) {
                 for entry in payload.providers {
+                    if !entry.configured && provider_is_configured(s, entry.id) { forget_balance(mut s, entry.id) }
                     s.controls.provider_configured.insert(entry.id.clone(), entry.configured)
                     if entry.id == "deepseek" {
                         s.conversation.configured = entry.configured
@@ -854,22 +848,6 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 } else if !res.error.is_empty() {
                     s.controls.status_line = "连接失败：${res.error}"
                 }
-            }
-        }
-        "fetch_balance" => {
-            s.controls.balance_loading = false
-            if decode_opt<providers.BalanceSnapshot>(reply.content) is .Some(snap) {
-                let updated = for i in 0..s.controls.balances.len() {
-                    if s.controls.balances[i].provider == snap.provider {
-                        s.controls.balances[i] = snap.clone()
-                        break true
-                    }
-                } else { false }
-                if !updated { s.controls.balances.push(snap.clone()) }
-                let now_ms = std.perf.now_ns() / 1_000_000
-                let _ = providers.begin_balance_fetch(mut s.context_monitor.quota, snap.provider, "default", now_ms)
-                providers.finish_balance_fetch(mut s.context_monitor.quota, snap.provider, reply.seq, snap, now_ms)
-                sync_plugin_state_broadcasts(mut s)
             }
         }
         "extensions_list" => {
@@ -1183,6 +1161,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 } else { false }
                 s.controls.oauth_states.insert(pid.clone(), ost.clone())
                 if ost.stored_in_keychain || ost.status == "completed" {
+                    forget_balance(mut s, pid)
                     s.controls.provider_configured.insert(pid.clone(), true)
                     s.controls.status_line = "$pid OAuth 凭据已存入 macOS 钥匙串"
                     s.controls.providers_status_loaded = false
@@ -1264,6 +1243,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             if decode_opt<ProviderOAuthRefreshPayload>(reply.content) is .Some(or) {
                 let pid = providers.canonical_provider_id(if or.provider.is_empty() { req.model.clone() } else { or.provider.clone() })
                 if or.ok {
+                    forget_balance(mut s, pid)
                     s.controls.provider_configured.insert(pid.clone(), true)
                     s.controls.status_line = "已刷新 $pid OAuth 令牌并更新钥匙串"
                 } else if !or.error.is_empty() {
@@ -1507,6 +1487,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             if !vault.valid_provider(provider) { return }
             let idx = ensure_provider_config(mut s.model_picker.prefs, provider)
             s.model_picker.prefs.providers[idx].enabled = !s.model_picker.prefs.providers[idx].enabled
+            if !s.model_picker.prefs.providers[idx].enabled { forget_balance(mut s, provider) }
             save_model_prefs(mut s, "pen")
         }
         .EditProviderBaseUrl { provider, url } => {
@@ -1516,6 +1497,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             if !vault.valid_provider(provider) { return }
             let url = (s.controls.provider_url_drafts.get(provider) ?? "").trim()
             let idx = ensure_provider_config(mut s.model_picker.prefs, provider)
+            if s.model_picker.prefs.providers[idx].base_url != url { forget_balance(mut s, provider) }
             s.model_picker.prefs.providers[idx].base_url = url.clone()
             save_model_prefs(mut s, "purl")
         }
@@ -1774,9 +1756,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             enqueue_control_rpc(mut s, agent.Request { op: "providers_status", expected: "refresh" })
             enqueue_provider_catalog_refresh(mut s)
         }
-        .RefreshBalances => {
-            enqueue_balance_fetches(mut s)
-        }
+        .RefreshBalances => enqueue_balance_fetches(mut s, .Refresh)
         .RefreshExtensions => {
             enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
         }
@@ -2088,9 +2068,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 recompute_context_window(mut s)
                 request_usage_detail(mut s)
                 let prov = s.model_picker.selected_provider.clone()
-                if providers.balance_endpoint(prov).is_some() && provider_is_configured(s, prov) {
-                    enqueue_control_rpc(mut s, agent.Request { op: "fetch_balance", model: prov })
-                }
+                request_balance(mut s, prov, .Panel)
             }
         }
         .SelectContextScope { scope } => {
@@ -2099,9 +2077,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .RefreshContext => {
             request_usage_detail(mut s)
             let prov = s.model_picker.selected_provider.clone()
-            if providers.balance_endpoint(prov).is_some() && provider_is_configured(s, prov) {
-                enqueue_control_rpc(mut s, agent.Request { op: "fetch_balance", model: prov })
-            }
+            request_balance(mut s, prov, .Refresh)
         }
         .CompactContext => {
             s.context_monitor.open = false

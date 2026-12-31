@@ -131,6 +131,7 @@ priv fn balance_source_badge(quality: str) -> str {
     match quality {
         "official" => "官方"
         "estimated" => "估算"
+        "extension" => "扩展"
         _ => quality.clone()
     }
 }
@@ -556,86 +557,86 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                     hint_for(mut v, exact, t)
                 }
             }
-            if !mon.quota.entries.is_empty() {
+            if balance_entry(s, spec.provider) is .Some(e) {
                 v.col("quota-section", ui.Box { gap: 6.0 }) { mut v =>
-                    for e in mon.quota.entries {
-                        let snap = e.snapshot
-                        let status_ink = if e.in_flight { t.accent }
-                            else if snap.ok { t.success }
-                            else { t.warning }
-                        let src_badge = balance_source_badge(snap.source_quality)
-                        let total_micros = snap.available_micros.saturating_add(snap.used_micros)
-                        let qbar_w = std.f32.max(120.0, bar_w - 20.0)
-                        v.col("quota:${e.provider}", ui.Box {
-                            gap: 5.0, pad: ui.Insets.xy(10.0, 8.0), style: inner_st
-                        }) { mut v =>
-                            v.row("head", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                                dot(mut v, status_ink)
-                                line(mut v, "name", "${provider_display_name(e.provider)} 账户余额", t.text, 12.0, true)
-                                if !src_badge.is_empty() {
-                                    v.row("source", ui.Box {
-                                        w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets.xy(5.0, 0.0)
-                                        style: v.style(ui.Style {
-                                            overlay: true, radius: 5.0, squircle: true, corners: .Squircle
-                                            bg: .Some(ui.Color.from_rgb(status_ink, if t.dark { 0.16 } else { 0.11 }))
-                                        })
-                                    }) { mut v =>
-                                        v.text_box("t", src_badge, .Hug, .Hug, v.style(ui.Style {
-                                            overlay: true, font: ui.Font { size_pt: 10.5, face: ui.FACE_MEDIUM }
-                                            color: .Some(bloodlineui.color(status_ink)), text_trim: .Cap
-                                        }))
-                                    }
-                                }
-                                let bal_text = if e.in_flight { "查询中…" }
-                                    else if snap.ok { format_currency_micros(snap.currency, snap.available_micros) }
-                                    else { "暂不可用" }
-                                v.text_box("bal", bal_text, .Hug, .Hug, v.style(ui.Style {
-                                    overlay: true, font: tabular_font(12.5, true)
-                                    color: .Some(bloodlineui.color(status_ink)), text_trim: .Cap
-                                }))
-                            }
-                            if snap.ok && snap.used_micros > 0 && total_micros > 0 {
-                                let used_w = std.f32.max(3.0, qbar_w * (snap.used_micros.to_f32() / total_micros.to_f32()))
-                                let avail_w = std.f32.max(0.0, qbar_w - used_w)
-                                v.row("usage-bar", ui.Box {
-                                    w: .Fixed { pt: qbar_w }, h: .Fixed { pt: 4.0 }, gap: 1.0
-                                    style: v.style(ui.Style { overlay: true, radius: 2.0, bg: .Some(bloodlineui.color(t.raised)) })
+                    let snap = e.snapshot
+                    let stale = (e.failures > 0 || !s.online) && snap.ok
+                    let status_ink = if e.in_flight { t.accent }
+                        else if snap.ok && !stale { t.success }
+                        else { t.warning }
+                    let src_badge = if stale { "上次查询" } else if !snap.ok { "" } else { balance_source_badge(snap.source_quality) }
+                    let total_micros = snap.available_micros.saturating_add(snap.used_micros)
+                    let qbar_w = std.f32.max(120.0, bar_w - 20.0)
+                    v.col("quota:${e.provider}", ui.Box {
+                        gap: 5.0, pad: ui.Insets.xy(10.0, 8.0), style: inner_st
+                    }) { mut v =>
+                        v.row("head", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                            dot(mut v, status_ink)
+                            line(mut v, "name", "${provider_display_name(e.provider)} 账户余额", t.text, 12.0, true)
+                            if !src_badge.is_empty() {
+                                v.row("source", ui.Box {
+                                    w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets.xy(5.0, 0.0)
+                                    style: v.style(ui.Style {
+                                        overlay: true, radius: 5.0, squircle: true, corners: .Squircle
+                                        bg: .Some(ui.Color.from_rgb(status_ink, if t.dark { 0.16 } else { 0.11 }))
+                                    })
                                 }) { mut v =>
-                                    v.row("used", ui.Box {
-                                        w: .Fixed { pt: used_w }, h: .Fixed { pt: 4.0 }
-                                        style: v.style(ui.Style { overlay: true, radius: 2.0, bg: .Some(bloodlineui.color(t.accent)) })
-                                    }) { mut _v => {} }
-                                    if avail_w >= 3.0 {
-                                        v.row("avail", ui.Box {
-                                            w: .Fixed { pt: avail_w }, h: .Fixed { pt: 4.0 }
-                                            style: v.style(ui.Style { overlay: true, radius: 2.0, bg: .Some(bloodlineui.color(t.success)) })
-                                        }) { mut _v => {} }
-                                    }
+                                    v.text_box("t", src_badge, .Hug, .Hug, v.style(ui.Style {
+                                        overlay: true, font: ui.Font { size_pt: 10.5, face: ui.FACE_MEDIUM }
+                                        color: .Some(bloodlineui.color(status_ink)), text_trim: .Cap
+                                    }))
                                 }
-                                v.row("sub", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                                    v.text_box("used-lbl", "已用 ${format_currency_micros(snap.currency, snap.used_micros)}",
-                                        .Fill, .Hug, v.style(ui.Style {
-                                            overlay: true, font: tabular_font(11.0, false)
-                                            color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-                                        }))
-                                    v.text_box("avail-lbl", "可用 ${format_currency_micros(snap.currency, snap.available_micros)}",
-                                        .Hug, .Hug, v.style(ui.Style {
-                                            overlay: true, font: tabular_font(11.0, false)
-                                            color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-                                        }))
-                                }
-                            } else if !snap.ok && !snap.error.is_empty() {
-                                line(mut v, "err", snap.error, t.muted, 11.0, false)
                             }
+                            let bal_text = if e.in_flight { "查询中…" }
+                                else if snap.ok { format_currency_micros(snap.currency, snap.available_micros) }
+                                else { "暂不可用" }
+                            v.text_box("bal", bal_text, .Hug, .Hug, v.style(ui.Style {
+                                overlay: true, font: tabular_font(12.5, true)
+                                color: .Some(bloodlineui.color(status_ink)), text_trim: .Cap
+                            }))
+                        }
+                        if snap.ok && snap.used_micros > 0 && total_micros > 0 {
+                            let used_w = std.f32.max(3.0, qbar_w * (snap.used_micros.to_f32() / total_micros.to_f32()))
+                            let avail_w = std.f32.max(0.0, qbar_w - used_w)
+                            v.row("usage-bar", ui.Box {
+                                w: .Fixed { pt: qbar_w }, h: .Fixed { pt: 4.0 }, gap: 1.0
+                                style: v.style(ui.Style { overlay: true, radius: 2.0, bg: .Some(bloodlineui.color(t.raised)) })
+                            }) { mut v =>
+                                v.row("used", ui.Box {
+                                    w: .Fixed { pt: used_w }, h: .Fixed { pt: 4.0 }
+                                    style: v.style(ui.Style { overlay: true, radius: 2.0, bg: .Some(bloodlineui.color(t.accent)) })
+                                }) { mut _v => {} }
+                                if avail_w >= 3.0 {
+                                    v.row("avail", ui.Box {
+                                        w: .Fixed { pt: avail_w }, h: .Fixed { pt: 4.0 }
+                                        style: v.style(ui.Style { overlay: true, radius: 2.0, bg: .Some(bloodlineui.color(t.success)) })
+                                    }) { mut _v => {} }
+                                }
+                            }
+                            v.row("sub", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                                v.text_box("used-lbl", "已用 ${format_currency_micros(snap.currency, snap.used_micros)}",
+                                    .Fill, .Hug, v.style(ui.Style {
+                                        overlay: true, font: tabular_font(11.0, false)
+                                        color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                                    }))
+                                v.text_box("avail-lbl", "可用 ${format_currency_micros(snap.currency, snap.available_micros)}",
+                                    .Hug, .Hug, v.style(ui.Style {
+                                        overlay: true, font: tabular_font(11.0, false)
+                                        color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                                    }))
+                            }
+                        } else if !e.in_flight && !snap.ok && !snap.error.is_empty() {
+                            line(mut v, "err", balance_error(snap.error), t.muted, 11.0, false)
                         }
                     }
                 }
-            } else if providers.balance_endpoint(spec.provider).is_some() {
+            } else if providers.balance_endpoint(spec.provider).is_some() || registry_balance(s, spec.provider) {
                 v.row("quota-empty", ui.Box {
                     h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: inner_st
                 }) { mut v =>
                     dot(mut v, t.muted)
-                    line(mut v, "hint", "${provider_display_name(spec.provider)} · 待刷新余额", t.muted, 11.5, false)
+                    let hint = if provider_is_configured(s, spec.provider) { "待刷新余额" } else { "未配置凭据" }
+                    line(mut v, "hint", "${provider_display_name(spec.provider)} · $hint", t.muted, 11.5, false)
                 }
             } else if providers.is_local_provider(spec.provider) {
                 v.row("quota-local", ui.Box {

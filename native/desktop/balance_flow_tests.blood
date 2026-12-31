@@ -1,0 +1,112 @@
+namespace desktop
+
+test "context registers the balance request before dispatch and reuses it only for this account" {
+    let s = chat_demo()
+    act(mut s, control(.ToggleContextMonitor))
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    assert req.op == "fetch_balance" && req.model == "deepseek"
+    assert s.context_monitor.quota.entries.len() == 1 && s.context_monitor.quota.entries[0].in_flight
+    act(mut s, control(.RefreshContext))
+    assert s.controls.pending_rpc.len() == 1
+    let snap = providers.BalanceSnapshot { provider: "deepseek", ok: true, available_micros: 100_000, fetched_at: 1_900_000_000_000 }
+    control_rpc_received(mut s, req, agent.Reply { status: "ok", seq: 200, content: std.json.encode(snap) })
+    assert !s.context_monitor.quota.entries[0].in_flight && s.context_monitor.quota.entries[0].snapshot == snap
+    act(mut s, control(.ClosePopovers))
+    act(mut s, control(.ToggleContextMonitor))
+    assert next_control_rpc(s).is_none()
+    s.setup.stage = .Saving
+    key_outcome_result(mut s, KeyOutcome { provider: "deepseek", delete: false, ok: true })
+    assert s.context_monitor.quota.entries.is_empty()
+    act(mut s, control(.RefreshContext))
+    let .Some(fresh) = next_control_rpc(s) else { assert false; return }
+    assert fresh.op == "fetch_balance" && req != fresh
+    control_rpc_received(mut s, req, agent.Reply { status: "ok", seq: 200, content: std.json.encode(snap) })
+    assert s.context_monitor.quota.entries.len() == 1 && s.context_monitor.quota.entries[0].in_flight
+    assert !s.context_monitor.quota.entries[0].snapshot.ok
+    assert next_control_rpc(s) == .Some(fresh)
+}
+
+priv fn balance_reply(provider: str, amount: u64) -> agent.Reply {
+    let data = providers.BalanceSnapshot { provider: provider.clone(), available_micros: amount, ok: true }
+    agent.Reply { status: "ok", seq: 200, content: std.json.encode(data) }
+}
+
+test "a replacement account must discard even an already-dispatched read and never publish its value" {
+    let s = chat_demo()
+    s.model_picker.account_key = "a"
+    request_balance(mut s, "deepseek", .Settings)
+    let .Some(old) = next_control_rpc(s) else { assert false; return }
+    s.model_picker.account_key = "b"
+    assert balance_entry(s, "deepseek").is_none() && balance_snapshots(s).is_empty()
+    request_balance(mut s, "deepseek", .Settings)
+    control_rpc_received(mut s, old, balance_reply("deepseek", 456))
+    assert !build_state_topic_json(s, "usage.balance").contains("456") && querying_balances(s)
+    let .Some(fresh) = next_control_rpc(s) else { assert false; return }
+    control_rpc_received(mut s, fresh, balance_reply("deepseek", 789))
+    assert build_state_topic_json(s, "usage.balance").contains("789")
+    assert !querying_balances(s)
+    forget_balance(mut s, "deepseek")
+    assert balance_snapshots(s).is_empty() && next_control_rpc(s).is_none()
+}
+
+test "each provider finishes separately and one failed manual refresh does not publish a stale value as fresh" {
+    let s = chat_demo()
+    s.controls.provider_configured.insert("openrouter", true)
+    request_balance(mut s, "deepseek", .Settings)
+    request_balance(mut s, "openrouter", .Settings)
+    assert s.controls.pending_rpc.len() == 2 && querying_balances(s)
+    let second = s.controls.pending_rpc[1].clone()
+    control_rpc_received(mut s, second, balance_reply("openrouter", 1234))
+    assert querying_balances(s) && balance_snapshots(s).len() == 1
+    let .Some(first) = next_control_rpc(s) else { assert false; return }
+    control_rpc_received(mut s, first, balance_reply("openrouter", 88))
+    assert !querying_balances(s)
+    assert balance_entry(s, "deepseek") is .Some(rejected) && !rejected.snapshot.ok && rejected.failures == 1
+    request_balance(mut s, "openrouter", .Refresh)
+    let .Some(retry) = next_control_rpc(s) else { assert false; return }
+    let rate = providers.BalanceSnapshot { provider: "openrouter", error: "rate_limit" }
+    control_rpc_received(mut s, retry, agent.Reply { status: "ok", seq: 429, content: std.json.encode(rate) })
+    assert balance_entry(s, "openrouter") is .Some(stale) && stale.snapshot.available_micros == 1234 && stale.failures == 1
+    assert !build_state_topic_json(s, "usage.balance").contains("1234")
+    request_balance(mut s, "openrouter", .Refresh)
+    assert next_control_rpc(s).is_none() && !querying_balances(s)
+}
+
+test "closing the context panel leaves no automatic polling or stuck requests on transport loss" {
+    let s = chat_demo()
+    request_balance(mut s, "deepseek", .Panel)
+    assert next_control_rpc(s).is_none()
+    act(mut s, control(.ToggleContextMonitor))
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    act(mut s, control(.ClosePopovers))
+    chat_received(mut s, req, s.revision, agent.Reply { status: "offline" }, 10_000)
+    assert !s.online && !querying_balances(s) && next_control_rpc(s).is_none()
+    s.online = true
+    act(mut s, .Tick)
+    assert next_control_rpc(s).is_none()
+    forget_balance(mut s, "deepseek")
+    for i in 0..CONTROL_QUEUE_LIMIT {
+        enqueue_control_rpc(mut s, agent.Request { op: "show", session: "s$i" })
+    }
+    request_balance(mut s, "deepseek", .Settings)
+    assert !querying_balances(s)
+    s.controls.pending_rpc.clear()
+    request_balance(mut s, "deepseek", .Settings)
+    assert querying_balances(s)
+    reset_controls_for_session(mut s)
+    assert !querying_balances(s)
+}
+
+test "cancelled account reads cannot take a replacement offline or leave a blank balance on screen" {
+    let s = chat_demo()
+    request_balance(mut s, "deepseek", .Settings)
+    let .Some(old) = next_control_rpc(s) else { assert false; return }
+    reset_controls_for_session(mut s)
+    assert balance_entry(s,"deepseek").is_none()
+    request_balance(mut s, "deepseek", .Settings)
+    let .Some(newer) = next_control_rpc(s) else { assert false; return }
+    chat_received(mut s, old, s.revision, agent.Reply { status: "offline" }, 100)
+    assert s.online && next_control_rpc(s) == .Some(newer.clone()) && querying_balances(s)
+    chat_received(mut s, newer, s.revision, balance_reply("deepseek", 1500), 101)
+    assert balance_entry(s,"deepseek") is .Some(e) && e.snapshot.available_micros == 1500
+}

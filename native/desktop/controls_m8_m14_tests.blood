@@ -844,7 +844,7 @@ test "providers manager, live probe discovery, balances, extensions_list, shortc
         status: "ok", seq: 200
         content: "{\"provider\":\"deepseek\",\"ok\":true,\"currency\":\"CNY\",\"available_micros\":42500000,\"used_micros\":0,\"reset_at\":0,\"fetched_at\":1,\"source_quality\":\"official\",\"error\":\"\"}"
     })
-    assert s.controls.balances.len() == 1 && format_balance_amount("CNY", s.controls.balances[0].available_micros) == "¥42.50"
+    assert balance_snapshots(s).len() == 1 && format_balance_amount("CNY", balance_snapshots(s)[0].available_micros) == "¥42.50"
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let arch = settings_key.child("archived-manager").child("grp:/demo/AmazMe").child("row:arch-1")

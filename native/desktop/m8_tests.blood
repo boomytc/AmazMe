@@ -178,7 +178,7 @@ test "context monitor renders fixed USD cost, currency balances with usage bar a
     assert scene.rect_of(cm.child("quota-empty")).is_some()
 
     s.context_monitor.quota.entries.push(providers.BalanceEntry {
-        provider: "openrouter"
+        provider: "openrouter", account_hash: "default"
         snapshot: providers.BalanceSnapshot {
             provider: "openrouter", ok: true, currency: "USD"
             available_micros: 15_000_000, used_micros: 5_000_000, source_quality: "official"
@@ -187,6 +187,12 @@ test "context monitor renders fixed USD cost, currency balances with usage bar a
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let qrow = cm.child("quota-section").child("quota:openrouter")
+    assert scene.rect_of(qrow).is_none() && scene.rect_of(cm.child("quota-empty")).is_some()
+    s.model_picker.selected_provider = "openrouter"
+    s.model_picker.selected_model = "demo"
+    s.controls.provider_configured.insert("openrouter", true)
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(qrow.child("head").child("source")).is_some()
     assert scene.rect_of(qrow.child("usage-bar").child("used")).is_some()
     assert scene.rect_of(qrow.child("usage-bar").child("avail")).is_some()

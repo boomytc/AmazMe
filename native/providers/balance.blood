@@ -157,10 +157,14 @@ pub struct QuotaTracker {
     pub visible: bool = false
 }
 
+@derive(Copy)
+pub enum BalanceReason { Panel, Settings, Refresh }
+
 /// Returns true if a new network fetch should start (deduplicating concurrent
 /// requests, honoring exponential backoff, and doing zero polling when hidden).
-pub fn begin_balance_fetch(mut tracker: QuotaTracker, provider: str, account_hash: str, now_ms: u64) -> bool {
-    if !tracker.visible || balance_endpoint(provider).is_none() { return false }
+pub fn begin_balance_fetch(mut tracker: QuotaTracker, provider: str, account_hash: str, now_ms: u64,
+    reason: BalanceReason = .Panel, registry_usage: bool = false) -> bool {
+    if (reason is .Panel && !tracker.visible) || (!registry_usage && balance_endpoint(provider).is_none()) { return false }
     let canon = canonical_provider_id(provider)
     for i in 0..tracker.entries.len() {
         if canonical_provider_id(tracker.entries[i].provider) == canon {
@@ -169,10 +173,10 @@ pub fn begin_balance_fetch(mut tracker: QuotaTracker, provider: str, account_has
                 return true
             }
             if tracker.entries[i].in_flight { return false }
-            if now_ms < tracker.entries[i].next_allowed_at { return false }
-            if tracker.entries[i].snapshot.ok && now_ms.saturating_sub(tracker.entries[i].snapshot.fetched_at) < tracker.refresh_ms {
-                return false
-            }
+            // next_allowed_at uses the local monotonic clock. fetched_at comes
+            // from the service's wall clock and cannot be compared with it.
+            let manual = reason is .Refresh && tracker.entries[i].failures == 0
+            if !manual && now_ms < tracker.entries[i].next_allowed_at { return false }
             tracker.entries[i].in_flight = true
             return true
         }
@@ -185,17 +189,18 @@ pub fn finish_balance_fetch(mut tracker: QuotaTracker, provider: str, status: u6
     let canon = canonical_provider_id(provider)
     for i in 0..tracker.entries.len() {
         if canonical_provider_id(tracker.entries[i].provider) != canon { continue }
+        if !tracker.entries[i].in_flight || !same_provider(provider, snap.provider) { return }
         tracker.entries[i].in_flight = false
         if snap.ok && status == 200 {
             tracker.entries[i].snapshot = snap.clone()
             tracker.entries[i].failures = 0
-            tracker.entries[i].next_allowed_at = now_ms + tracker.refresh_ms
+            tracker.entries[i].next_allowed_at = now_ms.saturating_add(tracker.refresh_ms)
         } else {
             tracker.entries[i].failures += 1
             let shift = std.num.min(tracker.entries[i].failures, 6)
             let base = if status == 429 || status == 403 { 30_000u64 } else { 10_000u64 }
             let backoff = std.num.min(base * (1u64 << shift), 1_800_000u64)
-            tracker.entries[i].next_allowed_at = now_ms + backoff
+            tracker.entries[i].next_allowed_at = now_ms.saturating_add(backoff)
             if !tracker.entries[i].snapshot.ok { tracker.entries[i].snapshot = snap.clone() }
         }
         return

@@ -146,6 +146,7 @@ priv fn key_outcome_result(mut s: State, outcome: KeyOutcome) {
     let prov = key_provider_slug(outcome.provider)
     s.setup.deleting = false
     s.setup.delete_pending = ""
+    if outcome.ok { forget_balance(mut s, prov) }
     if outcome.delete {
         s.setup.stage = if outcome.ok { .Deleted } else { .Failed }
         if outcome.ok {

@@ -685,7 +685,7 @@ priv fn build_state_topic_json(s: State, topic: str) -> str {
             "{\"tokens\":${m.context_tokens},\"contextWindow\":${m.context_window},\"context_window\":${m.context_window},\"percent\":$pct_str,\"fill_bps\":${m.fill_bps},\"session_cost_micros\":${m.session_cost_micros}}"
         }
         "usage.balance" => {
-            "{\"balances\":${std.json.encode(s.controls.balances)}}"
+            "{\"balances\":${std.json.encode(balance_snapshots(s))}}"
         }
         "theme" => {
             let dark = if s.book.dark { "true" } else { "false" }

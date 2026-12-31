@@ -399,6 +399,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
 priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move reply: agent.Reply, now: u64) {
     s.busy = false
     if evidence_op(req.op) { evidence_received(mut s, req, revision, move reply, now); return }
+    if req.op == "fetch_balance" && !s.controls.pending_rpc.contains(req) { return }
     if req.op == "usage_detail" && stale_usage(s, req, reply) { discard_usage(mut s, req); return }
     if !s.book.chat { return }
     if plugin_session_rpc(req.op) && (req.session != s.book.session || revision < s.plugin_ui.session_revision) { return }
@@ -421,6 +422,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     // A worker refusal (including failed skill expansion) is a reply.
     // Only transport or protocol loss leaves delivery unconfirmed.
     if reply.status == "offline" || reply.status == "version" {
+        if req.op == "fetch_balance" { receive_balance(mut s, req, reply) }
         if showing_inbox(s) { reset_inbox(mut s) }
         if names || catalog { s.slash = Slash {} }
         if req.op == "plugin_commands_load" || req.op == "plugin_command_run" {

@@ -157,38 +157,45 @@ priv fn usage_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         }
     }
 
-    // 2. Official Provider Balances Card (fetched on-demand when opening Usage, zero background polling)
+    // 2. Balances are loaded on demand. A refresh never hides the last known value.
+    let loading = querying_balances(s)
+    let balances = balance_rows(s)
     v.col("balances-card", ui.Box {
         gap: 10.0, pad: ui.Insets.all(16.0)
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
         v.row("bal-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             line(mut v, "title", "供应商余额", t.text, 14.0, true)
-            hint_for(mut v, "按需查询官方只读余额接口（DeepSeek / OpenRouter / Moonshot / MiniMax）", t)
-            icon_button(mut v, "refresh-bal", if s.controls.balance_loading { .Busy } else { .Refresh },
-                if s.controls.balance_loading { "正在查询余额…" } else { "刷新供应商余额" }, t,
-                bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: s.controls.balance_loading || !s.online },
+            hint_for(mut v, "只在查看用量或主动刷新时查询已配置的供应商", t)
+            icon_button(mut v, "refresh-bal", if loading { .Busy } else { .Refresh },
+                if loading { "正在查询余额…" } else { "刷新供应商余额" }, t,
+                bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: loading || !s.online },
                 control(.RefreshBalances))
         }
-        if s.controls.balances.is_empty() {
-            body_text(mut v, "empty", "点击刷新查询官方余额。", t)
+        if balances.is_empty() {
+            body_text(mut v, "empty", if !s.online { "服务离线，暂时无法查询余额" } else { "暂无余额信息" }, t)
         } else {
-            for bi in 0..s.controls.balances.len() {
+            for bi in 0..balances.len() {
                 if bi > 0 { bloodlineui.divider(mut v, "bal-div:$bi", t, false) }
-                let bal = s.controls.balances[bi]
-                v.row("bal:${bal.provider}", ui.Box {
+                let entry = balances[bi]
+                let bal = entry.snapshot
+                let stale = (entry.failures > 0 || !s.online) && bal.ok
+                v.row("bal:${entry.provider}", ui.Box {
                     gap: 8.0, align: .Center, h: .Fixed { pt: 34.0 }, pad: ui.Insets.xy(4.0, 0.0)
                     style: v.style(ui.Style {
                         radius: row_radius(s), squircle: true, corners: .Squircle
                         bg: .Some(ui.Color.clear()), hover_bg: .Some(glass_hover_bg(t))
                     })
                 }) { mut v =>
-                    dot(mut v, if bal.ok { t.success } else { t.warning })
-                    line(mut v, "prov", key_provider_label(bal.provider), t.text, 13.0, false)
-                    if bal.ok {
+                    dot(mut v, if entry.in_flight { t.accent } else if bal.ok && !stale { t.success } else { t.warning })
+                    line(mut v, "prov", key_provider_label(entry.provider), t.text, 13.0, false)
+                    if entry.in_flight && !bal.ok {
+                        bloodlineui.text(mut v, "pending", "查询中…", t, bloodlineui.Text { size: 12.0, muted: true })
+                    } else if bal.ok {
                         let avail = format_balance_amount(bal.currency, bal.available_micros)
-                        v.text_box("avail", "可用 $avail", .Hug, .Hug, v.style(ui.Style {
-                            font: tabular_font(13.0, true), color: .Some(bloodlineui.color(t.success)), text_trim: .Cap
+                        let label = if stale || entry.in_flight { "上次可用 $avail" } else { "可用 $avail" }
+                        v.text_box("avail", label, .Hug, .Hug, v.style(ui.Style {
+                            font: tabular_font(13.0, true), color: .Some(bloodlineui.color(if stale { t.muted } else { t.success })), text_trim: .Cap
                         }))
                         if bal.used_micros > 0 {
                             let used = format_balance_amount(bal.currency, bal.used_micros)
@@ -197,12 +204,7 @@ priv fn usage_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                             }))
                         }
                     } else {
-                        let err = match bal.error {
-                            "unconfigured" => "未配置密钥"
-                            "unsupported" => "暂不支持余额查询"
-                            _ => if bal.error.is_empty() { "查询失败" } else { bal.error.clone() }
-                        }
-                        v.text_box("err", err, .Hug, .Hug, v.style(ui.Style {
+                        v.text_box("err", balance_error(bal.error), .Hug, .Hug, v.style(ui.Style {
                             font: theme_font(s, 12.0, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                         }))
                     }

@@ -685,3 +685,16 @@ test "encode_openai_chat honors ModelCompat supports_store, requires_tool_result
     assert enc2.body.contains("\"store\":false")
     assert !enc2.body.contains("\"content\":null")
 }
+
+test "balance expiry uses a single local clock and a registry usage contract can opt in" {
+    let tracker = QuotaTracker {}
+    assert !begin_balance_fetch(mut tracker, "demo-cloud", "a", 50, .Settings)
+    assert begin_balance_fetch(mut tracker, "demo-cloud", "a", 50, .Settings, true)
+    let snap = BalanceSnapshot { ok: true, provider: "demo-cloud", fetched_at: 1_900_000_000_000 }
+    finish_balance_fetch(mut tracker, "demo-cloud", 200, snap, 100)
+    assert !begin_balance_fetch(mut tracker, "demo-cloud", "a", 60_099, .Settings, true)
+    assert begin_balance_fetch(mut tracker, "demo-cloud", "a", 60_100, .Settings, true)
+    finish_balance_fetch(mut tracker, "demo-cloud", 429, BalanceSnapshot { provider: "demo-cloud" }, 60_200)
+    assert !begin_balance_fetch(mut tracker, "demo-cloud", "a", 65_000, .Refresh, true)
+    assert begin_balance_fetch(mut tracker, "demo-cloud", "a", 120_200, .Refresh, true)
+}

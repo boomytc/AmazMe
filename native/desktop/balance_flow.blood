@@ -1,0 +1,100 @@
+namespace desktop
+
+priv fn registry_balance(s: State, provider: str) -> bool {
+    for p in s.controls.provider_catalog {
+        if providers.same_provider(p.info.id, provider) { return p.usage.supported }
+    }
+    false
+}
+
+priv fn balance_entry(s: State, provider: str) -> Option<providers.BalanceEntry> {
+    for e in s.context_monitor.quota.entries {
+        if e.account_hash == s.model_picker.account_key && providers.same_provider(e.provider, provider) &&
+            (e.in_flight || !e.snapshot.provider.is_empty()) {
+            return .Some(e.clone())
+        }
+    }
+    .None
+}
+
+priv fn balance_snapshots(s: State) -> Vec<providers.BalanceSnapshot> {
+    let snapshots = Vec.new<providers.BalanceSnapshot>()
+    for e in s.context_monitor.quota.entries {
+        if e.account_hash == s.model_picker.account_key && !e.snapshot.provider.is_empty() {
+            // A failed refresh may leave a labeled last-known value on screen.
+            // A subscriber must not mistake it for a successful new observation.
+            if e.failures > 0 && e.snapshot.ok {
+                snapshots.push(providers.BalanceSnapshot { provider: e.provider.clone(), error: "stale" })
+            } else { snapshots.push(e.snapshot.clone()) }
+        }
+    }
+    move snapshots
+}
+
+priv fn balance_rows(s: State) -> Vec<providers.BalanceEntry> {
+    let rows = Vec.new<providers.BalanceEntry>()
+    for e in s.context_monitor.quota.entries {
+        if e.account_hash == s.model_picker.account_key && (e.in_flight || !e.snapshot.provider.is_empty()) {
+            rows.push(e.clone())
+        }
+    }
+    move rows
+}
+
+priv fn querying_balances(s: State) -> bool {
+    for e in s.context_monitor.quota.entries {
+        if e.in_flight && e.account_hash == s.model_picker.account_key { return true }
+    }
+    false
+}
+
+priv fn request_balance(mut s: State, provider: str, reason: providers.BalanceReason) {
+    let prov = providers.canonical_provider_id(provider)
+    let account = s.model_picker.account_key.clone()
+    let changed = for e in s.context_monitor.quota.entries {
+        if e.account_hash != account && providers.same_provider(e.provider, prov) { break true }
+    } else { false }
+    if changed { forget_balance(mut s, prov) }
+    if !s.online || s.controls.pending_rpc.len() >= CONTROL_QUEUE_LIMIT ||
+        !provider_is_configured(s, prov) || !provider_is_enabled(s.model_picker.prefs, prov) { return }
+    let known = registry_balance(s, prov)
+    if !providers.begin_balance_fetch(mut s.context_monitor.quota, prov, account,
+        std.perf.now_ns() / 1_000_000, reason, known) { return }
+    let ticket = next_control_id(mut s, "balance")
+    enqueue_control_rpc(mut s, agent.Request { op: "fetch_balance", model: prov, expected: ticket })
+}
+
+// All balance reads carry a unique ticket. Discarding a provider drops both
+// the last snapshot and the right of a delayed reply to repopulate it.
+priv fn forget_balance(mut s: State, provider: str) {
+    providers.invalidate_account(mut s.context_monitor.quota, provider)
+    s.controls.pending_rpc.retain(|q: agent.Request| -> bool {
+        q.op != "fetch_balance" || !providers.same_provider(q.model, provider)
+    })
+    sync_plugin_state_broadcasts(mut s)
+}
+
+priv fn receive_balance(mut s: State, req: agent.Request, reply: agent.Reply) {
+    if !s.controls.pending_rpc.contains(req) { return }
+    pop_matching_rpc(mut s, req)
+    let .Some(entry) = balance_entry(s, req.model) else { return }
+    if !entry.in_flight { return }
+    let snap = if reply.status == "ok" &&
+        decode_opt<providers.BalanceSnapshot>(reply.content) is .Some(b) && providers.same_provider(b.provider, req.model) &&
+        (!b.ok || reply.seq == 200) { b.clone() }
+        else { providers.BalanceSnapshot { provider: req.model.clone(), error: "unavailable" } }
+    providers.finish_balance_fetch(mut s.context_monitor.quota, req.model, reply.seq, snap, std.perf.now_ns() / 1_000_000)
+    sync_plugin_state_broadcasts(mut s)
+}
+
+priv fn balance_error(code: str) -> str {
+    match code {
+        "unconfigured" => "未配置凭据"
+        "unsupported" => "暂不支持余额查询"
+        "rate_limit" | "rate_limited" => "查询频繁，请稍后重试"
+        "auth" | "unauthorized" => "请检查凭据"
+        "timeout" => "查询超时"
+        "malformed" => "无法识别余额数据"
+        _ => "暂时无法查询余额"
+    }
+}
