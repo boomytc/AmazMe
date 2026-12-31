@@ -336,6 +336,8 @@ All Pi 1.12.0 lifecycle & mutating hooks are supported:
 
 ---
 
+A plugin withdrawing an unanswered dialog with a string request ID may send a `ui.dialog_cancel` notification with `{"id": string}` on the same connection. It has no reply. An explicit `timeoutMs` still applies while the host pauses the execution budget of an interactive command, shortcut or UI event. A dialog belonging to a session can only be listed and answered in that session. A selection must match a supplied option exactly.
+
 ## 7. Read-Only State Topics (`StateTopic`)
 
 All 7 canonical topics use the following JSON schemas in `state.changed` notifications and `state.get` / `state.subscribe` responses:

@@ -896,3 +896,19 @@ test "only session-bound Pi custom input can pause a call" {
         }
     }
 }
+
+test "waiting on a dialog preserves only the interactive parent's remaining work budget" {
+    let slots = SlotRegistry {}
+    for method in ["command.execute", "shortcut.trigger", "ui.event", "provider.stream_request", "tool.execute", "session.hook"] {
+        let call = PendingRpcCall { method: method.clone(), started_ns: 1000, timeout_ns: 500,
+            pending_dialog: .Some(PendingUiDialog { kind: "confirm", timeout_ms: 400 }) }
+        update_view_wait(mut call, slots, 1150)
+        update_view_wait(mut call, slots, 5800)
+        let input = method == "command.execute" || method == "shortcut.trigger" || method == "ui.event"
+        assert (call.view_wait_ns == 1150) == input
+        call.pending_dialog = .None
+        update_view_wait(mut call, slots, 6100)
+        assert call.view_wait_ns == 0
+        assert call.timeout_ns == (if input { 5450u64 } else { 500u64 })
+    }
+}

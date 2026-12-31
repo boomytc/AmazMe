@@ -750,37 +750,41 @@ priv fn handle_plugin_ui_event(mut a: Assistant, req: agent.Request) -> agent.Re
     }
 }
 
+priv fn dialog_visible(d: plugins.PendingUiDialog, session: str) -> bool {
+    d.session_id.is_empty() || d.session_id == session
+}
+
 priv fn handle_plugin_dialog_pending(a: Assistant, req: agent.Request) -> agent.Reply {
     let dialogs = Vec.new<plugins.PendingUiDialog>()
     if a.plugins.active_oauth is .Some(flow) && flow.rpc is .Some(rpc) && rpc.pending_dialog is .Some(dlg) {
-        if req.session.is_empty() || dlg.session_id.is_empty() || dlg.session_id == req.session {
+        if dialog_visible(dlg, req.session) {
             dialogs.push(dlg.clone())
         }
     }
     for ar in a.plugins.active_rpcs {
         if ar.rpc.pending_dialog is .Some(dlg) {
-            if req.session.is_empty() || dlg.session_id.is_empty() || dlg.session_id == req.session {
+            if dialog_visible(dlg, req.session) {
                 dialogs.push(dlg.clone())
             }
         }
     }
     for st in a.plugins.active_streams {
         if st.rpc.pending_dialog is .Some(dlg) {
-            if req.session.is_empty() || dlg.session_id.is_empty() || dlg.session_id == req.session {
+            if dialog_visible(dlg, req.session) {
                 dialogs.push(dlg.clone())
             }
         }
     }
     for ev in a.plugins.active_tool_call_evals {
         if ev.rpc is .Some(rpc) && rpc.pending_dialog is .Some(dlg) {
-            if req.session.is_empty() || dlg.session_id.is_empty() || dlg.session_id == req.session {
+            if dialog_visible(dlg, req.session) {
                 dialogs.push(dlg.clone())
             }
         }
     }
     for pt in a.plugins.active_plugin_tools {
         if pt.rpc.pending_dialog is .Some(dlg) {
-            if req.session.is_empty() || dlg.session_id.is_empty() || dlg.session_id == req.session {
+            if dialog_visible(dlg, req.session) {
                 dialogs.push(dlg.clone())
             }
         }
@@ -804,7 +808,7 @@ priv fn handle_plugin_dialog_reply(mut a: Assistant, req: agent.Request) -> agen
 
     // 1. Check active OAuth flow
     if a.plugins.active_oauth.take() is .Some(f) {
-        let matched = if f.rpc is .Some(r) && r.pending_dialog is .Some(d) { d.dialog_id == p.dialog_id } else { false }
+        let matched = if f.rpc is .Some(r) && r.pending_dialog is .Some(d) { d.dialog_id == p.dialog_id && dialog_visible(d, req.session) } else { false }
         if matched {
             if f.rpc.take() is .Some(r) {
                 accepted = a.plugins.sup.answer_dialog(mut r, res)
@@ -828,7 +832,7 @@ priv fn handle_plugin_dialog_reply(mut a: Assistant, req: agent.Request) -> agen
     // 2. Check active async RPCs
     if !accepted {
         for i in 0..a.plugins.active_rpcs.len() {
-            let matched = if a.plugins.active_rpcs[i].rpc.pending_dialog is .Some(d) { d.dialog_id == p.dialog_id } else { false }
+            let matched = if a.plugins.active_rpcs[i].rpc.pending_dialog is .Some(d) { d.dialog_id == p.dialog_id && dialog_visible(d, req.session) } else { false }
             if matched {
                 accepted = a.plugins.sup.answer_dialog(mut a.plugins.active_rpcs[i].rpc, res)
                 break
@@ -839,7 +843,7 @@ priv fn handle_plugin_dialog_reply(mut a: Assistant, req: agent.Request) -> agen
     // 3. Check active streams
     if !accepted {
         for i in 0..a.plugins.active_streams.len() {
-            let matched = if a.plugins.active_streams[i].rpc.pending_dialog is .Some(d) { d.dialog_id == p.dialog_id } else { false }
+            let matched = if a.plugins.active_streams[i].rpc.pending_dialog is .Some(d) { d.dialog_id == p.dialog_id && dialog_visible(d, req.session) } else { false }
             if matched {
                 accepted = a.plugins.sup.answer_dialog(mut a.plugins.active_streams[i].rpc, res)
                 break
@@ -851,7 +855,7 @@ priv fn handle_plugin_dialog_reply(mut a: Assistant, req: agent.Request) -> agen
     if !accepted {
         for i in 0..a.plugins.active_tool_call_evals.len() {
             let matched = if a.plugins.active_tool_call_evals[i].rpc is .Some(r) && r.pending_dialog is .Some(d) {
-                d.dialog_id == p.dialog_id
+                d.dialog_id == p.dialog_id && dialog_visible(d, req.session)
             } else { false }
             if matched {
                 if a.plugins.active_tool_call_evals[i].rpc.take() is .Some(r) {
@@ -866,7 +870,7 @@ priv fn handle_plugin_dialog_reply(mut a: Assistant, req: agent.Request) -> agen
     // 5. Check active async plugin tool executions (`tool.execute`)
     if !accepted {
         for i in 0..a.plugins.active_plugin_tools.len() {
-            let matched = if a.plugins.active_plugin_tools[i].rpc.pending_dialog is .Some(d) { d.dialog_id == p.dialog_id } else { false }
+            let matched = if a.plugins.active_plugin_tools[i].rpc.pending_dialog is .Some(d) { d.dialog_id == p.dialog_id && dialog_visible(d, req.session) } else { false }
             if matched {
                 accepted = a.plugins.sup.answer_dialog(mut a.plugins.active_plugin_tools[i].rpc, res)
                 break

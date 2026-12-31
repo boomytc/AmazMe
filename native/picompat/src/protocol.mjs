@@ -162,6 +162,9 @@ export class JsonRpcPeer {
 		return new Promise((resolve, reject) => {
 			let timeoutHandle = null;
 			let abortHandler = null;
+			const withdrawDialog = () => {
+				if (method === "ui.dialog") this.notifyHost("ui.dialog_cancel", { id });
+			};
 
 			const cleanup = () => {
 				if (timeoutHandle !== null) {
@@ -190,6 +193,7 @@ export class JsonRpcPeer {
 					const pending = this.pendingOutgoing.get(id);
 					if (!pending) return;
 					this.pendingOutgoing.delete(id);
+					withdrawDialog();
 					pending.reject(new RpcError(ERROR_CODES.TIMEOUT, `Host RPC "${method}" timed out`));
 				}, options.timeoutMs);
 			}
@@ -205,6 +209,7 @@ export class JsonRpcPeer {
 					const pending = this.pendingOutgoing.get(id);
 					if (!pending) return;
 					this.pendingOutgoing.delete(id);
+					withdrawDialog();
 					pending.reject(new RpcError(ERROR_CODES.CANCELLED, `Host RPC "${method}" aborted`));
 				};
 				options.signal.addEventListener("abort", abortHandler, { once: true });

@@ -176,6 +176,7 @@ pub struct PendingRpcCall {
     pub frames_seen: u64 = 0
     pub handled_dialog: bool = false
     pub view_wait_ns: u64 = 0
+    pub dialog_deadline_ns: u64 = 0
     pub pending_dialog: Option<PendingUiDialog> = .None
     pub stream_events: Vec<str> = []
     pub oauth_auth_urls: Vec<str> = []
@@ -807,6 +808,7 @@ pub struct PluginProcess {
     pub tool_update_queues: Map<str, Vec<str>> = Map.new()
     pub oauth_auth_urls: Vec<str> = []
     pub pending_dialogs: Vec<PendingUiDialog> = []
+    pub dialog_callbacks: Map<str, str> = Map.new()
     pub preset_dialog_approved_ids: Vec<str> = []
 }
 
@@ -1381,7 +1383,15 @@ priv fn PluginSupervisor.pump_process(
 
         match parsed.kind {
             .Notification => {
-                if parsed.method == "provider.stream_chunk" {
+                if parsed.method == "ui.dialog_cancel" {
+                    // Only the sending process can withdraw one of its own callbacks.
+                    let id = extract_json_str_field(parsed.params_json, "id")
+                    if !id.is_empty() && has_capability(rt.processes.view_linear()[idx].granted_capabilities, "ui:dialogs") {
+                        let cb = std.json.encode(id)
+                        rt.processes[idx].pending_dialogs.retain(|d: PendingUiDialog| -> bool { d.cb_id_raw != cb })
+                        if rt.processes[idx].dialog_callbacks.remove(cb).is_some() { rt.host.ui_dirty = true }
+                    }
+                } else if parsed.method == "provider.stream_chunk" {
                     let sid = extract_json_str_field(parsed.params_json, "streamId")
                     if rt.processes.view_linear()[idx].active_stream_ids.contains(sid) {
                         let q = rt.processes[idx].stream_queues.lookup(sid) ?? []
@@ -1450,7 +1460,7 @@ priv fn PluginSupervisor.pump_process(
                         }
                         continue
                     }
-                    let did = "dlg-${rt.host.next_dialog_seq}"
+                    let did = "dlg-${std.sys.Clock.now()}-${rt.host.next_dialog_seq}"
                     rt.host.next_dialog_seq += 1
                     let meta = DialogMeta {
                         dialog_id: did, plugin_id, session_id
@@ -2143,6 +2153,10 @@ priv fn PluginSupervisor.drain_call_queues(mut rt: PluginSupervisor, mut call: P
 // repaint from a different event may end or steal the suspended request.
 priv fn update_view_wait(mut call: PendingRpcCall, slots: SlotRegistry, now_ns: u64) {
     if call.method != "command.execute" && call.method != "shortcut.trigger" && call.method != "ui.event" { return }
+    if call.pending_dialog.is_some() {
+        if call.view_wait_ns == 0 { call.view_wait_ns = now_ns }
+        return
+    }
     for entry in slots.entries {
         if entry.waiting_request.is_empty() || entry.waiting_request != call.req_id_str ||
             entry.node.kind != "ansi_panel" || !entry.node.interactive ||
@@ -2156,6 +2170,25 @@ priv fn update_view_wait(mut call: PendingRpcCall, slots: SlotRegistry, now_ns: 
     }
 }
 
+priv fn PluginSupervisor.live_dialog(rt: PluginSupervisor, call: PendingRpcCall, dlg: PendingUiDialog) -> bool {
+    let .Some(idx) = rt.find_process_index(call.key) else { return false }
+    let proc = rt.processes.view_linear()[idx]
+    if !(proc.dialog_callbacks.lookup(dlg.cb_id_raw) is .Some(id) && id == dlg.dialog_id) ||
+        !proc.active_async_req_ids.contains(call.req_id_str) { return false }
+    for frame in proc.pending_responses { if frame.id_raw == call.req_id_str { return false } }
+    true
+}
+
+priv fn PluginSupervisor.release_dialog(mut rt: PluginSupervisor, mut call: PendingRpcCall) {
+    if call.pending_dialog is .Some(dlg) && rt.find_process_index(call.key) is .Some(idx) &&
+        rt.processes.view_linear()[idx].dialog_callbacks.lookup(dlg.cb_id_raw) is .Some(id) && id == dlg.dialog_id {
+        let _ = rt.processes[idx].dialog_callbacks.remove(dlg.cb_id_raw)
+    }
+    call.pending_dialog = .None
+    call.dialog_deadline_ns = 0
+    rt.host.ui_dirty = true
+}
+
 /// Advances an in-flight async JSON-RPC call non-blockingly using the per-process demultiplexer.
 /// Parks `ui.dialog` requests into `call.pending_dialog` instead of blocking or cancelling.
 pub fn PluginSupervisor.step_call(
@@ -2163,20 +2196,20 @@ pub fn PluginSupervisor.step_call(
     mut call: PendingRpcCall,
     now_ms: u64,
 ) -> RpcPollStatus needs { std.sys.Process, std.sys.Clock } {
-    if call.pending_dialog is .Some(dlg) {
-        if std.sys.Clock.now().saturating_sub(call.started_ns) >= call.timeout_ns {
-            rt.cancel_call(mut call)
-            return .Failed { err: .Timeout }
-        }
-        return .WaitingDialog { dialog: dlg.clone() }
-    }
     let tick_ns = std.sys.Clock.now()
+    if call.pending_dialog is .Some(dlg) {
+        if !rt.live_dialog(call, dlg) { rt.release_dialog(mut call) }
+        else if call.dialog_deadline_ns != 0 && tick_ns >= call.dialog_deadline_ns {
+            let _ = rt.answer_dialog(mut call, UiDialogResult { cancelled: true })
+        }
+    }
     update_view_wait(mut call, rt.host.slots, tick_ns)
     if call.view_wait_ns == 0 && tick_ns.saturating_sub(call.started_ns) >= call.timeout_ns {
         rt.cancel_call(mut call)
         return .Failed { err: .Timeout }
     }
 
+    if call.pending_dialog is .Some(dlg) { return .WaitingDialog { dialog: dlg.clone() } }
     // Check already-buffered queues and completed responses BEFORE reading more from stdout
     // so an already-received response is delivered even if the child exits right after.
     rt.drain_call_queues(mut call)
@@ -2231,6 +2264,13 @@ pub fn PluginSupervisor.step_call(
             if parent_id.is_empty() || parent_id == call.req_id_str {
                 if (try rt.processes[idx].pending_dialogs.remove(di)) is .Ok(dlg) {
                     call.pending_dialog = .Some(dlg.clone())
+                    rt.processes[idx].dialog_callbacks.insert(dlg.cb_id_raw.clone(), dlg.dialog_id.clone())
+                    let now = std.sys.Clock.now()
+                    if dlg.timeout_ms != 0 {
+                        let remaining = dlg.timeout_ms.saturating_sub(now_ms.saturating_sub(dlg.created_ms))
+                        call.dialog_deadline_ns = now.saturating_add(remaining.saturating_mul(1_000_000))
+                    }
+                    update_view_wait(mut call, rt.host.slots, now)
                     return .WaitingDialog { dialog: move dlg }
                 }
                 break
@@ -2247,17 +2287,21 @@ pub fn PluginSupervisor.answer_dialog(
     result: UiDialogResult,
 ) -> bool needs { std.sys.Process, std.sys.Clock } {
     let .Some(dlg) = call.pending_dialog.clone() else { return false }
-    call.pending_dialog = .None
+    if !rt.live_dialog(call, dlg) { rt.release_dialog(mut call); return false }
+    let expired = call.dialog_deadline_ns != 0 && std.sys.Clock.now() >= call.dialog_deadline_ns
+    let answer = if expired || result.cancelled { UiDialogResult { cancelled: true } } else { result.clone() }
+    if !answer.cancelled && dlg.kind == "select" && !dlg.options.contains(answer.value) { return false }
+    rt.release_dialog(mut call)
+    update_view_wait(mut call, rt.host.slots, std.sys.Clock.now())
     let .Some(idx) = rt.find_process_index(dlg.process_key) else { return false }
-    let frame_opt: Option<str> = try encode_result_raw(dlg.cb_id_raw, std.json.encode(result))
+    let frame_opt: Option<str> = try encode_result_raw(dlg.cb_id_raw, std.json.encode(answer))
     let .Some(frame) = frame_opt else { return false }
     if !(try write_frame_to_child(mut rt.processes[idx].child, frame, 5_000_000_000)).is_ok() {
         rt.isolate_crash(dlg.process_key, "failed sending dialog reply")
         return false
     }
-    if !result.cancelled && (dlg.kind != "confirm" || result.confirmed) {
+    if !answer.cancelled && (dlg.kind != "confirm" || answer.confirmed) {
         call.handled_dialog = true
     }
-    rt.host.ui_dirty = true
-    true
+    !expired
 }

@@ -527,6 +527,19 @@ export default function (pi) {
 		},
 	});
 
+
+	pi.registerCommand("pi-dialog-next", {
+		description: "Cancel an old prompt and await a new selection",
+		async handler(mode, ctx) {
+			const controller = new AbortController();
+			if (mode === "abort") setTimeout(() => controller.abort(), 150);
+			const opts = mode === "abort" ? { signal: controller.signal } : { timeout: 150 };
+			const first = await ctx.ui.confirm("First " + mode, "Cancel this confirmation", opts);
+			const second = await ctx.ui.select("Second " + mode, ["one", "two"]);
+			pi.appendEntry("pi-dialog-" + mode, { first, second });
+		},
+	});
+
 	// 5. Interactive ctx.ui.custom() command closed concurrently via ui.event(ansi_key) on the SAME session process!
 	pi.registerCommand("pi-custom-modal", {
 		description: "Open interactive custom ANSI component",
@@ -996,6 +1009,12 @@ def run_e2e(bindir: Path):
                 "Pi Confirm pending dialog",
             )
             dlg_id = pi_dlgs[0]["dialog_id"]
+            for index, session in enumerate((s1, "")):
+                pending = json.loads(client.agent("plugin_dialog_pending", session=session)["content"])
+                assert all(d["dialog_id"] != dlg_id for d in pending["dialogs"])
+                wrong = client.agent("plugin_dialog_reply", id=f"other-{index}", session=session,
+                                     text=json.dumps(dict(dialog_id=dlg_id, cancelled=True)))
+                assert not json.loads(wrong["content"])["accepted"]
             dlg_rep = json.loads(
                 client.agent("plugin_dialog_reply", id="dr-1", session=s2, text=json.dumps({"dialog_id": dlg_id, "cancelled": False, "confirmed": True}))["content"]
             )
@@ -1012,6 +1031,26 @@ def run_e2e(bindir: Path):
             assert any(v["slot"] == "composer.controls" for v in pi_views["views"]), pi_views
             assert any("Pi confirm=true" in n["message"] for n in pi_views["notifications"]), pi_views
             print("[e2e] 5a. Real picompat ctx.ui.confirm dialog + widget + notify + appendEntry/setLabel passed")
+
+            for mode in ("abort", "timeout"):
+                run = client.agent("plugin_command_run", id="next-" + mode, session=s2,
+                                   text=json.dumps(dict(name="pi-dialog-next", args=mode)))
+                assert run["status"] == "ok"
+                def next_choice():
+                    dialogs = json.loads(client.agent("plugin_dialog_pending", session=s2)["content"])["dialogs"]
+                    assert not any(d["title"] == "First " + mode for d in dialogs) or len(dialogs) == 1
+                    return next((d["dialog_id"] for d in dialogs if d["title"] == "Second " + mode), None)
+
+                chosen = until(next_choice, "next choice after " + mode, seconds=5)
+                for answer in ("missing", "two"):
+                    res = client.agent("plugin_dialog_reply", id=mode + "-" + answer, session=s2,
+                                       text=json.dumps(dict(dialog_id=chosen, confirmed=True, value=answer)))
+                    assert json.loads(res["content"])["accepted"] == (answer == "two")
+                until(lambda: any(e["custom_type"] == "pi-dialog-" + mode and
+                                  json.loads(e["data"]) == dict(first=False, second="two")
+                                  for e in json.loads(client.agent("session_custom_entries", session=s2)["content"])),
+                      "only the current dialog receives a valid option")
+            print("[e2e] Cross-session dialog isolation, abort/timeout followed by a new selector passed")
 
             # 5a2. P0 #7 Multiplexing: concurrent `command.execute` (ctx.ui.custom()) + `ui.event` (ansi_key) on SAME session process!
             cm_rep = client.agent("plugin_command_run", id="pcmd-custom", session=s2, text=json.dumps({"name": "pi-custom-modal", "args": ""}))
