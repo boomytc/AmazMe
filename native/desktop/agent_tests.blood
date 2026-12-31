@@ -105,7 +105,7 @@ test "an approval remains separate from focus and disappears as soon as its boun
     assert scene.rect_of(approve).is_none()
     act(mut s, decision(c, call, "approve"))
     assert s.conversation.plan.is_none()
-    click(mut scene, mut s, body.child("status").child("review"))
+    click(mut scene, mut s, body.child("status").child(request_control(s, "review")))
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert s.conversation.panel == "review" && scene.rect_of(approve).is_some()
     scene.input(mut s, .Focus { id: approve })
@@ -117,7 +117,7 @@ test "an approval remains separate from focus and disappears as soon as its boun
     assert s.conversation.panel.is_empty() && s.conversation.plan.is_none()
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, body.child("status").child("review"))
+    click(mut scene, mut s, body.child("status").child(request_control(s, "review")))
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, approve)
     assert s.conversation.plan is .Some(cmd) && cmd.call == "id" && cmd.seal == "v2" && cmd.expected == "run"

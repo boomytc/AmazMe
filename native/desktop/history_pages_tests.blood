@@ -84,7 +84,7 @@ test "pinned history watches the current question and revokes stale approvals wi
     let sh = ui.FakeShell {}
     let body = ui.key("root").child("body")
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    assert scene.rect_of(body.child("status").child("review")).is_some()
+    assert scene.rect_of(body.child("status").child(request_control(s, "review"))).is_some()
     act(mut s, decision(c, call, "approve"))
     assert s.conversation.plan.is_none()
     act(mut s, inspect_call(c, call))
@@ -102,7 +102,7 @@ test "pinned history watches the current question and revokes stale approvals wi
     assert s.conversation.plan.is_none() && s.conversation.panel.is_empty() && s.conversation.history.unread
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    assert scene.rect_of(body.child("status").child("reply")).is_some()
+    assert scene.rect_of(body.child("status").child(request_control(s, "reply"))).is_some()
     assert s.conversation.scroll == 130.0 && s.conversation.messages[0].seq == 53
 }
 

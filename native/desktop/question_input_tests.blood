@@ -1,0 +1,134 @@
+namespace desktop
+
+priv fn prompt_fixture(second: bool) -> agent.Session {
+    let q = agent.Question { at: if second { 9 } else { 5 }, call: if second { "b" } else { "a" },
+        text: if second { "保留哪些文件？" } else { "采用何种格式？" },
+        options: if second { ["全部", "仅文档"] } else { ["CSV", "JSON"] } }
+    agent.Session { id: "s", folder: "/demo", phase: "question", seq: q.at, run: "r", question: .Some(move q) }
+}
+
+test "a physical press cannot follow a reused answer slot to the next question" {
+    provide { ui.WindowHost } {
+        let win = ui.Window.open(600.0, 520.0, "Answer", .Light, .Headless { scale: .Scale1x })
+        defer win.close()
+        let dock = ui.key("root").child("body").child("status").child("reply-dock")
+        for next in [true, false] {
+            let s = seeded_chat(prompt_fixture(false))
+            act(mut s, .Typed { value: "对话草稿" })
+            let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let _ = scene.step_host(s, mut win)
+            let old = dock.child(request_control(s, "opt:0"))
+            let r = box(scene, old)
+            let x = r.x + r.w / 2.0
+            let y = r.y + r.h / 2.0
+            scene.input(mut s, .Move { x, y })
+            scene.input(mut s, .Down { x, y })
+            let _ = scene.step_host(s, mut win)
+            assert scene.focused() == old
+            install_chat(mut s, agent.Reply { status: "ok", view: .Some(prompt_fixture(next)) })
+            scene.invalidate()
+            let _ = scene.step_host(s, mut win)
+            let fresh = dock.child(request_control(s, "opt:0"))
+            let b = box(scene, fresh)
+            assert x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h
+            scene.input(mut s, .Up { x, y })
+            if next {
+                assert s.conversation.plan.is_none() && old != fresh && scene.focused() != fresh
+                scene.input(mut s, .Activate { id: old })
+                assert s.conversation.plan.is_none()
+                click(mut scene, mut s, fresh)
+            }
+            let .Some(req) = s.conversation.plan else { assert false; return }
+            assert req.op == "answer" && req.call == (if next { "b" } else { "a" })
+            assert req.text == (if next { "全部" } else { "CSV" }) && s.note.doc.text() == "对话草稿"
+        }
+    }
+}
+
+test "the reply dock ignores held Enter and Space while an explicit key still answers once" {
+    provide { ui.WindowHost } {
+        let win = ui.Window.open(600.0, 520.0, "Answer", .Dark, .Headless { scale: .Scale1x })
+        defer win.close()
+        let dock = ui.key("root").child("body").child("status").child("reply-dock")
+        for code in [ui.engine.HOST_KEY_ENTER, ui.engine.HOST_KEY_SPACE] {
+            let s = seeded_chat(prompt_fixture(false))
+            let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let _ = scene.step_host(s, mut win)
+            let id = dock.child(request_control(s, "opt:0"))
+            scene.input(mut s, .Focus { id })
+            let _ = scene.step_host(s, mut win)
+            let held = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: ui.engine.MOD_REPEAT, a: code, b: 0, t_ns: 1 }
+            let _ = win.route_event(held, mut scene, mut s)
+            assert s.conversation.plan.is_none() && scene.focused() == id
+            let _ = win.route_event(ui.engine.HostEvent { mods: 0u32, t_ns: 2, ..held }, mut scene, mut s)
+            assert s.conversation.plan is .Some(req) && req.op == "answer" && req.call == "a" && req.text == "CSV"
+        }
+    }
+}
+
+test "answer form fill and send preserve their hints and reject key repeats at both steps" {
+    provide { ui.WindowHost } {
+        let win = ui.Window.open(600.0, 520.0, "Answer", .Light, .Headless { scale: .Scale1x })
+        defer win.close()
+        let s = seeded_chat(prompt_fixture(false))
+        let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let body = ui.key("root").child("body")
+        let _ = scene.step_host(s, mut win)
+        click(mut scene, mut s, body.child("status").child(request_control(s, "reply")))
+        let _ = scene.step_host(s, mut win)
+        let row = body.child(request_control(s, "question")).child("choice:1")
+        let send = body.child("composer").child("commands").child(request_control(s, "start"))
+        for id in [row, send] {
+            scene.input(mut s, .Focus { id })
+            let _ = scene.step_host(s, mut win)
+            assert scene.focused() == id && s.hint.owner == id && s.hint.keyboard
+            let held = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: ui.engine.MOD_REPEAT,
+                a: ui.engine.HOST_KEY_ENTER, b: 0, t_ns: 1 }
+            let _ = win.route_event(held, mut scene, mut s)
+            assert s.conversation.plan.is_none() && s.note.doc.text() == (if id == row { "" } else { "JSON" })
+            scene.input(mut s, .Key { key: .Enter })
+            let _ = scene.step_host(s, mut win)
+            if id == row { assert s.note.doc.text() == "JSON" && s.conversation.plan.is_none() }
+        }
+        assert s.conversation.plan is .Some(req) && req.op == "answer" && req.call == "a" && req.text == "JSON"
+    }
+}
+
+test "pending action slots cannot open or dismiss a replacement at the same position" {
+    let body = ui.key("root").child("body").child("status")
+    for op in ["reply", "dismiss", "review"] {
+        let c = prompt_fixture(false)
+        let next = prompt_fixture(true)
+        if op == "review" {
+            let p = agent.Call { id: "x", name: "write", seal: "one", preview: "需要核对" }
+            c = agent.Session { phase: "approval", pending: .Some(p.clone()), question: .None, ..move c }
+            next = agent.Session { pending: .Some(agent.Call { seal: "two", ..move p }), seq: 6, ..c.clone() }
+        }
+        let s = seeded_chat(move c)
+        let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        let parent = if op == "dismiss" { body.child("reply-dock") } else { body }
+        let id = parent.child(request_control(s, op))
+        let r = box(scene, id)
+        let x = r.x + r.w / 2.0
+        let y = r.y + r.h / 2.0
+        scene.input(mut s, .Down { x, y })
+        install_chat(mut s, agent.Reply { status: "ok", view: .Some(move next) })
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        let fresh = parent.child(request_control(s, op))
+        assert id != fresh && scene.rect_of(fresh).is_some()
+        scene.input(mut s, .Up { x, y })
+        assert s.book.intent == "send" && s.dismissed_question.is_none() && s.conversation.panel.is_empty()
+        assert !blocked(s)
+    }
+}

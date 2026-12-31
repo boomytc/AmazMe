@@ -52,7 +52,7 @@ test "the entire option row fills only its answer draft and a second click canno
         let scene = ui.Scene.open<Msg>(1024, width, 520.0)
         scene.prefer(.Instant)
         let sh = ui.FakeShell {}
-        let area = ui.key("root").child("body").child("question")
+        let area = ui.key("root").child("body").child(request_control(s, "question"))
         let row = area.child("choice:1")
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         let frame = box(scene, row)

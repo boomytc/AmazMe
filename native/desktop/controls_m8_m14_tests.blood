@@ -280,9 +280,9 @@ test "inline choices submit the question call while approval has a single native
     let body = ui.key("root").child("body")
     let dock = body.child("status").child("reply-dock")
     assert scene.rect_of(body.child("composer").child("commands").child("reply-dock-btn")).is_none()
-    assert scene.rect_of(body.child("status").child("reply")).is_some()
+    assert scene.rect_of(body.child("status").child(request_control(s, "reply"))).is_some()
     assert aligned(box(scene, body.child("dialogue")).h, transcript_height(s, 760.0, 1120.0))
-    click(mut scene, mut s, dock.child("opt:1"))
+    click(mut scene, mut s, dock.child(request_control(s, "opt:1")))
     assert s.note.doc.text() == "保留用户输入草稿"
     assert s.conversation.plan is .Some(req) && req.op == "answer" && req.text == "增量"
     assert s.conversation.plan is .Some(choice) && choice.call == "q-dock" && choice.expected == "run-1"
@@ -298,7 +298,7 @@ test "inline choices submit the question call while approval has a single native
     let _ = scene2.step_outline(s2, mut sh2, ui.OutlineText {})
     assert scene2.rect_of(dock).is_none()
     assert scene2.rect_of(body.child("composer").child("commands").child("reply-dock-btn")).is_none()
-    click(mut scene2, mut s2, body.child("status").child("review"))
+    click(mut scene2, mut s2, body.child("status").child(request_control(s2, "review")))
     assert s2.conversation.panel == "review" && s2.conversation.plan.is_none()
 }
 

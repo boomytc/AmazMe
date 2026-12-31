@@ -28,6 +28,27 @@ priv fn question_target(c: agent.Session, q: agent.Question) -> QuestionTarget {
         run: c.run.clone(), call: q.call.clone(), at: q.at }
 }
 
+// Button presses, keyboard focus and AX activation belong to the rendered
+// request. A new callback at a recycled slot would already point at the new
+// request by mouse-up, too late for the message's target check to help.
+priv fn request_control(s: State, role: str) -> str {
+    let .Some(c) = s.conversation.view else { return role.clone() }
+    let owner = ui.key(role).index(s.revision).child(c.id).child(c.branch).child(c.run).child(c.phase)
+    if c.phase == "question" && c.question is .Some(q) { owner = owner.index(q.at).child(q.call) }
+    else if c.pending is .Some(p) { owner = owner.child(p.id).child(p.seal) }
+    else { return role.clone() }
+    "$role:${owner.hash()}"
+}
+
+priv fn answer_hint(mut v: ui.View<Msg>, key: str, text: str) {
+    let owner = v.scope_id().child(key)
+    let viewport = v.vp()
+    v.on_input_masked(hint_mask().with(.Key)) { move ev =>
+        if ev.kind is .Key { key: .Enter | .Space, repeat: true } { .Take }
+        else { hint_reply(move ev, owner, viewport, text) }
+    }
+}
+
 priv fn question_message(s: State, c: agent.Session, q: agent.Question, move action: QuestionAction) -> Msg {
     chat(.Question { revision: s.revision, target: question_target(c, q), action: move action })
 }
@@ -57,7 +78,7 @@ priv fn handle_question(mut s: State, target: QuestionTarget, action: QuestionAc
 }
 
 priv fn question_form(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
-    v.scroll("question", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+    v.scroll(request_control(s, "question"), ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
         if answering(s, c) && c.question is .Some(q) {
             bloodlineui.text(mut v, "text", q.text, t, bloodlineui.Text { strong: true, fill: true })
             v.describe_heading()
@@ -82,7 +103,7 @@ priv fn question_form(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: ag
                     if !disabled { v.on_click(question_message(s, c, q, .Fill { text: label.clone() })) }
                     v.describe(if disabled { ui.DISABLED } else { 0u8 }, label)
                     v.describe_click_label("填入回答，不发送")
-                    hint_for(mut v, if disabled && s.note.doc.len() > 0 { "输入框已有内容，请先清空" } else { "填入回答，不发送" }, t, name)
+                    answer_hint(mut v, name, if disabled && s.note.doc.len() > 0 { "输入框已有内容，请先清空" } else { "填入回答，不发送" })
                 }
             }
             bloodlineui.text(mut v, "hint", "发送后继续运行，请勿填写密码或密钥。", t,
@@ -99,9 +120,10 @@ priv fn answer_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: 
         chat(.Intent { name: "send" }), "Esc")
     v.spacer("help", .Fill, .Fixed { pt: 1.0 })
     if answering(s, c) {
-        icon_button(mut v, "stop", .Stop, "停止", t, bloodlineui.Action { disabled: disabled || !s.online }, command(c, "stop"))
+        icon_button(mut v, request_control(s, "stop"), .Stop, "停止", t, bloodlineui.Action { disabled: disabled || !s.online }, command(c, "stop"))
     }
-    bloodlineui.action(mut v, "start", "发送回答", t,
+    let send = request_control(s, "start")
+    bloodlineui.action(mut v, send, "发送回答", t,
         bloodlineui.Action { kind: .Primary, disabled: !can_post(s) }, Msg.Start)
-    hint_for(mut v, "⌘ 回车发送回答", t)
+    answer_hint(mut v, send, "⌘ 回车发送回答")
 }

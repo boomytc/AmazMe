@@ -42,22 +42,28 @@ priv fn refresh_hint(mut s: HintState, mut runner: ui.app.Runner<ui.app.Main, Ms
     }
 }
 
+priv fn hint_mask() -> ui.InputMask {
+    ui.InputMask.focus_change().with(.Move).with(.Leave).with(.Cancel)
+}
+
+priv fn hint_reply(move ev: ui.InputEvent, owner: ui.Id, viewport: ui.Size, label: str, extra: str = "") -> ui.Reply<Msg> {
+    match ev.kind {
+        .Move | .Focus => {
+            let text = if extra.is_empty() { label.clone() } else { "${label}  ${extra}" }
+            .Send(.Hint { event: .Show { hint: HintState {
+                owner, anchor: ev.rect, text, keyboard: ev.kind is .Focus, viewport
+            } } })
+        }
+        .Leave | .Blur | .Cancel => .Send(.Hint { event: .Hide { owner } })
+        _ => .Pass
+    }
+}
+
 // Listen only for crossing and focus changes. Down, keys and wheel still belong to the control.
 priv fn hint_target(mut v: ui.View<Msg>, owner: ui.Id, label: str, extra: str) {
     if label.is_empty() { return }
     let viewport = v.vp()
-    v.on_input_masked(ui.InputMask.focus_change().with(.Move).with(.Leave).with(.Cancel)) { move ev =>
-        match ev.kind {
-            .Move | .Focus => {
-                let text = if extra.is_empty() { label.clone() } else { "${label}  ${extra}" }
-                .Send(.Hint { event: .Show { hint: HintState {
-                    owner, anchor: ev.rect, text, keyboard: ev.kind is .Focus, viewport
-                } } })
-            }
-            .Leave | .Blur | .Cancel => .Send(.Hint { event: .Hide { owner } })
-            _ => .Pass
-        }
-    }
+    v.on_input_masked(hint_mask()) { move ev => hint_reply(move ev, owner, viewport, label, extra) }
 }
 
 // A populated container’s last emitted id belongs to its last leaf, so pass its key explicitly.
