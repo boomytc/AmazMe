@@ -81,6 +81,10 @@ export class JsonRpcPeer {
 		this.onCloseCallbacks = new Set();
 	}
 
+	get currentRequestId() {
+		return activeHostRequestId.getStore();
+	}
+
 	onRequest(method, handler) {
 		this.requestHandlers.set(method, handler);
 	}
@@ -143,7 +147,7 @@ export class JsonRpcPeer {
 			!Array.isArray(effectiveParams) &&
 			effectiveParams.parentRequestId === undefined
 		) {
-			const parentReqId = activeHostRequestId.getStore();
+			const parentReqId = this.currentRequestId;
 			if (parentReqId !== undefined) {
 				effectiveParams = { ...effectiveParams, parentRequestId: parentReqId };
 			}

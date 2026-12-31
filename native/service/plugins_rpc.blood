@@ -717,7 +717,9 @@ priv fn handle_plugin_ui_event(mut a: Assistant, req: agent.Request) -> agent.Re
         let .Some(cur_rpc) = rpc_opt.take() else { break }
         match a.plugins.sup.step_call(mut cur_rpc, wall()) {
             .Pending => {
+                let waiting = cur_rpc.view_wait_ns != 0
                 rpc_opt = .Some(move cur_rpc)
+                if waiting { handled = true; break }
                 std.sys.Clock.sleep(std.time.millis(2))
             }
             .WaitingDialog { .. } => {
@@ -1021,7 +1023,9 @@ priv fn handle_plugin_command_run(mut a: Assistant, req: agent.Request) -> agent
         let .Some(cur_rpc) = rpc_opt.take() else { break }
         match a.plugins.sup.step_call(mut cur_rpc, wall()) {
             .Pending => {
+                let waiting = cur_rpc.view_wait_ns != 0
                 rpc_opt = .Some(move cur_rpc)
+                if waiting { break }
                 std.sys.Clock.sleep(std.time.millis(2))
             }
             .WaitingDialog { .. } => {
@@ -1089,7 +1093,9 @@ priv fn handle_plugin_shortcut_trigger(mut a: Assistant, req: agent.Request) -> 
         let .Some(cur_rpc) = rpc_opt.take() else { break }
         match a.plugins.sup.step_call(mut cur_rpc, wall()) {
             .Pending => {
+                let waiting = cur_rpc.view_wait_ns != 0
                 rpc_opt = .Some(move cur_rpc)
+                if waiting { break }
                 std.sys.Clock.sleep(std.time.millis(2))
             }
             .WaitingDialog { .. } => {

@@ -104,6 +104,9 @@ pub struct ViewNode {
 
 @derive(Eq)
 pub struct SlotContribution {
+    // A redraw can originate in another ui.event. Only the first mount
+    // identifies the request waiting for the user's input.
+    pub waiting_request: str = ""
     pub plugin_id: str = ""
     pub session_id: str = ""
     pub slot: str = ""
@@ -220,6 +223,7 @@ pub struct SlotKey {
 
 @derive(Eq)
 pub struct SlotViewSpec {
+    pub waiting_request: str = ""
     pub key: SlotKey = SlotKey {}
     pub placement: str = "inline"
     pub title: str = ""
@@ -241,6 +245,7 @@ pub fn SlotRegistry.upsert(mut reg: SlotRegistry, spec: SlotViewSpec) -> u64 fai
             e.slot == spec.key.slot && e.view_id == spec.key.view_id
         {
             reg.entries[i] = SlotContribution {
+                waiting_request: e.waiting_request.clone()
                 plugin_id: spec.key.plugin_id.clone()
                 session_id: spec.key.session_id.clone()
                 slot: spec.key.slot.clone()
@@ -254,6 +259,7 @@ pub fn SlotRegistry.upsert(mut reg: SlotRegistry, spec: SlotViewSpec) -> u64 fai
         }
     }
     reg.entries.push(SlotContribution {
+        waiting_request: spec.waiting_request.clone()
         plugin_id: spec.key.plugin_id.clone()
         session_id: spec.key.session_id.clone()
         slot: spec.key.slot.clone()

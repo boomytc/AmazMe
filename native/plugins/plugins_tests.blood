@@ -524,9 +524,16 @@ test "reference plugin exercises full service + session facets, callbacks, contr
             assert denied_hook.is_none()
 
             // 6. Idle timeout reaping: reaps session facets, NEVER reaps service facet!
+            let key = session_key("amazme.reference-external", "sess-1")
+            let waiting = sup.begin_call(key, "command.execute",
+                "{\"sessionId\":\"sess-1\",\"name\":\"ref-status\",\"args\":\"\",\"cwd\":\"/tmp\"}", 5_000_000_000)?
             let future_ns = std.sys.Clock.now() + 100_000_000
+            // Only the unrelated, idle session is eligible while a request is pending.
+            assert sup.reap_idle_sessions(future_ns) == [session_key("amazme.unpriv-sess", "sess-unpriv")]
+            assert sup.active_process_count() == 2
+            sup.cancel_call(mut waiting)
             let reaped = sup.reap_idle_sessions(future_ns)
-            assert reaped.len() == 2
+            assert reaped == [key.clone()]
             assert sup.active_process_count() == 1
             let .Some(s1_st) = sup.get_status(session_key("amazme.reference-external", "sess-1")) else { assert false; return }
             assert !s1_st.running && s1_st.reaped_idle
@@ -829,5 +836,63 @@ test "cross-plugin versioned contract events route contract.emit to matching sem
             )?
             assert unowned.contains("\"ok\":false") && unowned.contains("-32003")
         }?
+    }
+}
+
+test "custom input waits only for the mounted view's original session and request, even after a repaint" {
+    provide { std.sys.SystemProcess } {
+        let host = HostRuntime.new("/test")
+        let plugin = "amazme.pi-compat"
+        let key = session_key(plugin, "a")
+        let method = "ui.view_update"
+        let view = "{\"sessionId\":\"a\",\"viewId\":\"custom:1\",\"slot\":\"panel.right_tab\",\"placement\":\"overlay\""
+        let node = "\"node\":{\"kind\":\"ansi_panel\",\"interactive\":true,\"lines\":[\"Ready\"]}"
+        let open = "$view,\"parentRequestId\":\"7\",$node}"
+        let update = "$view,\"parentRequestId\":\"8\",$node}"
+        let close = "$view,\"node\":null}"
+        let owner = PendingRpcCall { key: key.clone(), method: "command.execute", req_id_str: "7", started_ns: 100, timeout_ns: 200 }
+        let unrelated = PendingRpcCall { req_id_str: "8", ..owner.clone() }
+        let another = PendingRpcCall { key: session_key(plugin, "b"), ..owner.clone() }
+        assert host.dispatch_callback(plugin, "owner", key, ["ui:views"], method, open, "a") is .Ok(_)
+        update_view_wait(mut owner, host.slots, 150)
+        assert owner.view_wait_ns == 150
+        assert host.dispatch_callback(plugin, "owner", key, ["ui:views"], method, update, "a") is .Ok(_)
+        update_view_wait(mut owner, host.slots, 900)
+        update_view_wait(mut unrelated, host.slots, 901)
+        update_view_wait(mut another, host.slots, 902)
+        assert owner.view_wait_ns == 150 && unrelated.view_wait_ns == 0 && another.view_wait_ns == 0
+        assert host.dispatch_callback(plugin, "owner", key, ["ui:views"], method, close, "a") is .Ok(_)
+        update_view_wait(mut owner, host.slots, 950)
+        assert owner.view_wait_ns == 0 && owner.timeout_ns == 1_000
+        update_view_wait(mut owner, host.slots, 960)
+        assert owner.timeout_ns == 1_000
+        assert host.dispatch_callback(plugin, "owner", key, ["ui:views"], method, update, "a") is .Ok(_)
+        update_view_wait(mut unrelated, host.slots, 970)
+        assert unrelated.view_wait_ns == 970
+    }
+}
+
+test "only session-bound Pi custom input can pause a call" {
+    provide { std.sys.SystemProcess } {
+        let host = HostRuntime.new("/test")
+        let plugin = "amazme.pi-compat"
+        let key = session_key(plugin, "a")
+        let method = "ui.view_update"
+        let id = "\"viewId\":\"custom:1\",\"parentRequestId\":\"7\""
+        let node = "\"node\":{\"kind\":\"ansi_panel\",\"interactive\":true}"
+        let open = "{\"sessionId\":\"a\",\"slot\":\"composer.below\",$id,$node}"
+        let other = session_key(plugin, "b")
+        assert host.dispatch_callback(plugin, "owner", other, ["ui:views"], method, open, "b") is .Err(_)
+        assert host.slots.entries.is_empty()
+        let wrong = "{\"sessionId\":\"a\",\"slot\":\"composer.footer\",$id,$node}"
+        assert host.dispatch_callback(plugin, "owner", key, ["ui:views"], method, wrong, "a") is .Ok(_)
+        assert host.dispatch_callback("ref", "owner", session_key("ref", "a"), ["ui:views"], method, open, "a") is .Ok(_)
+        for item in host.slots.entries { assert item.waiting_request.is_empty() }
+        assert host.dispatch_callback(plugin, "owner", key, ["ui:views"], method, open, "a") is .Ok(_)
+        for method_name in ["ui.event", "shortcut.trigger", "provider.usage", "tool.execute"] {
+            let call = PendingRpcCall { key: key.clone(), method: method_name.clone(), req_id_str: "7" }
+            update_view_wait(mut call, host.slots, 150)
+            assert (call.view_wait_ns == 150) == (method_name == "ui.event" || method_name == "shortcut.trigger")
+        }
     }
 }

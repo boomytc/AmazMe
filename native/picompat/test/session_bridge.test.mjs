@@ -489,6 +489,8 @@ export default function (pi: ExtensionAPI) {
 
 			await client.call("ui.event", { sessionId: "sess-42", slot: "panel.right_tab", viewId: panelViewId, kind: "ansi_key", data: "\r" });
 			await openPanelPromise;
+			assert.ok(mounted.params.parentRequestId);
+			assert.equal(updated.params.parentRequestId, mounted.params.parentRequestId);
 
 			const panelResultNotify = await client.waitForCallback(
 				(c) => c.method === "ui.notify" && c.params.message === "panel-result:submitted:ab",
@@ -511,6 +513,8 @@ export default function (pi: ExtensionAPI) {
 			assert.equal((await close(panelViewId)).handled, false);
 			assert.equal((await close(next.params.viewId)).handled, true);
 			await second;
+			assert.ok(next.params.parentRequestId);
+			assert.notEqual(next.params.parentRequestId, mounted.params.parentRequestId);
 			assert.equal((await close(next.params.viewId)).handled, false);
 			await client.waitForCallback((c) => c.method === "ui.notify" && c.params.message === "panel-result:undefined");
 			assert.equal(client.hostCallbacks.filter(

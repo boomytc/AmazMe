@@ -756,7 +756,7 @@ export class HostUIBridge {
 		});
 	}
 
-	_pushViewUpdate({ slot, viewId, placement, title, node }) {
+	_pushViewUpdate({ slot, viewId, placement, title, node, parentRequestId }) {
 		const params = {
 			sessionId: this.sessionId,
 			slot,
@@ -764,6 +764,7 @@ export class HostUIBridge {
 			placement,
 			node,
 		};
+		if (parentRequestId !== undefined) params.parentRequestId = parentRequestId;
 		if (title !== undefined) {
 			params.title = title;
 		}
@@ -809,6 +810,7 @@ export class HostUIBridge {
 			viewId: view.viewId,
 			placement: view.placement,
 			title: view.title,
+			parentRequestId: view.parentRequestId,
 			node,
 		});
 	}
@@ -925,6 +927,8 @@ export class HostUIBridge {
 		const slot = isOverlay ? "panel.right_tab" : "composer.below";
 		const placement = isOverlay ? "overlay" : "inline";
 		const viewId = `custom:${this._nextViewSeq++}`;
+		// Redraws and unhide can run in a different ui.event, or outside any RPC.
+		const parentRequestId = this.peer?.currentRequestId;
 
 		return new Promise((resolve, reject) => {
 			let settled = false;
@@ -951,6 +955,7 @@ export class HostUIBridge {
 						slot,
 						placement,
 						title: options?.blocked?.message,
+						parentRequestId,
 						interactive: true,
 						hidden: false,
 						staticLines: null,

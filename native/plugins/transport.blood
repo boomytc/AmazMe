@@ -175,6 +175,7 @@ pub struct PendingRpcCall {
     pub timeout_ns: u64 = DEFAULT_RPC_TIMEOUT_NS
     pub frames_seen: u64 = 0
     pub handled_dialog: bool = false
+    pub view_wait_ns: u64 = 0
     pub pending_dialog: Option<PendingUiDialog> = .None
     pub stream_events: Vec<str> = []
     pub oauth_auth_urls: Vec<str> = []
@@ -307,7 +308,7 @@ pub fn HostRuntime.dispatch_callback(
         "ui.status" => rt.handle_ui_status(doc)
         "ui.title" => rt.handle_ui_title(doc)
         "ui.editor_text" => rt.handle_ui_editor_text(doc, session_id)
-        "ui.view_update" => rt.handle_ui_view_update(plugin_id, doc)
+        "ui.view_update" => rt.handle_ui_view_update(plugin_id, session_id, doc)
         "state.subscribe" => rt.handle_state_subscribe(process_key, doc, session_id)
         "state.get" => rt.handle_state_get(doc, session_id)
         "session.snapshot" => rt.handle_session_snapshot(doc)
@@ -477,12 +478,16 @@ priv fn HostRuntime.handle_ui_editor_text(mut rt: HostRuntime, doc: std.json.Cur
     .Ok(std.json.Writer.finish(move w))
 }
 
-priv fn HostRuntime.handle_ui_view_update(mut rt: HostRuntime, plugin_id: str, doc: std.json.Cursor) -> Result<str, (i64, str)> {
+priv fn HostRuntime.handle_ui_view_update(mut rt: HostRuntime, plugin_id: str, origin: str, doc: std.json.Cursor) -> Result<str, (i64, str)> {
     let session_id = doc.str_or("sessionId", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad sessionId")) }
     let slot = doc.str_or("slot", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad slot")) }
     let view_id = doc.str_or("viewId", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad viewId")) }
     if !valid_view_slot(slot) { return .Err((ERR_INVALID_PARAMS, "invalid view slot: $slot")) }
     if view_id.is_empty() { return .Err((ERR_INVALID_PARAMS, "missing viewId")) }
+    let custom = plugin_id == "amazme.pi-compat" && view_id.starts_with("custom:")
+    if custom && (origin.is_empty() || session_id != origin) {
+        return .Err((ERR_INVALID_PARAMS, "custom view session mismatch"))
+    }
     let placement = doc.str_or("placement", "inline") catch { std.json.Bad { .. } => "inline" }
     let title = doc.str_or("title", "") catch { std.json.Bad { .. } => return .Err((ERR_INVALID_PARAMS, "bad title")) }
 
@@ -500,7 +505,12 @@ priv fn HostRuntime.handle_ui_view_update(mut rt: HostRuntime, plugin_id: str, d
         let node = parse_view_node_json(node_str) catch {
             _ => return .Err((ERR_INVALID_PARAMS, "invalid ViewNode"))
         }
-        let _ = rt.slots.upsert(SlotViewSpec { key: skey, placement, title, node }) catch {
+        let interactive = (skey.slot == "panel.right_tab" && placement == "overlay") ||
+            (skey.slot == "composer.below" && placement == "inline")
+        let waiting_request = if custom && interactive && node.kind == "ansi_panel" && node.interactive {
+            (try doc.str_or("parentRequestId", "")).ok() ?? ""
+        } else { "" }
+        let _ = rt.slots.upsert(SlotViewSpec { key: skey, placement, title, node, waiting_request }) catch {
             _ => return .Err((ERR_INVALID_PARAMS, "slot upsert rejected"))
         }
         rt.ui_dirty = true
@@ -1838,7 +1848,9 @@ pub fn PluginSupervisor.reap_idle_sessions(mut rt: PluginSupervisor, now_ns: u64
     let count = rt.processes.len_linear()
     for i in 0..count {
         let p = rt.processes.view_linear()[i]
-        if p.facet != "session" { continue }
+        // Pending RPCs, including a custom view awaiting input, have their
+        // own deadline and cancellation path. Only quiescent sessions are idle.
+        if p.facet != "session" || !p.active_async_req_ids.is_empty() { continue }
         if now_ns >= p.last_active_ns && (now_ns - p.last_active_ns) >= rt.idle_timeout_ns {
             to_reap.push(p.key.clone())
         }
@@ -2127,6 +2139,23 @@ priv fn PluginSupervisor.drain_call_queues(mut rt: PluginSupervisor, mut call: P
     }
 }
 
+// The deadline covers plugin work. Neither waiting for user input nor a
+// repaint from a different event may end or steal the suspended request.
+priv fn update_view_wait(mut call: PendingRpcCall, slots: SlotRegistry, now_ns: u64) {
+    if call.method != "command.execute" && call.method != "shortcut.trigger" && call.method != "ui.event" { return }
+    for entry in slots.entries {
+        if entry.waiting_request.is_empty() || entry.waiting_request != call.req_id_str ||
+            entry.node.kind != "ansi_panel" || !entry.node.interactive ||
+            session_key(entry.plugin_id, entry.session_id) != call.key { continue }
+        if call.view_wait_ns == 0 { call.view_wait_ns = now_ns }
+        return
+    }
+    if call.view_wait_ns != 0 {
+        call.timeout_ns = call.timeout_ns.saturating_add(now_ns.saturating_sub(call.view_wait_ns))
+        call.view_wait_ns = 0
+    }
+}
+
 /// Advances an in-flight async JSON-RPC call non-blockingly using the per-process demultiplexer.
 /// Parks `ui.dialog` requests into `call.pending_dialog` instead of blocking or cancelling.
 pub fn PluginSupervisor.step_call(
@@ -2141,7 +2170,9 @@ pub fn PluginSupervisor.step_call(
         }
         return .WaitingDialog { dialog: dlg.clone() }
     }
-    if std.sys.Clock.now().saturating_sub(call.started_ns) >= call.timeout_ns {
+    let tick_ns = std.sys.Clock.now()
+    update_view_wait(mut call, rt.host.slots, tick_ns)
+    if call.view_wait_ns == 0 && tick_ns.saturating_sub(call.started_ns) >= call.timeout_ns {
         rt.cancel_call(mut call)
         return .Failed { err: .Timeout }
     }

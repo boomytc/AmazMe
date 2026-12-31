@@ -310,7 +310,7 @@ All Pi 1.12.0 lifecycle & mutating hooks are supported:
 | `ui.status` | `ui:views` | `{"key": string, "text": string \| null}` | `{"ok": true}` |
 | `ui.title` | `ui:views` | `{"title": string}` | `{"ok": true}` |
 | `ui.editor_text` | `ui:editor` | `{"action": "set" \| "get" \| "paste", "text"?: string}` | `{"text": string}` |
-| `ui.view_update` | `ui:views` | `{"sessionId"?: string, "slot": ViewSlot, "viewId": string, "placement"?: "aboveEditor" \| "belowEditor" \| "overlay" \| "inline", "title"?: string, "node": ViewNode \| null}` | `{"ok": true}` |
+| `ui.view_update` | `ui:views` | `{"sessionId"?: string, "slot": ViewSlot, "viewId": string, "parentRequestId"?: string, "placement"?: "aboveEditor" \| "belowEditor" \| "overlay" \| "inline", "title"?: string, "node": ViewNode \| null}` | `{"ok": true}` |
 | `state.subscribe` | `state:read` | `{"topics": [StateTopic...]}` | `{"subscribed": [StateTopic...], "snapshots": Record<StateTopic, any>}` |
 | `state.get` | `state:read` | `{"topic": StateTopic}` | `{"topic": StateTopic, "revision": number, "value": any}` |
 | `session.snapshot` | `session:read` | `{"sessionId": string}` | `SessionSnapshot` |
@@ -377,4 +377,6 @@ All 7 canonical topics use the following JSON schemas in `state.changed` notific
 - `badge`: `{"kind":"badge","id":"...","text":"...","tone":"default"|"accent"|"success"|"warning"|"danger"}`
 - `ring`: `{"kind":"ring","id":"...","value":number,"max":number,"label"?:string,"tone"?:string}`
 - `group`: `{"kind":"group","id":"...","direction":"row"|"column","gap"?:number,"title"?:string,"children":[ViewNode...]}`
-- `ansi_panel`: `{"kind":"ansi_panel","id":"...","cols":number,"rows":number,"lines":[string...],"interactive"?:bool,"cursorRow"?:number,"cursorCol"?:number}`
+- `ansi_panel`: `{"kind":"ansi_panel","id":"...","cols":number,"rows":number,"lines":[string...],"interactive"?:bool,"nonCapturing"?:bool,"cursorRow"?:number,"cursorCol"?:number}`
+
+An interactive Pi overlay may set `nonCapturing` to leave the keyboard with the current control. It stays available in the extension panel. The Pi compatibility bridge identifies a custom input by its session, view and original `parentRequestId`. Redrawing the same view preserves that association. While the input is mounted, only the owning command, shortcut or UI event pauses its execution deadline. An outstanding asynchronous request also keeps that session process out of idle cleanup.
