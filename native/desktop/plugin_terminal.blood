@@ -1,0 +1,330 @@
+namespace desktop
+
+// Pi keeps custom() pending until this exact view finishes or receives
+// ansi_close. Other plugins also use "overlay" for ordinary optional tabs.
+priv fn pi_overlay(entry: PluginSlotEntry) -> bool {
+    entry.slot == "panel.right_tab" && entry.placement == "overlay" && entry.plugin_id == "amazme.pi-compat" &&
+        !entry.session_id.is_empty() && !entry.view_id.is_empty() && entry.node.kind == "ansi_panel" &&
+        entry.node.interactive
+}
+
+priv fn is_pi_terminal(entry: PluginSlotEntry) -> bool {
+    pi_overlay(entry) && !entry.node.nonCapturing
+}
+
+// A non-capturing overlay can finish from an explicitly focused side tab.
+// Closing a background view must not steal focus from an unrelated field.
+priv fn focused_pi_tab(s: State) -> str {
+    if s.plugin_ui.focused_ansi_key.is_empty() { return "" }
+    let tab = if s.conversation.viewport < RIGHT_BREAKPOINT { s.controls.compact_panel.clone() }
+        else { s.book.right_pane.clone() }
+    let .Some(entry) = find_plugin_right_tab(s, tab) else { return "" }
+    if !pi_overlay(entry) || !entry.node.nonCapturing { return "" }
+    let key = ansi_panel_key(AnsiPanelTarget {
+        plugin_id: entry.plugin_id.clone(), slot: entry.slot.clone()
+        view_id: entry.view_id.clone(), node_id: entry.node.id.clone()
+    })
+    if key == s.plugin_ui.focused_ansi_key { move tab } else { "" }
+}
+
+priv struct PluginTerminal {
+    ticket: u64 = 0
+    view_id: str = ""
+    dismissed: Vec<str> = []
+    preferred_cols: u64 = 0
+    sent_cols: u64 = 0
+    offset: f32 = 0.0
+    cursor_row: Option<u64> = .None
+    awaiting_commit: bool = false
+    focused: bool = false
+    closing: bool = false
+    return_to: ui.Id = ui.Id.none()
+    backlog: Vec<str> = []
+    backlog_bytes: u64 = 0
+    paused: str = ""
+}
+
+priv enum PluginTerminalAction {
+    Focus, Blur, Activate, Close, Resume
+    Key { data: str }
+    Scroll { offset: f32 }
+}
+
+priv fn showing_plugin_terminal(s: State) -> bool {
+    !s.plugin_ui.terminal.view_id.is_empty() && s.book.chat && s.online && s.buffer.is_none() && !in_settings(s) &&
+        !s.safety.closing && !connection_alert(s) && s.confirm.is_none() && s.creation.is_none() &&
+        !s.switcher.open && !s.context_menu.open && !has_open_popover(s) &&
+        !has_plugin_dialog(s) && !composing(s.note) && !s.plugin_ui.terminal.awaiting_commit &&
+        s.media_preview.lightbox_index.is_none()
+}
+
+priv fn visible_terminal_ticket(s: State) -> u64 {
+    if showing_plugin_terminal(s) { s.plugin_ui.terminal.ticket } else { 0 }
+}
+
+priv fn terminal_entry(s: State) -> Option<view PluginSlotEntry> from { s } {
+    for i in 0..s.plugin_ui.views.len() {
+        let item = s.plugin_ui.views[i]
+        if item.view_id == s.plugin_ui.terminal.view_id && item.session_id == s.book.session && is_pi_terminal(item) {
+            return s.plugin_ui.views.get_view(i)
+        }
+    }
+    .None
+}
+
+// Slot updates replace content in place. Only a new mount changes the input
+// ticket. Suppress a closed view until the bridge publishes its removal.
+priv fn sync_plugin_terminal(mut s: State) {
+    let live = Vec.new<str>()
+    let next = ""
+    let cols = 0u64
+    for entry in s.plugin_ui.views {
+        if entry.session_id != s.book.session || !is_pi_terminal(entry) { continue }
+        live.push(entry.view_id.clone())
+        if s.plugin_ui.terminal.dismissed.contains(entry.view_id) { continue }
+        next = entry.view_id.clone()
+        cols = entry.node.cols
+    }
+    s.plugin_ui.terminal.dismissed.retain(|id: str| -> bool { live.contains(id) })
+    if next == s.plugin_ui.terminal.view_id { return }
+    let closed = std.mem.take(mut s.plugin_ui.terminal.dismissed)
+    s.plugin_ui.terminal = PluginTerminal {
+        ticket: s.plugin_ui.terminal.ticket + 1, view_id: move next, dismissed: move closed
+        return_to: s.plugin_ui.terminal.return_to
+        preferred_cols: if cols == 0 { 80 } else { std.num.min(cols, 104u64) }
+    }
+    s.plugin_ui.focused_ansi_key = ""
+}
+
+priv fn terminal_owner(ticket: u64) -> ui.Id {
+    ui.key("root").child("pi-host").child("scrim").child("card").child("terminal:$ticket")
+}
+
+priv fn terminal_origin(s: State) -> ui.Id {
+    let root = ui.key("root")
+    if s.side_search.focused && s.book.right_pane == "new" && right_pane_shown(s, s.conversation.viewport) {
+        return root.child("right-pane").child("launcher").child("search").child("query")
+    }
+    if s.conversation.search_focused { return root.child("nav").child("search").child("query") }
+    if finding_text(s) { return root.child("body").child("lookup-query").child("field") }
+    root.child("body").child("composer").child("note")
+}
+
+priv fn restore_terminal_focus(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let target = s.plugin_ui.terminal.return_to
+    s.plugin_ui.terminal.return_to = ui.Id.none()
+    s.focus_on_open = false
+    cmds.focus(target)
+}
+
+priv fn terminal_cols(width: f32, preferred: u64) -> u64 {
+    ansi_panel_target_cols(width - 44.0, preferred)
+}
+
+priv fn terminal_rows(node: plugins.ViewNode) -> u64 {
+    let count = if node.rows > 0 { std.num.min(node.rows, node.lines.len()) } else { node.lines.len() }
+    std.num.max(1u64, std.num.min(count, plugins.MAX_ANSI_ROWS))
+}
+
+priv fn terminal_room(height: f32, rows: u64) -> f32 {
+    let fit = std.f32.min(28.0, std.f32.max(1.0, ((height - 124.0) / ANSI_ROW_H).floor()))
+    std.f32.min(fit, std.f32.max(2.0, rows.to_f32())) * ANSI_ROW_H
+}
+
+priv fn send_terminal_event(mut s: State, kind: str, data: str = "", width: u64 = 0, height: u64 = 0) -> bool {
+    let .Some(entry) = terminal_entry(s) else { return false }
+    let event = PluginUiEventPayload {
+        plugin_id: entry.plugin_id.clone(), slot: entry.slot.clone(), view_id: entry.view_id.clone()
+        node_id: entry.node.id.clone(), kind: kind.clone(), data: data.clone(), width, height
+    }
+    let before = s.controls.pending_rpc.len()
+    enqueue_plugin_ui_event(mut s, event)
+    s.controls.pending_rpc.len() > before
+}
+
+priv fn terminal_tick(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.plugin_ui.terminal.closing {
+        // A full ordinary control queue must not drop the only close event.
+        if !send_terminal_event(mut s, "ansi_close") { return }
+        let id = s.plugin_ui.terminal.view_id.clone()
+        s.plugin_ui.terminal.dismissed.push(move id)
+        sync_plugin_terminal(mut s)
+        if !showing_plugin_terminal(s) {
+            restore_terminal_focus(mut s, mut cmds)
+            return
+        }
+    }
+    // Preserve individual terminal keystrokes when the shared RPC queue is
+    // briefly full. Never combine Enter, a shortcut or an IME commit.
+    let sent = 0u64
+    for i in 0..s.plugin_ui.terminal.backlog.len() {
+        let data = s.plugin_ui.terminal.backlog[i].clone()
+        if !send_terminal_event(mut s, "ansi_key", data) { break }
+        s.plugin_ui.terminal.backlog_bytes -= data.len()
+        sent += 1
+    }
+    if sent > 0 { s.plugin_ui.terminal.backlog.drop_front(sent) }
+    let .Some(entry) = terminal_entry(s) else { return }
+    let cols = terminal_cols(s.conversation.viewport, s.plugin_ui.terminal.preferred_cols)
+    let rows = terminal_rows(entry.node)
+    let room = terminal_room(s.conversation.viewport_h, rows)
+    let resize = cols != entry.node.cols && cols != s.plugin_ui.terminal.sent_cols
+    let cursor: Option<u64> = if entry.node.cursorCol.is_some() { entry.node.cursorRow } else { .None }
+    if cursor != s.plugin_ui.terminal.cursor_row {
+        s.plugin_ui.terminal.cursor_row = cursor
+        if cursor is .Some(row) && row < rows {
+            let y = row.to_f32() * ANSI_ROW_H
+            s.plugin_ui.terminal.offset = std.f32.max(y + ANSI_ROW_H - room, std.f32.min(y, s.plugin_ui.terminal.offset))
+        }
+    }
+    s.plugin_ui.terminal.offset = std.f32.min(s.plugin_ui.terminal.offset, std.f32.max(0.0, rows.to_f32() * ANSI_ROW_H - room))
+    if resize && send_terminal_event(mut s, "ansi_resize", "", cols, (room / ANSI_ROW_H).to_u64()) {
+        s.plugin_ui.terminal.sent_cols = cols
+    }
+    if !s.plugin_ui.terminal.focused {
+        if s.plugin_ui.terminal.return_to == ui.Id.none() { s.plugin_ui.terminal.return_to = terminal_origin(s) }
+        s.focus_on_open = false
+        s.note.focused = false
+        s.note.clip = .None
+        s.note.drag = false
+        s.hint = HintState {}
+        cmds.focus(terminal_owner(s.plugin_ui.terminal.ticket))
+    }
+}
+
+// The plugin event is JSON inside the local request's text field. Allow
+// room for both levels of escaping and for the session and view metadata.
+priv fn terminal_key_fits(data: str) -> bool {
+    if data.len() > wire.MAX_REQUEST { return false }
+    if data.len() <= wire.MAX_REQUEST / 8 { return true }
+    std.json.encode(std.json.encode(data)).len() + 4096 <= wire.MAX_REQUEST
+}
+
+priv fn terminal_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .Tick { terminal_tick(mut s, mut cmds); return }
+    let .PluginTerminal { ticket, action } = msg else { return }
+    if ticket != s.plugin_ui.terminal.ticket || s.plugin_ui.terminal.closing { return }
+    match action {
+        .Focus => s.plugin_ui.terminal.focused = true
+        .Blur => s.plugin_ui.terminal.focused = false
+        .Activate => cmds.focus(terminal_owner(ticket))
+        .Close => {
+            s.plugin_ui.terminal.closing = true
+            terminal_tick(mut s, mut cmds)
+        }
+        .Resume => if !s.plugin_ui.terminal.paused.is_empty() && s.plugin_ui.terminal.backlog.is_empty() {
+            s.plugin_ui.terminal.paused = ""
+            cmds.focus(terminal_owner(ticket))
+        }
+        .Key { data } => if s.plugin_ui.terminal.focused && !data.is_empty() && s.plugin_ui.terminal.paused.is_empty() {
+            if !terminal_key_fits(data) {
+                s.plugin_ui.terminal.paused = "输入过长，未发送"
+            } else if !s.plugin_ui.terminal.backlog.is_empty() || !send_terminal_event(mut s, "ansi_key", data) {
+                if s.plugin_ui.terminal.backlog.len() >= 128 || s.plugin_ui.terminal.backlog_bytes + data.len() > wire.MAX_REQUEST {
+                    // Do not forward Return against partial input after losing a key.
+                    s.plugin_ui.terminal.paused = "扩展繁忙，部分输入未发送"
+                    return
+                }
+                s.plugin_ui.terminal.backlog_bytes += data.len()
+                s.plugin_ui.terminal.backlog.push(data.clone())
+            }
+        }
+        .Scroll { offset } => s.plugin_ui.terminal.offset = offset
+    }
+}
+
+priv fn terminal_event(ticket: u64, move action: PluginTerminalAction) -> Msg {
+    .PluginTerminal { ticket, action: move action }
+}
+
+priv fn terminal_key(ticket: u64, ev: ui.InputEvent) -> ui.Reply<Msg> {
+    match ev.kind {
+        .Focus => .Send(terminal_event(ticket, .Focus))
+        .Blur => .Send(terminal_event(ticket, .Blur))
+        .Text { text } => .Send(terminal_event(ticket, .Key { data: text.clone() }))
+        .Key { key: .Escape, repeat: true } => .Take
+        .Key { key: .Escape, .. } => .Send(terminal_event(ticket, .Close))
+        .Key { key, .. } => {
+            let data = encode_ansi_key(key, ev.mods)
+            if data.is_empty() { .Pass } else { .Send(terminal_event(ticket, .Key { data: move data })) }
+        }
+        _ => .Pass
+    }
+}
+
+priv fn plugin_terminal_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let .Some(entry) = terminal_entry(s) else { return }
+    let term = s.plugin_ui.terminal
+    let ticket = term.ticket
+    let node = entry.node
+    let cols = terminal_cols(v.width(), term.preferred_cols)
+    let rows = terminal_rows(node)
+    let room = terminal_room(v.height(), rows)
+    let width = std.f32.max(336.0, cols.to_f32() * ANSI_CELL_W + 32.0)
+    let limit = std.f32.max(0.0, rows.to_f32() * ANSI_ROW_H - room)
+    let offset = std.f32.min(term.offset, limit)
+    let close = terminal_event(ticket, .Close)
+    let heading = if !entry.title.trim().is_empty() { visible_name(entry.title) }
+        else if !node.title.trim().is_empty() { visible_name(node.title) } else { "Pi 扩展" }
+    let host = v.style(ui.Style { overlay: true, transition: .Snap })
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, transition: .Snap,
+        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.52 } else { 0.22 })) })
+    let card = v.style(solid_popover_style(s, t))
+    v.col("pi-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
+        v.col("scrim", ui.Box { w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+            v.key(.Escape, ui.Mods {}, close.clone())
+            v.col("card", ui.Box { w: .Fixed { pt: width }, gap: 10.0, pad: ui.Insets.all(16.0), style: card }) { mut v =>
+                v.row("header", ui.Box { align: .Center, gap: 8.0, h: .Fixed { pt: 28.0 } }) { mut v =>
+                    icons.icon(mut v, "terminal", .Terminal, 16.0, t.muted)
+                    let font = theme_font(s, 14.0, true)
+                    let paused = !term.paused.is_empty() && !term.closing
+                    let title = if paused { term.paused.clone() }
+                        else { nav_label(mut v, heading, width - (if limit > 0.0 { 228.0 } else { 148.0 }), font) }
+                    v.text_box("title", title, .Fill, .Hug, v.style(ui.Style {
+                        font, color: .Some(bloodlineui.color(if paused { t.warning } else { t.text })), text_trim: .Cap
+                    }))
+                    if paused { v.describe_live_polite() } else { v.describe_heading() }
+                    let meta = v.style(ui.Style {
+                        font: tabular_font(11.5, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                    })
+                    if paused {
+                        let pending = !term.backlog.is_empty()
+                        bloodlineui.action(mut v, "resume", if pending { "等待扩展" } else { "继续输入" }, t,
+                            bloodlineui.Action { height: 26.0, disabled: pending }, terminal_event(ticket, .Resume))
+                    } else if limit > 0.0 {
+                        let first = (offset / ANSI_ROW_H).to_u64() + 1
+                        let last = std.num.min(rows, ((offset + room) / ANSI_ROW_H).ceil().to_u64())
+                        v.text_box("range", "$first–$last / $rows", .Hug, .Hug, meta)
+                        v.spacer("gap", .Fixed { pt: 4.0 }, .Hug)
+                    }
+                    if !paused { v.text_box("escape", if term.closing { "正在关闭" } else { "Esc" }, .Hug, .Hug, meta) }
+                    icon_button(mut v, "close", .Close, "关闭扩展交互", t,
+                        bloodlineui.Action { kind: .Ghost, height: 28.0 }, close.clone(), "Esc")
+                }
+                bloodlineui.divider(mut v, "line", t, false)
+                v.col("terminal:$ticket", ui.Box { h: .Fixed { pt: room } }) { mut v =>
+                    let at = visible_rows(rows, offset, ANSI_ROW_H, room)
+                    let grid = plugins.parse_ansi_lines(node.lines, cols, rows)
+                    v.list("lines", ui.Box { h: .Fill }, at) { mut v =>
+                        for r in at.first..at.end {
+                            let spans = ansi_row_spans(grid, r, term.focused, node.cursorRow ?? grid.rows, node.cursorCol ?? grid.cols)
+                            ansi_grid_row(mut v, t, r, spans.view_of())
+                        }
+                    }
+                    v.on_input { move ev =>
+                        match ev.kind {
+                            .Wheel { dy, .. } => .Send(terminal_event(ticket, .Scroll {
+                                offset: std.f32.max(0.0, std.f32.min(limit, offset + dy))
+                            }))
+                            _ => .Pass
+                        }
+                    }
+                }
+                v.on_click(terminal_event(ticket, .Activate))
+                v.describe_label(heading)
+                v.describe(ui.SELECTABLE | (if term.focused { ui.SELECTED } else { 0u8 }), "扩展交互，按 Esc 关闭")
+                v.on_input { move ev => terminal_key(ticket, ev) }
+            }
+        }
+    }
+}

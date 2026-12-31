@@ -323,6 +323,8 @@ export class HostUIBridge {
 		this._hiddenThinkingLabel = undefined;
 		this._terminalInputHandlers = new Set();
 		this._activeViews = new Map();
+		this._focusStack = [];
+		this._returnFocus = null;
 		this._nextViewSeq = 1;
 		this._disposed = false;
 
@@ -661,7 +663,7 @@ export class HostUIBridge {
 			return { handled: false };
 		}
 
-		if (!view) {
+		if (!view || view.hidden) {
 			return { handled: false };
 		}
 
@@ -801,6 +803,7 @@ export class HostUIBridge {
 			});
 		}
 
+		if (view.placement === "overlay" && this.tui.getFocus() !== view.component) node.nonCapturing = true;
 		this._pushViewUpdate({
 			slot: view.slot,
 			viewId: view.viewId,
@@ -814,6 +817,7 @@ export class HostUIBridge {
 		const existing = this._activeViews.get(viewId);
 		if (!existing) return;
 		this._activeViews.delete(viewId);
+		if (this._focusStack.includes(existing)) this._setViewFocus(existing, false);
 		try {
 			existing.component?.dispose?.();
 		} catch {
@@ -829,62 +833,83 @@ export class HostUIBridge {
 		}
 	}
 
-	_mountOverlayComponent(component, options = undefined) {
-		const viewId = `overlay:${this._nextViewSeq++}`;
-		const slot = "panel.right_tab";
-		const placement = "overlay";
-		let hidden = false;
-		let focused = true;
+	// Hold one keyboard owner even when multiple overlays coexist. Lower
+	// views remain available as ordinary tabs and resume in focus order.
+	_setViewFocus(view, acquire, options) {
+		const current = this.tui.getFocus();
+		const stack = this._focusStack;
+		const old = stack.indexOf(view);
+		if (old >= 0) stack.splice(old, 1);
+		if (acquire) {
+			if (old < 0 && !stack.length) this._returnFocus = current;
+			stack.push(view);
+		} else if (current !== view.component) {
+			return;
+		}
+		const next = acquire ? view.component
+			: options && "target" in options ? options.target
+			: stack.at(-1)?.component ?? this._returnFocus;
+		if (!stack.length) this._returnFocus = null;
+		if (next === current) return;
+		this.tui.setFocus(next);
+		if (this._disposed) return;
+		for (const other of this._activeViews.values()) {
+			if (other === view || other.placement !== "overlay" || other.hidden) continue;
+			if (other.component === current || other.component === next) this._renderAndPushView(other.viewId);
+		}
+	}
 
-		const view = {
-			viewId,
-			slot,
-			placement,
-			interactive: Boolean(component && typeof component.handleInput === "function"),
-			hidden: false,
-			staticLines: null,
-			component,
-			width: this._resolveOverlayWidth(options),
-			onClose: () => {
-				this._unmountView(viewId, true);
-			},
-		};
-
+	_mountInteractive(view, options) {
+		const { viewId, component } = view;
+		const capture = view.interactive && !options?.nonCapturing;
+		const live = () => this._activeViews.get(viewId) === view;
+		const focused = () => live() && !view.hidden && this.tui.getFocus() === component;
 		this._activeViews.set(viewId, view);
-		if (component && "focused" in component) component.focused = true;
-		this._renderAndPushView(viewId);
-
-		const bridge = this;
+		if (capture) this._setViewFocus(view, true);
+		else if (component && "focused" in component) component.focused = false;
 		return {
-			hide() {
-				hidden = true;
-				focused = false;
-				bridge._unmountView(viewId, true);
+			hide: () => { if (live()) view.onClose(); },
+			isHidden: () => !live() || view.hidden,
+			setHidden: (hidden) => {
+				if (!live() || Boolean(hidden) === view.hidden) return;
+				view.hidden = Boolean(hidden);
+				this._setViewFocus(view, capture && !view.hidden);
+				this._renderAndPushView(viewId);
 			},
-			setHidden(next) {
-				hidden = Boolean(next);
-				view.hidden = hidden;
-				bridge._renderAndPushView(viewId);
+			isFocused: focused,
+			focus: () => {
+				if (!live() || view.hidden || focused()) return;
+				this._setViewFocus(view, true);
+				this._renderAndPushView(viewId);
 			},
-			isHidden() {
-				return hidden;
-			},
-			focus() {
-				focused = true;
-				if (component && "focused" in component) component.focused = true;
-			},
-			unfocus() {
-				focused = false;
-				if (component && "focused" in component) component.focused = false;
-			},
-			isFocused() {
-				return focused;
+			unfocus: (target) => {
+				if (!focused()) return;
+				this._setViewFocus(view, false, target);
+				this._renderAndPushView(viewId);
 			},
 		};
 	}
 
+	_mountOverlayComponent(component, options = undefined) {
+		const viewId = `overlay:${this._nextViewSeq++}`;
+		const settings = typeof options === "function" ? options() : options;
+		const handle = this._mountInteractive({
+			viewId,
+			slot: "panel.right_tab",
+			placement: "overlay",
+			interactive: Boolean(component && typeof component.handleInput === "function"),
+			hidden: false,
+			staticLines: null,
+			component,
+			width: this._resolveOverlayWidth(settings),
+			onClose: () => this._unmountView(viewId, true),
+		}, settings);
+		this._renderAndPushView(viewId);
+		return handle;
+	}
+
 	_resolveOverlayWidth(options) {
-		const raw = typeof options === "function" ? options()?.width : options?.width;
+		const raw = options?.width;
 		if (typeof raw === "number" && raw > 0) return Math.floor(raw);
 		if (typeof raw === "string" && raw.endsWith("%")) {
 			const pct = Number.parseFloat(raw.slice(0, -1));
@@ -903,8 +928,6 @@ export class HostUIBridge {
 
 		return new Promise((resolve, reject) => {
 			let settled = false;
-			let hidden = false;
-			let focused = true;
 
 			const finish = (value) => {
 				if (settled) return;
@@ -913,43 +936,6 @@ export class HostUIBridge {
 				resolve(value);
 			};
 
-			const handle = {
-				hide() {
-					hidden = true;
-					focused = false;
-					finish(undefined);
-				},
-				setHidden(next) {
-					hidden = Boolean(next);
-					const view = bridge._activeViews.get(viewId);
-					if (view) {
-						view.hidden = hidden;
-						bridge._renderAndPushView(viewId);
-					}
-				},
-				isHidden() {
-					return hidden;
-				},
-				focus() {
-					focused = true;
-					const view = bridge._activeViews.get(viewId);
-					if (view?.component && "focused" in view.component) {
-						view.component.focused = true;
-					}
-				},
-				unfocus() {
-					focused = false;
-					const view = bridge._activeViews.get(viewId);
-					if (view?.component && "focused" in view.component) {
-						view.component.focused = false;
-					}
-				},
-				isFocused() {
-					return focused;
-				},
-			};
-
-			const bridge = this;
 			Promise.resolve()
 				.then(() => factory(this.tui, this.theme, this.keybindings, finish))
 				.then((component) => {
@@ -957,24 +943,22 @@ export class HostUIBridge {
 						component?.dispose?.();
 						return;
 					}
-					const width = isOverlay ? this._resolveOverlayWidth(options?.overlayOptions) : this.viewport.width;
+					const requested = isOverlay ? options?.overlayOptions : undefined;
+					const settings = typeof requested === "function" ? requested() : requested;
+					const width = isOverlay ? this._resolveOverlayWidth(settings) : this.viewport.width;
 					const view = {
 						viewId,
 						slot,
 						placement,
 						title: options?.blocked?.message,
 						interactive: true,
-						hidden,
+						hidden: false,
 						staticLines: null,
 						component,
 						width,
 						onClose: () => finish(undefined),
 					};
-					this._activeViews.set(viewId, view);
-					if (component && "focused" in component) {
-						component.focused = true;
-					}
-					this.tui.setFocus(component);
+					const handle = this._mountInteractive(view, settings);
 					if (typeof options?.onHandle === "function") {
 						options.onHandle(handle);
 					}
@@ -993,7 +977,8 @@ export class HostUIBridge {
 	_findTopInteractiveView() {
 		const views = [...this._activeViews.values()];
 		for (let i = views.length - 1; i >= 0; i--) {
-			if (views[i].interactive && !views[i].hidden) {
+			if (views[i].interactive && !views[i].hidden &&
+				(views[i].placement !== "overlay" || this.tui.getFocus() === views[i].component)) {
 				return views[i];
 			}
 		}

@@ -446,6 +446,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         else if s.creation.is_some() { creation_dialog(s, mut v, t) }
         else if has_plugin_dialog(s) { plugin_dialog_overlay(s, mut v, t) }
         else if s.switcher.open && switch_allowed(s) { switcher_view(s, mut v, t) }
+        else if showing_plugin_terminal(s) { plugin_terminal_overlay(s, mut v, t) }
         else if s.feedback is .Some(item) { feedback_overlay(item, mut v, t, s.host_reduced_transparency) }
         else { hint_overlay(s.hint, mut v, t, s.host_reduced_transparency) }
         if s.buffer is .Some(b) { file_page(s, b, mut v, t); return }
@@ -508,7 +509,8 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
             right_sidebar(s, mut v, t)
         }
     }
-    if s.buffer.is_some() || connection_alert(s) || s.safety.closing || s.confirm.is_some() || s.creation.is_some() || has_plugin_dialog(s) || s.switcher.open { return }
+    if s.buffer.is_some() || connection_alert(s) || s.safety.closing || s.confirm.is_some() || s.creation.is_some() ||
+        has_plugin_dialog(s) || s.switcher.open || showing_plugin_terminal(s) { return }
     let cmd = ui.Mods { cmd: true }
     v.key(.Char { ch: '\\' }, cmd, .ToggleSidebar)
     if right_pane_available(s, vw) {

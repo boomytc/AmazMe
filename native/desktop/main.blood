@@ -469,6 +469,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
             s.voice.pending_cmd = .None
         }
         if move responses.try_recv() is .Ok(message) {
+            let previous_terminal = visible_terminal_ticket(s)
             match move message {
                 .Terminal { target, pid } => {
                     if pid != 0 { s.children.push(pid) }
@@ -488,6 +489,9 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
                     if !s.book.chat { received(mut s, request, revision, move reply, now) }
                 }
                 .Dialog { request, revision, reply } => chat_received(mut s, request, revision, move reply, now)
+            }
+            if previous_terminal != visible_terminal_ticket(s) {
+                let _ = runner.send(mut s, ui.app.MAIN, Msg.Tick, update)
             }
             runner.invalidate_all()
         }

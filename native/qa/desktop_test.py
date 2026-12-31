@@ -1002,6 +1002,101 @@ def plugin_controls(bindir):
     print("ok • plugin prefill, explicit clearing, disabled fields and a decimal slider without sending a draft")
 
 
+def plugin_terminal(bindir):
+    """A real compatibility-host overlay must return to the existing editor."""
+    from plugins_e2e_test import find_node_bin, stage_picompat
+
+    node, _ = find_node_bin()
+    assert node
+    with Lab(bindir) as lab:
+        stage_picompat(lab.root / "picompat")
+
+        def flow(op, **fields):
+            reply = lab.ask("agent", flow=dict(op=op, **fields))["flow"]
+            assert reply["status"] == "ok", (op, reply["message"])
+            return reply
+
+        flow("picompat_config", text=json.dumps(dict(action="set", node_path=node)))
+        package = lab.root / "fixture"
+        package.mkdir()
+        (package / "package.json").write_text(json.dumps(
+            dict(name="overlay-test", version="1.0.0", pi=dict(extensions=["./entry.mjs"]))))
+        (package / "entry.mjs").write_text(r"""
+export default function(pi) {
+    pi.registerCommand("inspect-view", {
+        description: "预览项目目录",
+        async handler(_args, ctx) {
+            const result = await ctx.ui.custom((tui, theme, kb, done) => {
+                let input = "";
+                return {
+                    render(width) {
+                        return [theme.fg("accent", "目录预览") + "   ·   " + width,
+                                "  01  Sources   源码", "  02  Tests     测试", "  03  Docs      文档",
+                                "", "筛选  " + input];
+                    },
+                    handleInput(data) {
+                        if (data === "\r") { done(input); return; }
+                        input += data;
+                        tui.requestRender();
+                    },
+                    invalidate() {}
+                };
+            }, { overlay: true, overlayOptions: { nonCapturing: _args === "peek" }, blocked: { message: "项目目录" } });
+            ctx.ui.setStatus("picked", result === undefined ? "已取消预览" : "已选 " + result);
+        }
+    });
+}
+""")
+        flow("packages_install", id="install", text=json.dumps(dict(source=str(package), confirm=True)))
+        flow("create", id="create", session="work", folder=str(lab.folder), title="项目检查")
+        ui = Workbench(lab)
+
+        def preview(counter):
+            flow("plugin_command_run", id=f"preview-{counter}", session="work",
+                 text=json.dumps(dict(name="inspect-view", args="")))
+            ui.visible("关闭扩展交互", "目录预览")
+            until(lambda: ui.info().get("focused", {}).get("title") == "项目目录", "custom input focus")
+
+        def finished(result):
+            payload = json.loads(flow("plugin_views_list", session="work")["content"])
+            return not payload["views"] and any(
+                item["key"] == "picked" and item["text"] == result for item in payload["statuses"])
+
+        with ui.open("--session", "work", "--width", "600", "--height", "520", isolated=True):
+            ui.act("type", "保留输入")
+            until(lambda: ui.note() == "保留输入", "first draft")
+            preview(1)
+            ui.act("type", "ab")
+            until(lambda: any("筛选" in line and "ab" in line for line in ui.labels()), "terminal redraw")
+            ui.evidence("plugin-terminal")
+            ui.act("return")
+            until(lambda: finished("已选 ab") and ui.note() == "保留输入", "completed and focused")
+            preview(2)
+            ui.act("escape")
+            until(lambda: finished("已取消预览") and ui.note() == "保留输入", "cancelled and focused")
+            ui.act("type", "继续")
+            until(lambda: ui.drafts() == ["保留输入继续"], "resumed editing")
+            flow("plugin_command_run", id="no-capture", session="work",
+                 text=json.dumps(dict(name="inspect-view", args="peek")))
+            ui.visible("扩展面板")
+            assert "关闭扩展交互" not in ui.labels()
+            ui.act("type", "编辑")
+            until(lambda: ui.drafts() == ["保留输入继续编辑"], "passive overlay leaves editor active")
+            ui.act("press", "扩展面板")
+            ui.visible("项目目录")
+            ui.act("press", "项目目录")
+            ui.visible("交互式 ANSI 面板")
+            ui.act("press", "交互式 ANSI 面板")
+            until(lambda: ui.info().get("focused", {}).get("title") == "交互式 ANSI 面板", "explicit keyboard focus")
+            ui.act("type", "xy")
+            ui.act("return")
+            until(lambda: finished("已选 xy"), "manual interaction completes the passive view")
+            until(lambda: ui.note() == "保留输入继续编辑", "focus after the manual panel closes")
+            assert ui.drafts() == ["保留输入继续编辑"]
+            assert flow("show", session="work")["view"]["phase"] == "idle"
+    print("ok • Pi overlay input, submit, cancel, reopen and preserved composer focus")
+
+
 def voice_controls(bindir):
     """Replace only the private lab's capture bridge. Never request microphone access."""
     with Lab(bindir) as lab:
@@ -1303,6 +1398,7 @@ if __name__ == "__main__":
     sidebar_actions(Path(sys.argv[1]))
     side_panels(Path(sys.argv[1]))
     plugin_controls(Path(sys.argv[1]))
+    plugin_terminal(Path(sys.argv[1]))
     icon_appearance(Path(sys.argv[1]))
     main(Path(sys.argv[1]))
     picker_panels(Path(sys.argv[1]))

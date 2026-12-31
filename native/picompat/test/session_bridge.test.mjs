@@ -472,6 +472,9 @@ export default function (pi: ExtensionAPI) {
 				(c) => c.method === "ui.view_update" && c.params.slot === "panel.right_tab" && c.params.node?.kind === "ansi_panel",
 			);
 			const panelViewId = mounted.params.viewId;
+			assert.equal(mounted.params.sessionId, "sess-42");
+			assert.equal(mounted.params.placement, "overlay");
+			assert.equal(mounted.params.node.id, panelViewId);
 			assert.equal(mounted.params.node.interactive, true);
 			assert.ok(mounted.params.node.lines[0].includes("PANEL width=100 keys="));
 
@@ -492,6 +495,27 @@ export default function (pi: ExtensionAPI) {
 			);
 			assert.ok(panelResultNotify);
 			assert.ok(client.hostCallbacks.some((c) => c.method === "ui.view_update" && c.params.viewId === panelViewId && c.params.node === null));
+
+			// Desktop Escape and the close button cancel the outstanding custom()
+			// even if this extension handles Enter only. Late events cannot close a new mount.
+			const second = client.call("command.execute", {
+				sessionId: "sess-42", name: "open-panel", args: "", cwd: tmpDir,
+			});
+			const next = await client.waitForCallback(
+				(c) => c.method === "ui.view_update" && c.params.placement === "overlay" &&
+					c.params.node?.interactive && c.params.viewId !== panelViewId,
+			);
+			const close = (viewId) => client.call("ui.event", {
+				sessionId: "sess-42", slot: "panel.right_tab", viewId, nodeId: viewId, kind: "ansi_close",
+			});
+			assert.equal((await close(panelViewId)).handled, false);
+			assert.equal((await close(next.params.viewId)).handled, true);
+			await second;
+			assert.equal((await close(next.params.viewId)).handled, false);
+			await client.waitForCallback((c) => c.method === "ui.notify" && c.params.message === "panel-result:undefined");
+			assert.equal(client.hostCallbacks.filter(
+				(c) => c.method === "ui.view_update" && c.params.viewId === next.params.viewId && c.params.node === null,
+			).length, 1);
 
 			// Shortcut trigger
 			await client.call("shortcut.trigger", { sessionId: "sess-42", key: "ctrl+shift+p" });

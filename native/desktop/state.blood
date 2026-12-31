@@ -58,6 +58,7 @@ priv enum Msg {
     CreateProject { action: CreateProject }
     Control { action: ControlAction }
     PluginUi { action: PluginUiAction }
+    PluginTerminal { ticket: u64, action: PluginTerminalAction }
     ContextMenu { action: ContextMenuAction }
     PickText { index: u64, action: PickAction }
     Draft { action: DraftAction }
@@ -439,7 +440,20 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let before = temporary_sidebar(s)
     let width = s.conversation.viewport
     let left = sidebar_span(s, width)
-    handle_input(mut s, msg, mut cmds)
+    if showing_plugin_terminal(s) {
+        terminal_input(mut s, msg, mut cmds)
+    } else {
+        s.plugin_ui.terminal.focused = false
+        if msg is .PluginTerminal { .. } { return }
+        // Clearing marked text and committing it may be separate AppKit events.
+        // Keep the final commit with the field where composition started.
+        if !s.plugin_ui.terminal.view_id.is_empty() {
+            if msg is .Compose { text: "", .. } && composing(s.note) { s.plugin_ui.terminal.awaiting_commit = true }
+            if msg is .Typed { .. } | .Tick | .CancelMark | .Blur { s.plugin_ui.terminal.awaiting_commit = false }
+        }
+        handle_input(mut s, msg, mut cmds)
+        if showing_plugin_terminal(s) { terminal_tick(mut s, mut cmds) }
+    }
     if in_settings(s) { finish_navigation(mut s) }
     if !s.controls.compact_panel.is_empty() && !compact_panels_shown(s, s.conversation.viewport) {
         s.controls.compact_panel = ""
@@ -511,7 +525,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let was_answer = s.book.intent == "answer"
     match msg {
         .CreateProject { .. } | .Draft { .. } | .Confirm { .. } | .PluginUi { .. } | .Connection { .. } | .PickText { .. } | .ContextMenu { .. } => {}
-        .Hint { .. } | .QuickSwitch { .. } => {}
+        .Hint { .. } | .QuickSwitch { .. } | .PluginTerminal { .. } => {}
         .Control { action } => control_action(mut s, action)
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
         .Usage { period } => load_usage(mut s, period)
@@ -535,6 +549,10 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if cmd is .Search && s.conversation.focus_search { cmds.focus(ui.key("root").child("nav").child("search").child("query")) }
         }
         .Tick => {
+            if s.plugin_ui.terminal.view_id.is_empty() && s.plugin_ui.terminal.return_to != ui.Id.none() {
+                restore_terminal_focus(mut s, mut cmds)
+                return
+            }
             if s.conversation.focus_search && s.book.chat && s.conversation.searching {
                 cmds.focus(ui.key("root").child("nav").child("search").child("query"))
                 s.conversation.focus_search = false

@@ -196,6 +196,7 @@ priv fn current_review(s: State, c: agent.Session, call: agent.Call) -> bool {
 }
 
 priv fn writable(s: State) -> bool {
+    if showing_plugin_terminal(s) { return false }
     if save_failed(s) || showing_inbox(s) || s.conversation.panel == "authors" || in_settings(s) || showing_evidence(s) { return false }
     if !s.book.chat || inspecting(s) || showing_graph(s) || s.conversation.search_focused || s.side_search.focused || !s.online || blocked(s) || composing(s.note) { return false }
     if s.book.session.is_empty() { return true }

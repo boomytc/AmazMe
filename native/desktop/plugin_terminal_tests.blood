@@ -1,0 +1,356 @@
+namespace desktop
+
+priv fn pi_terminal_entry(view_id: str, count: u64 = 2) -> PluginSlotEntry {
+    let lines = Vec.new<str>()
+    for i in 0..count { lines.push("\x1b[32m选择 $i\x1b[0m") }
+    PluginSlotEntry {
+        plugin_id: "amazme.pi-compat", session_id: "plug-s1", slot: "panel.right_tab"
+        placement: "overlay", view_id: view_id.clone(), revision: 1
+        node: plugins.ViewNode { kind: "ansi_panel", id: view_id.clone(), cols: 100, rows: count, lines: move lines, interactive: true }
+    }
+}
+
+priv fn poll_terminal(mut s: State, move views: Vec<PluginSlotEntry>) {
+    let payload = PluginViewsPayload { views: move views }
+    let req = agent.Request { op: "plugin_views_list", session: s.book.session.clone() }
+    chat_received(mut s, req, s.revision, agent.Reply { status: "ok", content: std.json.encode(payload) }, 1)
+}
+
+priv fn terminal_focus_effect(mut s: State) -> ui.Id {
+    let cmds = ui.Cmds.new<Msg>()
+    dispatch(mut s, .Tick, mut cmds)
+    let .Some(.Focus { key }) = cmds.pop() else { assert false; return ui.Id.none() }
+    key
+}
+
+test "Pi custom input opens above closed panes, owns key input and closes exactly once at both viewport widths" {
+    for width in [600.0f32, 1120.0f32] {
+        let s = plugin_demo_state()
+        s.book.right_pane = ""
+        s.conversation.viewport = width
+        s.conversation.viewport_h = 520.0
+        s.book.dark = width == 600.0
+        let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let note = ui.key("root").child("body").child("composer").child("note")
+        click(mut scene, mut s, note)
+        scene.input(mut s, .Commit { text: "保留草稿" })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == note
+        let old = std.json.encode(s.book)
+        let entry = pi_terminal_entry("custom:1")
+        poll_terminal(mut s, [entry.clone()])
+        assert showing_plugin_terminal(s) && !can_post(s) && !has_slot_views(s, "panel.right_tab")
+        let ticket = visible_terminal_ticket(s)
+        let owner = terminal_focus_effect(mut s)
+        assert owner == terminal_owner(ticket)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let card = ui.key("root").child("pi-host").child("scrim").child("card")
+        let r = box(scene, card)
+        assert r.x >= 16.0 && r.x + r.w <= width - 15.0 && r.y > 8.0 && r.y + r.h < 512.0
+        let escape = box(scene, card.child("header").child("escape"))
+        let close = box(scene, card.child("header").child("close"))
+        assert escape.w < 42.0 && close.x - escape.x - escape.w < 12.0 && escape.x > r.x + r.w / 2.0
+        assert scene.rect_of(ui.key("root").child("right-pane")).is_none()
+        scene.input(mut s, .Focus { id: owner })
+        scene.input(mut s, .Key { key: .Char { ch: 'a' } })
+        scene.input(mut s, .Commit { text: "a" })
+        scene.input(mut s, .Commit { text: "中文", composed: true })
+        scene.input(mut s, .Key { key: .Down })
+        scene.input(mut s, .Key { key: .Enter })
+        assert scene.focused() == owner && s.plugin_ui.terminal.focused
+        assert s.conversation.plan.is_none() && s.note.doc.text() == "保留草稿"
+        let before = s.controls.pending_rpc.len()
+        let offset = if width == 600.0 { 1u64 } else { 0u64 }
+        assert before == 4 + offset
+        if offset == 1 { assert s.controls.pending_rpc[0].text.contains("\"kind\":\"ansi_resize\"") }
+        for i in 0..4 {
+            let req = s.controls.pending_rpc[i + offset]
+            let data = ["a", "中文", "\x1b[B", "\r"]
+            assert req.session == "plug-s1" && req.text.contains("\"kind\":\"ansi_key\"") &&
+                std.json.Cursor.new(req.text).str_or("data", "")? == data[i]
+        }
+        entry.revision += 1
+        poll_terminal(mut s, [entry.clone()])
+        act(mut s, .Tick)
+        assert visible_terminal_ticket(s) == ticket && s.controls.pending_rpc.len() == before
+        act(mut s, .Typed { value: "迟到的输入" })
+        act(mut s, .New)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        if width == 600.0 { scene.input(mut s, .Key { key: .Escape }) }
+        else { click(mut scene, mut s, card.child("header").child("close")) }
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert !showing_plugin_terminal(s) && scene.rect_of(card).is_none() && s.controls.pending_rpc.len() == before + 1
+        assert s.controls.pending_rpc[before].text.contains("\"kind\":\"ansi_close\"") && !s.rewind.open
+        assert scene.focused() == note && std.json.encode(s.book) == old
+        poll_terminal(mut s, [entry.clone()])
+        act(mut s, terminal_event(ticket, .Close))
+        assert !showing_plugin_terminal(s) && s.controls.pending_rpc.len() == before + 1
+        poll_terminal(mut s, [])
+        poll_terminal(mut s, [pi_terminal_entry("custom:2")])
+        assert visible_terminal_ticket(s) != ticket && showing_plugin_terminal(s)
+        act(mut s, terminal_event(ticket, .Key { data: "stale" }))
+        act(mut s, terminal_event(ticket, .Close))
+        assert showing_plugin_terminal(s) && s.controls.pending_rpc.len() == before + 1
+    }
+}
+
+test "ordinary tabs stay manual, dialogs take precedence and stale terminal events cannot cross sessions" {
+    let s = plugin_demo_state()
+    let panel = pi_terminal_entry("ref-ansi")
+    panel.plugin_id = "amazme.reference-external"
+    let passive = pi_terminal_entry("passive")
+    passive.node.interactive = false
+    let other = pi_terminal_entry("custom:1")
+    other.session_id = "other"
+    poll_terminal(mut s, [panel.clone(), passive, other.clone()])
+    assert !showing_plugin_terminal(s) && s.book.right_pane.is_empty()
+    let tab = plugin_right_tab_key(panel)
+    assert find_plugin_right_tab(s, tab).is_some()
+    act(mut s, .SetRightPane { tab: tab.clone() })
+    let saved = std.json.encode(s.book.right_tabs)
+    let entry = pi_terminal_entry("custom:1")
+    poll_terminal(mut s, [panel.clone(), entry.clone()])
+    let ticket = visible_terminal_ticket(s)
+    assert ticket > 0 && s.book.right_pane == tab && find_plugin_right_tab(s, plugin_right_tab_key(entry)).is_none()
+    let _ = terminal_focus_effect(mut s)
+    act(mut s, terminal_event(ticket, .Focus))
+    apply_plugin_dialogs_payload(mut s, PluginDialogsPayload {
+        dialogs: [PluginDialogRequest { session_id: "plug-s1", dialog_id: "blocking", kind: "input" }]
+    })
+    act(mut s, .Tick)
+    act(mut s, terminal_event(ticket, .Close))
+    assert !showing_plugin_terminal(s) && !s.plugin_ui.terminal.focused && s.controls.pending_rpc.is_empty()
+    apply_plugin_dialogs_payload(mut s, PluginDialogsPayload {})
+    assert visible_terminal_ticket(s) == ticket && terminal_focus_effect(mut s) == terminal_owner(ticket)
+    poll_terminal(mut s, [panel.clone()])
+    assert terminal_focus_effect(mut s) == ui.key("root").child("body").child("composer").child("note")
+    assert !showing_plugin_terminal(s) && s.book.right_pane == tab && std.json.encode(s.book.right_tabs) == saved
+    poll_terminal(mut s, [entry.clone()])
+    let stale = visible_terminal_ticket(s)
+    navigate(mut s, "other", "/demo/other")
+    assert !showing_plugin_terminal(s) && s.controls.pending_rpc.is_empty()
+    poll_terminal(mut s, [entry.clone(), other.clone()])
+    let current = visible_terminal_ticket(s)
+    assert current != stale && current > 0
+    act(mut s, terminal_event(stale, .Close))
+    assert s.controls.pending_rpc.is_empty() && visible_terminal_ticket(s) == current
+    act(mut s, terminal_event(current, .Close))
+    assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].session == "other"
+}
+
+test "scrolling reaches the last terminal row and clamps when the view shrinks" {
+    let s = plugin_demo_state()
+    s.conversation.viewport = 600.0
+    s.conversation.viewport_h = 520.0
+    let entry = pi_terminal_entry("custom:1", plugins.MAX_ANSI_ROWS)
+    poll_terminal(mut s, [entry.clone()])
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let owner = terminal_focus_effect(mut s)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let list = owner.child("lines")
+    let area = box(scene, list)
+    let final_row = plugins.MAX_ANSI_ROWS - 1
+    let last = list.child("r:$final_row")
+    assert area.y > 0.0 && area.y + area.h < 520.0 && scene.rect_of(last).is_none()
+    scene.input(mut s, .Wheel { x: area.x + 8.0, y: area.y + 10.0, dy: 10000.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let tail = box(scene, last)
+    assert tail.y >= area.y && tail.y + tail.h <= area.y + area.h + 1.0
+    assert s.plugin_ui.terminal.offset > 0.0
+    poll_terminal(mut s, [entry.clone()])
+    act(mut s, .Tick)
+    assert s.plugin_ui.terminal.offset > 0.0 && s.controls.pending_rpc.len() == 1
+    entry.node.cursorRow = .Some(0)
+    entry.node.cursorCol = .Some(0)
+    poll_terminal(mut s, [entry.clone()])
+    act(mut s, .Tick)
+    assert s.plugin_ui.terminal.offset == 0.0
+    entry.node.cursorRow = .Some(final_row)
+    poll_terminal(mut s, [entry.clone()])
+    act(mut s, .Tick)
+    assert s.plugin_ui.terminal.offset > 0.0
+    entry.node.lines = ["short"]
+    entry.node.rows = 1
+    entry.node.cols = terminal_cols(600.0, 100)
+    poll_terminal(mut s, [entry.clone()])
+    act(mut s, .Tick)
+    assert s.plugin_ui.terminal.offset == 0.0
+    s.conversation.viewport = 1120.0
+    act(mut s, .Tick)
+    assert s.controls.pending_rpc.len() == 2 && s.controls.pending_rpc[1].text.contains("\"width\":100")
+}
+
+test "terminal retries a close and preserves key boundaries when the shared control queue fills" {
+    let s = plugin_demo_state()
+    s.book.right_pane = "new"
+    s.side_search.focused = true
+    poll_terminal(mut s, [pi_terminal_entry("custom:1")])
+    let ticket = visible_terminal_ticket(s)
+    let _ = terminal_focus_effect(mut s)
+    act(mut s, terminal_event(ticket, .Focus))
+    for i in 0..18 { act(mut s, terminal_event(ticket, .Key { data: "k$i" })) }
+    assert s.controls.pending_rpc.len() == 16 && s.plugin_ui.terminal.backlog.len() == 2
+    for _ in 0..2 { let _ = s.controls.pending_rpc.remove(0) ?? agent.Request {} }
+    act(mut s, .Tick)
+    assert s.controls.pending_rpc[14].text.contains("k16") && s.controls.pending_rpc[15].text.contains("k17")
+    act(mut s, terminal_event(ticket, .Close))
+    assert showing_plugin_terminal(s) && s.plugin_ui.terminal.closing
+    let _ = s.controls.pending_rpc.remove(0) ?? agent.Request {}
+    assert terminal_focus_effect(mut s) == ui.key("root").child("right-pane").child("launcher").child("search").child("query")
+    assert !showing_plugin_terminal(s) && s.controls.pending_rpc[15].text.contains("ansi_close")
+}
+
+test "a terminal arriving between marked text and its final commit cannot intercept the composer's Chinese text" {
+    let s = plugin_demo_state()
+    act(mut s, .Compose { text: "zhong", stamp: 1 })
+    poll_terminal(mut s, [pi_terminal_entry("custom:1")])
+    assert !showing_plugin_terminal(s)
+    act(mut s, .Compose { text: "", stamp: 2 })
+    assert !showing_plugin_terminal(s)
+    act(mut s, .Typed { value: "中" })
+    assert showing_plugin_terminal(s) && s.controls.pending_rpc.is_empty()
+    assert s.note.doc.text() == "中" && draft_for(s.book) == "中"
+}
+
+test "a stalled Pi view cannot grow an unbounded key buffer or submit a truncated input" {
+    let s = plugin_demo_state()
+    poll_terminal(mut s, [pi_terminal_entry("custom:busy")])
+    let ticket = visible_terminal_ticket(s)
+    let _ = terminal_focus_effect(mut s)
+    act(mut s, terminal_event(ticket, .Focus))
+    for _ in 0..200 { act(mut s, terminal_event(ticket, .Key { data: "问" })) }
+    assert s.plugin_ui.terminal.backlog.len() == 128 && !s.plugin_ui.terminal.paused.is_empty()
+    act(mut s, terminal_event(ticket, .Resume))
+    assert !s.plugin_ui.terminal.paused.is_empty()
+    s.controls.pending_rpc.clear()
+    act(mut s, terminal_event(ticket, .Key { data: "\r" }))
+    for _ in 0..12 {
+        act(mut s, .Tick)
+        for req in s.controls.pending_rpc {
+            assert !req.text.contains("\\r")
+        }
+        s.controls.pending_rpc.clear()
+    }
+    assert s.plugin_ui.terminal.backlog.is_empty() && s.plugin_ui.terminal.backlog_bytes == 0
+    act(mut s, terminal_event(ticket, .Close))
+    assert !showing_plugin_terminal(s) && s.controls.pending_rpc.len() == 1
+    assert s.controls.pending_rpc[0].text.contains("ansi_close")
+}
+
+test "an oversized Pi commit stays out of the request queue and never leaks into a draft" {
+    let s = plugin_demo_state()
+    poll_terminal(mut s, [pi_terminal_entry("custom:long")])
+    let ticket = visible_terminal_ticket(s)
+    let _ = terminal_focus_effect(mut s)
+    act(mut s, terminal_event(ticket, .Focus))
+    let large = ""
+    for _ in 0..22_000 { large.push("中") }
+    act(mut s, terminal_event(ticket, .Key { data: move large }))
+    act(mut s, terminal_event(ticket, .Key { data: "\r" }))
+    assert s.controls.pending_rpc.is_empty() && s.plugin_ui.terminal.backlog.is_empty()
+    assert s.note.doc.text().is_empty() && s.conversation.plan.is_none()
+}
+
+test "the compact Pi warning lets the user resume input without submitting a partial key sequence" {
+    let s = plugin_demo_state()
+    s.conversation.viewport = 600.0
+    s.conversation.viewport_h = 520.0
+    let view = pi_terminal_entry("custom:resume", 40)
+    view.node.cols = 36
+    poll_terminal(mut s, [move view])
+    let ticket = visible_terminal_ticket(s)
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    let sh = ui.FakeShell {}
+    scene.prefer(.Instant)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Focus { id: terminal_owner(ticket) })
+    s.controls.pending_rpc.clear()
+    for _ in 0..4 {
+        let text = ""
+        for _ in 0..12_000 { text.push("中") }
+        for _ in 0..16 { act(mut s, terminal_event(ticket, .Key { data: "k" })) }
+        act(mut s, terminal_event(ticket, .Key { data: move text }))
+    }
+    assert s.plugin_ui.terminal.backlog_bytes <= wire.MAX_REQUEST && !s.plugin_ui.terminal.paused.is_empty()
+    for _ in 0..8 { s.controls.pending_rpc.clear(); act(mut s, .Tick) }
+    assert s.controls.pending_rpc.is_empty()
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let header = ui.key("root").child("pi-host").child("scrim").child("card").child("header")
+    let button = header.child("resume")
+    let rect = box(scene, button)
+    assert rect.x + rect.w <= box(scene, header.child("close")).x
+    assert rect.x >= box(scene, header.child("title")).x + 140.0
+    scene.input(mut s, .Key { key: .Enter })
+    assert s.controls.pending_rpc.is_empty() && !s.plugin_ui.terminal.paused.is_empty()
+    click(mut scene, mut s, button)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.plugin_ui.terminal.paused.is_empty() && scene.focused() == terminal_owner(ticket)
+    scene.input(mut s, .Commit { text: "继续", composed: true })
+    assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].text.contains("继续")
+    assert s.note.doc.text().is_empty() && s.conversation.plan.is_none()
+}
+
+test "a passive Pi overlay remains a panel until its handle requests keyboard focus" {
+    let s = plugin_demo_state()
+    let panel = pi_terminal_entry("custom:peek")
+    let passive = plugins.parse_view_node_json("{\"kind\":\"ansi_panel\",\"lines\":[\"计时\"],\"interactive\":true,\"nonCapturing\":true}")?
+    let original = panel.node.clone()
+    panel.node = std.json.decode<plugins.ViewNode>(std.json.encode(passive))?
+    let tab = plugin_right_tab_key(panel)
+    poll_terminal(mut s, [panel.clone()])
+    assert !showing_plugin_terminal(s) && find_plugin_right_tab(s, tab).is_some()
+    act(mut s, .Typed { value: "仍在输入" })
+    assert s.note.doc.text() == "仍在输入" && s.controls.pending_rpc.is_empty()
+    let quiet = panel.clone()
+    panel.node = move original
+    poll_terminal(mut s, [panel.clone()])
+    assert showing_plugin_terminal(s) && find_plugin_right_tab(s, tab).is_none()
+    let ticket = visible_terminal_ticket(s)
+    let _ = terminal_focus_effect(mut s)
+    poll_terminal(mut s, [quiet])
+    assert !showing_plugin_terminal(s) && find_plugin_right_tab(s, tab).is_some()
+    assert terminal_focus_effect(mut s) == ui.key("root").child("body").child("composer").child("note")
+    act(mut s, terminal_event(ticket, .Close))
+    assert s.note.doc.text() == "仍在输入" && s.controls.pending_rpc.is_empty()
+}
+
+test "when a manually opened Pi tab finishes only the focused panel hands back the keyboard" {
+    for width in [600.0f32, 1120.0f32] {
+        let s = plugin_demo_state()
+        s.conversation.viewport = width
+        s.conversation.viewport_h = 520.0
+        let quiet = pi_terminal_entry("custom:optional")
+        quiet.node.nonCapturing = true
+        poll_terminal(mut s, [quiet.clone()])
+        assert !showing_plugin_terminal(s)
+        let key = plugin_right_tab_key(quiet)
+        if width < RIGHT_BREAKPOINT { side_action(mut s, .CompactPanels { key: key.clone() }) }
+        else { set_right_pane(mut s, key) }
+        let identity = ansi_panel_key(AnsiPanelTarget {
+            plugin_id: quiet.plugin_id.clone(), slot: quiet.slot.clone(), view_id: quiet.view_id.clone(), node_id: quiet.node.id.clone()
+        })
+        act(mut s, plugin_ui(.AnsiFocus { key: identity.clone() }))
+        assert s.plugin_ui.focused_ansi_key == identity && !s.focus_on_open
+        poll_terminal(mut s, [quiet.clone()])
+        assert s.plugin_ui.focused_ansi_key == identity && !s.focus_on_open
+        poll_terminal(mut s, [])
+        assert s.plugin_ui.focused_ansi_key.is_empty()
+        assert terminal_focus_effect(mut s) == ui.key("root").child("body").child("composer").child("note")
+        assert s.controls.compact_panel.is_empty()
+        s.focus_on_open = false
+        poll_terminal(mut s, [quiet.clone()])
+        poll_terminal(mut s, [])
+        assert !s.focus_on_open && s.plugin_ui.terminal.return_to == ui.Id.none()
+    }
+}

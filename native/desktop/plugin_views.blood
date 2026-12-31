@@ -159,6 +159,7 @@ priv struct PluginUiState {
     input_drafts: Map<PluginControlTarget, PluginControlValue> = Map.new()
     last_value_request: Option<(PluginControlTarget, str)> = .None
     focused_ansi_key: str = ""
+    terminal: PluginTerminal = PluginTerminal {}
     ansi_last_size: Map<str, str> = Map.new<str, str>()
     last_pushed_topics: Map<str, str> = Map.new<str, str>()
     pending_state_pushes: Vec<agent.Request> = []
@@ -189,6 +190,7 @@ priv fn reset_plugin_session(mut s: State) {
     s.plugin_ui.input_drafts.clear()
     s.plugin_ui.last_value_request = .None
     s.plugin_ui.focused_ansi_key = ""
+    s.plugin_ui.terminal = PluginTerminal { ticket: s.plugin_ui.terminal.ticket + 1 }
     s.plugin_ui.ansi_last_size.clear()
     s.plugin_ui.shortcuts.clear()
     s.plugin_ui.message_renderers.clear()
@@ -216,7 +218,7 @@ priv fn effective_window_title(s: State) -> str {
 }
 
 priv fn in_slot(entry: PluginSlotEntry, slot: str, session: str) -> bool {
-    entry.slot == slot && (entry.session_id.is_empty() || entry.session_id == session)
+    entry.slot == slot && (entry.session_id.is_empty() || entry.session_id == session) && !is_pi_terminal(entry)
 }
 
 priv fn slot_views(s: State, slot: str) -> Vec<PluginSlotEntry> {
@@ -478,7 +480,15 @@ priv fn sync_active_dialog_draft(mut s: State) {
 /// for any unrendered custom entries matching an active message renderer.
 priv fn apply_plugin_views_payload(mut s: State, payload: PluginViewsPayload) {
     s.plugin_ui.revision = payload.revision
+    let manual = focused_pi_tab(s)
     s.plugin_ui.views = payload.views.clone()
+    if !manual.is_empty() && find_plugin_right_tab(s, manual).is_none() {
+        s.plugin_ui.focused_ansi_key = ""
+        if s.controls.compact_panel == manual { s.controls.compact_panel = "" }
+        if s.book.right_pane == manual { close_right_tab(mut s) }
+        s.focus_on_open = true
+    }
+    sync_plugin_terminal(mut s)
     s.plugin_ui.statuses = payload.statuses.clone()
     s.plugin_ui.window_title = payload.window_title.clone()
     s.plugin_ui.shortcuts = payload.shortcuts.clone()

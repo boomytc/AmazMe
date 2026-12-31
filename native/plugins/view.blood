@@ -97,6 +97,7 @@ pub struct ViewNode {
     pub rows: u64 = 24
     pub lines: Vec<str> = []
     pub interactive: bool = false
+    pub nonCapturing: bool = false
     @std.Json(omit_empty) pub cursorRow: Option<u64> = .None
     @std.Json(omit_empty) pub cursorCol: Option<u64> = .None
 }
@@ -173,6 +174,7 @@ priv fn parse_node_cursor(c: std.json.Cursor, depth: u64) -> ViewNode fails { Vi
     if c.get_field("cols")? is .Some(v) { node.cols = std.num.min(v.as_u64()?, MAX_ANSI_COLS) }
     if c.get_field("rows")? is .Some(v) { node.rows = std.num.min(v.as_u64()?, MAX_ANSI_ROWS) }
     node.interactive = c.bool_or("interactive", false)?
+    node.nonCapturing = c.bool_or("nonCapturing", false)?
     node.cursorRow = c.opt_u64("cursorRow")?
     node.cursorCol = c.opt_u64("cursorCol")?
 
