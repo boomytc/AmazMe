@@ -981,19 +981,25 @@ export class SessionHost {
 				break;
 			case "session.active":
 				if (value && typeof value === "object") {
-					if (Array.isArray(value.entries)) {
-						this.sessionManager?.applySnapshot(value);
-					} else {
-						this.sessionManager?.updateMetadata(value);
-					}
 					const sid = typeof value.sessionId === "string" && value.sessionId.length > 0
 						? value.sessionId
 						: (typeof value.session_id === "string" && value.session_id.length > 0 ? value.session_id : undefined);
-					if (sid) this.sessionId = sid;
-					const cwd = typeof value.cwd === "string" && value.cwd.length > 0
-						? value.cwd
-						: (typeof value.folder === "string" && value.folder.length > 0 ? value.folder : undefined);
-					if (cwd) this.cwd = cwd;
+					const sameSession = !this.sessionId || !sid || sid === this.sessionId;
+					if (Array.isArray(value.entries)) {
+						this.sessionManager?.applySnapshot(value);
+						if (sid) this.sessionId = sid;
+						const cwd = typeof value.cwd === "string" && value.cwd.length > 0
+							? value.cwd
+							: (typeof value.folder === "string" && value.folder.length > 0 ? value.folder : undefined);
+						if (cwd) this.cwd = cwd;
+					} else if (sameSession) {
+						this.sessionManager?.updateMetadata(value);
+						if (sid) this.sessionId = sid;
+						const cwd = typeof value.cwd === "string" && value.cwd.length > 0
+							? value.cwd
+							: (typeof value.folder === "string" && value.folder.length > 0 ? value.folder : undefined);
+						if (cwd) this.cwd = cwd;
+					}
 				}
 				break;
 			case "run.status":

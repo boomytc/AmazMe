@@ -896,7 +896,8 @@ priv fn write_pi_turn_messages(mut w: std.json.Writer, turns: Vec<providers.Turn
                 w.field_str("type", "toolCall")
                 w.field_str("id", c.id)
                 w.field_str("name", c.name)
-                let args_s = if c.arguments.trim().is_empty() { "{}" } else { c.arguments.trim() }
+                let trimmed_args = c.arguments.trim()
+                let args_s = if trimmed_args.starts_with("{") { trimmed_args } else { "{}" }
                 let _ = w.field_raw("arguments", args_s) catch {
                     std.json.Bad { .. } => { w.field_object("arguments") { _ => () } }
                 }
@@ -1667,6 +1668,7 @@ priv fn poll_plugins(mut a: Assistant)
         let active_ok = agentdb.active(mut a.db, a.plugins.active_streams[i].work)?
         if !active_ok {
             let cancelled = a.plugins.active_streams.swap_remove(i) catch { std.NotFound {} => fail .Usage }
+            a.plugins.sup.cancel_call(mut cancelled.rpc)
             let _ = a.plugins.sup.send_notification(
                 plugins.service_key(cancelled.plugin_id),
                 "provider.stream_cancel",
@@ -1763,7 +1765,11 @@ priv fn poll_plugins(mut a: Assistant)
     let ti = 0u64
     while ti < a.plugins.active_tool_call_evals.len() {
         if !agentdb.active(mut a.db, a.plugins.active_tool_call_evals[ti].work)? {
-            let _ = a.plugins.active_tool_call_evals.swap_remove(ti) catch { std.NotFound {} => fail .Usage }
+            let dropped = a.plugins.active_tool_call_evals.swap_remove(ti) catch { std.NotFound {} => fail .Usage }
+            if dropped.rpc is .Some(rpc0) {
+                let rpc = rpc0.clone()
+                a.plugins.sup.cancel_call(mut rpc)
+            }
             continue
         }
         let rpc_opt = a.plugins.active_tool_call_evals[ti].rpc.take()
@@ -1851,6 +1857,7 @@ priv fn poll_plugins(mut a: Assistant)
     while pti < a.plugins.active_plugin_tools.len() {
         if !agentdb.active(mut a.db, a.plugins.active_plugin_tools[pti].work)? {
             let cancelled = a.plugins.active_plugin_tools.swap_remove(pti) catch { std.NotFound {} => fail .Usage }
+            a.plugins.sup.cancel_call(mut cancelled.rpc)
             let _ = a.plugins.sup.send_notification(
                 plugins.session_key(cancelled.binding.plugin_id, cancelled.work.session),
                 "tool.cancel",

@@ -304,7 +304,7 @@ All Pi 1.12.0 lifecycle & mutating hooks are supported:
 
 | Method | Required Capability | Params | Result |
 | --- | --- | --- | --- |
-| `ui.dialog` | `ui:dialogs` | `{"kind": "select" \| "confirm" \| "input" \| "editor", "title": string, "message"?: string, "options"?: [string...], "placeholder"?: string, "prefill"?: string, "timeoutMs"?: number}` | `{"value"?: string, "confirmed"?: boolean, "cancelled": boolean}` |
+| `ui.dialog` | `ui:dialogs` | `{"kind": "select" \| "confirm" \| "input" \| "editor", "title": string, "message"?: string, "options"?: [string...], "placeholder"?: string, "prefill"?: string, "timeoutMs"?: number, "parentRequestId"?: string}` | `{"value"?: string, "confirmed"?: boolean, "cancelled": boolean}` |
 | `ui.notify` | `ui:notify` or `ui:dialogs` | `{"message": string, "level": "info" \| "warning" \| "error"}` | `{"ok": true}` |
 | `ui.status` | `ui:views` | `{"key": string, "text": string \| null}` | `{"ok": true}` |
 | `ui.title` | `ui:views` | `{"title": string}` | `{"ok": true}` |

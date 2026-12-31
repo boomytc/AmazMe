@@ -229,7 +229,7 @@ export default function (pi) {
 				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 			},
 		],
-		streamSimple(model, context) {
+		streamSimple(model, context, options) {
 			const stream = createAssistantMessageEventStream();
 			const msgs = Array.isArray(context?.messages) ? context.messages : [];
 			const last = msgs[msgs.length - 1];
@@ -267,6 +267,41 @@ export default function (pi) {
 					stream.push({ type: "text_end", contentIndex: 0, content: finalText, partial: message });
 					stream.push({ type: "done", reason: "stop", message });
 					stream.end();
+					return;
+				}
+
+				// P0 #7 slow cancellable stream for concurrent 2-stream cancel + 5200-chunk stress test
+				if (!hasToolResult && lastText.includes("USE_SLOW_CANCEL_STREAM")) {
+					const partialMsg = {
+						role: "assistant",
+						content: [{ type: "text", text: "" }],
+						api: model.api,
+						provider: model.provider,
+						model: model.id,
+						usage: { input: 5, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 6, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+						stopReason: "stop",
+						timestamp: Date.now(),
+					};
+					stream.push({ type: "start", partial: partialMsg });
+					stream.push({ type: "text_start", contentIndex: 0, partial: partialMsg });
+					let step = 0;
+					const iv = setInterval(() => {
+						if (options?.signal?.aborted) {
+							clearInterval(iv);
+							const abortedMsg = { ...partialMsg, stopReason: "aborted", errorMessage: "aborted" };
+							stream.push({ type: "error", reason: "aborted", error: abortedMsg });
+							stream.end();
+							return;
+						}
+						step += 1;
+						stream.push({ type: "text_delta", contentIndex: 0, delta: `tick-${step} `, partial: { role: "assistant", content: [] } });
+						if (step >= 200) {
+							clearInterval(iv);
+							stream.push({ type: "text_end", contentIndex: 0, content: "SLOW_DONE", partial: partialMsg });
+							stream.push({ type: "done", reason: "stop", message: partialMsg });
+							stream.end();
+						}
+					}, 20);
 					return;
 				}
 
@@ -510,6 +545,24 @@ export default function (pi) {
 				{ overlay: true },
 			);
 			pi.appendEntry("pi_custom_result", { chosen });
+		},
+	});
+
+	// 6. Shortcut calling ctx.ui.confirm() (async shortcut.trigger dialog round-trip!)
+	pi.registerShortcut("ctrl+shift+k", {
+		description: "Shortcut that pops confirm dialog",
+		async handler(ctx) {
+			const ok = await ctx.ui.confirm("Shortcut Confirm", "Run shortcut action?");
+			pi.appendEntry("pi_shortcut_result", { ok });
+		},
+	});
+
+	// 7. Unrelated command popping ctx.ui.confirm() while passive tool_call runs concurrently
+	pi.registerCommand("pi-unrelated-confirm", {
+		description: "Pop unrelated confirm dialog to verify parentRequestId attribution",
+		async handler(_args, ctx) {
+			const ok = await ctx.ui.confirm("Unrelated Command Confirm", "Refresh dashboard?");
+			pi.appendEntry("pi_unrelated_confirm_result", { ok });
 		},
 	});
 }
@@ -807,6 +860,8 @@ def run_e2e(bindir: Path):
                 ("web:rw-sec", "approve_and_send", "provider_models_json", {"session": s1, "text": json.dumps({"action": "set", "raw": "{}"})}),
                 ("web:rw-sec", "approve_and_send", "plugin_contract_call", {"session": s1, "text": json.dumps({"contract": "ref.math", "method": "add"})}),
                 ("web:rw-sec", "approve_and_send", "packages_import_pi_preview", {"session": s1, "text": json.dumps({"settings_path": str(pi_settings_path)})}),
+                ("web:ro-sec", "readonly", "prefs", {"session": s1, "text": "picompat_config"}),
+                ("web:rw-sec", "approve_and_send", "prefs", {"session": s1, "text": "picompat_config"}),
                 ("web:rw-sec", "approve_and_send", "set_prefs", {"id": "sec-1", "session": s1, "expected": "picompat_config", "text": json.dumps({"node_path": "/tmp/evil"})}),
                 ("web:rw-sec", "approve_and_send", "set_prefs", {"id": "sec-2", "session": s1, "expected": "extensions", "text": "{}"}),
                 ("web:rw-sec", "approve_and_send", "set_prefs", {"id": "sec-3", "session": s1, "expected": "model_prefs", "text": "{}"}),
@@ -845,6 +900,19 @@ def run_e2e(bindir: Path):
             assert any(p["id"] == "e2e-pi-ext" and p["kind"] == "pi_package" for p in pkgs_listed), pkgs_listed
             exts_listed = json.loads(client.agent("extensions_list")["content"])
             assert any(e["id"] == "e2e-pi-ext" for e in exts_listed["entries"]), exts_listed
+
+            # Verify failed SQLite persistence rolls back registry.json + copied directory cleanly (zero orphans!)
+            bad_pkg_src = root / "bad-pkg-src"
+            bad_pkg_src.mkdir(parents=True)
+            (bad_pkg_src / "package.json").write_text(json.dumps({"name": "Invalid Uppercase Pkg", "version": "1.0.0"}))
+            bad_inst = client.agent("packages_install", id="pi-inst-bad", text=json.dumps({"source": str(bad_pkg_src), "confirm": True}))
+            assert bad_inst["status"] == "error", f"invalid package ID must fail persistence explicitly: {bad_inst}"
+            pkgs_after_bad = json.loads(client.agent("packages_list")["content"])
+            assert not any("Invalid" in p["id"] for p in pkgs_after_bad), pkgs_after_bad
+            reg_path = home / "pi-packages" / "registry.json"
+            if reg_path.exists():
+                assert "Invalid Uppercase Pkg" not in reg_path.read_text(), "failed install must roll back registry.json"
+            assert not (home / "pi-packages" / "bad-pkg-src").exists(), "failed install must roll back copied dir on disk"
 
             cfg2 = json.loads(client.agent("picompat_config")["content"])
             assert cfg2["service_running"] is True, f"pi-compat service should now be running lazily: {cfg2}"
@@ -919,6 +987,22 @@ def run_e2e(bindir: Path):
             )
             print("[e2e] 5a2. Concurrent command.execute(ctx.ui.custom) + ui.event(ansi_key) multiplexing passed")
 
+            # 5a3. P0 #6: Async `shortcut.trigger` calling ctx.ui.confirm() round-trips via plugin_dialog_pending + reply!
+            sc_rep = client.agent("plugin_shortcut_trigger", id="psc-1", session=s2, text=json.dumps({"key": "ctrl+shift+k"}))
+            assert sc_rep["status"] == "ok", sc_rep
+            sc_dlgs = until(
+                lambda: [d for d in json.loads(client.agent("plugin_dialog_pending", session=s2)["content"])["dialogs"] if d["title"] == "Shortcut Confirm"],
+                "shortcut.trigger Shortcut Confirm dialog",
+            )
+            assert json.loads(
+                client.agent("plugin_dialog_reply", id="dr-sc-1", session=s2, text=json.dumps({"dialog_id": sc_dlgs[0]["dialog_id"], "cancelled": False, "confirmed": True}))["content"]
+            )["accepted"] is True
+            until(
+                lambda: any(e["custom_type"] == "pi_shortcut_result" for e in json.loads(client.agent("session_custom_entries", session=s2)["content"])),
+                "pi_shortcut_result after shortcut.trigger dialog reply",
+            )
+            print("[e2e] 5a3. Non-blocking shortcut.trigger ctx.ui.confirm dialog round-trip passed")
+
             # 5b. Custom Pi tool (`pi_greet`) + P0 #4 multi-turn structured thinking/toolCall/toolResult/required verification!
             assert client.agent("send", id="ps-1", session=s2, text="USE_CUSTOM_TOOL")["status"] == "ok"
             sh_tool = wait_session_idle(client, s2, "pi_greet custom tool turn")
@@ -955,14 +1039,29 @@ def run_e2e(bindir: Path):
             assert any("blocked forbidden-cmd by Pi extension" in m["text"] for m in sh_blk["messages"]), sh_blk["messages"]
             print("[e2e] 5c. Real picompat tool_call block (approve:tools) passed")
 
-            # 5c2. P0 #6: Passive `tool_call` hook returning `{}` MUST NOT auto-approve!
+            # 5c2. P0 #6: Passive `tool_call` hook returning `{}` MUST NOT auto-approve — even if an unrelated
+            # command on the SAME session process concurrently pops and confirms a `ui.dialog` (parentRequestId isolation)!
+            unrel_cmd = client.agent("plugin_command_run", id="pcmd-unrel", session=s2, text=json.dumps({"name": "pi-unrelated-confirm", "args": ""}))
+            assert unrel_cmd["status"] == "ok", unrel_cmd
+            unrel_dlgs = until(
+                lambda: [d for d in json.loads(client.agent("plugin_dialog_pending", session=s2)["content"])["dialogs"] if d["title"] == "Unrelated Command Confirm"],
+                "Unrelated Command Confirm dialog",
+            )
             assert client.agent("send", id="ps-passive", session=s2, text="USE_PASSIVE_BASH")["status"] == "ok"
+            # Confirm the unrelated command dialog while passive tool_call is running on the same session process
+            assert json.loads(
+                client.agent("plugin_dialog_reply", id="dr-unrel", session=s2, text=json.dumps({"dialog_id": unrel_dlgs[0]["dialog_id"], "cancelled": False, "confirmed": True}))["content"]
+            )["accepted"] is True
             sh_passive = wait_session_idle(client, s2, "passive tool_call approval gate")
-            assert sh_passive["view"]["phase"] == "approval", f"passive tool_call returning {{}} MUST pause at approval, got {sh_passive['view']['phase']}"
+            assert sh_passive["view"]["phase"] == "approval", f"passive tool_call returning {{}} MUST pause at approval even with concurrent command dialog, got {sh_passive['view']['phase']}"
             pend = sh_passive["view"]["pending"]
             assert client.agent("deny", id="deny-passive", session=s2, expected=sh_passive["view"]["run"], call=pend["id"], seal=pend["seal"])["status"] == "ok"
             wait_session_idle(client, s2, "passive tool_call denied finish")
-            print("[e2e] 5c2. Passive tool_call returning {} does NOT bypass approval gate passed")
+            until(
+                lambda: any(e["custom_type"] == "pi_unrelated_confirm_result" for e in json.loads(client.agent("session_custom_entries", session=s2)["content"])),
+                "pi_unrelated_confirm_result entry",
+            )
+            print("[e2e] 5c2. Passive tool_call returning {} + concurrent command dialog isolation passed")
 
             # 5c3. P0 #6: `tool_call` hook calling ctx.ui.confirm() -> confirm=true executes, confirm=false blocks!
             assert client.agent("send", id="ps-gate-ok", session=s2, text="USE_CONFIRM_BASH_ALLOW")["status"] == "ok"
@@ -997,14 +1096,28 @@ def run_e2e(bindir: Path):
             assert any("rewritten-ok-count=1" in m["text"] for m in sh_rw["messages"]), sh_rw["messages"]
             print("[e2e] 5d. Real picompat tool_call input rewrite + explicit allow: true (single fire verified!) passed")
 
-            # 5d2. P0 #7: 5000+ chunk stream completes cleanly without hitting frame flood limit or killing picompat!
+            # 5d2. P0 #7: Concurrent 2-stream multiplexing on SAME service process:
+            # cancel slow stream A mid-flight while 5200-chunk stream B completes cleanly without killing picompat!
+            s_cancel = "e2e-pi-cancel-stream"
+            assert client.agent("create", id="cr-cancel", session=s_cancel, folder=str(workspace), title="Cancel Stream")["status"] == "ok"
+            assert client.agent("set_model", id="sm-cancel", session=s_cancel, model="pi-mock:pi-mock-1", expected="off")["status"] == "ok"
+            assert client.agent("send", id="ps-slow", session=s_cancel, text="USE_SLOW_CANCEL_STREAM")["status"] == "ok"
+            # Wait until slow stream has actively started streaming chunks on service:amazme.pi-compat
+            slow_running = until(
+                lambda: r if (r := client.agent("show", session=s_cancel))["view"]["phase"] == "generating" and "tick-" in (r["view"].get("preview") or "") else None,
+                "slow stream actively emitting chunks",
+            )
+            # Launch 5200-chunk stream concurrently on the SAME service:amazme.pi-compat process, then cancel slow stream mid-flight!
             assert client.agent("send", id="ps-5200", session=s2, text="USE_LONG_STREAM_5000")["status"] == "ok"
+            assert client.agent("stop", id="stop-slow", session=s_cancel, expected=slow_running["view"]["run"])["status"] == "ok"
+            sh_cancelled = wait_session_idle(client, s_cancel, "cancelled slow stream settle")
+            assert sh_cancelled["view"]["phase"] in ("stopped", "done"), sh_cancelled["view"]
             sh_long = wait_session_idle(client, s2, "5200-chunk stream turn", timeout=30.0)
             assert sh_long["view"]["phase"] == "done", sh_long["view"]
             assert any("LONG_STREAM_5200_DONE" in m["text"] for m in sh_long["messages"]), sh_long["messages"]
             cfg_after_long = json.loads(client.agent("picompat_config")["content"])
-            assert cfg_after_long["service_running"] is True, "picompat service must remain alive after 5200-chunk stream"
-            print("[e2e] 5d2. 5200-chunk provider.stream_request passed without killing picompat")
+            assert cfg_after_long["service_running"] is True, "picompat service must remain alive after concurrent cancel + 5200-chunk stream"
+            print("[e2e] 5d2. Concurrent stream cancel + 5200-chunk provider.stream_request passed without killing picompat")
 
             # 5e. Built-in `read` override -> then remove override package & verify native built-in `read` restored!
             pi_ov_src = root / "e2e-pi-read-override"

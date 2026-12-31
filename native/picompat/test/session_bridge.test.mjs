@@ -452,6 +452,8 @@ export default function (pi: ExtensionAPI) {
 				(c) => c.method === "ui.notify" && c.params.message.startsWith("done:"),
 			);
 			assert.equal(notifyCb.params.message, "done:blue:true:Alice:edited-body");
+			const dialogCbs = client.hostCallbacks.filter((c) => c.method === "ui.dialog");
+			assert.ok(dialogCbs.length >= 4 && dialogCbs.every((c) => typeof c.params.parentRequestId === "string" && c.params.parentRequestId.length > 0));
 			assert.ok(client.hostCallbacks.some((c) => c.method === "ui.title" && c.params.title === "AmazMe Custom Title"));
 			assert.ok(client.hostCallbacks.some((c) => c.method === "ui.view_update" && c.params.slot === "composer.controls" && c.params.node?.kind === "ansi_panel"));
 			assert.ok(client.hostCallbacks.some((c) => c.method === "state.subscribe" && c.params.topics.includes("composer.draft")));
@@ -593,24 +595,30 @@ export default function (pi) {
 				revision: 2,
 				value: { session_id: "sess-state-1", folder: "/updated/cwd", title: "Renamed Title", phase: "done" },
 			});
+			// Cross-session broadcast for a DIFFERENT session MUST NOT overwrite this session's metadata!
+			client.notify("state.changed", {
+				topic: "session.active",
+				revision: 3,
+				value: { session_id: "sess-other-999", folder: "/other/wrong/cwd", title: "Wrong Other Session", phase: "running" },
+			});
 			client.notify("state.changed", {
 				topic: "model.selection",
-				revision: 3,
+				revision: 4,
 				value: { provider: "anthropic", model: "claude-sonnet-4-5", thinking: "high" },
 			});
 			client.notify("state.changed", {
 				topic: "run.status",
-				revision: 4,
+				revision: 5,
 				value: { active: true, phase: "running", hasPendingMessages: true },
 			});
 			client.notify("state.changed", {
 				topic: "usage.context",
-				revision: 5,
+				revision: 6,
 				value: { tokens: 1200, context_window: 65536, fill_bps: 183 },
 			});
 			client.notify("state.changed", {
 				topic: "theme",
-				revision: 6,
+				revision: 7,
 				value: { dark: false, palette: "graphite" },
 			});
 

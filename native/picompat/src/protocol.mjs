@@ -1,4 +1,7 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createInterface } from "node:readline";
+
+const activeHostRequestId = new AsyncLocalStorage();
 
 export const PROTOCOL_VERSION = "1.0";
 export const MAX_FRAME_BYTES = 1_048_576;
@@ -132,11 +135,24 @@ export class JsonRpcPeer {
 		}
 
 		const id = `p:${this.nextRequestSeq++}`;
+		let effectiveParams = params;
+		if (
+			method === "ui.dialog" &&
+			effectiveParams &&
+			typeof effectiveParams === "object" &&
+			!Array.isArray(effectiveParams) &&
+			effectiveParams.parentRequestId === undefined
+		) {
+			const parentReqId = activeHostRequestId.getStore();
+			if (parentReqId !== undefined) {
+				effectiveParams = { ...effectiveParams, parentRequestId: parentReqId };
+			}
+		}
 		const payload = {
 			jsonrpc: "2.0",
 			id,
 			method,
-			params,
+			params: effectiveParams,
 		};
 
 		return new Promise((resolve, reject) => {
@@ -332,7 +348,7 @@ export class JsonRpcPeer {
 		}
 
 		try {
-			const result = await handler(params, msg.id);
+			const result = await activeHostRequestId.run(String(msg.id), () => handler(params, msg.id));
 			this._sendResult(msg.id, result);
 		} catch (err) {
 			if (err instanceof RpcError) {

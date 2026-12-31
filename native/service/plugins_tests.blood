@@ -148,6 +148,8 @@ test "remote_op_allowed blocks privileged ops and restricted set_prefs keys acro
         agent.Request { op: "set_prefs", expected: "extensions", text: "{}" }
         agent.Request { op: "set_prefs", expected: "model_prefs", text: "{}" }
         agent.Request { op: "set_prefs", expected: "", text: "{}" }
+        agent.Request { op: "prefs", text: "picompat_config" }
+        agent.Request { op: "prefs", text: "internal_secret" }
     ]
     for scope in ["readonly", "approve", "approve_and_send"] {
         for req in blocked_ops {
@@ -164,6 +166,7 @@ test "remote_op_allowed blocks privileged ops and restricted set_prefs keys acro
     // Safe read queries allowed for readonly
     assert remote_op_allowed("readonly", agent.Request { op: "show", session: "s1" })
     assert remote_op_allowed("readonly", agent.Request { op: "list" })
+    assert remote_op_allowed("readonly", agent.Request { op: "prefs", text: "ui_prefs" })
 }
 
 test "write_pi_turn_messages and parse_context_hook_messages preserve toolCall, thinking, images, toolName and isError" {

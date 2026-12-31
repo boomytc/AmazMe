@@ -288,6 +288,13 @@ priv fn handle_packages_install(mut a: Assistant, req: agent.Request) -> agent.R
     let rec = installed_pkg_to_db_record(installed, p.kind, now)
     let persisted = agentdb.upsert_installed_package(mut a.db, rec, now)?
     if !persisted {
+        // Roll back filesystem copy and registry.json so failed installs never leave untracked orphans on disk.
+        let _rm_reg = (try plugins.remove_package(a.home, installed.id)).is_ok()
+        let pkgs_root = std.path.normalize(plugins.pi_packages_root(a.home))
+        let inst_norm = std.path.normalize(installed.install_dir)
+        if !inst_norm.is_empty() && inst_norm.starts_with("$pkgs_root/") {
+            let _rm_dir = (try std.sys.Fs.remove_tree(inst_norm)).is_ok()
+        }
         return agent.Reply { status: "error", message: "安装包元数据入库失败（无效的包 ID 或包类型：${rec.id}/${rec.kind}）。" }
     }
     // Reload service & session facets if this was a Pi package so active sessions pick up the new package immediately.

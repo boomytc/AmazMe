@@ -1621,10 +1621,14 @@ priv fn control_action(mut s: State, action: ControlAction) {
             let .Some(pv) = s.ext_manager.install_preview.clone() else { return }
             s.ext_manager.package_busy = true
             let id = next_control_id(mut s, "pkginst")
-            let pkg_kind = if pv.package_kind == "plugin" || pv.package_kind == "pi_package" {
-                pv.package_kind.clone()
-            } else if pv.kind == "plugin" || pv.kind == "pi_package" {
-                pv.kind.clone()
+            let pkg_kind = if pv.source_kind == "local" || pv.source_kind.is_empty() {
+                if pv.package_kind == "plugin" || pv.package_kind == "pi_package" {
+                    pv.package_kind.clone()
+                } else if pv.kind == "plugin" || pv.kind == "pi_package" {
+                    pv.kind.clone()
+                } else { "" }
+            } else if pv.package_kind == "plugin" {
+                "plugin"
             } else { "" }
             let body = if pkg_kind.is_empty() {
                 "{\"source\":${std.json.encode(pv.source)},\"confirm\":true}"
