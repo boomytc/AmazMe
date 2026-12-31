@@ -16,7 +16,7 @@ priv fn direct_answer_label(option: str) -> bool {
 
 // The live question owns the choices. Approvals always use inspect_call and
 // cannot be represented by an answer button.
-priv fn show_quick_replies(s: State, width: f32) -> bool {
+priv fn show_quick_replies(s: State, width: f32, reserve: f32 = 0.0) -> bool {
     if !s.online || !s.book.chat || s.conversation.stale || blocked(s) ||
         s.book.intent != "send" || !s.conversation.panel.is_empty() || composing(s.note) ||
         !ext_enabled(s, "amazme.reply-dock") || reading_history(s) || !s.conversation.tail { return false }
@@ -33,7 +33,7 @@ priv fn show_quick_replies(s: State, width: f32) -> bool {
         // Reserve both quote glyphs, control insets and the inter-button gap.
         need += 54.0 + ui.tokens.str_width_with(option, .Unicode).to_f32() * std.f32.max(10.0, reading_unit(option))
     }
-    need <= content_width_for(s, width)
+    need + reserve <= content_width_for(s, width)
 }
 
 priv fn answer_request(c: agent.Session, q: agent.Question, text: str) -> agent.Request {
@@ -41,12 +41,22 @@ priv fn answer_request(c: agent.Session, q: agent.Question, text: str) -> agent.
         call: q.call.clone(), text: text.clone() }
 }
 
+// At the live tail the body already contains the full question. Share its
+// action row only when the entire text fits in the minimum transcript slot.
+priv fn compact_replies(s: State, width: f32) -> bool {
+    let .Some(top) = s.conversation.feed.question_y else { return false }
+    let .Some(c) = s.conversation.view else { return false }
+    c.phase == "question" && s.conversation.feed.total - top <= 60.0 &&
+        !s.more && s.offset == 0 && c.queued == 0 && c.drafts.is_empty() &&
+        dock_request(s, c) && show_quick_replies(s, width, 142.0)
+}
+
 priv fn reply_dock_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if !show_quick_replies(s, v.width()) { return }
     let .Some(c) = s.conversation.view else { return }
     let .Some(q) = c.question else { return }
     v.row("reply-dock", ui.Box { h: .Fixed { pt: REPLY_HEIGHT }, gap: 6.0, align: .Center }) { mut v =>
-        bloodlineui.text(mut v, "hint", "直接答复", t, bloodlineui.Text { size: 12.0, muted: true })
+        bloodlineui.text(mut v, "hint", "直接答复", t, bloodlineui.Text { size: 12.0, muted: !compact_replies(s, v.width()) })
         for i in 0..q.options.len() {
             let option = q.options[i]
             bloodlineui.action(mut v, "opt:$i", "「$option」", t,

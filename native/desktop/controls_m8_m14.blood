@@ -2595,7 +2595,7 @@ priv fn native_strip_height(s: State, width: f32, height: f32) -> f32 {
     else if s.voice.manual_edit_conflict && !s.voice.pending_candidate.is_empty() { total += 34.0 + gap }
     if completing(s) { return total }
     if running_tasks_count(s) > 0 && s.conversation.feed.task_y.is_none() && !activity_visible(s, width) { total += 24.0 + gap }
-    if show_quick_replies(s, width) { total += REPLY_HEIGHT + gap }
+    if show_quick_replies(s, width) && !compact_replies(s, width) { total += REPLY_HEIGHT + gap }
     if !s.media_preview.items.is_empty() { total += 40.0 + gap }
     total
 }
@@ -2680,7 +2680,7 @@ priv fn running_tasks_popover_view(s: State, mut v: ui.View<Msg>, t: bloodlineui
 priv fn composer_inline_strips(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     running_tasks_trigger_view(s, mut v, t)
     if s.conversation.view is .Some(c) && dock_request(s, c) { attention_row(s, mut v, t, c) }
-    reply_dock_view(s, mut v, t)
+    if !compact_replies(s, v.width()) { reply_dock_view(s, mut v, t) }
     media_preview_strip(s.media_preview, mut v, t)
     voice_bar_view(s, s.voice, mut v, t)
 }

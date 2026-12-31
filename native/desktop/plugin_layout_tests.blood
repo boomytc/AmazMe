@@ -145,7 +145,7 @@ test "a dense question or approval leaves the first extension action and all fou
         let bottom = body.child("extensions-below")
         let foot = box(scene, bottom)
         assert aligned(foot.y + foot.h, 520.0 - BODY_BOTTOM)
-        if phase == "question" { assert box(scene, body.child("reply-dock")).y >= area.y + area.h }
+        if phase == "question" { assert box(scene, body.child("status").child("reply-dock")).y >= area.y + area.h }
         if phase != "done" { assert box(scene, body.child("status")).y >= area.y + area.h }
         let target = bottom.child("slot:composer.below").child("v:amazme.ref:snippets:0").child("node").child("it:11")
         scene.input(mut s, .Wheel { x: foot.x + 15.0, y: foot.y + 8.0, dy: 1234.0 })

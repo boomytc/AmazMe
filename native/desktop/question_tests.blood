@@ -152,7 +152,7 @@ test "only distinct readable options fit for direct reply and their exact text c
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    let dock = ui.key("root").child("body").child("reply-dock")
+    let dock = ui.key("root").child("body").child("status").child("reply-dock")
     let option = dock.child("opt:0")
     let area = box(scene, dock)
     let button = box(scene, option)
@@ -218,4 +218,59 @@ test "the active request sits next to the draft with a distinct inset action and
             assert s.conversation.plan.is_none()
         }
     }
+}
+
+test "a short visible live question shares its status with the choices and keeps the full answer button" {
+    for width in [600.0f32, 824.0, 1120.0] {
+        let q = agent.Question { at: 5, call: "q", text: "保留哪些示例？", options: ["全部", "常用"] }
+        let c = agent.Session { id: "s", folder: "/demo", run: "r", phase: "question", seq: 5, question: .Some(q.clone()) }
+        let s = seeded_dialogue_chat(c.clone())
+        s.conversation.viewport_h = 520.0
+        act(mut s, .Typed { value: "保留草稿" })
+        rebuild_feed(mut s, width)
+        let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let body = ui.key("root").child("body")
+        let status = body.child("status")
+        let dock = status.child("reply-dock")
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        assert scene.rect_of(body.child("reply-dock")).is_none() && scene.rect_of(status.child("summary")).is_none()
+        let strip = box(scene, status)
+        let first = box(scene, dock.child("opt:0"))
+        let second = box(scene, dock.child("opt:1"))
+        let open = box(scene, status.child("reply"))
+        let list = box(scene, body.child("dialogue"))
+        assert aligned(list.h, transcript_height(s, 520.0, width)) && list.y + list.h <= strip.y
+        assert first.y >= strip.y && first.y + first.h <= strip.y + strip.h
+        assert first.x + first.w <= second.x && second.x + second.w <= open.x
+        assert strip.y + strip.h <= box(scene, body.child("composer")).y
+        click(mut scene, mut s, dock.child("opt:1"))
+        assert s.conversation.plan is .Some(req) && req == answer_request(c, q, "常用")
+        assert s.note.doc.text() == "保留草稿"
+    }
+}
+
+test "compact replies never replace the summary outside a fully visible unqueued question" {
+    let q = agent.Question { at: 5, call: "format", text: "选择格式？", options: ["原始", "精简"] }
+    let c = agent.Session { id: "s", folder: "/demo", phase: "question", seq: 5, run: "r", question: .Some(q) }
+    let s = seeded_dialogue_chat(c.clone())
+    rebuild_feed(mut s, 600.0)
+    assert compact_replies(s, 600.0)
+    s.more = true
+    assert !compact_replies(s, 600.0) && show_quick_replies(s, 600.0)
+    s.more = false
+    s.conversation.tail = false
+    assert !compact_replies(s, 600.0)
+    s.conversation.tail = true
+    let current = c.clone()
+    current.queued = 1
+    s.conversation.view = .Some(current.clone())
+    assert !compact_replies(s, 600.0) && show_quick_replies(s, 600.0)
+    current.queued = 0
+    current.context_note = std.text.repeat("需要核对上下文。", 30)
+    s.conversation.view = .Some(current.clone())
+    rebuild_feed(mut s, 600.0)
+    assert !compact_replies(s, 600.0) && show_quick_replies(s, 600.0)
 }

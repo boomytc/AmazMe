@@ -278,7 +278,7 @@ test "inline choices submit the question call while approval has a single native
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
 
     let body = ui.key("root").child("body")
-    let dock = body.child("reply-dock")
+    let dock = body.child("status").child("reply-dock")
     assert scene.rect_of(body.child("composer").child("commands").child("reply-dock-btn")).is_none()
     assert scene.rect_of(body.child("status").child("reply")).is_some()
     assert aligned(box(scene, body.child("dialogue")).h, transcript_height(s, 760.0, 1120.0))

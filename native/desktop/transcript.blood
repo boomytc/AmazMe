@@ -50,6 +50,7 @@ priv struct Segment {
 }
 
 priv struct Transcript {
+    question_y: Option<f32> = .None
     task_y: Option<f32> = .None
     blocks: u64 = 0
     stream: str = ""
@@ -624,6 +625,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
             plain_rows(mut feed, c.detail, available, "body")
         }
         if c.phase == "question" && c.question is .Some(q) {
+            if !q.text.trim().is_empty() { feed.question_y = .Some(feed.total) }
             plain_rows(mut feed, q.text, available, "body")
             gap(mut feed, 8.0)
         }

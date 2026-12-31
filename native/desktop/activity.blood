@@ -133,6 +133,12 @@ priv fn attention_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: ag
             border_w: 0.75, border: .Some(border)
         })
     }) { mut v =>
+        if c.phase == "question" && compact_replies(s, v.width()) {
+            icons.icon(mut v, "ask", .Chat, 15.0, t.accent)
+            reply_dock_view(s, mut v, t)
+            run_controls(s, mut v, t, c)
+            return
+        }
         phase_label(s, mut v, t, c)
         if has_goal { icons.icon(mut v, "goal-icon", .Target, 13.5, t.muted) }
         let status = if (c.phase == "approval" || c.phase == "unknown") && c.pending is .Some(p) {
