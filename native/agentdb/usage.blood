@@ -1,7 +1,60 @@
 namespace agentdb
 
-// Parent sessions also receive their members' usage. Sum the model ledger
-// exactly once, including archived runs, never those session projections.
+// Compare batches of immutable attempt keys between the two tables. A
+// different row order only costs a fallback. Counts and sums alone cannot
+// distinguish equal-sized requests when clocks change or a window cuts a run.
+// The non-null vectors in each group share one input order. Run lengths keep
+// even historical identifiers containing separators unambiguous.
+priv fn matches_ledger(mut db: bsqlite.Database, lower: u64, upper: u64)
+    -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let attempts = db.query_params("""
+        SELECT sid,attempt/512,COUNT(*),GROUP_CONCAT(attempt),GROUP_CONCAT(run),
+               GROUP_CONCAT(length(run)),GROUP_CONCAT(input),GROUP_CONCAT(output)
+        FROM attempts
+        WHERE kind IN ('model','compact') AND billed=1 AND started>=? AND started<=?
+        GROUP BY sid,attempt/512 ORDER BY sid,2
+        """, [num(lower),num(upper)])?
+    let records = db.query_params("""
+        SELECT sid,seq/512,COUNT(*),GROUP_CONCAT(seq),GROUP_CONCAT(run),
+               GROUP_CONCAT(length(run)),GROUP_CONCAT(input_tokens),GROUP_CONCAT(output_tokens)
+        FROM usage_ledger WHERE created>=? AND NOT (seq>=1000000000 AND run='plugin-'||(seq-1000000000))
+        GROUP BY sid,seq/512 ORDER BY sid,2
+        """, [num(lower)])?
+    if records.len() != attempts.len() { return false }
+    for i in 0..records.len() {
+        if cell(attempts,i,0)? != cell(records,i,0)? || integer(attempts,i,1)? != integer(records,i,1)? ||
+            integer(attempts,i,2)? != integer(records,i,2)? { return false }
+        for j in 3..8 { if cell(attempts,i,j)? != cell(records,i,j)? { return false } }
+    }
+    true
+}
+
+// Fall back to individual attempts if the period cuts through a group, a
+// clock moved backwards, or an older attempt has no catalog metadata.
+priv fn joined_quote(mut db: bsqlite.Database, catalog: [providers.ModelSpec], lower: u64, upper: u64)
+    -> agent.UsageCost needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("""
+        SELECT COALESCE(u.provider,''), COALESCE(u.model,''), SUM(a.input), SUM(a.output),
+               COALESCE(SUM(u.cache_read),0), COALESCE(SUM(u.cache_write),0), COALESCE(SUM(u.cost_micros),0)
+        FROM attempts a LEFT JOIN usage_ledger u ON u.sid=a.sid AND u.seq=a.attempt
+             AND u.run=a.run AND u.input_tokens=a.input AND u.output_tokens=a.output
+        WHERE a.kind IN ('model','compact') AND a.billed=1 AND a.started>=? AND a.started<=?
+        GROUP BY u.provider, u.model, u.cost_micros > 0, u.cache_read > 0, u.cache_write > 0,
+                 u.input_tokens > 0, u.output_tokens > 0,
+                 u.input_tokens > u.cache_read + u.cache_write, u.input_tokens < u.cache_read + u.cache_write
+        """, [num(lower), num(upper)])?
+    let cost = agent.UsageCost {}
+    for i in 0..rows.len() {
+        providers.add_cost(mut cost, quote_group(catalog, rows, i)?)
+    }
+    cost
+}
+
+priv fn quote_group(catalog: [providers.ModelSpec], rows: bsqlite.RowSet, i: u64) -> agent.UsageCost fails { bsqlite.Error } {
+    providers.ledger_cost(catalog, cell(rows, i, 0)?, cell(rows, i, 1)?, integer(rows, i, 2)?,
+        integer(rows, i, 3)?, integer(rows, i, 4)?, integer(rows, i, 5)?, integer(rows, i, 6)?)
+}
+
 priv fn usage(mut db: bsqlite.Database, req: agent.Request, now: u64)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if !req.session.is_empty() || !req.id.is_empty() || !req.branch.is_empty() { return refusal("invalid") }
@@ -11,10 +64,10 @@ priv fn usage(mut db: bsqlite.Database, req: agent.Request, now: u64)
     let upper = if hours == 0 { std.i64.MAX.to_u64() } else { now }
     let result = agent.Usage { period, since: lower, as_of: now }
     let rows = db.query_params("""
-        SELECT billed, phase, COUNT(*), SUM(input), SUM(output)
-        FROM attempts WHERE kind='model' AND started>=? AND started<=?
-        GROUP BY billed, phase
-        """, [num(lower), num(upper)])?
+        SELECT billed,phase,COUNT(*),SUM(input),SUM(output)
+        FROM attempts WHERE kind IN ('model','compact') AND started>=? AND started<=?
+        GROUP BY billed,phase
+        """, [num(lower),num(upper)])?
     for i in 0..rows.len() {
         let count = integer(rows, i, 2)?
         if integer(rows, i, 0)? == 1 {
@@ -26,6 +79,35 @@ priv fn usage(mut db: bsqlite.Database, req: agent.Request, now: u64)
         } else {
             result.unconfirmed += count
         }
+    }
+    if result.settled != 0 {
+        let catalog = providers.builtin_catalog()
+        if matches_ledger(mut db, lower, upper)? {
+            let groups = db.query_params("""
+                SELECT provider,model,SUM(input_tokens),SUM(output_tokens),SUM(cache_read),SUM(cache_write),SUM(cost_micros)
+                FROM usage_ledger WHERE created>=? AND NOT (seq>=1000000000 AND run='plugin-'||(seq-1000000000))
+                GROUP BY provider,model,cost_micros>0,cache_read>0,cache_write>0,input_tokens>0,output_tokens>0,
+                         input_tokens>cache_read+cache_write,input_tokens<cache_read+cache_write
+                """, [num(lower)])?
+            for i in 0..groups.len() {
+                providers.add_cost(mut result.cost, quote_group(catalog.view_of(), groups, i)?)
+            }
+        } else { result.cost = joined_quote(mut db, catalog.view_of(), lower, upper)? }
+    }
+    // Plugin records have a report time and no matching model attempt.
+    let extras = db.query_params("""
+        SELECT COUNT(*),SUM(input_tokens),SUM(output_tokens),SUM(cache_read),SUM(cache_write),SUM(cost_micros)
+        FROM usage_ledger WHERE created>=? AND created<=? AND seq>=1000000000 AND run='plugin-'||(seq-1000000000)
+        GROUP BY cost_micros>0
+        """, [num(lower), num(upper)])?
+    for i in 0..extras.len() {
+        let inp = integer(extras, i, 1)?
+        let out = integer(extras, i, 2)?
+        result.plugin_entries += integer(extras, i, 0)?
+        result.plugin_input += inp
+        result.plugin_output += out
+        providers.add_cost(mut result.cost, providers.plugin_cost(inp, out,
+            integer(extras, i, 3)?, integer(extras, i, 4)?, integer(extras, i, 5)?))
     }
     agent.Reply { status: "ok", usage: .Some(move result) }
 }

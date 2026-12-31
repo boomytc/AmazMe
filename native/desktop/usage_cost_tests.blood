@@ -1,0 +1,107 @@
+namespace desktop
+
+test "cost readout distinguishes no usage, unknown prices, known zero, subcent and mixed quotes" {
+    let absent = agent.UsageCost {}
+    assert cost_amount(absent) == "—" && cost_source(absent, false) == "暂无用量"
+    assert cost_source(absent, true) == "暂无明细"
+    assert cost_source(agent.UsageCost { unpriced: true }, true) == "未定价"
+    let local = agent.UsageCost { estimated: true }
+    assert cost_amount(local) == "$0.00" && cost_source(local, true) == "本机推理"
+    let plugin = providers.plugin_cost(100, 12, 0, 0, 145_123)
+    assert cost_source(plugin, true) == "插件上报" && cost_detail(plugin, true) == "插件上报 $0.145123"
+    assert format_price_pair("openrouter", 0, 0) == "未标价" && format_price_pair("ollama", 0, 0) == "本机推理"
+    let tiny = agent.UsageCost { estimated: true, read_picos: 6_000 }
+    assert cost_amount(tiny) == "<$0.01" && cost_detail(tiny, true).contains("$0.000000006")
+    let cost = agent.UsageCost { reported_micros: 999_999 }
+    assert cost_source(cost, true) == "已记录" && cost_detail(cost, true).contains("$0.999999")
+    providers.add_cost(mut cost, agent.UsageCost { estimated: true, uncached_picos: 6_000_000_000 })
+    assert cost_source(cost, true) == "含估算" && cost_amount(cost) == "$1.01" && cost_detail(cost, true).contains("$1.005999")
+    providers.add_cost(mut cost, agent.UsageCost { unpriced: true })
+    assert cost_amount(cost) == "—" && cost_source(cost, true) == "部分未定价"
+    assert cost_detail(cost, true).contains("已知费用 $1.005999")
+    let overflow = agent.UsageCost { estimated: true, read_picos: std.u64.MAX, output_picos: 1 }
+    assert cost_amount(overflow) == "—" && cost_detail(overflow, true).contains("超出")
+}
+
+priv fn quote_fixture() -> agent.UsageDetail {
+    agent.UsageDetail {
+        context_window: 1_000_000, context_tokens: 12_000, context_prefix: 48_000
+        session_input: 158_000, session_output: 34_000, session_cache_read: 120_000, session_cache_write: 8_000
+        turn_input: 8_000, turn_output: 4_000, turn_cache_read: 40_000, turn_cache_write: 8_000
+        session_cost: agent.UsageCost { estimated: true, cache_prefix: 48_000, read_picos: 17_360_000_000,
+            write_picos: 30_000_000_000, uncached_picos: 111_000_000_000, output_picos: 234_000_000_000 }
+        turn_cost: agent.UsageCost { estimated: true, cache_prefix: 48_000, read_picos: 12_000_000_000,
+            write_picos: 30_000_000_000, uncached_picos: 24_000_000_000, output_picos: 60_000_000_000 }
+    }
+}
+
+test "context occupancy, turn and session have stable bounds and explain their own amounts after model changes" {
+    for width in [600.0f32, 1120.0f32] {
+        let c = agent.Session { id: "quote", folder: "/demo", phase: "done", seq: 3, input: 158_000, output: 34_000 }
+        let s = seeded_dialogue_chat(c.clone())
+        s.conversation.viewport = width
+        s.context_monitor.open = true
+        let req = agent.Request { op: "usage_detail", session: c.id.clone() }
+        control_rpc_received(mut s, req, agent.Reply { status: "ok", usage_detail: .Some(quote_fixture()) })
+        assert s.context_monitor.metrics.cache_hit_bps == 5_825 && s.context_monitor.metrics.context_tokens == 60_000
+        assert s.context_monitor.metrics.turn_input == 56_000 && s.context_monitor.metrics.session_input == 206_000
+        let changed = c.clone()
+        changed.provider = "openai"
+        changed.model = "gpt-5.4"
+        sync_controls_with_session(mut s, changed)
+        assert s.context_monitor.metrics.session_input == 206_000 && cost_amount(s.context_monitor.session_cost) == "$0.39"
+        let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let cm = popover_anchor().child("context-monitor")
+        let scopes = cm.child("scopes")
+        let first = box(scene, scopes)
+        let details = cm.child("breakdown")
+        assert box(scene, details).y + box(scene, details).h <= box(scene, cm).y + box(scene, cm).h
+        let amount = details.child("sum").child("cost")
+        let ax = scene.a11y.curr.name_bytes()
+        assert std.bytes.find(ax, 0, ax.len(), std.bytes.of_str("$0.39236")) < ax.len()
+        hover_control(mut scene, mut s, amount)
+        assert s.hint.text.contains("$0.39236")
+        click(mut scene, mut s, scopes.child("sc:turn"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.context_monitor.scope == "turn" && box(scene, scopes) == first
+        hover_control(mut scene, mut s, amount)
+        assert s.hint.text.contains("$0.126")
+        click(mut scene, mut s, scopes.child("sc:context"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.context_monitor.scope == "context" && box(scene, scopes) == first
+        assert scene.rect_of(amount).is_none() && scene.rect_of(details.child("remaining")).is_some()
+        changed.output += 50
+        sync_controls_with_session(mut s, changed)
+        assert !s.context_monitor.sampled && cost_amount(s.context_monitor.session_cost) == "—"
+        reset_controls_for_session(mut s)
+        s.book.session = "other"
+        control_rpc_received(mut s, req, agent.Reply { status: "ok", usage_detail: .Some(quote_fixture()) })
+        assert !s.context_monitor.sampled && s.context_monitor.metrics.session_input == 0
+    }
+}
+
+test "usage settings combine only explicit supplements and refresh the active session once" {
+    let s = seeded_dialogue_chat(agent.Session { id: "quote", folder: "/demo", phase: "done", seq: 3 })
+    s.conversation.panel = "settings"
+    s.controls.settings_tab = "usage"
+    s.controls.pending_rpc.clear()
+    s.context_monitor.sampled = true
+    let u = agent.Usage { period: "7d", input: 158_000, output: 34_000, settled: 3,
+        plugin_input: 800, plugin_output: 100, plugin_entries: 1, cost: quote_fixture().session_cost }
+    providers.add_cost(mut u.cost, providers.plugin_cost(800, 100, 0, 0, 145_123))
+    let (sum, detail, has_usage) = usage_summary(u)
+    assert sum == "240,900" && has_usage && detail.contains("输入 206,800") && detail.contains("插件 1 条")
+    assert cost_amount(u.cost) == "$0.54" && cost_detail(u.cost, true).contains("$0.537483")
+    assert cost_detail(u.cost, true).contains("插件上报 $0.145123") && cost_detail(u.cost, true).contains("模型估算 $0.39236")
+    let req = agent.Request { op: "usage", text: "7d" }
+    let reply = agent.Reply { status: "ok", usage: .Some(move u) }
+    load_usage(mut s, "7d")
+    usage_response(mut s, req, s.revision, reply)
+    usage_response(mut s, req, s.revision, reply)
+    assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].op == "usage_detail"
+    assert s.controls.pending_rpc[0].session == "quote" && s.book.outgoing.is_none()
+}

@@ -202,9 +202,14 @@ priv fn right_activity_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
                 color: .Some(bloodlineui.color(context_ring_ink(s.context_monitor, t))), text_trim: .Cap
             }))
         }
-        let active_win = active_model_spec(s.model_picker).context_window
-        let display_win = if active_win > 0 { active_win } else { m.context_window }
-        body_text(mut v, "tokens", "${format_tokens_compact(m.context_tokens)} / ${format_tokens_compact(display_win)} · ${format_usd_micros(m.session_cost_micros)}", t)
+        let cost = s.context_monitor.session_cost
+        let has_usage = m.session_input > 0 || m.session_output > 0
+        let source = cost_source(cost, has_usage)
+        let amount = if cost_complete(cost) { " ${cost_amount(cost)}" } else { "" }
+        body_text(mut v, "tokens", "${format_tokens_compact(m.context_tokens)} / ${format_tokens_compact(m.context_window)} · $source$amount", t)
+        let exact = "${context_tooltip(s.context_monitor)} · ${cost_detail(cost, has_usage)}"
+        v.describe_label(exact)
+        hint_for(mut v, exact, t)
     }
     let swarm = ext_enabled(s, "amazme.swarm") && !s.swarm_panel.runs.is_empty()
     if running_subagents_count(s) > 0 || swarm {
@@ -836,8 +841,8 @@ priv fn host_from_url(url: str) -> str {
     rest[0..slash].clone()
 }
 
-priv fn format_price_pair(in_m: u64, out_m: u64) -> str {
-    if in_m == 0 && out_m == 0 { return "免费/未标价" }
+priv fn format_price_pair(provider: str, in_m: u64, out_m: u64) -> str {
+    if in_m == 0 && out_m == 0 { return if providers.is_local_provider(provider) { "本机推理" } else { "未标价" } }
     "${format_usd_micros(in_m)}/${format_usd_micros(out_m)}"
 }
 
@@ -1104,7 +1109,7 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                             let fav = providers.is_favorite(s.model_picker.prefs, s.model_picker.account_key, mkey)
                             let is_def = s.model_picker.prefs.global_default == mkey
                             let editing_ov = s.controls.editing_override_key == mkey
-                            let caps = "${format_window_badge(m.context_window)}  ${format_price_pair(m.input_price_micros, m.output_price_micros)}"
+                            let caps = "${format_window_badge(m.context_window)}  ${format_price_pair(pid, m.input_price_micros, m.output_price_micros)}"
                             let tags = ""
                             if m.supports_reasoning { tags.push("推理  ") }
                             if m.supports_vision { tags.push("视觉  ") }

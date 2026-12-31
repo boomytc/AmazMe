@@ -19,6 +19,9 @@ priv fn usage_response(mut s: State, req: agent.Request, revision: u64, reply: a
     if reply.status != "ok" { s.usage.error = problem(reply); return }
     if reply.usage is .Some(u) && u.period == req.text {
         s.usage.data = .Some(u.clone())
+        if s.controls.settings_tab == "usage" && !s.book.session.is_empty() {
+            enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: s.book.session.clone() })
+        }
     } else { s.usage.error = "未收到所选时段的用量，请刷新。" }
 }
 
@@ -50,18 +53,26 @@ priv fn format_balance_amount(currency: str, micros: u64) -> str {
     "$sym${whole}.$pad"
 }
 
+priv fn usage_summary(u: agent.Usage) -> (str, str, bool) {
+    let input = u.input.saturating_add(u.cost.cache_prefix).saturating_add(u.plugin_input)
+    let output = u.output.saturating_add(u.plugin_output)
+    let extras = if u.plugin_entries > 0 { " · 插件 ${u.plugin_entries} 条" } else { "" }
+    let detail = "输入 ${token_number(input)} · 输出 ${token_number(output)} · 已核算 ${u.settled} 次$extras"
+    (token_number(input.saturating_add(output)), move detail, input > 0 || output > 0)
+}
+
 /// Compact inline usage readout rendered on the General tab when usage data has loaded.
 /// Emits direct children `total` and `unconfirmed` inside `root.body.settings`.
 priv fn usage_inline_summary(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let .Some(u) = s.usage.data else { return }
-    let sum = token_number(u.input + u.output)
+    let (sum, detail, _) = usage_summary(u)
     v.row("total", ui.Box {
         gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 12.0)
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
         v.col("info", ui.Box { gap: 2.0 }) { mut v =>
             line(mut v, "sum", "${period_label(s.usage.period)}用量 · $sum tokens", t.text, 13.5, true)
-            line(mut v, "io", "输入 ${token_number(u.input)} · 输出 ${token_number(u.output)} · 已核算 ${u.settled} 次", t.muted, 12.0, false)
+            line(mut v, "io", detail, t.muted, 12.0, false)
         }
         if settings_link_needed(s, v.width(), "usage") {
             icon_button(mut v, "open-usage", .ChevronRight, "打开用量与归档", t,
@@ -102,21 +113,20 @@ priv fn usage_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             let text = if !s.online { "本机服务未连接。" } else if s.usage.pending { "读取中…" } else { s.usage.error.clone() }
             body_text(mut v, "progress", text, t)
         } else if s.usage.data is .Some(u) {
-            let sum = token_number(u.input + u.output)
-            let spec = active_model_spec(s.model_picker)
-            let est_cost = providers.estimate_cost_micros(spec, u.input, u.output, 0, 0)
+            let (sum, detail, has_usage) = usage_summary(u)
             v.row("metrics-row", ui.Box { gap: 16.0, align: .Center }) { mut v =>
                 v.col("tok-box", ui.Box { gap: 2.0 }) { mut v =>
                     v.text_box("total", "$sum tokens", .Fill, .Hug, v.style(ui.Style {
                         font: tabular_font(20.0, true), color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
                     }))
-                    body_text(mut v, "io", "输入 ${token_number(u.input)}   ·   输出 ${token_number(u.output)}   ·   已核算 ${u.settled} 次", t)
+                    body_text(mut v, "io", detail, t)
                 }
                 v.col("cost-box", ui.Box { w: .Hug, gap: 2.0, align: .End }) { mut v =>
-                    line(mut v, "cost-lbl", "参考估算费用", t.muted, 11.5, false)
-                    v.text_box("cost-val", format_usd_micros(est_cost), .Hug, .Hug, v.style(ui.Style {
+                    line(mut v, "cost-lbl", "费用 · ${cost_source(u.cost, has_usage)}", t.muted, 11.5, false)
+                    v.text_box("cost-val", cost_amount(u.cost), .Hug, .Hug, v.style(ui.Style {
                         font: tabular_font(16.0, true), color: .Some(bloodlineui.color(t.accent)), text_trim: .Cap
                     }))
+                    cost_description(mut v, t, u.cost, has_usage)
                 }
             }
             if u.unconfirmed > 0 || u.pending > 0 {
@@ -131,8 +141,17 @@ priv fn usage_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             v.row("session-usage", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 v.col("su-info", ui.Box { gap: 2.0 }) { mut v =>
                     line(mut v, "used", "当前会话 · ${chat_title(c)}", t.text, 13.0, true)
-                    let m = s.context_monitor.metrics
-                    body_text(mut v, "usage", "输入 ${token_number(c.input)} · 输出 ${token_number(c.output)} · 估算 ${format_usd_micros(m.session_cost_micros)}", t)
+                    let mon = s.context_monitor
+                    let input = if mon.sampled { mon.metrics.session_input } else { c.input }
+                    let output = if mon.sampled { mon.metrics.session_output } else { c.output }
+                    let cost = mon.session_cost
+                    let source = cost_source(cost, input > 0 || output > 0)
+                    let amount = if cost_complete(cost) { " ${cost_amount(cost)}" } else { "" }
+                    let numbers = "输入 ${token_number(input)} · 输出 ${token_number(output)}"
+                    let exact = cost_detail(cost, input > 0 || output > 0)
+                    body_text(mut v, "usage", "$numbers · $source$amount", t)
+                    v.describe_label("$numbers · $exact")
+                    hint_for(mut v, exact, t)
                 }
             }
         }

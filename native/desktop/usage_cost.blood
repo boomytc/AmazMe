@@ -1,0 +1,71 @@
+namespace desktop
+
+priv fn cost_overflow(cost: agent.UsageCost) -> bool {
+    let picos = providers.estimated_picos(cost)
+    picos == std.u64.MAX || cost.reported_micros.saturating_add(picos / 1_000_000) == std.u64.MAX
+}
+
+priv fn cost_complete(cost: agent.UsageCost) -> bool {
+    !cost.unpriced && !cost_overflow(cost) && (cost.estimated || cost.reported_micros > 0)
+}
+
+priv fn cost_source(cost: agent.UsageCost, has_usage: bool) -> str {
+    if cost_overflow(cost) { return "金额超限" }
+    if !cost_complete(cost) {
+        if cost.reported_micros > 0 || cost.estimated { return "部分未定价" }
+        if cost.unpriced { return "未定价" }
+        return if has_usage { "暂无明细" } else { "暂无用量" }
+    }
+    if cost.reported_micros == 0 && providers.estimated_picos(cost) == 0 { return "本机推理" }
+    if cost.estimated && cost.plugin_micros > 0 { return "上报和估算" }
+    if cost.estimated { return if cost.reported_micros > 0 { "含估算" } else { "估算" } }
+    if cost.plugin_micros == cost.reported_micros { return "插件上报" }
+    "已记录"
+}
+
+priv fn cost_amount(cost: agent.UsageCost) -> str {
+    if !cost_complete(cost) { return "—" }
+    let picos = providers.estimated_picos(cost)
+    let micros = cost.reported_micros.saturating_add(picos / 1_000_000)
+    if micros == 0 && picos > 0 { return "<$0.01" }
+    format_usd_cost(micros, true)
+}
+
+// Exact decimal string for hover and accessibility, including sub-microdollar charges.
+priv fn exact_usd(micros: u64, picos: u64) -> str {
+    let fraction = (micros % 1_000_000) * 1_000_000 + picos % 1_000_000_000_000
+    let whole = micros / 1_000_000 + picos / 1_000_000_000_000 + fraction / 1_000_000_000_000
+    let digits = "${fraction % 1_000_000_000_000}"
+    let decimal = "${std.text.repeat("0", 12 - digits.len())}$digits"
+    let end = decimal.len()
+    while end > 2 && decimal[end - 1..end] == "0" { end -= 1 }
+    let prefix = "$"
+    "$prefix${whole}.${decimal[0..end]}"
+}
+
+priv fn cost_detail(cost: agent.UsageCost, has_usage: bool) -> str {
+    let source = cost_source(cost, has_usage)
+    let picos = providers.estimated_picos(cost)
+    if cost_overflow(cost) { return "金额超出可显示范围" }
+    if cost.reported_micros == 0 && !cost.estimated { return source }
+    let exact = exact_usd(cost.reported_micros, picos)
+    if cost.unpriced { return "部分未定价 · 已知费用 $exact" }
+    if cost.reported_micros > 0 {
+        if !cost.estimated && cost.plugin_micros == 0 { return "已记录 $exact · 记录未按类别拆分" }
+        if !cost.estimated && cost.plugin_micros == cost.reported_micros { return "插件上报 $exact" }
+        let parts = "合计 $exact"
+        let measured = cost.reported_micros.saturating_sub(cost.plugin_micros)
+        if measured > 0 { parts.push(" · 已记录 ${exact_usd(measured, 0)}") }
+        if cost.plugin_micros > 0 { parts.push(" · 插件上报 ${exact_usd(cost.plugin_micros, 0)}") }
+        if cost.estimated { parts.push(" · 模型估算 ${exact_usd(0, picos)}") }
+        return parts
+    }
+    if picos == 0 { return "本机推理 · 目录费用 $exact" }
+    "$source $exact · 按请求所用模型的内置价格"
+}
+
+priv fn cost_description(mut v: ui.View<Msg>, t: bloodlineui.Theme, cost: agent.UsageCost, has_usage: bool) {
+    let detail = cost_detail(cost, has_usage)
+    v.describe_label(detail)
+    hint_for(mut v, detail, t)
+}

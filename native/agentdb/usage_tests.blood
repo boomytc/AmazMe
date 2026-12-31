@@ -67,3 +67,230 @@ test "usage separates unfinished calls, uncertain costs and late accounting from
         assert end.settled == 2 && end.input == 77 && end.output == 20
     }
 }
+
+test "session and period quotes use each original model, keep separate prefixes, and never write a price" {
+    provide { std.sys.MemFs } {
+        let d = open("/models.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = d.db.exec("""
+            INSERT INTO messages VALUES('s',11,'{}');
+            INSERT INTO context_marks VALUES('s',11,'user');
+            INSERT INTO attempts(sid,attempt,run,branch,kind,writing,resource,folder,phase,reserved,started,billed,input,output)
+            VALUES ('s',10,'one','main','model',0,'','','done',0,20,1,100000,20000),
+                   ('s',12,'two','main','model',0,'','','done',0,30,1,50000,10000),
+                   ('s',13,'two','main','model',0,'','','done',0,40,1,8000,4000);
+            """)?
+        record_usage_entry(mut d, "s", 10, "one", 1, "deepseek", "deepseek-flash", "main",
+            120_000, 100_000, 20_000, 60_000, 0, 10, 0, false, 21)?
+        record_usage_entry(mut d, "s", 12, "two", 2, "openai", "gpt-5.4", "main",
+            60_000, 50_000, 10_000, 20_000, 0, 10, 0, false, 31)?
+        record_usage_entry(mut d, "s", 13, "two", 2, "anthropic", "claude-sonnet-4-6", "main",
+            12_000, 8_000, 4_000, 40_000, 8_000, 10, 0, false, 41)?
+        let req = agent.Request { op: "usage_detail", session: "s" }
+        let .Some(detail) = request(mut d, req, 42)?.usage_detail else { assert false; return }
+        assert detail.session_cost_micros == 0 && detail.session_cost.estimated && !detail.session_cost.unpriced
+        assert detail.context_tokens + detail.context_prefix == 60_000 && detail.context_prefix == 48_000
+        assert detail.session_input == 158_000 && detail.session_input + detail.session_cost.cache_prefix == 206_000
+        assert detail.turn_input + detail.turn_cost.cache_prefix == 106_000 && detail.turn_output == 14_000
+        assert providers.estimated_picos(detail.turn_cost) == 356_000_000_000
+        assert providers.estimated_picos(detail.session_cost) == 392_360_000_000
+        assert detail.global_tokens == 240_000
+        let u = totals(mut d)?
+        assert u.input == 158_000 && u.output == 34_000 && u.settled == 3 && u.cost == detail.session_cost
+        assert providers.estimated_picos(totals(mut d, "24h", 86_400_021)?.cost) == 356_000_000_000
+        assert integer(d.db.query("SELECT SUM(cost_micros) FROM usage_ledger")?, 0, 0)? == 0
+
+        // Keep an exact cost separate even when a priced sibling uses the same model.
+        let _ = d.db.exec("""
+            INSERT INTO attempts(sid,attempt,run,branch,kind,writing,resource,folder,phase,reserved,started,billed,input,output)
+            VALUES ('s',14,'two','main','compact',0,'','','done',0,50,1,1000,100);
+            """)?
+        record_usage_entry(mut d, "s", 14, "two", 2, "openai", "gpt-5.4", "main",
+            100, 1_000, 100, 100, 0, 10, 25_000, true, 51)?
+        let .Some(mixed) = request(mut d, req, 52)?.usage_detail else { assert false; return }
+        assert mixed.context_prefix == 0 && mixed.context_tokens == 100
+        assert mixed.session_cost.reported_micros == 25_000 && mixed.session_cost_micros == 25_000
+        assert providers.estimated_picos(mixed.session_cost) == 392_360_000_000 && mixed.session_cost == totals(mut d)?.cost
+
+        // A legacy attempt has counts but lacks a model attribution.
+        let _ = d.db.exec("""
+            INSERT INTO attempts(sid,attempt,run,branch,kind,writing,resource,folder,phase,reserved,started,billed,input,output)
+            VALUES ('s',15,'two','main','model',0,'','','done',0,53,1,1,2);
+            """)?
+        let older = totals(mut d)?
+        assert older.input == 159_001 && older.output == 34_102 && older.settled == 5
+        assert older.cost.unpriced && older.cost.reported_micros == 25_000
+        assert providers.estimated_picos(older.cost) == 392_360_000_000
+        let .Some(partial) = request(mut d, req, 55)?.usage_detail else { assert false; return }
+        assert partial.session_cost == older.cost && partial.session_cost.cache_unknown
+        assert partial.session_input == older.input && partial.session_output == older.output
+        assert partial.global_tokens == older.input + older.output + older.cost.cache_prefix
+    }
+}
+
+test "shared session bills each member once and pins it to the triggering turn" {
+    provide { std.sys.MemFs } {
+        let d = open("/members.db")?
+        defer close(move d)
+        parallel(mut d)?
+        let a = take(mut d, "model")?
+        let b = take(mut d, "model")?
+        assert complete(mut d, b, answer("second"), 9)?
+        assert !complete(mut d, b, answer("duplicate"), 10)?
+        let req = agent.Request { op: "usage_detail", session: "team" }
+        let .Some(first) = request(mut d, req, 10)?.usage_detail else { assert false; return }
+        assert first.session_input == 65 && first.session_output == 29 && first.context_tokens == 30
+        let child_req = agent.Request { op: "usage_detail", session: b.session.clone() }
+        let .Some(child) = request(mut d, child_req, 10)?.usage_detail else { assert false; return }
+        assert child.session_input == 55 && child.session_output == 9 && child.context_tokens == 64
+        assert complete(mut d, a, answer("first"), 11)?
+        let parent = take(mut d, "model")?
+        assert complete(mut d, parent, answer("done"), 12)?
+        let .Some(detail) = request(mut d, req, 13)?.usage_detail else { assert false; return }
+        assert detail.session_input == 175 && detail.session_output == 47
+        assert detail.turn_input == 175 && detail.turn_output == 47
+        assert detail.session_cost == totals(mut d)?.cost && detail.turn_cost == detail.session_cost
+        let _ = send(mut d, "team", "later", "one more")?
+        let next = take(mut d, "model")?
+        assert complete(mut d, next, answer("ok"), 17)?
+        let .Some(later) = request(mut d, req, 18)?.usage_detail else { assert false; return }
+        assert later.session_input == 230 && later.session_output == 56
+        assert later.turn_input == 55 && later.turn_output == 9
+        assert later.session_cost == totals(mut d)?.cost && later.context_tokens == 64
+    }
+}
+
+test "plugin amounts use their report time and never become a model turn or context snapshot" {
+    provide { std.sys.MemFs } {
+        let d = open("/reported.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        record_usage_entry(mut d, "s", 1_000_000_001, "plugin-1", 0, "custom", "other", "main",
+            90, 80, 10, 0, 0, 0, 145_123, false, 20)?
+        let req = agent.Request { op: "usage_detail", session: "s" }
+        let .Some(detail) = request(mut d, req, 30)?.usage_detail else { assert false; return }
+        assert detail.session_input == 80 && detail.session_output == 10 && detail.global_tokens == 90
+        assert detail.session_cost.plugin_micros == 145_123 && detail.session_cost.reported_micros == 145_123
+        assert detail.turn_input == 0 && detail.turn_cost == agent.UsageCost {} && detail.context_tokens == 0
+        let u = totals(mut d)?
+        assert u.settled == 0 && u.input == 0 && u.plugin_input == 80 && u.plugin_output == 10
+        assert u.cost == detail.session_cost && totals(mut d, "24h", 86_400_021)?.plugin_entries == 0
+        record_usage_entry(mut d, "s", 1_000_000_002, "plugin-2", 0, "custom", "other", "plugin",
+            42, 40, 2, 30, 0, 0, 0, false, 32)?
+        let mixed = totals(mut d)?
+        assert mixed.plugin_entries == 2 && mixed.cost.plugin_micros == 145_123
+        assert mixed.cost.unpriced && mixed.cost.cache_unknown
+    }
+}
+
+test "equal token counts cannot substitute a different attempt when a clock moves backwards" {
+    provide { std.sys.MemFs } {
+        let d = open("/identity.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = d.db.exec("""
+            INSERT INTO attempts(sid,attempt,run,branch,kind,writing,resource,folder,phase,reserved,started,billed,input,output)
+            VALUES ('s',1,'run','main','model',0,'','','done',0,20,1,100,10),
+                   ('s',2,'run','main','model',0,'','','done',0,30,1,100,10);
+            """)?
+        record_usage_entry(mut d, "s", 1, "run", 1, "openai", "gpt-5.4", "main", 110, 100, 10, 0, 0, 10, 100, false, 30)?
+        record_usage_entry(mut d, "s", 2, "run", 1, "openai", "gpt-5.4", "main", 110, 100, 10, 0, 0, 0, 200, false, 20)?
+        let u = totals(mut d, "24h", 86_400_025)?
+        assert u.settled == 1 && u.input == 100 && u.output == 10 && u.cost.reported_micros == 200
+        assert totals(mut d)?.cost.reported_micros == 300
+    }
+}
+
+test "per-run identity survives delimiter collisions, shifted amounts and missing prices" {
+    provide { std.sys.MemFs } {
+        let d = open("/identity-groups.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = d.db.exec("""
+            INSERT INTO attempts(sid,attempt,run,branch,kind,writing,resource,folder,phase,reserved,started,billed,input,output)
+            VALUES ('s',1,'a,b','main','model',0,'','','done',0,20,1,100,10),
+                   ('s',2,'c','main','model',0,'','','done',0,30,1,80,10);
+            """)?
+        record_usage_entry(mut d, "s", 1, "a", 1, "openai", "gpt-5.4", "main", 110, 100, 10, 0, 0, 10, 100, false, 21)?
+        record_usage_entry(mut d, "s", 2, "b,c", 1, "openai", "gpt-5.4", "main", 90, 80, 10, 0, 0, 10, 200, false, 31)?
+        let wrong = totals(mut d)?
+        assert wrong.settled == 2 && wrong.input == 180 && wrong.cost.unpriced && wrong.cost.reported_micros == 0
+        let _ = d.db.exec("""
+            UPDATE usage_ledger SET run='a,b',input_tokens=80 WHERE seq=1;
+            UPDATE usage_ledger SET run='c',input_tokens=100 WHERE seq=2;
+            """)?
+        let shifted = totals(mut d)?
+        assert shifted.cost == wrong.cost && shifted.input == wrong.input
+        let _ = d.db.exec("UPDATE usage_ledger SET input_tokens=180-input_tokens")?
+        let exact = totals(mut d)?
+        assert !exact.cost.unpriced && exact.cost.reported_micros == 300
+    }
+}
+
+test "mixed prices and sparse speeds retain the current context and the seven most recent samples" {
+    provide { std.sys.MemFs } {
+        let d = open("/sparse-usage.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = d.db.exec("""
+            INSERT INTO messages VALUES('s',25,'{}');
+            INSERT INTO context_marks VALUES('s',25,'user');
+            """)?
+        let catalog = providers.builtin_catalog()
+        let session = agent.UsageCost {}
+        let turn = agent.UsageCost {}
+        for i in 1..=42u64 {
+            let run = "r$i"
+            let read = if i%4 == 0 { 101u64 } else { 40u64 }
+            let write = if i%3 == 0 { 10u64 } else { 0u64 }
+            let cost = if i%7 == 0 { 99u64 } else { 0u64 }
+            let duration = if i <= 10 { 1000u64 } else { 0u64 }
+            let _ = d.db.exec_params("""
+                INSERT INTO attempts(sid,attempt,run,branch,kind,writing,resource,folder,phase,reserved,started,billed,input,output)
+                VALUES ('s',?,?,'main','model',0,'','','done',0,1,1,100,?)
+                """, [num(i),text(run),num(i)])?
+            record_usage_entry(mut d, "s", i, run, 1, "deepseek", "deepseek-flash", "main",
+                100+i, 100, i, read, write, duration, cost, false, 100)?
+            let quote = providers.ledger_cost(catalog.view_of(), "deepseek", "deepseek-flash", 100, i, read, write, cost)
+            providers.add_cost(mut session, quote)
+            if i >= 25 { providers.add_cost(mut turn, quote) }
+        }
+        record_usage_entry(mut d, "s", 1_000_000_001, "plugin-1", 0, "custom", "addon", "main",
+            99, 80, 19, 0, 0, 1, 100, false, 200)?
+        providers.add_cost(mut session, providers.plugin_cost(80,19,0,0,100))
+        let req = agent.Request { op: "usage_detail", session: "s" }
+        let .Some(detail) = request(mut d, req, 300)?.usage_detail else { assert false; return }
+        assert detail.session_cost == session && detail.turn_cost == turn && detail.context_tokens == 142
+        assert detail.recent_tps_tenths == [40u64,50,60,70,80,90,100]
+        assert detail.session_input == 4280 && detail.turn_input == 1800 && detail.global_tokens == 5202
+        let all = totals(mut d)?
+        assert all.cost == session && all.plugin_entries == 1 && all.settled == 42
+    }
+}
+
+test "members count once by first appearance across distinct repeated activity snapshots" {
+    provide { std.sys.MemFs } {
+        let d = open("/owners.db")?
+        defer close(move d)
+        for sid in ["s","a","b"] { start_session(mut d, sid)? }
+        let _ = d.db.exec("""
+            INSERT INTO messages VALUES('s',20,'{}');
+            INSERT INTO context_marks VALUES('s',20,'user');
+            INSERT INTO events VALUES ('s',5,'old','claim','running',1),('s',23,'next','claim','running',2),
+                ('s',25,'next','claim','running',3),('s',30,'next','claim','running',4);
+            INSERT INTO activity VALUES ('s',5,'{"children":["a"]}'),('s',23,'{"children":["s","a","b"]}'),
+                ('s',25,'{"children":["a","b"]}'),('s',30,'{"children":["a"]}');
+            INSERT INTO attempts(sid,attempt,run,branch,kind,writing,resource,folder,phase,reserved,started,billed,input,output)
+            VALUES ('a',1,'old','main','model',0,'','','done',0,20,1,100,10),
+                   ('b',1,'next','main','model',0,'','','done',0,30,1,80,10);
+            """)?
+        record_usage_entry(mut d, "a", 1, "old", 1, "openai", "gpt-5.4", "subagent", 110, 100, 10, 0, 0, 10, 100, false, 21)?
+        let req = agent.Request { op: "usage_detail", session: "s" }
+        let .Some(detail) = request(mut d, req, 40)?.usage_detail else { assert false; return }
+        assert detail.session_input == 180 && detail.session_output == 20 && detail.turn_input == 80 && detail.turn_output == 10
+        assert detail.session_cost.reported_micros == 100 && detail.session_cost.unpriced && detail.turn_cost.reported_micros == 0
+        assert detail.context_tokens == 0 && detail.recent_tps_tenths.is_empty() && detail.global_tokens == 200
+        assert totals(mut d)?.cost == detail.session_cost
+    }
+}

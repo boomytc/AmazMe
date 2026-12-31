@@ -135,59 +135,156 @@ pub fn record_usage_entry(mut store: Store, sid: str, seq: u64, run: str, turn: 
         context_tokens, input_tokens, output_tokens, cache_read, cache_write, duration_ms, cost_micros, compacted, now)?
 }
 
+// The same children occur in many activity snapshots. Collapse identical
+// lists before decoding and keep each member's earliest parent sequence.
+priv fn usage_owners(mut db: bsqlite.Database, sid: str)
+    -> Map<str, u64> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("""
+        SELECT MIN(seq),COALESCE(json_extract(body,'$.children'),'[]')
+        FROM activity WHERE sid=? GROUP BY json_extract(body,'$.children')
+        """, [text(sid)])?
+    let owners = Map.new<str, u64>()
+    owners.insert(sid.clone(), 0)
+    for i in 0..rows.len() {
+        let first = integer(rows, i, 0)?
+        for id in decode<Vec<str>>(cell(rows, i, 1)?)? {
+            if first < (owners.lookup(id) ?? std.u64.MAX) { owners.insert(id.clone(), first) }
+        }
+    }
+    move owners
+}
+
+// Only the current session can supply a context or throughput sample.
+// Page by the ledger key so a long tail of plugin records is never read.
+priv fn usage_samples(mut db: bsqlite.Database, sid: str, catalog: [providers.ModelSpec],
+    context: Option<u64>, last: u64, count: u64, mut detail: agent.UsageDetail)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if context is .Some(seq) {
+        let row = db.query_params("""
+            SELECT provider,model,input_tokens,output_tokens,cache_read,cache_write,cost_micros,
+                   context_tokens,compacted FROM usage_ledger WHERE sid=? AND seq=?
+            """, [text(sid),num(seq)])?
+        let ctx = integer(row, 0, 7)?
+        let comp = integer(row, 0, 8)? != 0
+        let used = integer(row, 0, 2)? + integer(row, 0, 3)?
+        detail.context_tokens = if comp || ctx > 0 { ctx } else { used }
+        if !comp && detail.context_tokens == used { detail.context_prefix = quote_group(catalog, row, 0)?.cache_prefix }
+    }
+    let needed = std.num.min(7u64, count)
+    let upper = last
+    while detail.recent_tps_tenths.len() < needed {
+        let rows = db.query_params("""
+            SELECT seq,output_tokens,duration_ms,run FROM usage_ledger
+            WHERE sid=? AND seq<=? ORDER BY seq DESC LIMIT 16
+            """, [text(sid),num(upper)])?
+        for i in 0..rows.len() {
+            let seq = integer(rows, i, 0)?
+            upper = seq.saturating_sub(1)
+            let out = integer(rows, i, 1)?
+            let ms = integer(rows, i, 2)?
+            if ms == 0 || out == 0 || (seq >= 1_000_000_000 && cell(rows, i, 3)? == "plugin-${seq - 1_000_000_000}") { continue }
+            detail.recent_tps_tenths.insert(0, out.saturating_mul(10_000) / ms) catch { std.NotFound {} => fail .Corrupt }
+            if detail.recent_tps_tenths.len() == needed { return }
+        }
+        if rows.len() < 16 || upper == 0 { break }
+    }
+}
+
 priv fn usage_detail(mut db: bsqlite.Database, req: agent.Request)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     let state = load(mut db, req.session)?
     if state.view.seq == 0 { return refusal("missing") }
     let detail = agent.UsageDetail { context_window: 0 }
     let marks = db.query_params("SELECT seq FROM context_marks WHERE sid=? AND role='user' ORDER BY seq DESC LIMIT 1", [text(req.session)])?
-    let latest_human = if !marks.is_empty() { integer(marks, 0, 0)? } else { 0u64 }
-    let rows = db.query_params("""
-        SELECT seq,role,context_tokens,input_tokens,output_tokens,cache_read,cache_write,duration_ms,cost_micros,compacted
-        FROM usage_ledger WHERE sid=? ORDER BY seq ASC
-        """, [text(req.session)])?
-    let rates = Vec.new<u64>()
-    for i in 0..rows.len() {
-        let seq = integer(rows, i, 0)?
-        let role = cell(rows, i, 1)?
-        let ctx = integer(rows, i, 2)?
-        let inp = integer(rows, i, 3)?
-        let outp = integer(rows, i, 4)?
-        let cr = integer(rows, i, 5)?
-        let cw = integer(rows, i, 6)?
-        let dur = integer(rows, i, 7)?
-        let cost = integer(rows, i, 8)?
-        let comp = integer(rows, i, 9)? != 0
-        detail.session_input += inp
-        detail.session_output += outp
-        detail.session_cache_read += cr
-        detail.session_cache_write += cw
-        detail.session_cost_micros += cost
-        if seq >= latest_human {
-            detail.turn_input += inp
-            detail.turn_output += outp
-            detail.turn_cache_read += cr
-            detail.turn_cache_write += cw
+    let latest = if !marks.is_empty() { integer(marks, 0, 0)? } else { 0u64 }
+    let owners = usage_owners(mut db, req.session)?
+    let catalog = providers.builtin_catalog()
+    let context = Option.None<u64>
+    let samples = 0u64
+    let last = 0u64
+    for owner in owners.keys_view() {
+        let joined = owners.lookup(owner) ?? 0u64
+        // Preserve all non-linear pricing cases (including missing rates)
+        // and turn membership, while avoiding one materialized row per call.
+        let rows = db.query_params("""
+            SELECT provider,model,SUM(input_tokens),SUM(output_tokens),SUM(cache_read),SUM(cache_write),SUM(cost_micros),
+                   seq>=?,seq>=1000000000 AND run='plugin-'||(seq-1000000000),role,MAX(seq),
+                   SUM(CASE WHEN duration_ms>0 AND output_tokens>0 THEN 1 ELSE 0 END)
+            FROM usage_ledger WHERE sid=?
+            GROUP BY provider,model,cost_micros>0,cache_read>0,cache_write>0,input_tokens>0,output_tokens>0,
+                     input_tokens>cache_read+cache_write,input_tokens<cache_read+cache_write,8,9,role
+            UNION ALL
+            SELECT '','',SUM(a.input),SUM(a.output),0,0,0,a.attempt>=?,0,'legacy',0,0
+            FROM attempts a LEFT JOIN usage_ledger u ON u.sid=a.sid AND u.seq=a.attempt
+            WHERE a.sid=? AND a.billed=1 AND a.kind IN ('model','compact') AND u.seq IS NULL
+            GROUP BY 8
+            """, [num(latest),text(owner),num(latest),text(owner)])?
+        for i in 0..rows.len() {
+            let inp = integer(rows, i, 2)?
+            let outp = integer(rows, i, 3)?
+            let cr = integer(rows, i, 4)?
+            let cw = integer(rows, i, 5)?
+            let plugin = integer(rows, i, 8)? != 0
+            let quote = if plugin { providers.plugin_cost(inp, outp, cr, cw, integer(rows, i, 6)?) }
+                else { quote_group(catalog.view_of(), rows, i)? }
+            providers.add_cost(mut detail.session_cost, quote)
+            detail.session_input += inp
+            detail.session_output += outp
+            detail.session_cache_read += cr
+            detail.session_cache_write += cw
+            if plugin { continue }
+            let current = if joined == 0 { integer(rows, i, 7)? != 0 } else { joined >= latest }
+            if current {
+                providers.add_cost(mut detail.turn_cost, quote)
+                detail.turn_input += inp
+                detail.turn_output += outp
+                detail.turn_cache_read += cr
+                detail.turn_cache_write += cw
+            }
+            if joined != 0 { continue }
+            let seq = integer(rows, i, 10)?
+            let role = cell(rows, i, 9)?
+            if role == "main" || (state.view.readonly && role == "subagent") {
+                context = .Some(std.num.max(context ?? 0u64, seq))
+            }
+            samples += integer(rows, i, 11)?
+            last = std.num.max(last, seq)
         }
-        if role == "main" {
-            if comp || ctx > 0 { detail.context_tokens = ctx }
-            else { detail.context_tokens = inp + outp }
-        }
-        if dur > 0 && outp > 0 { rates.push(outp.saturating_mul(10_000) / dur) }
     }
-    let start = if rates.len() > 7 { rates.len() - 7 } else { 0 }
-    for i in start..rates.len() { detail.recent_tps_tenths.push(rates[i]) }
-    let tot = db.query("SELECT SUM(input_tokens), SUM(output_tokens) FROM usage_ledger")?
-    let ledger_sum = sum_pair(tot)
-    let legacy = db.query("SELECT SUM(input), SUM(output) FROM attempts WHERE kind='model' AND billed=1")?
-    let legacy_sum = sum_pair(legacy)
-    detail.global_tokens = if ledger_sum > legacy_sum { ledger_sum } else { legacy_sum }
+    usage_samples(mut db, req.session, catalog.view_of(), context, last, samples, mut detail)?
+    detail.session_cost_micros = detail.session_cost.reported_micros
+    detail.global_tokens = global_usage_tokens(mut db, catalog.view_of())?
     agent.Reply { status: "ok", usage_detail: .Some(move detail) }
 }
 
-priv fn sum_pair(rows: bsqlite.RowSet) -> u64 {
-    if rows.is_empty() { return 0 }
-    let a = if rows.cell(0, 0) is .Some(v) && v.as_i64() is .Some(n) && n > 0 { n.to_u64() } else { 0u64 }
-    let b = if rows.cell(0, 1) is .Some(v) && v.as_i64() is .Some(n) && n > 0 { n.to_u64() } else { 0u64 }
-    a.saturating_add(b)
+priv fn global_usage_tokens(mut db: bsqlite.Database, catalog: [providers.ModelSpec])
+    -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query("""
+        SELECT provider,model,SUM(input_tokens),SUM(output_tokens),SUM(cache_read),SUM(cache_write),
+               seq>=1000000000 AND run='plugin-'||(seq-1000000000)
+        FROM usage_ledger GROUP BY provider,model,seq>=1000000000 AND run='plugin-'||(seq-1000000000)
+        """)?
+    let models = 0u64
+    let appended = 0u64
+    let prefix = 0u64
+    for i in 0..rows.len() {
+        let input = integer(rows, i, 2)?
+        let output = integer(rows, i, 3)?
+        if integer(rows, i, 6)? == 1 {
+            appended = appended.saturating_add(input).saturating_add(output)
+            continue
+        }
+        let quote = providers.ledger_cost(catalog, cell(rows, i, 0)?, cell(rows, i, 1)?,
+            input, output, integer(rows, i, 4)?, integer(rows, i, 5)?, 0)
+        models = models.saturating_add(input).saturating_add(output)
+        prefix = prefix.saturating_add(quote.cache_prefix)
+    }
+    // Completed model entries mirror billed attempts. Keep pre-ledger counts
+    // too, and add separately reported plugin usage exactly once.
+    let legacy = db.query("""
+        SELECT COALESCE(SUM(input),0),COALESCE(SUM(output),0)
+        FROM attempts WHERE kind IN ('model','compact') AND billed=1
+        """)?
+    let billed = integer(legacy, 0, 0)?.saturating_add(integer(legacy, 0, 1)?)
+    std.num.max(models, billed).saturating_add(prefix).saturating_add(appended)
 }

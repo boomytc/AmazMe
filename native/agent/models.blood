@@ -24,6 +24,9 @@ pub struct UsageDetail {
     pub session_cache_read: u64 = 0
     pub session_cache_write: u64 = 0
     pub session_cost_micros: u64 = 0
+    pub session_cost: UsageCost = UsageCost {}
+    pub turn_cost: UsageCost = UsageCost {}
+    pub context_prefix: u64 = 0
     pub global_tokens: u64 = 0
     pub recent_tps_tenths: Vec<u64> = []
 }

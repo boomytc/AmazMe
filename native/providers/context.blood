@@ -42,13 +42,78 @@ pub struct ContextMetrics {
     pub recent_tps_tenths: Vec<u64> = []
 }
 
+pub fn estimated_picos(cost: agent.UsageCost) -> u64 {
+    cost.uncached_picos.saturating_add(cost.output_picos).saturating_add(cost.read_picos).saturating_add(cost.write_picos)
+}
+
+/// The native Anthropic stream reports uncached input separately. Other
+/// native protocols include the cached prefix in the reported prompt.
+priv fn quote_usage(spec: ModelSpec, input: u64, output: u64, read: u64, write: u64, reported: u64) -> agent.UsageCost {
+    let separate = model_api(spec) == "anthropic-messages"
+    let cached = read.saturating_add(write)
+    let cost = agent.UsageCost { cache_prefix: if separate { cached } else { 0 }, reported_micros: reported }
+    if reported > 0 || (input == 0 && output == 0 && cached == 0) { return cost }
+    let uncached = if separate { input } else { input.saturating_sub(cached) }
+    if (!separate && cached > input) || (!is_local_provider(spec.provider) &&
+        ((uncached > 0 && spec.input_price_micros == 0) || (output > 0 && spec.output_price_micros == 0) ||
+         (read > 0 && spec.cache_read_micros == 0) || (write > 0 && spec.cache_write_micros == 0))) {
+        cost.unpriced = true
+        return cost
+    }
+    cost.estimated = true
+    cost.uncached_picos = uncached.saturating_mul(spec.input_price_micros)
+    cost.output_picos = output.saturating_mul(spec.output_price_micros)
+    cost.read_picos = read.saturating_mul(spec.cache_read_micros)
+    cost.write_picos = write.saturating_mul(spec.cache_write_micros)
+    move cost
+}
+
+pub fn ledger_cost(catalog: [ModelSpec], provider: str, model: str, input: u64, output: u64,
+    read: u64, write: u64, reported: u64) -> agent.UsageCost {
+    for spec in catalog {
+        if spec.id == model && same_provider(spec.provider, provider) {
+            return quote_usage(spec, input, output, read, write, reported)
+        }
+    }
+    // A retired model can still have a known native prompt convention.
+    // The provider alone never supplies a price.
+    let prefix = 0u64
+    if (read > 0 || write > 0) && provider_preset(provider) is .Some(preset) && preset.api == "anthropic-messages" {
+        prefix = read.saturating_add(write)
+    }
+    agent.UsageCost {
+        reported_micros: reported, unpriced: reported == 0 && (input > 0 || output > 0 || read > 0 || write > 0)
+        cache_prefix: prefix
+        cache_unknown: provider.is_empty() && model.is_empty() && input > 0
+    }
+}
+
+// append_usage has no native API or attempt binding. Preserve an explicit
+// amount; a missing price or ambiguous cache convention cannot be inferred.
+pub fn plugin_cost(input: u64, output: u64, read: u64, write: u64, reported: u64) -> agent.UsageCost {
+    agent.UsageCost {
+        reported_micros: reported, plugin_micros: reported, has_plugin_usage: true
+        unpriced: reported == 0 && (input > 0 || output > 0 || read > 0 || write > 0)
+        cache_unknown: read > 0 || write > 0
+    }
+}
+
+pub fn add_cost(mut total: agent.UsageCost, row: agent.UsageCost) {
+    total.cache_prefix = total.cache_prefix.saturating_add(row.cache_prefix)
+    total.cache_unknown = total.cache_unknown || row.cache_unknown
+    total.plugin_micros = total.plugin_micros.saturating_add(row.plugin_micros)
+    total.has_plugin_usage = total.has_plugin_usage || row.has_plugin_usage
+    total.reported_micros = total.reported_micros.saturating_add(row.reported_micros)
+    total.uncached_picos = total.uncached_picos.saturating_add(row.uncached_picos)
+    total.output_picos = total.output_picos.saturating_add(row.output_picos)
+    total.read_picos = total.read_picos.saturating_add(row.read_picos)
+    total.write_picos = total.write_picos.saturating_add(row.write_picos)
+    total.estimated = total.estimated || row.estimated
+    total.unpriced = total.unpriced || row.unpriced || estimated_picos(total) == std.u64.MAX
+}
+
 pub fn estimate_cost_micros(spec: ModelSpec, input: u64, output: u64, cache_read: u64, cache_write: u64) -> u64 {
-    let uncached = input.saturating_sub(cache_read)
-    let in_cost = uncached.saturating_mul(spec.input_price_micros) / 1_000_000
-    let out_cost = output.saturating_mul(spec.output_price_micros) / 1_000_000
-    let cr_cost = cache_read.saturating_mul(spec.cache_read_micros) / 1_000_000
-    let cw_cost = cache_write.saturating_mul(spec.cache_write_micros) / 1_000_000
-    in_cost.saturating_add(out_cost).saturating_add(cr_cost).saturating_add(cw_cost)
+    estimated_picos(quote_usage(spec, input, output, cache_read, cache_write, 0)) / 1_000_000
 }
 
 pub fn compute_metrics(records: [UsageRecord], latest_human_seq: u64, context_window: u64) -> ContextMetrics {

@@ -1,0 +1,31 @@
+namespace providers
+
+test "catalog quotes require the provider and model plus rates for all used components" {
+    let models = builtin_catalog()
+    let tiny = ledger_cost(models.view_of(), "deepseek", "deepseek-flash", 1, 0, 1, 0, 0)
+    assert tiny.estimated && !tiny.unpriced && tiny.read_picos == 6000 && tiny.uncached_picos == 0
+    assert ledger_cost(models.view_of(), "openai", "deepseek-flash", 1, 0, 1, 0, 0).unpriced
+    assert ledger_cost(models.view_of(), "deepseek", "deepseek-flash", 1, 0, 0, 1, 0).unpriced
+    assert ledger_cost(models.view_of(), "deepseek", "deepseek-flash", 1, 0, 2, 0, 0).unpriced
+    assert ledger_cost(models.view_of(), "openrouter", "auto", 123, 45, 0, 0, 0).unpriced
+    let local = ledger_cost(models.view_of(), "ollama", "qwen2.5-coder:32b", 123, 45, 0, 0, 0)
+    assert local.estimated && !local.unpriced && estimated_picos(local) == 0
+    let recorded = ledger_cost(models.view_of(), "custom", "custom", 123, 45, 0, 0, 123)
+    assert recorded.reported_micros == 123 && !recorded.estimated && !recorded.unpriced
+    let known = ledger_cost(models.view_of(), "google", "gemini-3.5-flash", 100, 0, 0, 0, 0)
+    assert known.estimated && known == ledger_cost(models.view_of(), "gemini", "gemini-3.5-flash", 100, 0, 0, 0, 0)
+}
+
+test "inclusive cached prompts and separate cached prefixes have the same total number of tokens" {
+    let models = builtin_catalog()
+    let inclusive = ledger_cost(models.view_of(), "openai", "gpt-5.4", 60, 4, 52, 0, 0)
+    let separate = ledger_cost(models.view_of(), "anthropic", "claude-sonnet-4-6", 8, 4, 40, 12, 0)
+    assert inclusive.cache_prefix == 0 && separate.cache_prefix == 52
+    assert inclusive.uncached_picos == 8 * 2_500_000 && inclusive.read_picos == 52 * 250_000
+    assert separate.uncached_picos == 8 * 3_000_000 && separate.write_picos == 12 * 3_750_000
+    assert separate.read_picos == 40 * 300_000 && separate.output_picos == 4 * 15_000_000
+    let recorded = ledger_cost(models.view_of(), "anthropic", "claude-sonnet-4-6", 8, 4, 40, 12, 10)
+    assert recorded.cache_prefix == 52 && recorded.reported_micros == 10 && estimated_picos(recorded) == 0
+    let retired = ledger_cost(models.view_of(), "anthropic", "retired", 8, 4, 40, 12, 0)
+    assert retired.cache_prefix == 52 && retired.unpriced && !retired.estimated
+}

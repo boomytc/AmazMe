@@ -680,9 +680,7 @@ priv fn reset_controls_for_session(mut s: State) {
     s.model_picker.draft_override = false
     close_composer_popovers(mut s)
     resolve_draft_model(mut s)
-    s.context_monitor.metrics = providers.ContextMetrics {
-        context_window: active_model_spec(s.model_picker).context_window
-    }
+    clear_usage_detail(mut s.context_monitor, active_model_spec(s.model_picker).context_window)
     s.rewind = RewindTimelineState {}
     if s.confirm is .Some(target) && target.kind == "rewind" { s.confirm = .None }
     s.bg_terminals = BgTerminalPanel {}
@@ -927,17 +925,24 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             if reply.usage_detail is .Some(ud) {
                 let win = active_model_spec(s.model_picker).context_window
                 let ctx_win = if ud.context_window > 0 { ud.context_window } else if win > 0 { win } else { 128_000u64 }
-                let fill = if ctx_win > 0 { std.num.min(ud.context_tokens.saturating_mul(10_000) / ctx_win, 10_000) } else { 0 }
-                let hit_bps = if ud.session_input > 0 { std.num.min(ud.session_cache_read.saturating_mul(10_000) / ud.session_input, 10_000) } else { 0 }
-                s.context_monitor.metrics.context_tokens = ud.context_tokens
+                let ctx = ud.context_tokens.saturating_add(ud.context_prefix)
+                let input = ud.session_input.saturating_add(ud.session_cost.cache_prefix)
+                let fill = std.num.min(ctx.saturating_mul(10_000) / ctx_win, 10_000)
+                let hit_bps = if input > 0 { std.num.min(ud.session_cache_read.saturating_mul(10_000) / input, 10_000) } else { 0 }
+                s.context_monitor.sampled = true
+                s.context_monitor.session_cost = ud.session_cost
+                // Older services only included the recorded session amount.
+                s.context_monitor.session_cost.reported_micros = std.num.max(ud.session_cost_micros, ud.session_cost.reported_micros)
+                s.context_monitor.turn_cost = ud.turn_cost
+                s.context_monitor.metrics.context_tokens = ctx
                 s.context_monitor.metrics.context_window = ctx_win
                 s.context_monitor.metrics.fill_bps = fill
                 s.context_monitor.metrics.warning = fill >= 8000
-                s.context_monitor.metrics.turn_input = ud.turn_input
+                s.context_monitor.metrics.turn_input = ud.turn_input.saturating_add(ud.turn_cost.cache_prefix)
                 s.context_monitor.metrics.turn_output = ud.turn_output
                 s.context_monitor.metrics.turn_cache_read = ud.turn_cache_read
                 s.context_monitor.metrics.turn_cache_write = ud.turn_cache_write
-                s.context_monitor.metrics.session_input = ud.session_input
+                s.context_monitor.metrics.session_input = input
                 s.context_monitor.metrics.session_output = ud.session_output
                 s.context_monitor.metrics.session_cache_read = ud.session_cache_read
                 s.context_monitor.metrics.session_cache_write = ud.session_cache_write
@@ -1346,10 +1351,17 @@ priv fn sync_controls_with_session(mut s: State, c: agent.Session) {
     if s.dismissed_question is .Some(old) && !(c.question is .Some(q) && old == question_target(c, q)) {
         s.dismissed_question = .None
     }
-    s.context_monitor.metrics.session_input = c.input
-    s.context_monitor.metrics.session_output = c.output
-    // Keep live context fill ring synchronized even before opening the detail popover.
-    if s.context_monitor.metrics.context_tokens == 0 && c.used > 0 {
+    if s.conversation.view is .Some(previous) &&
+        (previous.input != c.input || previous.output != c.output || previous.run != c.run || previous.branch != c.branch) {
+        clear_usage_detail(mut s.context_monitor, s.context_monitor.metrics.context_window)
+        if !c.id.is_empty() && (s.context_monitor.open || s.book.right_pane == "activity" ||
+            (in_settings(s) && s.controls.settings_tab == "usage")) {
+            enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: c.id.clone() })
+        }
+    }
+    if !s.context_monitor.sampled {
+        s.context_monitor.metrics.session_input = c.input
+        s.context_monitor.metrics.session_output = c.output
         s.context_monitor.metrics.context_tokens = c.used
     }
     recompute_context_window(mut s)

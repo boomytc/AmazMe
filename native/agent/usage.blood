@@ -1,5 +1,26 @@
 namespace agent
 
+/// Read-only quote. A zero ledger amount carries no price information.
+/// Catalog prices are microdollars per million tokens, so products here
+/// are picodollars. Preserve tiny charges until the final display rounding.
+@derive(Copy, std.Json, Eq)
+pub struct UsageCost {
+    pub reported_micros: u64 = 0
+    /// Plugin-reported charges are a subset of reported_micros.
+    pub plugin_micros: u64 = 0
+    pub has_plugin_usage: bool = false
+    pub estimated: bool = false
+    pub unpriced: bool = false
+    pub uncached_picos: u64 = 0
+    pub output_picos: u64 = 0
+    pub read_picos: u64 = 0
+    pub write_picos: u64 = 0
+    /// Cached tokens reported separately from input by the original protocol.
+    pub cache_prefix: u64 = 0
+    /// Legacy attempts can have token counts without a cache breakdown.
+    pub cache_unknown: bool = false
+}
+
 /// The model ledger is per attempt, never the sum of parent session totals.
 /// Times are Unix milliseconds. A request is counted in the interval in
 /// which it started. "all" also includes runs from before a clock change.
@@ -10,9 +31,14 @@ pub struct Usage {
     pub as_of: u64 = 0
     pub input: u64 = 0
     pub output: u64 = 0
+    /// Plugin submissions are independent of model attempts.
+    pub plugin_entries: u64 = 0
+    pub plugin_input: u64 = 0
+    pub plugin_output: u64 = 0
     pub settled: u64 = 0
     pub pending: u64 = 0
     pub unconfirmed: u64 = 0
+    pub cost: UsageCost = UsageCost {}
 }
 
 pub fn period_hours(period: str) -> Option<u64> {
