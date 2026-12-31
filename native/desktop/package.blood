@@ -3,9 +3,9 @@ Package {
     version: "0.1.0"
     entry: "desktop.main"
     ffi: Ffi {
-        symbols: ["amazme_icon_*"]
+        symbols: ["amazme_icon_*", "amazme_display_*"]
         macos: Link {
-            c_sources: ["icon_host.m"]
+            c_sources: ["icon_host.m", "display_host.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
             frameworks: ["AppKit"]
         }

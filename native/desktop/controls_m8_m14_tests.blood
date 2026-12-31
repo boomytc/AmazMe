@@ -614,10 +614,10 @@ test "apple liquid glass token system preserves concentric radii, vibrancy, fros
         let comp = glass_composer_style(s, t, true)
         assert comp.squircle && comp.glass == .Surface && comp.frost > 0.4 && comp.glass_rim.is_some()
 
-        let side_st = glass_sidebar_style(t)
+        let side_st = glass_sidebar_style(s, t)
         assert side_st.vibrancy
 
-        let tip = glass_tooltip_style(t)
+        let tip = glass_tooltip_style(t, s.host_reduced_transparency)
         assert tip.overlay && !tip.blocks_input && tip.squircle && tip.glass == .Pill && tip.frost > 0.7
     }
     // Reduced motion snaps immediately with zero fade_enter or vertical enter_dy drift.

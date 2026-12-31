@@ -8,10 +8,6 @@ priv struct TurnBookmark {
     seq: u64
 }
 
-priv fn reduced_motion(s: State) -> bool {
-    s.book.reduced_motion || s.host_reduced_motion
-}
-
 priv fn session_prompts(s: State) -> Vec<str> {
     let out: Vec<str> = []
     if !s.book.chat || s.book.session.is_empty() { return move out }

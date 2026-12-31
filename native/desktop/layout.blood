@@ -340,10 +340,19 @@ priv fn glass_rim_edge(t: bloodlineui.Theme) -> ui.Color {
     if t.dark { ui.Color.from_rgb(0xffffff, 0.22) } else { ui.Color.from_rgb(t.text, 0.14) }
 }
 
+// Blood paints the glass and frost passes itself. Keep layout, input, shading
+// and borders intact when these surfaces must cover the content behind them.
+priv fn display_surface(opaque: bool, style: ui.Style) -> ui.Style {
+    if !opaque { return style }
+    let solid = ui.Style { vibrancy: false, glass: .Flat, glass_rim: .None, frost: 0.0, ..style }
+    if style.bg is .Some(ink) { solid.bg = .Some(ink.with_alpha(1.0)) }
+    solid
+}
+
 /// Unified Apple Liquid Glass surface for floating composer popovers (Context Monitor, Policy).
 priv fn glass_popover_style(s: State, t: bloodlineui.Theme, radius: f32, enter_dy: f32 = 6.0) -> ui.Style {
     let calm = reduced_motion(s)
-    ui.Style {
+    display_surface(s.host_reduced_transparency, ui.Style {
         overlay: true, blocks_input: true
         radius, squircle: true, corners: .Squircle
         glass: .Surface
@@ -357,13 +366,13 @@ priv fn glass_popover_style(s: State, t: bloodlineui.Theme, radius: f32, enter_d
         animate: !calm, fade_enter: !calm
         enter_dy: if calm { 0.0 } else { enter_dy }
         transition: if calm { .Snap } else { .Inherit }
-    }
+    })
 }
 
 /// Unified Apple Liquid Glass floating menu surface (Context Menu).
 priv fn glass_menu_style(s: State, t: bloodlineui.Theme) -> ui.Style {
     let calm = reduced_motion(s)
-    ui.Style {
+    display_surface(s.host_reduced_transparency, ui.Style {
         overlay: true, blocks_input: true
         radius: menu_radius(s), squircle: true, corners: .Squircle
         glass: .Surface
@@ -376,13 +385,13 @@ priv fn glass_menu_style(s: State, t: bloodlineui.Theme) -> ui.Style {
         animate: !calm, fade_enter: !calm
         enter_dy: if calm { 0.0 } else { -4.0 }
         transition: if calm { .Snap } else { .Inherit }
-    }
+    })
 }
 
 /// Unified Apple Liquid Glass modal card (Confirm, Draft Recovery, Connection dialogs).
 priv fn glass_dialog_style(s: State, t: bloodlineui.Theme) -> ui.Style {
     let calm = reduced_motion(s)
-    ui.Style {
+    display_surface(s.host_reduced_transparency, ui.Style {
         overlay: true, blocks_input: true
         radius: popover_radius(s), squircle: true, corners: .Squircle
         glass: .Surface
@@ -395,12 +404,12 @@ priv fn glass_dialog_style(s: State, t: bloodlineui.Theme) -> ui.Style {
         animate: !calm, fade_enter: !calm
         enter_dy: if calm { 0.0 } else { 4.0 }
         transition: if calm { .Snap } else { .Inherit }
-    }
+    })
 }
 
 /// Unified Liquid Glass pill surface for non-blocking hover tooltips.
-priv fn glass_tooltip_style(t: bloodlineui.Theme) -> ui.Style {
-    ui.Style {
+priv fn glass_tooltip_style(t: bloodlineui.Theme, opaque: bool) -> ui.Style {
+    display_surface(opaque, ui.Style {
         overlay: true, blocks_input: false, transition: .Snap
         radius: 8.0, squircle: true, corners: .Squircle
         glass: .Pill, frost: 0.78
@@ -408,18 +417,18 @@ priv fn glass_tooltip_style(t: bloodlineui.Theme) -> ui.Style {
         bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.92 } else { 0.88 }))
         pad: ui.Insets.xy(8.0, 4.0)
         shadow_blur: 12.0, shadow_dy: 3.0, shadow_alpha: if t.dark { 0.34 } else { 0.18 }
-    }
+    })
 }
 
 /// Unified Liquid Glass completion menu surface (/ slash commands & @ mentions, non-frosted QUAD_GLASS).
 priv fn glass_slash_style(s: State, t: bloodlineui.Theme) -> ui.Style {
-    ui.Style {
+    display_surface(s.host_reduced_transparency, ui.Style {
         radius: card_radius(s), squircle: true, corners: .Squircle
         glass: .Surface
         glass_rim: .Some(glass_rim_for(t, true, false))
         bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.90 } else { 0.94 }))
         border_w: 0.75, border: .Some(glass_rim_edge(t))
-    }
+    })
 }
 
 /// Unified recessed segmented track container (used by Settings segmented controls).
@@ -450,7 +459,7 @@ priv fn glass_composer_style(s: State, t: bloodlineui.Theme, focused: bool) -> u
     let base_hex = if t.dark { 0x1e1e24 } else { 0xffffff }
     let edge = bloodlineui.color(base_hex).mix_srgb(bloodlineui.color(if focused { t.accent } else { t.text }),
         if focused { if t.dark { 0.52 } else { 0.34 } } else if t.dark { 0.15 } else { 0.19 })
-    ui.Style {
+    display_surface(s.host_reduced_transparency, ui.Style {
         radius: composer_radius(s), squircle: true, corners: .Squircle
         glass: .Surface
         frost: if t.dark { 0.56 } else { 0.50 }
@@ -459,28 +468,28 @@ priv fn glass_composer_style(s: State, t: bloodlineui.Theme, focused: bool) -> u
         bg: .Some(ui.Color.from_rgb(base_hex, if t.dark { 0.86 } else { 0.90 }))
         border_w: if focused { 1.25 } else { 1.0 }
         border: .Some(edge)
-    }
+    })
 }
 
 /// Calm macOS native vibrant Left Sidebar surface (Layer 1).
-priv fn glass_sidebar_style(t: bloodlineui.Theme) -> ui.Style {
-    ui.Style {
+priv fn glass_sidebar_style(s: State, t: bloodlineui.Theme) -> ui.Style {
+    display_surface(s.host_reduced_transparency, ui.Style {
         vibrancy: true
         bg: .Some(ui.Color.from_rgb(if t.dark { 0x17171b } else { 0xf3f3f6 }, if t.dark { 0.90 } else { 0.92 }))
-    }
+    })
 }
 
 /// Calm translucent Right Sidebar / Inspector surface (Layer 4, matching sidebar tonal family).
-priv fn glass_right_sidebar_style(t: bloodlineui.Theme) -> ui.Style {
-    ui.Style {
+priv fn glass_right_sidebar_style(s: State, t: bloodlineui.Theme) -> ui.Style {
+    display_surface(s.host_reduced_transparency, ui.Style {
         vibrancy: true
         bg: .Some(ui.Color.from_rgb(if t.dark { 0x18181d } else { 0xf5f5f8 }, if t.dark { 0.92 } else { 0.94 }))
-    }
+    })
 }
 
 /// Subtle translucent fill for the full-width Main Content Top Navigation Bar (Layer 2).
-priv fn main_nav_bar_color(t: bloodlineui.Theme) -> ui.Color {
-    ui.Color.from_rgb(if t.dark { 0x151519 } else { 0xfafafc }, if t.dark { 0.92 } else { 0.94 })
+priv fn main_nav_bar_color(s: State, t: bloodlineui.Theme) -> ui.Color {
+    ui.Color.from_rgb(if t.dark { 0x151519 } else { 0xfafafc }, if s.host_reduced_transparency { 1.0 } else if t.dark { 0.92 } else { 0.94 })
 }
 
 /// Recessed concentric inner card surface for sections inside Liquid Glass popovers & settings.
@@ -542,10 +551,7 @@ priv fn theme_for(s: State) -> bloodlineui.Theme {
 
 // Dense menus and logs need an opaque surface over the conversation.
 priv fn solid_popover_style(s: State, t: bloodlineui.Theme, tint: f32 = 0.0) -> ui.Style {
-    let style = glass_popover_style(s, t, 17.0)
-    style.glass = .Flat
-    style.glass_rim = .None
-    style.frost = 0.0
+    let style = display_surface(true, glass_popover_style(s, t, 17.0))
     style.border = .Some(ui.Color.from_rgb(t.text, 0.12))
     style.bg = .Some(bloodlineui.color(popover_surface(t)).mix_srgb(bloodlineui.color(t.accent), tint))
     style

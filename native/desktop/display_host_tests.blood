@@ -1,0 +1,82 @@
+namespace desktop
+
+test "system motion and transparency apply independently before the first frame" {
+    for dark in [false, true] {
+        for forced in [false, true] {
+            for flags in [0u32, 1u32, 2u32, 3u32] {
+                let s = new_state(Book { dark, reduced_motion: forced })
+                let saved = std.json.encode(s.book)
+                let _ = apply_display_options(mut s, flags)
+                let calm = forced || flags == 1 || flags == 3
+                let opaque = flags == 2 || flags == 3
+                assert window_spec(s).motion == (if calm { ui.MotionPref.Instant } else { ui.MotionPref.Full })
+                let t = theme_for(s)
+                let popover = glass_popover_style(s, t, popover_radius(s))
+                let menu = glass_menu_style(s, t)
+                let dialog = glass_dialog_style(s, t)
+                for style in [popover, menu, dialog] {
+                    assert style.overlay && style.blocks_input && style.radius > 0.0 && style.border_w > 0.0
+                    assert style.animate == !calm && style.fade_enter == !calm && (style.enter_dy == 0.0) == calm
+                }
+                let tip = glass_tooltip_style(t, s.host_reduced_transparency)
+                assert tip.overlay && !tip.blocks_input
+                for style in [popover, menu, dialog, tip, glass_sidebar_style(s, t), glass_right_sidebar_style(s, t),
+                    glass_composer_style(s, t, true), glass_slash_style(s, t)] {
+                    assert style.bg is .Some(ink) && (ink.a == 1.0) == opaque
+                    if opaque {
+                        assert style.glass == .Flat && !style.vibrancy && style.glass_rim.is_none() && style.frost == 0.0
+                    } else { assert style.glass != .Flat || style.vibrancy }
+                }
+                assert (main_nav_bar_color(s, t).a == 1.0) == opaque
+                assert !apply_display_options(mut s, flags)
+                assert std.json.encode(s.book) == saved && !s.dirty
+            }
+        }
+    }
+}
+
+test "desktop caches system changes behind the explicit motion choice without redundant redraws" {
+    let s = chat_demo()
+    act(mut s, navigation(.ReducedMotionPreference { enabled: true }))
+    assert s.dirty && s.book.reduced_motion
+    s.dirty = false
+    assert !apply_display_options(mut s, 1) && s.host_reduced_motion
+    assert apply_display_options(mut s, 3) && s.host_reduced_transparency
+    assert !apply_display_options(mut s, 2) && !s.host_reduced_motion
+    assert reduced_motion(s) && !s.dirty
+    act(mut s, navigation(.ReducedMotionPreference { enabled: false }))
+    assert !reduced_motion(s) && s.host_reduced_transparency && s.dirty
+    assert apply_display_options(mut s, 3) && reduced_motion(s)
+    assert !apply_display_options(mut s, 3)
+    assert apply_display_options(mut s, 0) && !reduced_motion(s) && !s.host_reduced_transparency
+    assert !s.book.reduced_motion
+}
+
+test "changing display options preserves composer geometry, focus and foreground feedback" {
+    let s = chat_demo()
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 760.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let root = ui.key("root")
+    let editor = root.child("body").child("composer")
+    let note = editor.child("note")
+    let _ = apply_display_options(mut s, 3)
+    scene.prefer(window_spec(s).motion)
+    let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+    click(mut scene, mut s, note)
+    let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+    let frame = box(scene, editor)
+    confirm_action(mut s, .Copied, 10)
+    for flags in [1u32, 3u32, 0u32, 2u32] {
+        assert apply_display_options(mut s, flags)
+        scene.prefer(window_spec(s).motion)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        assert scene.focused() == note && box(scene, editor) == frame
+        for id in [root.child("nav"), editor, root.child("feedback").child("band").child("status")] {
+            let .Some(i) = scene.slab.shown.find(id) else { assert false; return }
+            let style = scene.slab.shown.style[i]
+            assert style.bg is .Some(ink) && (ink.a == 1.0) == s.host_reduced_transparency
+        }
+    }
+}

@@ -4,7 +4,7 @@ priv fn right_sidebar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let tab = s.book.right_pane
     v.col("right-pane", ui.Box {
         w: .Fixed { pt: RIGHT_SIDEBAR_WIDTH }, h: .Fill, gap: 0.0
-        style: v.style(glass_right_sidebar_style(t))
+        style: v.style(glass_right_sidebar_style(s, t))
     }) { mut v =>
         if !tab.is_empty() {
             right_header(s, mut v, t)
@@ -360,7 +360,7 @@ priv fn settings_rail(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compa
     let q = s.controls.settings_query
     v.col("settings-rail", ui.Box {
         w: if compact { .Fill } else { .Fixed { pt: SIDEBAR_WIDTH } }, h: .Fill, gap: 0.0
-        style: v.style(glass_sidebar_style(t))
+        style: v.style(glass_sidebar_style(s, t))
     }) { mut v =>
         v.row("rail-top", ui.Box {
             align: .Center, gap: 6.0, h: .Fixed { pt: NAV_BAR_HEIGHT }
@@ -639,12 +639,12 @@ priv fn settings_general_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
         settings_row_divider(mut v, "div-4", t)
         v.row("motion-pref", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
             line(mut v, "label", "减少动态效果", t.text, 13.5, true)
-            hint_for(mut v, "关闭浮层淡入与平滑滚动动画，即刻响应", t)
+            hint_for(mut v, "开启后跳过浮层动效和平滑滚动", t)
             v.row("seg", ui.Box {
                 w: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.all(2.0)
                 style: v.style(glass_segmented_track_style(s, t, false))
             }) { mut v =>
-                for pair in [("auto", "跟随系统", false), ("reduced", "开启", true)] {
+                for pair in [("auto", "跟随系统", false), ("reduced", "始终开启", true)] {
                     let active = s.book.reduced_motion == pair.2
                     v.row(pair.0, ui.Box {
                         w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0)
@@ -656,7 +656,8 @@ priv fn settings_general_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
                         }))
                     }
                     v.on_click(navigation(.ReducedMotionPreference { enabled: pair.2 }))
-                    v.describe_label(pair.1)
+                    v.describe_label("减少动态效果，${pair.1}")
+                    v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), if active { "已选" } else { "" })
                 }
             }
         }

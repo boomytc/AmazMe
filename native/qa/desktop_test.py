@@ -602,12 +602,24 @@ def navigation(bindir):
             assert ui.drafts() == drafts
             ui.act("press", "常规")
             ui.visible("⌘ 回车")
+            def motion_selected(choice):
+                return any(row.get("title") == "减少动态效果，" + choice and row.get("value") == "已选"
+                           for row in ui.info()["ax"])
+
+            until(lambda: motion_selected("跟随系统"), "system motion selected by default")
+            ui.act("press", "减少动态效果，始终开启")
+            until(lambda: motion_selected("始终开启") and json.loads(ui.book.read_text())["reduced_motion"],
+                  "motion preference saved without changing the system")
             ui.act("press", "⌘ 回车")
             until(lambda: json.loads(ui.book.read_text())["command_enter"], "saved return preference")
         with ui.open():
             ui.visible("工作区")
             ui.act("press", "设置")
             ui.visible("发送快捷键")
+            until(lambda: motion_selected("始终开启"), "reopened reduced motion preference")
+            ui.act("press", "减少动态效果，跟随系统")
+            until(lambda: motion_selected("跟随系统") and not json.loads(ui.book.read_text())["reduced_motion"],
+                  "resumed system motion")
             ui.act("escape")
             until(lambda: ui.info().get("focused", {}).get("description") == "对话输入", "draft after settings")
             ui.act("type", "普通正文")

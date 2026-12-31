@@ -11,7 +11,7 @@ impl ui.App<Msg> for HintExample {
     fn draw(s: HintExample, mut v: ui.View<Msg>) {
         let t = bloodlineui.theme(s.dark)
         v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
-            hint_overlay(s.hint, mut v, t)
+            hint_overlay(s.hint, mut v, t, false)
             v.col("content", ui.Box { h: .Fill }) { mut v =>
                 icon_button(mut v, "find", .Search, "搜索", t, bloodlineui.Action { kind: .Ghost }, .Theme, "⌘F")
                 v.on_key(.Char { ch: 'k' }, ui.Mods {}, .Sidebar)

@@ -206,7 +206,7 @@ priv fn check_sessions(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 
 priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool) {
     v.col("nav", ui.Box { w: if compact { .Fill } else { .Fixed { pt: SIDEBAR_WIDTH } }, h: .Fill, gap: 0.0,
-        style: v.style(glass_sidebar_style(t)) }) { mut v =>
+        style: v.style(glass_sidebar_style(s, t)) }) { mut v =>
         v.row("top", ui.Box {
             align: .Center, gap: bloodlineui.SPACE_XS, h: .Fixed { pt: NAV_BAR_HEIGHT }
             pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: HEADER_TOP, bottom: HEADER_TOP }
@@ -444,8 +444,8 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         else if s.confirm.is_some() { confirm_dialog(s, mut v, t) }
         else if s.creation.is_some() { creation_dialog(s, mut v, t) }
         else if has_plugin_dialog(s) { plugin_dialog_overlay(s, mut v, t) }
-        else if s.feedback is .Some(item) { feedback_overlay(item, mut v, t) }
-        else { hint_overlay(s.hint, mut v, t) }
+        else if s.feedback is .Some(item) { feedback_overlay(item, mut v, t, s.host_reduced_transparency) }
+        else { hint_overlay(s.hint, mut v, t, s.host_reduced_transparency) }
         if s.buffer is .Some(b) { file_page(s, b, mut v, t); return }
         if show_side {
             if in_set { settings_rail(s, mut v, t, compact) }
@@ -458,7 +458,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                 v.col("main-nav-bg", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, gap: 0.0 }) { mut v =>
                     v.row("bar", ui.Box {
                         w: .Fixed { pt: main_w }, h: .Fixed { pt: NAV_BAR_HEIGHT }
-                        style: v.style(ui.Style { bg: .Some(main_nav_bar_color(t)) })
+                        style: v.style(ui.Style { bg: .Some(main_nav_bar_color(s, t)) })
                     }) { _ => }
                     v.decorative()
                     v.row("hairline", ui.Box {

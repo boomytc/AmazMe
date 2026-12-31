@@ -36,13 +36,18 @@ priv fn options(args: [str]) -> Option<Options> {
     .Some(move opts)
 }
 
-priv fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+priv fn window_spec(s: State) -> ui.app.WindowSpec {
     let spec = ui.app.WindowSpec.standard(s.width, s.height)
     spec.kind = .Standard { close: .Ask, initial_size: ui.Size { w: s.width, h: s.height }, min: .Some(ui.Size { w: 600.0, h: 520.0 }) }
     spec.capacity = 4096
     spec.theme = if s.book.dark { .Dark } else { .Light }
-    spec.motion = if reduced_motion(s) { .Reduced } else { .Full }
-    sh.window_with(ui.app.MAIN, effective_window_title(s), spec)
+    // Blood's Reduced preset still animates scroll and opacity.
+    spec.motion = if reduced_motion(s) { .Instant } else { .Full }
+    spec
+}
+
+priv fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, effective_window_title(s), window_spec(s))
     let tick_ms = if s.icon_editor.picker.is_some() { 16 }
         else if s.busy || (s.side_search.pending.is_some() && right_pane_shown(s, s.conversation.viewport) && s.online) || s.safety.wait_until != 0 { 24 }
         else if running(s) { 100 }
@@ -398,14 +403,26 @@ priv fn voice_worker(cmds: std.sync.Channel<VoiceCmd>, events: std.sync.Channel<
 priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, responses: std.sync.Channel<Response>,
     signals: std.sync.Channel<WatchSignal>, writes: std.sync.Channel<KeyWrite>, saved: std.sync.Channel<KeyOutcome>,
     voice_cmds: std.sync.Channel<VoiceCmd>, voice_events: std.sync.Channel<VoiceEvent>) -> u8
-    needs { IconHost, ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs, std.sys.ProcSys, std.sys.Clock } {
+    needs { DisplayHost, IconHost, ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs, std.sys.ProcSys, std.sys.Clock } {
     let runner = ui.app.Runner.open<ui.app.Main, Msg>()
     defer runner.close()
     runner.set_quit_policy(.Ask)
     let icon_output = IconOutput {}
     let shown = false
     let previous_cursor = ui.ImeCursor.inactive()
-    while runner.next(mut s, shell, draw, update) {
+    let _ = apply_display_options(mut s, DisplayHost.flags())
+    defer DisplayHost.close()
+    // Sample the notification cache only on the existing service tick, even when
+    // a modal sheet is intercepting normal input. No new wakeup or redraw timer.
+    let tick = false
+    while runner.next(mut s, shell, draw, { mut state, move msg, mut cmds =>
+        if msg is .Tick { tick = true }
+        update(mut state, move msg, mut cmds)
+    }) {
+        if tick {
+            tick = false
+            if apply_display_options(mut s, DisplayHost.flags()) { runner.invalidate_all() }
+        }
         if icon_pump(mut s, mut icon_output, mut runner) { runner.invalidate_all() }
         refresh_hint(mut s.hint, mut runner)
         shown = true
@@ -504,7 +521,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
 }
 
 priv fn live(mut s: State, file: str) -> u8
-    needs { IconHost, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+    needs { DisplayHost, IconHost, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     let requests = std.sync.Channel.new<Query>(1)
     let responses = std.sync.Channel.new<Response>(1)
     let stop_watch = std.sync.Channel.new<bool>(1)
@@ -588,7 +605,7 @@ priv fn snapshot(mut s: State, file: str) -> u8
 }
 
 priv fn launch(opts: Options, file: str, root: str) -> u8
-    needs { IconHost, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Stdio, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+    needs { DisplayHost, IconHost, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Stdio, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     let .Some(book) = load_book(file) else { std.sys.Stdio.eprintln("无法读取工作台草稿，已保留原文件。"); return 2 }
     let s = new_state(move book)
     s.voice.asr_available = voice_binary().is_some()
@@ -614,7 +631,7 @@ priv fn launch(opts: Options, file: str, root: str) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { IconHost, std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.ProcSys, std.sys.SystemFs, std.sys.Clock.Live,
+    provide { DisplayHost, IconHost, std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.ProcSys, std.sys.SystemFs, std.sys.Clock.Live,
         std.sys.Unix.Live, std.os.Libc, std.sys.Net.Live, std.sys.Random.Live, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         let .Some(opts) = options(std.os.args().view_of()) else {
             std.sys.Stdio.eprintln("用法：desktop [--check] [--folder 目录绝对路径 | --session 会话号] [--snap 文件] [--dark] [--width 宽] [--height 高]")

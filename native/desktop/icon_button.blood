@@ -68,7 +68,7 @@ priv fn hint_for(mut v: ui.View<Msg>, text: str, _t: bloodlineui.Theme, key: str
 
 // First child of the full-window zero-gap root row. The zero-width column owns no layout
 // space. Its unclipped child paints in the overlay pass, outside any scroller or editor.
-priv fn hint_overlay(s: HintState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn hint_overlay(s: HintState, mut v: ui.View<Msg>, t: bloodlineui.Theme, opaque: bool) {
     if s.text.is_empty() || s.viewport.w != v.width() || s.viewport.h != v.height() { return }
     if !s.keyboard && !v.hover_within(s.owner) { return }
     let r = s.anchor
@@ -99,7 +99,7 @@ priv fn hint_overlay(s: HintState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let layer = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
     v.col("hint-layer", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: layer }) { mut v =>
         v.col("anchor", ui.Box { w: .Fixed { pt: w }, h: .Fill, pad: ui.Insets { left: x, top: y }, style: layer }) { mut v =>
-            v.col("bubble", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: v.style(glass_tooltip_style(t)) }) { mut v =>
+            v.col("bubble", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: v.style(glass_tooltip_style(t, opaque)) }) { mut v =>
                 let ink = v.style(ui.Style {
                     overlay: true, blocks_input: false, transition: .Snap,
                     color: .Some(bloodlineui.color(t.panel)), font, text_trim: .Cap, text_align: .Some(.Center)

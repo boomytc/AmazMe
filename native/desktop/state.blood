@@ -149,6 +149,7 @@ priv struct State {
     startup_error: str = ""
     confirm: Option<ConfirmTarget> = .None
     host_reduced_motion: bool = false
+    host_reduced_transparency: bool = false
     safety: DraftSafety = DraftSafety {}
     dirty: bool = false
     picking: bool = false

@@ -24,7 +24,7 @@ priv fn expire_feedback(mut s: State, now: u64) -> bool {
     false
 }
 
-priv fn feedback_overlay(item: Flash, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn feedback_overlay(item: Flash, mut v: ui.View<Msg>, t: bloodlineui.Theme, opaque: bool) {
     let label = match item.action {
         .Copied => "已复制"
         .Cut => "已剪切"
@@ -33,13 +33,13 @@ priv fn feedback_overlay(item: Flash, mut v: ui.View<Msg>, t: bloodlineui.Theme)
     }
     let width = v.width()
     let host = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
-    let pill = v.style(ui.Style {
+    let pill = v.style(display_surface(opaque, ui.Style {
         overlay: true, blocks_input: false, transition: .Snap
         radius: 12.0, corners: .Capsule
         glass: .Pill, glass_rim: .Some(glass_rim_for(t, true, false))
         bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.94 } else { 0.90 }))
         shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if t.dark { 0.36 } else { 0.18 }
-    })
+    }))
     v.col("feedback", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
         v.row("band", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: TITLE_INSET },
             justify: .Center, align: .Center, style: host }) { mut v =>

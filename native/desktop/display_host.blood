@@ -1,0 +1,20 @@
+namespace desktop
+
+priv extern service DisplayHost {
+    fn flags() -> u32 = "amazme_display_flags"
+    fn close() = "amazme_display_close"
+}
+
+priv fn reduced_motion(s: State) -> bool {
+    s.book.reduced_motion || s.host_reduced_motion
+}
+
+// A user who has explicitly reduced motion can later switch back to the latest
+// system setting. Only a visible change needs to invalidate the window.
+priv fn apply_display_options(mut s: State, flags: u32) -> bool {
+    let motion = reduced_motion(s)
+    let transparent = s.host_reduced_transparency
+    s.host_reduced_motion = flags & 1 != 0
+    s.host_reduced_transparency = flags & 2 != 0
+    motion != reduced_motion(s) || transparent != s.host_reduced_transparency
+}
