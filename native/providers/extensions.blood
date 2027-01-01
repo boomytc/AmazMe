@@ -844,6 +844,12 @@ pub fn builtin_extensions() -> Vec<ExtensionManifest> {
             extension_points: ["composer", "tools"], capabilities: ["ui:editor", "host:exec"], toggleable: true
         }
         ExtensionManifest {
+            id: "amazme.side-chat", name: "侧边聊天", source: "builtin", category: "sessions"
+            summary: "在右栏查看、创建或回复同项目会话。停用后保留侧边草稿。"
+            data_owner: "amazme.side-chat", engines_amazme: ">=0.1.0"
+            extension_points: ["sidebar"], capabilities: ["session:read", "session:write", "ui:editor", "ui:views"]
+        }
+        ExtensionManifest {
             id: "amazme.background-runner", name: "后台终端运行器", version: "1.0.0", source: "builtin", category: "tools"
             summary: "受控后台命令进程托管、实时日志流与一键终止", data_owner: "amazme.background-runner", engines_amazme: ">=0.1.0"
             extension_points: ["tools", "popover", "sidebar"], capabilities: ["host:exec", "ui:views"], toggleable: true

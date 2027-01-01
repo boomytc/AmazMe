@@ -1,0 +1,149 @@
+namespace desktop
+
+test "a paused side-chat module drops the open reader, composition and late events but keeps both drafts" {
+    let s = peer_selected()
+    let old = s.peer.ticket
+    peer_input(mut s, .Focus)
+    peer_input(mut s, .Typed { value: "侧边草稿" })
+    peer_input(mut s, .Compose { text: "ni", stamp: 100_000_000 })
+    request_peer(mut s)
+    let .Some(late) = s.peer.pending.clone() else { assert false; return }
+    act(mut s, control(.ToggleExtension { id: "amazme.side-chat" }))
+    assert !ext_enabled(s, "amazme.side-chat") && s.cancel_ime && !composing_peer(s)
+    assert !current_peer(s) && s.peer.pending.is_none() && s.peer.ticket == 0 && s.book.right_pane.is_empty()
+    assert !visible_tabs(s).items.contains("side-chat") && s.focus_on_open
+    for choice in side_choices(s) { assert choice.key != "side-chat" }
+    act(mut s, .SetRightPane { tab: "side-chat" })
+    act(mut s, peer_msg(old, .New))
+    chat_received(mut s, late, s.revision, agent.Reply { status: "offline" }, 5)
+    assert s.online && !sync_peer(mut s, 6) && s.peer.ticket == 0 && s.book.right_pane.is_empty()
+    assert s.book.drafts.len() == 2 && s.note.doc.text() == "主区草稿"
+    act(mut s, .SetRightPane { tab: "overview" })
+    assert visible_tabs(s).items == ["overview"] && s.book.right_pane == "overview"
+    let saved = std.json.decode<Book>(std.json.encode(s.book))?
+    assert tab_set(saved).peer is .Some(dest) && dest.id == "b"
+    act(mut s, control(.ToggleExtension { id: "amazme.side-chat" }))
+    assert s.book.right_pane == "overview"
+    act(mut s, .SetRightPane { tab: "side-chat" })
+    assert sync_peer(mut s, 7) && s.peer.ticket != old && s.peer.target == "b"
+    peer_answer(mut s, peer_page("b"))
+    assert side_note(s) == "侧边草稿" && s.note.doc.text() == "主区草稿" && s.book.outgoing.is_none()
+}
+
+test "restored side chat cannot read until extension choices arrive and does not displace another tab" {
+    let source = peer_selected()
+    act(mut source, .SetRightPane { tab: "overview" })
+    act(mut source, .SetRightPane { tab: "side-chat" })
+    let s = loaded_state(std.json.decode<Book>(std.json.encode(source.book))?, Options {})
+    s.conversation.viewport = 1120.0
+    s.online = true
+    s.conversation.side_chat = true
+    install_chat(mut s, agent.Reply { status: "ok", view: source.conversation.view.clone() })
+    assert !sync_peer(mut s, 8) && s.peer.pending.is_none() && peer_scope(s).is_none()
+    let prefs = providers.ExtensionPrefs { disabled_ids: ["amazme.side-chat"] }
+    chat_received(mut s, extension_preferences_request(s), s.revision,
+        agent.Reply { status: "ok", content: std.json.encode(prefs) }, 9)
+    assert s.book.right_pane.is_empty() && visible_tabs(s).items == ["overview"]
+    act(mut s, .ToggleRightPane)
+    assert s.book.right_pane == "overview" && !sync_peer(mut s, 10)
+    close_right_tab(mut s)
+    assert s.book.right_pane.is_empty() && visible_tabs(s).items.is_empty()
+    act(mut s, .ToggleRightPane)
+    assert s.book.right_pane == "new" && peer_scope(s).is_none()
+}
+
+test "a disabled side chat abandons an unpublished send but settles an existing outbox receipt once" {
+    for durable in [false, true] {
+        let s = peer_selected()
+        peer_input(mut s, .Focus)
+        peer_input(mut s, .Typed { value: "只发给侧边" })
+        peer_input(mut s, .Return { mods: ui.Mods {cmd: true}, stamp: 450_000_000 })
+        if durable { let _ = stage_peer_for_test(mut s) }
+        act(mut s, control(.ToggleExtension { id: "amazme.side-chat" }))
+        assert s.conversation.plan.is_none() && s.peer.ticket == 0
+        if durable {
+            let .Some(p) = s.book.outgoing.clone() else { assert false; return }
+            chat_received(mut s, p.request, s.revision, peer_page("b", 6), 20)
+            assert s.book.drafts.len() == 1
+        } else { assert s.book.drafts.len() == 2 }
+        assert s.book.outgoing.is_none() && s.note.doc.text() == "主区草稿" && s.book.session == "a"
+        assert s.conversation.messages.is_empty() && s.peer.pending.is_none()
+    }
+}
+
+test "restored side chat offers retry on failed preference read without touching its history" {
+    let source = peer_selected()
+    let s = loaded_state(std.json.decode<Book>(std.json.encode(source.book))?, Options {})
+    s.conversation.viewport = 1120.0
+    s.online = true
+    s.conversation.side_chat = true
+    s.conversation.config_known = true
+    install_chat(mut s, agent.Reply { status: "ok", view: source.conversation.view.clone() })
+    chat_received(mut s, extension_preferences_request(s), s.revision, agent.Reply { status: "denied" }, 5)
+    assert s.controls.ext_read_failed && !sync_peer(mut s, 6)
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(peer_root()).is_none()
+    let retry = ui.key("root").child("right-pane").child("module-loading").child("retry")
+    click(mut scene, mut s, retry)
+    assert !s.controls.ext_read_failed && !sync_peer(mut s, 7)
+    let .Some(read) = chat_request(s, 8) else { assert false; return }
+    assert read == extension_preferences_request(s)
+    chat_received(mut s, read, s.revision, agent.Reply { status: "ok",
+        content: std.json.encode(providers.ExtensionPrefs {}) }, 9)
+    assert sync_peer(mut s, 10) && s.peer.target == "b"
+    assert s.peer.pending is .Some(req) && req.op == "show" && req.side_chat.is_some()
+}
+
+test "a session chosen at launch keeps the pending side tab without requesting history early" {
+    let source = peer_selected()
+    let book = std.json.decode<Book>(std.json.encode(source.book))?
+    book.session = "other"
+    book.right_pane = "overview"
+    let s = loaded_state(move book, Options { session: "a" })
+    s.conversation.viewport = 1152.0
+    s.online = true
+    s.conversation.side_chat = true
+    navigate(mut s, "a", "")
+    install_chat(mut s, agent.Reply { status: "ok", view: source.conversation.view.clone() })
+    assert s.controls.ext_prefs_pending && s.book.right_pane == "side-chat"
+    assert !sync_peer(mut s, 1) && s.peer.pending.is_none() && !peer_visible(s)
+    chat_received(mut s, extension_preferences_request(s), s.revision, agent.Reply {
+        status: "ok", content: std.json.encode(providers.ExtensionPrefs {})
+    }, 3)
+    assert sync_peer(mut s, 4) && s.peer.target == "b"
+}
+
+test "the app settings command is available from the side editor except during marked text" {
+    for key in [0x2cu32, 0xff0cu32] {
+        let s = peer_selected()
+        let scene = ui.Scene.open<Msg>(4096, 1120.0, 620.0)
+        defer scene.close()
+        let sh = ui.FakeShell {}
+        scene.prefer(.Instant)
+        let .Some(d) = s.peer.draft else { assert false; return }
+        let id = peer_input_id(d.ticket)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Focus { id })
+        scene.input(mut s, .Commit { text: "准备补充" })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert focused_peer(s) && settings_available(s) && side_note(s) == "准备补充"
+        scene.input(mut s, .Key { key: .Char { ch: key }, mods: ui.Mods { cmd: true } })
+        assert in_settings(s) && s.conversation.plan.is_none() && s.book.drafts.len() == 2
+        assert sync_peer(mut s, 22) && s.peer.ticket == 0
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        route_settings(mut scene, mut s)
+        assert !in_settings(s) && sync_peer(mut s, 23) && s.peer.target == "b"
+        peer_answer(mut s, peer_page("b"))
+        assert side_note(s) == "准备补充" && s.note.doc.text() == "主区草稿"
+        peer_input(mut s, .Focus)
+        peer_input(mut s, .Compose { text: "ni", stamp: 100_000_000 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert composing_peer(s) && !settings_available(s)
+        route_settings(mut scene, mut s)
+        assert !in_settings(s) && composing_peer(s)
+    }
+}

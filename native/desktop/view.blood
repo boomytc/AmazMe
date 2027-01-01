@@ -516,6 +516,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     if s.buffer.is_some() || connection_alert(s) || s.safety.closing || s.confirm.is_some() || s.creation.is_some() ||
         has_plugin_dialog(s) || s.switcher.open || showing_plugin_terminal(s) || s.bg_terminals.reader.open || showing_gallery(s) || s.excerpts.open { return }
     let cmd = ui.Mods { cmd: true }
+    if settings_available(s) { punctuation_command(mut v, ',', chat(.Panel { name: "settings" })) }
     if focused_peer(s) {
         if !composing_peer(s) {
             v.key(.Escape, ui.Mods {}, peer_msg(s.peer.ticket, .ToMain))
@@ -562,7 +563,6 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         }
         v.key(.Char { ch: 'a' }, ui.Mods { cmd: true, shift: true }, navigation(.QuickReview))
         v.key(.Char { ch: 'f' }, cmd, chat(.Search))
-        if settings_available(s) { punctuation_command(mut v, ',', chat(.Panel { name: "settings" })) }
         v.key(.Char { ch: '/' }, cmd, control(.OpenShortcutsSettings))
         if in_set && !(s.setup.stage is .Confirm) {
             if compact && s.nav {

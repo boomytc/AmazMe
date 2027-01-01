@@ -6,9 +6,17 @@ priv fn right_sidebar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         w: .Fixed { pt: RIGHT_SIDEBAR_WIDTH }, h: .Fill, gap: 0.0
         style: v.style(glass_right_sidebar_style(s, t))
     }) { mut v =>
-        let waiting = tab == "questions" && !turns_enabled(s)
+        let waiting = (tab == "questions" && !turns_enabled(s)) || (tab == "side-chat" && !peer_enabled(s))
         if waiting && !showing_task(s) {
-            body_text(mut v, "pending", if s.online { "正在读取…" } else { "连接后可查看" }, t)
+            v.col("module-loading", ui.Box { gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                let failed = s.online && s.controls.ext_read_failed
+                let label = if failed { "无法读取扩展设置" } else if s.online { "正在读取…" } else { "连接后可查看" }
+                body_text(mut v, "pending", label, t)
+                if failed {
+                    icon_pill(mut v, "retry", .Refresh, "重试", t, bloodlineui.Action { kind: .Secondary },
+                        control(.RefreshExtensions), "重新读取扩展设置")
+                }
+            }
             return
         }
         if !tab.is_empty() && !waiting {

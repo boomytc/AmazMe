@@ -20,7 +20,13 @@ priv fn tab_set(book: Book) -> RightTabs {
 // only until the selected project or its directory identity changes.
 priv fn visible_tabs(s: State) -> RightTabs {
     if s.book.session.is_empty() && s.controls.draft_tabs is .Some(tabs) { return tabs.clone() }
-    tab_set(s.book)
+    let tabs = tab_set(s.book)
+    if tabs.items.contains("side-chat") && !peer_enabled(s) {
+        tabs.items.retain(|item: str| -> bool { item != "side-chat" })
+        if tabs.active == "side-chat" { tabs.active = if tabs.items.is_empty() { "new" } else { tabs.items[0].clone() } }
+        tabs.peer = .None
+    }
+    move tabs
 }
 
 priv fn update_tabs(mut s: State, move tabs: RightTabs) {
@@ -28,7 +34,19 @@ priv fn update_tabs(mut s: State, move tabs: RightTabs) {
         tabs.active == "list" || tabs.active.starts_with("file:")) {
         if tabs.items.is_empty() { tabs.active = "new" }
         s.controls.draft_tabs = .Some(move tabs)
-    } else { save_tabs(mut s.book, move tabs) }
+    } else {
+        // Keep a hidden destination bound to its original host and project.
+        // Editing another tab while disabled must not drop the saved binding.
+        if !s.book.session.is_empty() && !peer_enabled(s) {
+            let previous = tab_set(s.book)
+            if previous.items.contains("side-chat") && !tabs.items.contains("side-chat") {
+                if tabs.items.is_empty() { tabs.active = "side-chat" }
+                tabs.items.push("side-chat")
+                tabs.peer = move previous.peer
+            }
+        }
+        save_tabs(mut s.book, move tabs)
+    }
 }
 
 priv fn draft_tab(s: State, tab: str, tabs: RightTabs) -> bool {
@@ -88,7 +106,11 @@ priv fn switch_right_session(mut s: State) {
     s.side_search = SideSearch {}
     s.controls.draft_tabs = .None
     s.controls.synced_session = ""
-    if !s.book.right_pane.is_empty() { s.book.right_pane = tab_set(s.book).active }
+    if !s.book.right_pane.is_empty() {
+        // Preserve the selected destination through the initial preference
+        // read. The pane shows only its loading state until access is known.
+        s.book.right_pane = if s.controls.ext_prefs_pending { tab_set(s.book).active } else { visible_tabs(s).active }
+    }
 }
 
 priv fn toggle_right_pane(mut s: State) {
@@ -99,6 +121,7 @@ priv fn toggle_right_pane(mut s: State) {
 
 priv fn set_right_pane(mut s: State, tab: str) {
     if tab == "questions" && !turn_destination(s) { return }
+    if tab == "side-chat" && !peer_enabled(s) { return }
     if !right_pane_available(s, s.conversation.viewport) || composing(s.note) || composing_peer(s) { return }
     if showing_task(s) { close_composer_popovers(mut s) }
     if s.book.right_pane == tab { return }
@@ -228,7 +251,8 @@ priv fn right_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 }
             }
             v.on_click(Msg.SetRightPane { tab: key.clone() })
-            v.describe_label(full)
+            // The launcher can show the very same destination below its tab.
+            v.describe_label(if selected == "new" && !active { "切换到标签页，$full" } else { full.clone() })
             v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "")
             if !active || full != title { hint_for(mut v, full, t, id) }
             if active { icon_button(mut v, "close-tab", .Close, "关闭当前标签页", t, icon, side_msg(.Close)) }

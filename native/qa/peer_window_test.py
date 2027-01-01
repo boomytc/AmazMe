@@ -132,6 +132,39 @@ def window(fixture, clients):
             focus_side()
             until(lambda: ui.note() == "侧边草稿", "side draft restored")
             ui.evidence("peer-two-drafts")
+
+            def switch_chat(enable):
+                ui.act("cmd-comma")
+                press("扩展与技能")
+                ui.act("cmd-f")
+                until(lambda: ui.info().get("focused", {}).get("description") == "搜索扩展与技能",
+                      "extension search focus")
+                ui.act("select-all")
+                ui.act("type", "amazme.side-chat")
+                press("侧边聊天：已关闭" if enable else "侧边聊天：已开启")
+                ui.visible("侧边聊天：已开启" if enable else "侧边聊天：已关闭")
+
+                def persisted():
+                    prefs = lab.ask("agent", flow=dict(op="prefs", text="extensions"))["flow"]
+                    return ("amazme.side-chat" in json.loads(prefs["content"])["disabled_ids"]) != enable
+
+                until(persisted, "side chat extension preference")
+                ui.evidence("peer-enabled" if enable else "peer-disabled")
+                ui.act("cmd-comma")
+
+            switch_chat(False)
+            ui.visible("展开右侧边栏")
+            press("展开右侧边栏")
+            ui.visible("新标签页")
+            assert "侧边聊天" not in ui.labels() and "已核对检查标点" not in ui.labels()
+            assert sorted(ui.drafts()) == ["主区草稿", "侧边草稿"]
+            ui.evidence("peer-hidden")
+            switch_chat(True)
+            ui.visible("侧边聊天", "切换到标签页，侧边聊天")
+            press("切换到标签页，侧边聊天")
+            ui.visible("已核对检查标点")
+            focus_side()
+            until(lambda: ui.note() == "侧边草稿", "side draft survived disable and re-enable")
             ui.act("cmd-shift-backslash")
             ui.visible("展开右侧边栏")
             until(lambda: ui.note() == "主区草稿", "main draft restored")

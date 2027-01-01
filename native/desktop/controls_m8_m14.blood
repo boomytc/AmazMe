@@ -520,6 +520,7 @@ priv fn ext_enabled(s: State, id: str) -> bool {
 priv fn sync_extension_runtime(mut s: State) {
     sync_reference_runtime(mut s)
     if !ext_enabled(s, "amazme.session-navigation") { disable_turns(mut s) }
+    if !ext_enabled(s, "amazme.side-chat") { disable_peer(mut s) }
     if !ext_enabled(s, "amazme.rewind") { disable_rewind(mut s) }
     if !ext_enabled(s, "amazme.context-monitor") {
         s.context_monitor.open = false

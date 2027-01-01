@@ -16,7 +16,7 @@ priv fn punctuation_command(mut v: ui.View<Msg>, key: u32, move msg: Msg, shift:
 }
 
 priv fn settings_available(s: State) -> bool {
-    s.book.chat && !composing(s.note) && !s.context_menu.open &&
+    s.book.chat && !composing(s.note) && !composing_peer(s) && !s.context_menu.open && !inline_turns(s) &&
         s.buffer.is_none() && !connection_alert(s) && !s.safety.closing && s.confirm.is_none() &&
         s.creation.is_none() && !has_plugin_dialog(s) && !s.switcher.open && !showing_plugin_terminal(s) && !has_open_popover(s)
 }

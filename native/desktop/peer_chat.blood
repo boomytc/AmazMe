@@ -47,7 +47,24 @@ priv fn valid_peer(host: str, dest: PeerDestination) -> bool {
         !dest.root.is_empty() && dest.root != agent.CHAT_ONLY && dest.root != "invalid" && dest.root.len() <= 128
 }
 
+priv fn peer_enabled(s: State) -> bool {
+    !s.controls.ext_prefs_pending && ext_enabled(s, "amazme.side-chat")
+}
+
+priv fn disable_peer(mut s: State) {
+    reset_peer(mut s)
+    // A committed send already belongs to its outbox and must still settle.
+    if s.conversation.plan is .Some(q) && q.side_chat.is_some() { s.conversation.plan = .None }
+    if s.book.right_pane != "side-chat" { return }
+    s.book.right_pane = ""
+    s.dirty = true
+    let width = s.conversation.viewport
+    rebuild_feed(mut s, width)
+    if conversation_page(s) && !showing_task(s) { s.focus_on_open = true }
+}
+
 priv fn peer_scope(s: State) -> Option<agent.SideChat> {
+    if !peer_enabled(s) { return .None }
     let .Some(c) = s.conversation.view else { return .None }
     if !agent.reference_session(c) || c.id != s.book.session || c.branch != s.book.branch || c.seq == 0 ||
         c.folder != s.book.folder || !agent.project_root(c.folder) || c.root.is_empty() ||
@@ -57,7 +74,7 @@ priv fn peer_scope(s: State) -> Option<agent.SideChat> {
 }
 
 priv fn peer_visible(s: State) -> bool {
-    s.book.right_pane == "side-chat" && right_pane_shown(s,s.conversation.viewport) && !showing_task(s)
+    s.book.right_pane == "side-chat" && peer_enabled(s) && right_pane_shown(s, s.conversation.viewport) && !showing_task(s)
 }
 
 priv fn current_peer(s: State) -> bool {
