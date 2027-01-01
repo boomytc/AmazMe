@@ -74,7 +74,7 @@ priv enum Msg {
     Projects { action: ProjectAction }
     CreateProject { action: CreateProject }
     Control { action: ControlAction }
-    ExtensionNavigation { action: ExtensionNavigation }
+    ExtensionNavigation { action: ExtensionNavigation, rail: bool = false }
     PluginUi { action: PluginUiAction }
     PluginDialog { ticket: u64, action: PluginDialogAction }
     PluginTerminal { ticket: u64, action: PluginTerminalAction }
@@ -662,7 +662,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Control { action } => {
             let capture = s.voice.phase
             control_action(mut s, action)
-            if action is .ToggleExtManager && extension_home(s) {
+            if action is .ToggleExtManager | .ShowDraftSkill { .. } && extension_home(s) {
                 cmds.focus(ui.key("root").child("body").child("settings").child("ext-manager").child("search-bar").child("search").child("query"))
             }
             if (action is .ToggleVoice | .CancelVoice && capture != s.voice.phase) ||
@@ -670,7 +670,13 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 cmds.focus(ui.key("root").child("body").child("composer").child("note"))
             }
         }
-        .ExtensionNavigation { action } => navigate_extensions(mut s, action, mut cmds)
+        .ExtensionNavigation { action, rail } => {
+            if rail {
+                if !extension_home(s) || !can_toggle_extensions(s) { return }
+                s.nav = false
+            }
+            navigate_extensions(mut s, action, mut cmds)
+        }
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
         .Usage { period } => load_usage(mut s, period)
         .ContextFocus { target } => focus_context(s, target, mut cmds)

@@ -1,0 +1,44 @@
+namespace desktop
+
+priv fn skill_details(e: ExtensionEntry, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let scope = if e.id.starts_with("skill.local.") { "本机所有项目。项目内有同名技能时，优先使用项目版本。" }
+        else { "仅当前项目。停用后不会改用本机同名技能。" }
+    v.col("details", ui.Box { gap: 4.0, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 12.0 } }) { mut v =>
+        if !e.error.is_empty() {
+            extension_detail(mut v, t, "error", "异常", e.error, true)
+        } else {
+            extension_detail(mut v, t, "scope", "生效范围", scope)
+            extension_detail(mut v, t, "usage", "使用方式", "在输入框输入 ${e.name}，可在空格后补充任务说明。")
+        }
+    }
+}
+
+priv fn show_draft_skill(mut s: State, revision: u64, generation: u64) {
+    if revision != s.revision || generation != s.book.generation || !can_toggle_extensions(s) ||
+        !can_edit_send(s) || completing(s) || s.voice.phase != .Idle || skill_send_error(s, s.note.doc.text()).is_empty() { return }
+    let text = s.note.doc.to_str()
+    let tag = agent.skill_tag(text)
+    toggle_extension_home(mut s)
+    if !extension_home(s) { return }
+    s.ext_manager.query = move tag
+    s.ext_manager.expanded = ""
+    s.ext_manager.source_filter = "skill"
+    s.ext_manager.only_errors = false
+}
+
+priv fn paused_skill_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, reason: str) {
+    let pending = s.controls.ext_prefs_pending && !s.controls.ext_read_failed
+    v.spacer("skill-inset", .Fixed { pt: bloodlineui.SPACE_XS }, .Hug)
+    v.text_box("skill-status", reason, .Fill, .Hug, v.style(ui.Style {
+        color: .Some(bloodlineui.color(t.muted)), font: ui.Font { size_pt: 12.5 }, text_trim: .Cap
+    }))
+    v.describe_live_polite()
+    if s.book.session.is_empty() && !draft_project_bound(s.book) {
+        bloodlineui.action(mut v, "pick-project", "选择项目", t, bloodlineui.Action { kind: .Secondary }, project_action(.Open))
+        return
+    }
+    bloodlineui.action(mut v, "manage-skill", "查看技能", t, bloodlineui.Action {
+        kind: .Secondary, disabled: pending || !can_toggle_extensions(s) || !can_edit_send(s)
+    }, control(.ShowDraftSkill { revision: s.revision, generation: s.book.generation }))
+    ignore_activation_repeat(mut v)
+}

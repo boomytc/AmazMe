@@ -225,17 +225,22 @@ priv fn completion_reply(mut s: State, req: agent.Request, revision: u64, reply:
     s.slash.loading = false
     s.slash.failure = reply.status != "ok"
     if s.slash.failure { return }
-    let current = if s.slash.moved && s.slash.index < s.slash.rows.len() { s.slash.rows[s.slash.index].name.clone() } else { "" }
-    s.slash.catalog = catalog_entries(reply)
     s.slash.partial = reply.more
+    let items = catalog_entries(s, reply)
+    install_resource_choices(mut s, move items)
+}
+
+priv fn install_resource_choices(mut s: State, move items: Vec<agent.Inspection>) {
+    // Never turn an explicitly selected, now-disabled skill into a command
+    // at the same position. Arrow keys and pointer actions choose afresh.
+    let menu = s.slash
+    let keep = menu.moved || (menu.index < menu.rows.len() && menu.rows[menu.index].name.starts_with("/skill:"))
+    let chosen = if keep && menu.index < menu.rows.len() { menu.rows[menu.index].name.clone() } else { "" }
+    s.slash.catalog = move items
     candidates(mut s.slash, !s.book.session.is_empty())
-    if !current.is_empty() {
-        for i in 0..s.slash.rows.len() {
-            if s.slash.rows[i].name == current {
-                s.slash.index = i
-                s.slash.moved = true
-                break
-            }
-        }
-    }
+    if !keep { return }
+    s.slash.index = for i in 0..s.slash.rows.len() {
+        if s.slash.rows[i].name == chosen { break i }
+    } else { s.slash.rows.len() }
+    s.slash.moved = true
 }

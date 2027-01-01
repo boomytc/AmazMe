@@ -1,0 +1,120 @@
+namespace desktop
+
+priv fn skill_root(s: State) -> str {
+    if draft_project_bound(s.book) { return s.book.selection.root.clone() }
+    if s.conversation.view is .Some(c) && c.id == s.book.session && c.folder == s.book.folder {
+        return c.root.clone()
+    }
+    ""
+}
+
+priv fn bind_extension_read(book: Book, revision: u64, mut req: agent.Request) {
+    if !extension_read(req) { return }
+    req.after = revision
+    if req.op != "extensions_list" { return }
+    req = agent.Request { op: "extensions_list", session: book.session.clone(), after: revision }
+    if draft_project_bound(book) {
+        req.folder = book.folder.clone()
+        req.seal = book.selection.root.clone()
+        req.expected = "draft-resources"
+    }
+}
+
+// Old registries advertised prompts as skills and never applied their
+// unscoped switches. Preserve stored choices, but do not offer those edits.
+priv fn normalize_skill_catalog(mut payload: ExtensionsListPayload) {
+    payload.entries.retain(|e: ExtensionEntry| -> bool { e.source != "skill" || !e.name.starts_with("/prompt:") })
+    for e in mut payload.entries {
+        if e.source == "skill" && e.id.starts_with("skill./skill:") {
+            e.toggleable = false
+            e.healthy = false
+            e.error = "请更新本地服务后管理技能。"
+        }
+    }
+}
+
+priv fn available_resource(s: State, e: agent.Inspection) -> bool {
+    e.kind != "skill" || (!s.controls.ext_prefs_pending &&
+        providers.skill_enabled(s.ext_manager.prefs, skill_root(s), e.path, e.skill_origin is .Some(.Personal)))
+}
+
+// A typed command can precede opening Settings. If the source is still
+// unknown, only the project worker can decide which installed file wins.
+priv fn skill_candidate(s: State, prefs: providers.ExtensionPrefs, tag: str) -> bool {
+    let root = skill_root(s)
+    let project = providers.skill_enabled(prefs, root, tag, false)
+    if s.book.session.is_empty() { return project }
+    let personal = providers.skill_enabled(prefs, root, tag, true)
+    if project == personal { return project }
+    for e in s.ext_manager.entries {
+        if e.source == "skill" && e.name == tag {
+            return if e.id == providers.skill_key(root, tag, true) { personal } else { project }
+        }
+    }
+    project || personal
+}
+
+priv fn skill_send_error(s: State, text: str) -> str {
+    if s.book.intent != "send" { return "" }
+    let tag = agent.skill_tag(text)
+    if tag.is_empty() { return "" }
+    if s.book.session.is_empty() && !draft_project_bound(s.book) { return "请先选择项目，再使用技能。" }
+    if s.book.folder.is_empty() || skill_root(s) == "invalid" { return "请在有效的项目会话中使用技能。" }
+    if s.controls.ext_prefs_pending {
+        if s.controls.ext_read_failed { return EXTENSION_READ_FAILED }
+        return "正在读取技能设置，请稍后重试。"
+    }
+    if !skill_candidate(s, s.ext_manager.prefs, tag) {
+        return "此技能已停用"
+    }
+    // An older write can still be in flight after a quick off/on sequence.
+    if extension_save_pending(s) { return "正在保存扩展设置，请稍后重试。" }
+    ""
+}
+
+priv fn sync_skill_runtime(mut s: State) {
+    let prefs = s.ext_manager.prefs
+    let choices: Option<providers.ExtensionPrefs> = if s.controls.ext_prefs_pending { .None } else {
+        .Some(providers.ExtensionPrefs {
+            disabled_ids: prefs.disabled_ids.filter { id => id.starts_with("skill.") }
+            enabled_ids: prefs.enabled_ids.filter { id => id.starts_with("skill.") }
+        })
+    }
+    if choices == s.ext_manager.skill_choices { return }
+    s.ext_manager.skill_choices = move choices
+    if s.conversation.plan is .Some(q) && q.op == "send" && q.side_chat.is_none() {
+        let reason = skill_send_error(s, q.text)
+        if !reason.is_empty() { s.conversation.plan = .None }
+    }
+    let refresh = !s.controls.ext_prefs_pending && s.online
+    if !s.slash.mention && !s.slash.extensions && completing(s) {
+        let catalog = s.slash.catalog.filter { e => available_resource(s, e) }
+        if catalog.len() != s.slash.catalog.len() { install_resource_choices(mut s, move catalog) }
+        else if refresh && !s.slash.loading && resource_request(s.book, "").is_some() {
+            s.slash.loading = true
+            s.slash.failure = false
+            s.slash.ticket += 1
+        }
+    }
+    if s.inspector.tab != "resources" { return }
+    let items = s.inspector.resources.all.filter { e => available_resource(s, e) }
+    if items.len() == s.inspector.resources.all.len() {
+        if refresh && inspecting(s) && s.inspector.resources.selected.is_empty() && s.inspector.pending.is_none() {
+            list_resources(mut s)
+        }
+        return
+    }
+    s.inspector.resources.all = move items
+    let selected = s.inspector.resources.selected.clone()
+    if !selected.is_empty() && !catalog_lookup(s.inspector.resources, selected) {
+        s.inspector.pending = .None
+        s.inspector.resources.selected = ""
+        s.inspector.resources.doc = Document {}
+        s.inspector.resources.feed = Transcript {}
+        s.inspector.resources.position = 0.0
+        s.inspector.failure = ""
+        s.revision += 1
+    }
+    let query = s.inspector.resources.query.clone()
+    catalog_query(mut s, query)
+}

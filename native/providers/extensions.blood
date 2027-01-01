@@ -146,6 +146,7 @@ pub struct ExtensionPrefs {
 
 @derive(std.Json, Eq)
 pub struct ExtensionRegistrySnapshot {
+    @std.Json(omit_empty) pub skill_note: str = ""
     pub host_version: str = AMAZME_ENGINE_VERSION
     pub mcp_config_path: str = ""
     pub mcp_config_exists: bool = false

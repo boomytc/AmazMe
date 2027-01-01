@@ -9,6 +9,11 @@ priv struct Source {
     personal: bool = false
 }
 
+priv fn skill_origin(source: Source) -> Option<agent.SkillOrigin> {
+    if source.kind != "skill" { return .None }
+    if source.personal { .Some(.Personal) } else { .Some(.Project) }
+}
+
 priv fn sources() -> Vec<Source> {
     [
         Source { path: ".amazme/skills", kind: "skill", label: "项目" },
@@ -169,7 +174,7 @@ priv fn read_catalog(dir: std.os.DirFd, source: Source, project_only: bool, mut 
         if body.is_empty() { continue }
         let _ = seen.insert(path.clone())
         reply.entries.push(agent.Inspection {
-            path: move path, kind: source.kind.clone(), text: move summary
+            path: move path, kind: source.kind.clone(), text: move summary, skill_origin: skill_origin(source)
             status: if project_only { source.path.clone() } else { source.label.clone() }
         })
     }
@@ -226,11 +231,18 @@ pub fn resources(folder: str, root: str, home: str, req: agent.Request, project_
         let .Some(file) = (guide(dir, source, name) catch { std.os.Errno { .. } => continue }) else { continue }
         let (_, body) = document(file.content)
         if body.is_empty() { break }
-        if project_only { return agent.Reply { status: "ok", message: move body } }
+        // Report only the winning source to the service. Disabled project
+        // skills must not make another file with the same name take over.
+        if source.kind == "skill" {
+            reply.entries.push(agent.Inspection { kind: "skill", path: tag.clone(), skill_origin: skill_origin(source) })
+        }
+        if project_only { reply.message = move body; return move reply }
         let text = if source.kind == "prompt" { render(body, args) }
             else if args.is_empty() { body.clone() } else { "$body\n\n$args" }
         if text.trim().is_empty() || text.len() > 32_768 { break }
-        return agent.Reply { status: "ok", run: file.version.clone(), message: move text }
+        reply.message = move text
+        reply.run = file.version.clone()
+        return move reply
     }
     if !list { return agent.Reply { status: "invalid", message: "技能或模板不存在、不可读或展开后超出 32 KiB。" } }
     reply.entries.sort_by { a, b => std.bytes.cmp(a.path, b.path) }

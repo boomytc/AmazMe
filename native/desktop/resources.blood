@@ -60,6 +60,25 @@ priv fn list_resources(mut s: State) {
     s.revision += 1
 }
 
+@derive(Copy)
+priv enum ResourceAction { Preview, Insert, Copy }
+
+priv fn resource_control(s: State, name: str, action: ResourceAction) -> Msg {
+    browse(.Resource { name: name.clone(), revision: s.revision, action })
+}
+
+priv fn select_resource(mut s: State, name: str, action: ResourceAction) {
+    if s.inspector.tab != "resources" || s.inspector.pending.is_some() || !s.inspector.failure.is_empty() { return }
+    let catalog = s.inspector.resources
+    if !catalog.selected.is_empty() && catalog.selected != name { return }
+    if !catalog.filtered.any(|i: u64| -> bool { catalog.all[i].path == name && available_resource(s, catalog.all[i]) }) { return }
+    match action {
+        .Preview => show_resource(mut s, name)
+        .Insert => insert_resource(mut s, name)
+        .Copy => if catalog.selected == name && !catalog.doc.source.is_empty() { s.copy = catalog.doc.source.clone() }
+    }
+}
+
 priv fn show_resource(mut s: State, name: str) {
     if s.inspector.tab != "resources" || !catalog_lookup(s.inspector.resources, name) { return }
     s.inspector.resources.selected = name.clone()
@@ -78,10 +97,10 @@ priv fn format_resource(mut catalog: Catalog, column_width: f32) {
     catalog.column_width = column_width
 }
 
-priv fn catalog_entries(reply: agent.Reply) -> Vec<agent.Inspection> {
+priv fn catalog_entries(s: State, reply: agent.Reply) -> Vec<agent.Inspection> {
     let all: Vec<agent.Inspection> = []
     for item in reply.entries {
-        if !agent.resource_command(item.path) || !item.path.starts_with("/${item.kind}:") { continue }
+        if !available_resource(s, item) || !agent.resource_command(item.path) || !item.path.starts_with("/${item.kind}:") { continue }
         all.push(item.clone())
     }
     move all
@@ -90,7 +109,7 @@ priv fn catalog_entries(reply: agent.Reply) -> Vec<agent.Inspection> {
 priv fn resource_response(mut s: State, req: agent.Request, move reply: agent.Reply) {
     if s.inspector.tab != "resources" { return }
     if req.op == "resources" {
-        s.inspector.resources.all = catalog_entries(reply)
+        s.inspector.resources.all = catalog_entries(s, reply)
         s.inspector.resources.more = reply.more
         let filter = s.inspector.resources.query.clone()
         catalog_query(mut s, filter)
@@ -132,10 +151,10 @@ priv fn resource_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, item:
             }
             bloodlineui.text(mut v, "scope", scope, t, bloodlineui.Text { size: 13.0, ink: .Some(if skill { t.accent } else { t.muted }) })
         }
-        v.on_click(browse(.Resource { name: item.path.clone() }))
+        v.on_click(resource_control(s, item.path, .Preview))
         v.describe(ui.SELECTABLE, "查看 $scope   ${item.path}")
         if can_use_resource(s) {
-            icon_button(mut v, "insert", .Plus, "插入", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.UseResource { name: item.path.clone() }))
+            icon_button(mut v, "insert", .Plus, "插入", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, resource_control(s, item.path, .Insert))
         }
     }
 }
@@ -182,7 +201,7 @@ priv fn resource_preview(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         icon_button(mut v, "back", .Back, "返回列表", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Back))
         line(mut v, "name", catalog.selected, t.text, 14.0, true)
         if ready && !catalog.doc.source.is_empty() {
-            icon_button(mut v, "copy", .Copy, "复制原文", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, Msg.Copy { value: catalog.doc.source.clone() })
+            icon_button(mut v, "copy", .Copy, "复制原文", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, resource_control(s, catalog.selected, .Copy))
         }
     }
     if !ready || feed.rows.is_empty() { inspection_note(s, mut v, t, "没有可预览的内容。") }
@@ -213,7 +232,7 @@ priv fn resource_preview(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         else { line(mut v, "hint", source, t.muted, 12.0, false) }
         if can_use_resource(s) {
             icon_button(mut v, "insert", .Plus, "插入草稿", t, bloodlineui.Action { kind: .Primary, height: 30.0, disabled: !ready },
-                browse(.UseResource { name: catalog.selected.clone() }), "发送时展开")
+                resource_control(s, catalog.selected, .Insert), "发送时展开")
         }
     }
 }

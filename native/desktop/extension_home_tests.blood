@@ -143,3 +143,84 @@ test "direct filters keep their order while searching and do not activate a swit
         assert s.ext_manager.expanded == "provider.deepseek" && !extension_save_pending(s)
     }
 }
+
+test "the plugin sidebar goes back one level and keeps the filter, selected row and original draft" {
+    for width in [600.0f32, 1120.0f32] {
+        let s = extension_example()
+        act(mut s, chat(.Panel { name: "" }))
+        act(mut s, control(.ToggleExtManager))
+        s.conversation.viewport = width
+        let scene = ui.Scene.open<Msg>(8192, width, 620.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let entry = ui.key("root").child("nav").child("manage").child("extensions")
+        let root = ui.key("root").child("body").child("settings").child("ext-manager")
+        let bar = root.child("search-bar")
+        let first = root.child("entries-card").child("ext:0").child("info")
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        click(mut scene, mut s, root.child("filters").child("src:mine"))
+        click(mut scene, mut s, bar.child("search").child("query"))
+        scene.input(mut s, .Commit { text: "review", composed: false })
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        scene.input(mut s, .Key { key: .Enter })
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        assert s.ext_manager.expanded == "acme.review"
+        for part in ["manage", "install", "inline", "close"] {
+            if part == "manage" || part == "install" {
+                click(mut scene, mut s, bar.child(part))
+                let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+                assert s.ext_manager.page != .Catalog
+            }
+            if width < BREAKPOINT { scene.input(mut s, .Key { key: .Char { ch: '\\' }, mods: ui.Mods { cmd: true } }) }
+            let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+            click(mut scene, mut s, entry)
+            let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+            if part == "close" { break }
+            assert extension_home(s) && !s.nav && s.ext_manager.page == .Catalog
+            assert s.ext_manager.query == "review" && s.ext_manager.source_filter == "mine"
+            if part == "inline" {
+                assert s.ext_manager.expanded.is_empty() && scene.focused() == first
+            } else {
+                assert s.ext_manager.expanded == "acme.review" && scene.focused() == bar.child(part)
+            }
+        }
+        assert conversation_page(s) && s.note.doc.text() == "保留工作区草稿" && !extension_save_pending(s)
+    }
+}
+
+test "widening a compact sidebar restores extension actions from settings and the direct catalog" {
+    for direct in [true, false] {
+        let s = extension_example()
+        s.conversation.viewport = 600.0
+        s.book.sidebar_collapsed = direct
+        if direct {
+            act(mut s, chat(.Panel { name: "" }))
+            act(mut s, control(.ToggleExtManager))
+        }
+        let scene = ui.Scene.open<Msg>(8192, 600.0, 620.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let root = ui.key("root").child("body").child("settings").child("ext-manager")
+        let bar = root.child("search-bar")
+        let back = root.child("section").child("back")
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        click(mut scene, mut s, bar.child("manage"))
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        assert runtime_panel(s)
+        scene.input(mut s, .Key { key: .Char { ch: '\\' }, mods: ui.Mods { cmd: true } })
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        assert s.nav && !s.navigation.revealed && scene.rect_of(back).is_none()
+        scene.input(mut s, .Resize { width: BREAKPOINT, height: 620.0 })
+        rebuild_feed(mut s, BREAKPOINT)
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        assert scene.rect_of(back).is_some()
+        click(mut scene, mut s, back)
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        assert s.ext_manager.page == .Catalog && scene.focused() == bar.child("manage")
+        assert !s.nav && s.book.sidebar_collapsed == direct && extension_home(s) == direct
+        click(mut scene, mut s, bar.child("install"))
+        assert in_installer(s) && s.note.doc.text() == "保留工作区草稿"
+    }
+}

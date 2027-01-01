@@ -141,3 +141,51 @@ test "provider shortcuts wait for a usable model snapshot before enabling edits"
     assert provider_choices_ready(s) && !provider_is_enabled(s.model_picker.prefs, "google")
     assert s.controls.pending_rpc.is_empty()
 }
+
+test "a provider drawer preserves the previous reading position when the same switch still fits" {
+    for sidebar in [false, true] {
+        let s = chat_demo()
+        s.conversation.viewport = 1120.0
+        s.controls.model_prefs_loaded = true
+        act(mut s, control(.ToggleExtManager))
+        s.ext_manager.source_filter = "provider"
+        for i in 0..20u64 {
+            let id = if i == 9 { "provider.ant-ling" } else { "provider.sample-$i" }
+            s.ext_manager.entries.push(ExtensionEntry { id, name: "模型 $i", source: "provider", toggleable: false })
+        }
+        let scene = ui.Scene.open<Msg>(8192, 1120.0, 620.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let page = ui.key("root").child("body").child("settings")
+        let manager = page.child("ext-manager")
+        let link = manager.child("entries-card").child("ext:9").child("configure:provider.ant-ling")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let .Some(range) = scene.scroll_range_of(page) else { assert false; return }
+        assert scene.eph.scroll_by(page, 255.0, range.most, scene.now_ns)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        remember_catalog_offset(scene, mut s)
+        let before = box(scene, link)
+        let offset = scene.scroll_of(page)
+        assert offset > 0.0 && before.y > box(scene, page).y + 40.0
+        click(mut scene, mut s, link)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.ext_manager.page == .Provider
+        let .Some(request) = s.pending_reveal.take() else { assert false; return }
+        if apply_reveal(mut scene, mut s, request) { scene.invalidate() }
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.scroll_of(page) == 0.0
+        remember_catalog_offset(scene, mut s)
+        if sidebar { click(mut scene, mut s, ui.key("root").child("nav").child("manage").child("extensions")) }
+        else { scene.input(mut s, .Key { key: .Escape }) }
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        for _ in 0..2 {
+            let .Some(back) = s.pending_reveal.take() else { break }
+            if apply_reveal(mut scene, mut s, back) { scene.invalidate() }
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        }
+        assert extension_home(s) && s.ext_manager.page == .Catalog && scene.focused() == link
+        assert aligned(scene.scroll_of(page), offset) && aligned(box(scene, link).y, before.y)
+    }
+}

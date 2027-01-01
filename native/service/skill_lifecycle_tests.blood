@@ -1,0 +1,189 @@
+namespace service
+
+priv fn test_skills(reply: agent.Reply) -> Vec<providers.ExtensionManifest> {
+    let snapshot = std.json.decode<providers.ExtensionRegistrySnapshot>(reply.content) catch {
+        std.json.Bad { .. } => return []
+    }
+    snapshot.entries.filter { entry => entry.source == "skill" }
+}
+
+priv fn skill_entry(items: Vec<providers.ExtensionManifest>, name: str) -> providers.ExtensionManifest {
+    for item in items { if item.name == name { return item.clone() } }
+    providers.ExtensionManifest {}
+}
+
+test "skill switches before create are confined to an exact local project and never list template text or personal resources" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc } {
+        std.test.with_temp_dir("draft-skill") { base =>
+            let root = "$base/work"
+            let home = "$base/state"
+            std.sys.Fs.make_dir_all("$home/skills/private")?
+            std.sys.Fs.make_dir_all("$root/.agents/skills/check")?
+            std.sys.Fs.make_dir_all("$root/.amazme/prompts")?
+            std.sys.write_text("$home/skills/private/SKILL.md", "local-body")?
+            std.sys.write_text("$root/.agents/skills/check/SKILL.md", "---\ndescription: check-label\n---\nproject-body")?
+            std.sys.write_text("$root/.amazme/prompts/test.md", "template-body")?
+            let a = Assistant {
+                db: agentdb.open("$home/session.db")?, plugins: new_plugin_manager(home)
+                home: home.clone(), bin: "$home/no-workers", steps: Vec.new<Attempt>(), wake: false
+            }
+            defer close_assistant(move a)
+            let stamp = project.authorize(root, home)
+            assert !stamp.is_empty() && stamp != "invalid"
+            let req = agent.Request { op: "extensions_list", expected: "draft-resources", folder: root.clone(), seal: stamp.clone(), after: 2 }
+            let reply = handle_extensions_list(mut a, req)?
+            let entries = test_skills(reply)
+            assert entries.len() == 1 && entries[0].name == "/skill:check" && entries[0].toggleable
+            assert entries[0].summary.contains("check-label") && !reply.content.contains("project-body")
+            assert !reply.content.contains("template-body") && !reply.content.contains("local-body")
+            for bad in [agent.Request { seal: "wrong", ..req.clone() }, agent.Request { text: "extra", ..req.clone() },
+                agent.Request { expected: "", ..req.clone() }, agent.Request { call: "read", ..req.clone() }] {
+                let denied = handle_extensions_list(mut a, bad)?
+                assert test_skills(denied).is_empty() && !denied.content.contains("check-label")
+            }
+            assert !a.wake && a.steps.is_empty() && a.notices.is_empty()
+        }?
+    }
+}
+
+test "a remote extension listing cannot acquire draft folder discovery" {
+    let q = agent.Request { op: "extensions_list", expected: "draft-resources", folder: "/demo", seal: "1:42" }
+    for scope in ["readonly", "approve", "approve_and_send"] { assert !remote_op_allowed(scope, q) }
+    assert remote_read_allowed(agent.Request { op: "extensions_list", session: "existing" })
+}
+
+test "bound project skill switches distinguish roots and personal switches never alias templates" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc } {
+        std.test.with_temp_dir("skill-scopes") { base =>
+            let home = "$base/state"
+            std.sys.Fs.make_dir_all("$home/skills/personal")?
+            std.sys.write_text("$home/skills/personal/SKILL.md", "local-body")?
+            let a = Assistant {
+                db: agentdb.open("$home/session.db")?, plugins: new_plugin_manager(home)
+                home: home.clone(), bin: "$home/no-workers", steps: Vec.new<Attempt>(), wake: false
+            }
+            defer close_assistant(move a)
+            let project_ids = Vec.new<str>()
+            let personal_ids = Vec.new<str>()
+            for sid in ["one", "two"] {
+                let root = "$base/$sid"
+                std.sys.Fs.make_dir_all("$root/.amazme/skills/review")?
+                std.sys.Fs.make_dir_all("$root/.amazme/prompts")?
+                std.sys.write_text("$root/.amazme/skills/review/SKILL.md", "work-$sid")?
+                std.sys.write_text("$root/.amazme/prompts/review.md", "template-$sid")?
+                let identity = project.authorize(root, home)
+                let create = agent.Request { op: "create", id: "create", session: sid.clone(), folder: root.clone() }
+                assert agentdb.request(mut a.db, create, 1, identity)?.status == "ok"
+                let req = agent.Request { op: "extensions_list", session: sid.clone() }
+                let entries = test_skills(handle_extensions_list(mut a, req)?)
+                assert entries.len() == 2 && skill_entry(entries, "/prompt:review").id.is_empty()
+                project_ids.push(skill_entry(entries, "/skill:review").id.clone())
+                personal_ids.push(skill_entry(entries, "/skill:personal").id.clone())
+            }
+            assert !project_ids[0].is_empty() && project_ids[0] != project_ids[1]
+            assert !personal_ids[0].is_empty() && personal_ids[0] == personal_ids[1]
+        }?
+    }
+}
+
+priv fn test_resource_work(folder: str, root: str, text: str = "") -> agent.Work {
+    agent.Work { kind: "inspect", readonly: true, run: "browse", session: "s", folder: folder.clone(), root: root.clone(),
+        call: .Some(agent.Call { id: "inspect", name: if text.is_empty() { "resources" } else { "expand" }, arguments: text.clone() }) }
+}
+
+test "a disabled project skill cannot fall back to a personal skill and in-flight results are checked before delivery" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc } {
+        std.test.with_temp_dir("skill-receipts") { base =>
+            let folder = "$base/work"
+            let home = "$base/state"
+            std.sys.Fs.make_dir_all("$home/skills/review")?
+            std.sys.Fs.make_dir_all("$home/skills/global")?
+            std.sys.Fs.make_dir_all("$folder/.amazme/skills/review")?
+            std.sys.Fs.make_dir_all("$folder/.amazme/prompts")?
+            std.sys.write_text("$home/skills/review/SKILL.md", "personal-shadow")?
+            std.sys.write_text("$home/skills/global/SKILL.md", "personal-only")?
+            std.sys.write_text("$folder/.amazme/skills/review/SKILL.md", "project-only")?
+            std.sys.write_text("$folder/.amazme/prompts/review.md", "template")?
+            let a = Assistant {
+                db: agentdb.open("$home/session.db")?, plugins: new_plugin_manager(home)
+                home: home.clone(), bin: "$home/no-workers", steps: Vec.new<Attempt>(), wake: false
+            }
+            defer close_assistant(move a)
+            let root = project.authorize(folder, home)
+            let create = agent.Request { op: "create", id: "open", session: "s", folder: folder.clone() }
+            assert agentdb.request(mut a.db, create, 1, root)?.status == "ok"
+            let list = agent.Request { op: "extensions_list", session: "s" }
+            let all = test_skills(handle_extensions_list(mut a, list)?)
+            let project_item = skill_entry(all, "/skill:review")
+            let personal_item = skill_entry(all, "/skill:global")
+            assert project_item.summary.contains("当前项目") && personal_item.summary.contains("本机")
+            let query = agent.Request { op: "resources" }
+            let before = project.resources(folder, root, home, query)
+            let project_request = agent.Request { op: "expand", text: "/skill:review 参数" }
+            let work = test_resource_work(folder, root, project_request.text)
+            let expanded = project.resources(folder, root, home, project_request)
+            let project_text = checked_resource(mut a, work, expanded.clone())?
+            let ambiguous = expanded.clone()
+            ambiguous.entries[0].status = "本机"
+            ambiguous.entries[0].skill_origin = .None
+            assert checked_resource(mut a, work, ambiguous)?.status != "ok"
+            assert project_text.message == "project-only\n\n参数" && project_text.entries.is_empty()
+            let disabled = providers.ExtensionPrefs { disabled_ids: [project_item.id.clone(), "skill./prompt:review"] }
+            let send = agent.Request { op: "send", session: "s", branch: "main", id: "once", text: project_request.text.clone(),
+                delivery_generation: .Some("") }
+            let readers = Vec.new<Attempt>()
+            defer dispose_steps(move readers)
+            assert agentdb.save_prefs_json(mut a.db, "extensions", std.json.encode(disabled), 2)?
+            let registry = test_skills(handle_extensions_list(mut a, list)?)
+            let draft_preview = agent.Request { op: "expand", folder: folder.clone(), seal: root.clone(), expected: "draft-resources", text: "/skill:review" }
+            let session_preview = agent.Request { op: "expand", session: "s", text: "/skill:review" }
+            for blocked in [draft_preview, session_preview, send.clone()] {
+                let denied_read = begin_read(mut a, blocked, mut readers)?
+                assert denied_read.status != "ok" && denied_read.message.contains("停用") && readers.is_empty()
+            }
+            assert !skill_entry(registry, "/skill:review").enabled && skill_entry(registry, "/skill:global").enabled
+            let filtered = checked_resource(mut a, test_resource_work(folder, root), before.clone())?
+            assert filtered.entries.len() == 2 && filtered.entries[0].path == "/prompt:review" && filtered.entries[1].path == "/skill:global"
+            let denied = checked_resource(mut a, work, expanded.clone())?
+            assert denied.status != "ok" && denied.message.contains("停用") && !std.json.encode(denied).contains("project-only")
+            std.sys.Fs.rename("$folder/.amazme/skills/review", "$base/removed-skill")?
+            let fallback = project.resources(folder, root, home, project_request)
+            assert fallback.message.contains("personal-shadow")
+            assert checked_resource(mut a, work, fallback)?.status != "ok"
+            let shadowed = skill_entry(test_skills(handle_extensions_list(mut a, list)?), "/skill:review")
+            assert shadowed.id == project_item.id && !shadowed.enabled && shadowed.summary.contains("同名")
+            std.sys.Fs.rename("$base/removed-skill", "$folder/.amazme/skills/review")?
+            let prompt = agent.Request { op: "expand", text: "/prompt:review" }
+            let raw = project.resources(folder, root, home, prompt)
+            assert checked_resource(mut a, test_resource_work(folder, root, prompt.text), raw)?.message == "template"
+            let personal = agent.Request { op: "expand", text: "/skill:global" }
+            let local_text = project.resources(folder, root, home, personal)
+            assert local_text.entries[0].skill_origin is .Some(.Personal)
+            local_text.entries[0].status = "项目"
+            let local_work = test_resource_work(folder, root, personal.text)
+            assert checked_resource(mut a, local_work, local_text.clone())?.message == "personal-only"
+            let local_off = providers.ExtensionPrefs { disabled_ids: [personal_item.id.clone()] }
+            assert agentdb.save_prefs_json(mut a.db, "extensions", std.json.encode(local_off), 3)?
+            assert checked_resource(mut a, local_work, local_text)?.status != "ok"
+            let active = checked_resource(mut a, work, expanded)?
+            assert active.message == "project-only\n\n参数"
+            let receipt = agentdb.commit_delivery(mut a.db, send, 4, .Some(active.message.clone()))?
+            assert receipt.status == "ok"
+            assert agentdb.save_prefs_json(mut a.db, "extensions", std.json.encode(disabled), 5)?
+            assert begin_read(mut a, send, mut readers)? == receipt && readers.is_empty()
+            assert !a.wake && a.steps.is_empty() && a.notices.is_empty()
+            assert agentdb.save_prefs_json(mut a.db, "extensions", "bad", 6)?
+            let broken = std.json.decode<providers.ExtensionRegistrySnapshot>(handle_extensions_list(mut a, list)?.content)?
+            assert broken.skill_note.contains("刷新")
+            let safe = checked_resource(mut a, test_resource_work(folder, root), before)?
+            assert safe.entries.len() == 1 && safe.entries[0].kind == "prompt"
+            let moved = "$base/before"
+            std.sys.Fs.rename(folder, moved)?
+            std.sys.Fs.make_dir_all(folder)?
+            assert checked_resource(mut a, work, agent.Reply { status: "ok" })?.status == "error"
+            assert agentdb.save_prefs_json(mut a.db, "extensions", "{}", 7)?
+            let replaced = std.json.decode<providers.ExtensionRegistrySnapshot>(handle_extensions_list(mut a, list)?.content)?
+            assert !replaced.skill_note.is_empty()
+        }?
+    }
+}

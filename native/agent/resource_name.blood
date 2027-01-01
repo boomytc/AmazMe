@@ -15,3 +15,14 @@ pub fn resource_command(tag: str) -> bool {
     if tag.starts_with("/prompt:") { return resource_name(tag[8..tag.len()]) }
     false
 }
+
+// Resource policy must not depend on translated catalog labels.
+@derive(Copy, Eq, std.Json)
+pub enum SkillOrigin { Project, Personal }
+
+pub fn skill_tag(text: str) -> str {
+    if !text.starts_with("/skill:") { return "" }
+    let end = std.text.find_byte_from(text, 0, |b: u8| -> bool { b <= 32 }) ?? text.len()
+    let tag = text[0..end]
+    if resource_command(tag) { tag.clone() } else { "" }
+}

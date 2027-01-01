@@ -114,6 +114,7 @@ priv fn valid_remote_scope(s: str) -> bool {
 }
 
 priv fn remote_read_allowed(req: agent.Request) -> bool {
+    if req.op == "extensions_list" && (!req.folder.is_empty() || !req.seal.is_empty() || !req.expected.is_empty()) { return false }
     if req.session.is_empty() && ((req.op == "inspect" && req.expected == "side") ||
         req.op == "resources" || req.op == "expand") { return false }
     match req.op {

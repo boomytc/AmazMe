@@ -290,6 +290,7 @@ pub struct Result {
 
 @derive(std.Json, Eq)
 pub struct Inspection {
+    @std.Json(omit_empty) pub skill_origin: Option<SkillOrigin> = .None
     pub path: str = ""
     pub kind: str = "file"
     pub line: u64 = 0

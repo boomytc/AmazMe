@@ -228,3 +228,56 @@ test "switching from a check-only launch cannot expose optional chat modules bef
     chat_received(mut s, prefs, s.revision, agent.Reply { status: "ok", content: "{\"disabled_ids\":[\"amazme.reply-dock\"]}" }, 4)
     assert !s.controls.ext_prefs_pending && !ext_enabled(s, "amazme.reply-dock")
 }
+
+test "switching projects removes earlier package details and actions even before the new catalog replies" {
+    let s = seeded_chat(agent.Session { id: "old", folder: "/source", root: "1:1", phase: "done" })
+    act(mut s, control(.ToggleExtManager))
+    let .Some(q) = next_control_rpc(s) else { assert false; return }
+    let project = providers.ExtensionManifest {
+        id: "team.review", name: "项目审阅", source: "plugin", summary: "项目独有的说明", toggleable: true
+    }
+    let snapshot = agent.Reply { status: "ok", content: std.json.encode(providers.ExtensionRegistrySnapshot {
+        entries: [project.clone()]
+    }) }
+    control_rpc_received(mut s, q, snapshot.clone())
+    assert s.ext_manager.entries.len() == 1
+    s.ext_manager.expanded = project.id.clone()
+    act(mut s, control(.ToggleExtManager))
+    navigate(mut s, "new", "/destination")
+    assert s.ext_manager.entries.is_empty() && s.ext_manager.expanded.is_empty()
+    act(mut s, control(.ToggleExtManager))
+    control_rpc_received(mut s, q, snapshot)
+    act(mut s, control(.ToggleExtension { id: project.id.clone() }))
+    assert extension_write(s).is_none() && s.ext_manager.entries.is_empty()
+    assert s.controls.pending_rpc.any(|r: agent.Request| -> bool { r.op == "extensions_list" && r.session == "new" })
+}
+
+test "a pending global extension preference survives dropping the previous project's rows" {
+    let s = switching_extensions()
+    act(mut s, control(.ToggleExtension { id: "amazme.reply-dock" }))
+    let .Some(write) = extension_write(s) else { assert false; return }
+    navigate(mut s, "new", "/other")
+    assert extension_write(s) == .Some(write.clone()) && !ext_enabled(s, "amazme.reply-dock")
+    assert s.ext_manager.entries.is_empty()
+    control_rpc_received(mut s, write, agent.Reply { status: "ok" })
+    assert !ext_enabled(s, "amazme.reply-dock") && extension_write(s).is_none()
+    assert s.controls.pending_rpc.any(|q: agent.Request| -> bool { q.op == "extensions_list" && q.session == "new" })
+}
+
+test "a delayed switch cannot toggle a replacement package with the same identity or a filtered row" {
+    let s = extension_example()
+    let first = extension_entry_id(s.ext_manager.entries[0])
+    let old = extension_nav(.Switch { id: first.clone(), revision: s.controls.ext_revision })
+    let items = s.ext_manager.entries.clone()
+    reset_extension_scope(mut s)
+    s.ext_manager.entries = move items
+    act(mut s, old)
+    assert extension_write(s).is_none() && s.ext_manager.entries[0].enabled
+    let current = extension_nav(.Switch { id: first.clone(), revision: s.controls.ext_revision })
+    act(mut s, control(.FilterExtSource { source: "builtin" }))
+    act(mut s, current)
+    assert extension_write(s).is_none() && s.ext_manager.entries[0].enabled
+    act(mut s, control(.FilterExtSource { source: "all" }))
+    act(mut s, current)
+    assert extension_write(s).is_some() && !s.ext_manager.entries[0].enabled
+}

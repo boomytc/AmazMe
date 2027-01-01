@@ -142,6 +142,7 @@ priv enum ControlAction {
     SelectThemeAxis { palette: str, shape: str, font: str }
     RestoreNativeTheme
     ToggleExtManager
+    ShowDraftSkill { revision: u64, generation: u64 }
     FilterExtSource { source: str }
     ToggleExtErrors
     // M14 Gateway Pairing / Device Management Controls
@@ -264,6 +265,7 @@ priv struct PiImportApplyPayload {
 
 @derive(std.Json, Eq)
 priv struct ExtensionsListPayload {
+    skill_note: str = ""
     host_version: str = providers.AMAZME_ENGINE_VERSION
     mcp_config_path: str = ""
     mcp_config_exists: bool = false
@@ -428,7 +430,7 @@ priv fn next_control_id(mut s: State, tag: str) -> str {
 priv const CONTROL_QUEUE_LIMIT: u64 = 16
 
 priv fn enqueue_control_rpc(mut s: State, move req: agent.Request) {
-    if extension_read(req) { req.after = s.controls.ext_revision }
+    bind_extension_read(s.book, s.controls.ext_revision, mut req)
     // A background sample must never take the last slot from an explicit action.
     if s.controls.pending_rpc.len() >= CONTROL_QUEUE_LIMIT && !req.id.is_empty() {
         discard_ring_request(mut s)
@@ -519,6 +521,7 @@ priv fn ext_enabled(s: State, id: str) -> bool {
 
 priv fn sync_extension_runtime(mut s: State) {
     sync_reference_runtime(mut s)
+    sync_skill_runtime(mut s)
     if !ext_enabled(s, "amazme.session-navigation") { disable_turns(mut s) }
     if !ext_enabled(s, "amazme.side-chat") { disable_peer(mut s) }
     if !ext_enabled(s, "amazme.rewind") { disable_rewind(mut s) }
@@ -975,6 +978,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         }
         "extensions_list" => {
             if decode_opt<ExtensionsListPayload>(reply.content) is .Some(payload) {
+                normalize_skill_catalog(mut payload)
                 // The registry is scoped to this project. Keep choices for
                 // packages that are absent, untrusted or currently unavailable.
                 for e in payload.entries {
@@ -985,6 +989,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                     }
                 }
                 s.ext_manager.host_version = if !payload.host_version.is_empty() { payload.host_version } else { providers.AMAZME_ENGINE_VERSION }
+                s.ext_manager.skill_note = move payload.skill_note
                 s.ext_manager.entries = move payload.entries
                 if s.ext_manager.only_errors && !s.ext_manager.entries.any(extension_issue) { s.ext_manager.only_errors = false }
                 s.ext_manager.mcp_config_path = if !payload.mcp_config_path.is_empty() { payload.mcp_config_path } else { reply.message.clone() }
@@ -2264,6 +2269,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             sync_plugin_state_broadcasts(mut s)
         }
         .ToggleExtManager => toggle_extension_home(mut s)
+        .ShowDraftSkill { revision, generation } => show_draft_skill(mut s, revision, generation)
         .FilterExtSource { source } => {
             s.ext_manager.source_filter = source.clone()
             s.ext_manager.only_errors = false

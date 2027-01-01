@@ -68,7 +68,7 @@ priv fn trust_reply(mut s: State, req: agent.Request, move reply: agent.Reply) {
             record.project_root == req.folder && record.package_path == "*" &&
             record.trusted != s.ext_manager.project_trust.trusted {
             read_project_trust(mut s)
-            enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+            reset_extension_scope(mut s)
             return
         }
     }

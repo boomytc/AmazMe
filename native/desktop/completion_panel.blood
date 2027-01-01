@@ -53,7 +53,8 @@ priv fn completion_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme)
     let count = menu.rows.len()
     let detail = if menu.mention {
         mention_detail_text(s)
-    } else if menu.extensions {
+    } else if count > 0 && menu.index >= count { "请用方向键重新选择" }
+    else if menu.extensions {
         if menu.loading { "正在载入已启用的扩展…" } else if menu.failure { "载入失败，按 Esc 返回" }
         else if count == 0 { if menu.query.is_empty() { "当前会话没有扩展命令" } else { "未找到匹配的扩展命令" } }
         else { "扩展命令 · 选择后填入草稿" }

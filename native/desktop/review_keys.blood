@@ -90,7 +90,7 @@ priv fn move_review(mut scene: ui.Scene<Msg>, mut s: State, owner: ui.Id, step: 
         let request = ScrollTarget { viewport: owner, target: id, focus: true }
         if reveal_scroll_target(mut scene, request) {
             scene.input(mut s, .Focus { id: ui.Id.none() })
-            s.pending_reveal = .Some(ScrollTarget { revealed_at: .Some(scene.scroll_of(owner)), ..request })
+            s.pending_reveal = .Some(ScrollTarget { position: .Revealed { offset: scene.scroll_of(owner) }, ..request })
             return true
         }
         scene.input(mut s, .Focus { id })

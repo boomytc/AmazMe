@@ -163,7 +163,7 @@ priv fn plugin_session_rpc(op: str) -> bool {
 priv fn reset_plugin_session(mut s: State) {
     s.plugin_ui.session_revision = s.revision
     // A rejected create leaves Settings open but drops its provisional session.
-    advance_extension_revision(mut s)
+    reset_extension_scope(mut s)
     s.plugin_ui.views.retain(|view: PluginSlotEntry| -> bool { view.session_id.is_empty() })
     s.plugin_ui.dialogs.retain(|dlg: PluginDialogRequest| -> bool { dlg.session_id.is_empty() })
     sync_active_dialog_draft(mut s)

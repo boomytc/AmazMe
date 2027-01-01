@@ -439,6 +439,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
                     if refresh_draft_stops(mut e, dialog_document_width(info.w), win.sh) { win.session.scene.invalidate() }
                     s.plugin_ui.dialog.document = .Some(move e)
                 }
+                remember_catalog_offset(win.session.scene, mut s)
                 if sync_peer_scroll(mut win.session.scene, mut s) { win.session.scene.invalidate() }
                 if peer_writable(s) && s.peer.draft.take() is .Some(d) {
                     if refresh_draft_stops(mut d.field, PEER_WIDTH, win.sh) { win.session.scene.invalidate() }

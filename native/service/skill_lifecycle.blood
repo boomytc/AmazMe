@@ -1,0 +1,94 @@
+namespace service
+
+priv const SKILL_PREFS_ERROR: str = "无法读取技能设置，请刷新扩展列表后重试。"
+priv const SKILL_ROOT_ERROR: str = "项目目录已变化，请重新选择项目。"
+priv const SKILL_OFF: str = "技能已停用，请在扩展与技能中重新启用。"
+
+// Preferences are evaluated after resolving the winning source. Skipping
+// a disabled source during discovery would silently select a different file.
+priv fn collect_skill_switches(mut a: Assistant, req: agent.Request, prefs: providers.ExtensionPrefs,
+    mut out: Vec<providers.ExtensionManifest>) -> str needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error } {
+    let draft = req.session.is_empty()
+    let (folder, root) = if draft {
+        if req.folder.is_empty() { return "选择项目后可查看项目技能。" }
+        let probe = agent.Request { op: "resources", ..req.clone() }
+        let .Some(w) = draft_resource_work(probe) else { return SKILL_ROOT_ERROR }
+        (w.folder.clone(), w.root.clone())
+    } else {
+        let .Some(binding) = agentdb.project(mut a.db, req.session)? else { return "请打开有效的项目会话以查看技能。" }
+        move binding
+    }
+    if project.authorize(folder, a.home) != root { return SKILL_ROOT_ERROR }
+    let result = project.resources(folder, root, a.home, agent.Request { op: "resources" }, draft)
+    if result.status != "ok" || project.authorize(folder, a.home) != root { return SKILL_ROOT_ERROR }
+    let count = out.len()
+    for item in result.entries {
+        if item.kind != "skill" { continue }
+        let .Some(origin) = item.skill_origin else { continue }
+        let local = origin is .Personal
+        let shadowed = local && providers.project_skill_disabled(prefs, root, item.path)
+        let id = providers.skill_key(root, item.path, local && !shadowed)
+        let inherited = providers.skill_default(prefs, item.path)
+        let source = if shadowed { "当前项目 · 原技能已移除，重新启用后将按本机设置使用同名技能" }
+            else if local { "本机" } else { "当前项目" }
+        if !inherited && !prefs.enabled_ids.contains(id) && !prefs.disabled_ids.contains(id) {
+            source.push(" · 沿用旧版停用设置")
+        }
+        if !shadowed && !item.text.is_empty() { source.push(" · ${item.text}") }
+        out.push(providers.ExtensionManifest {
+            id, name: item.path.clone(), source: "skill", category: "skills"
+            summary: move source, extension_points: ["skill", "command"]
+            default_enabled: inherited, toggleable: true
+        })
+    }
+    if out.len() > count { return "" }
+    if draft { "此项目没有可用技能。创建会话后还可查看本机技能。" } else { "此项目和本机均未找到可用技能。" }
+}
+
+// Where no eligible source exists, fail before creating a worker. The
+// original send's receipt has already taken priority in begin_read.
+priv fn skill_read_error(mut a: Assistant, w: agent.Work) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let .Some(call) = w.call else { return "" }
+    if call.name != "expand" { return "" }
+    let tag = agent.skill_tag(call.arguments.trim())
+    if tag.is_empty() { return "" }
+    let .Some(prefs) = saved_extension_prefs(mut a)? else { return SKILL_PREFS_ERROR }
+    if providers.skill_enabled(prefs, w.root, tag, false) { return "" }
+    if !w.session.is_empty() && providers.skill_enabled(prefs, w.root, tag, true) { return "" }
+    SKILL_OFF
+}
+
+// Used by a single read-only worker. Never publish its internal source marker.
+// A preference change while the worker is running also governs the result.
+priv fn checked_resource(mut a: Assistant, w: agent.Work, move reply: agent.Reply) -> agent.Reply
+    needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error } {
+    let .Some(call) = w.call else { return inspection_error("请刷新技能列表。") }
+    let draft = w.session.is_empty()
+    if !draft && agentdb.project(mut a.db, w.session)? != .Some((w.folder.clone(), w.root.clone())) {
+        return inspection_error(SKILL_ROOT_ERROR)
+    }
+    if project.authorize(w.folder, a.home) != w.root { return inspection_error(SKILL_ROOT_ERROR) }
+    if reply.status != "ok" { return move reply }
+    if call.name == "resources" {
+        let prefs = saved_extension_prefs(mut a)?
+        reply.entries.retain(|e: agent.Inspection| -> bool {
+            e.kind != "skill" || (e.skill_origin is .Some(origin) && (!draft || origin is .Project) &&
+                prefs is .Some(p) && providers.skill_enabled(p, w.root, e.path, origin is .Personal))
+        })
+        return agent.Reply { status: "ok", entries: move reply.entries, more: reply.more,
+            message: if prefs.is_none() { SKILL_PREFS_ERROR } else { "" } }
+    }
+    let tag = agent.skill_tag(call.arguments.trim())
+    if !tag.is_empty() {
+        if reply.entries.len() != 1 || reply.entries[0].kind != "skill" || reply.entries[0].path != tag {
+            return inspection_error("无法确认技能来源，请刷新后重试。")
+        }
+        let .Some(origin) = reply.entries[0].skill_origin else { return inspection_error("无法确认技能来源，请刷新后重试。") }
+        let local = origin is .Personal
+        let .Some(prefs) = saved_extension_prefs(mut a)? else { return inspection_error(SKILL_PREFS_ERROR) }
+        if (draft && local) || !providers.skill_enabled(prefs, w.root, tag, local) { return inspection_error(SKILL_OFF) }
+    }
+    reply.entries.clear()
+    if draft { return agent.Reply { status: "ok", message: move reply.message } }
+    move reply
+}

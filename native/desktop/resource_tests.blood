@@ -73,20 +73,20 @@ test "local resource filter, copied preview and a cancelled reply cannot mutate 
     inspected_reply(mut s, catalog_items())
     act(mut s, browse(.ResourceFilter { query: "本机" }))
     assert s.inspector.resources.filtered == [1u64]
-    act(mut s, browse(.Resource { name: "/prompt:test" }))
+    act(mut s, resource_control(s, "/prompt:test", .Preview))
     let .Some(first) = chat_request(s, 0) else { assert false; return }
     let rev = s.revision
     act(mut s, browse(.Back))
     chat_received(mut s, first, rev, agent.Reply { status: "ok", message: "过期内容" }, 1)
     assert s.inspector.resources.doc.source.is_empty()
-    act(mut s, browse(.UseResource { name: "/prompt:unknown" }))
+    act(mut s, resource_control(s, "/prompt:unknown", .Insert))
     assert inspecting(s)
-    act(mut s, browse(.UseResource { name: "/prompt:test" }))
+    act(mut s, resource_control(s, "/prompt:test", .Insert))
     assert s.note.doc.text() == "/prompt:test 保留参数\n第二行"
     assert s.conversation.plan.is_none()
     act(mut s, browse(.Open { tab: "resources" }))
     inspected_reply(mut s, catalog_items())
-    act(mut s, browse(.UseResource { name: "/prompt:test" }))
+    act(mut s, resource_control(s, "/prompt:test", .Insert))
     assert s.note.doc.text() == "/prompt:test 保留参数\n第二行"
     act(mut s, .Start)
     assert s.conversation.plan is .Some(q) && q.op == "send" && q.text == "/prompt:test 保留参数\n第二行"
@@ -96,7 +96,7 @@ test "an untrusted resource failure is local to the browser and switching sessio
     let s = seeded_chat(agent.Session { id: "a", folder: "/demo", phase: "done" })
     act(mut s, browse(.Open { tab: "resources" }))
     inspected_reply(mut s, catalog_items())
-    act(mut s, browse(.Resource { name: "/skill:review" }))
+    act(mut s, resource_control(s, "/skill:review", .Preview))
     inspected_reply(mut s, agent.Reply { status: "error", message: "模板读取失败" })
     assert s.online && s.inspector.failure == "模板读取失败" && s.book.outgoing.is_none()
     act(mut s, browse(.Refresh))

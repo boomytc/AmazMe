@@ -1744,6 +1744,64 @@ def extension_home(bindir):
     print("ok • direct plugin entry, search, keyboard return, sidebar return and unchanged settings tab")
 
 
+def skill_catalog(bindir):
+    with Lab(bindir) as lab:
+        prepare_catalog(lab)
+        second = lab.root / "other"
+        skill = second / ".amazme" / "skills" / "review"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("另一个项目")
+        ui = Workbench(lab)
+        draft = "/skill:review 检查草稿"
+        on, off = "/skill:review：已开启", "/skill:review：已关闭"
+
+        def press(label):
+            ui.visible(label)
+            ui.act("press", label)
+
+        def disabled():
+            reply = lab.ask("agent", flow=dict(op="prefs", text="extensions"))["flow"]
+            assert reply["status"] == "ok"
+            return [v for v in json.loads(reply["content"]).get("disabled_ids", []) if v.startswith("skill.project.")]
+
+        def open_skill():
+            press("插件")
+            ui.visible("管理", "刷新扩展列表")
+            press("技能，1 项")
+
+        with ui.open("--folder", lab.folder, "--width", "1120", "--height", "700", isolated=True):
+            ui.act("type", draft)
+            until(lambda: ui.drafts() == [draft], "draft with skill")
+            open_skill()
+            ui.visible(on)
+            ui.evidence("skill-enabled")
+            press(on)
+            ui.visible(off)
+            until(lambda: len(disabled()) == 1, "project skill off")
+            press("返回对话")
+            ui.visible("此技能已停用", "查看技能")
+            assert ui.drafts() == [draft]
+        with ui.open("--folder", second, "--width", "824", "--height", "600", isolated=True):
+            open_skill()
+            ui.visible(on)
+            assert off not in ui.labels() and len(disabled()) == 1
+        with ui.open("--folder", lab.folder, "--width", "600", "--height", "520", "--dark", isolated=True):
+            ui.visible("此技能已停用", "查看技能")
+            ui.evidence("skill-draft")
+            press("查看技能")
+            ui.visible(off)
+            assert ui.note() == "/skill:review"
+            ui.evidence("skill-manage")
+            press(off)
+            ui.visible(on)
+            until(lambda: not disabled(), "project skill restored")
+            press("返回对话")
+            until(lambda: ui.note() == draft, "bound skill after restoration")
+            assert "此技能已停用" not in ui.labels()
+            assert ui.drafts() == [draft] and not lab.agent("list")["sessions"]
+    print("ok • skill toggles in two folders, dark compact recovery, retained draft and no model turn")
+
+
 def extension_management(bindir):
     with Lab(bindir) as lab:
         ui = Workbench(lab)
@@ -1895,6 +1953,7 @@ if __name__ == "__main__":
     plugin_controls(Path(sys.argv[1]))
     plugin_terminal(Path(sys.argv[1]))
     extension_home(Path(sys.argv[1]))
+    skill_catalog(Path(sys.argv[1]))
     extension_management(Path(sys.argv[1]))
     package_selection(Path(sys.argv[1]))
     palette_persistence(Path(sys.argv[1]))

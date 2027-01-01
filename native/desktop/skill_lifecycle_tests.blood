@@ -1,0 +1,305 @@
+namespace desktop
+
+priv fn disabled_review(mut s: State) {
+    let read = extension_preferences_request(s)
+    let content = std.json.encode(providers.ExtensionPrefs { disabled_ids: ["skill./skill:review"] })
+    control_rpc_received(mut s, read, agent.Reply { status: "ok", content })
+}
+
+test "the extension registry gets only the exact selected draft root before a conversation is created" {
+    let s = mention_demo()
+    act(mut s, .Typed { value: "保留这一段" })
+    let before = std.json.encode(s.book)
+    act(mut s, control(.ToggleExtManager))
+    let .Some(q) = next_control_rpc(s) else { assert false; return }
+    assert q.op == "extensions_list" && q.session.is_empty() && q.folder == "/demo"
+    assert q.seal == "1:42" && q.expected == "draft-resources" && q.text.is_empty()
+    assert std.json.encode(s.book) == before && !blocked(s)
+    remember_folder(mut s, "/demo", "2:43")
+    let .Some(fresh) = next_control_rpc(s) else { assert false; return }
+    assert fresh.op == "extensions_list" && fresh.seal == "2:43" && fresh.after != q.after
+    chat_received(mut s, q, s.revision, agent.Reply { status: "offline" }, 1)
+    assert s.online && next_control_rpc(s) == .Some(fresh.clone())
+}
+
+test "a late resource list cannot put a disabled skill back into completion or pick it over a prompt" {
+    let s = mention_demo()
+    act(mut s, .Typed { value: "/" })
+    let .Some(list) = completion_request(s) else { assert false; return }
+    let stale = Msg.Complete { generation: s.book.generation, name: "/skill:review" }
+    disabled_review(mut s)
+    chat_received(mut s, list, s.revision, catalog_items(), 1)
+    assert !s.slash.rows.any(|item: Completion| -> bool { item.name == "/skill:review" })
+    assert s.slash.rows.any(|item: Completion| -> bool { item.name == "/prompt:test" })
+    act(mut s, stale)
+    assert s.note.doc.text() == "/" && !blocked(s)
+    act(mut s, .Complete { generation: s.book.generation, name: "/prompt:test" })
+    assert s.note.doc.text() == "/prompt:test " && can_post(s)
+}
+
+test "a disabled typed skill preserves its draft without even a create or goal prelude" {
+    for bound in [false, true] {
+        let s = if bound { seeded_chat(agent.Session { id: "s", folder: "/demo", root: "1:42", phase: "done" }) }
+            else { mention_demo() }
+        s.book.goal_mode = true
+        disabled_review(mut s)
+        act(mut s, .Typed { value: "/skill:review 检查这段" })
+        let before = std.json.encode(s.book)
+        act(mut s, .Start)
+        assert !can_post(s) && s.conversation.plan.is_none() && s.book.outgoing.is_none()
+        assert s.notice.is_empty() && skill_send_error(s, s.note.doc.text()).contains("停用") && std.json.encode(s.book) == before
+    }
+}
+
+test "disabling a skill cancels its current preview and rejects delayed preview or insert callbacks" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", root: "1:42", phase: "done" })
+    act(mut s, .Typed { value: "保留输入" })
+    open_inspector(mut s, "resources")
+    inspected_reply(mut s, catalog_items())
+    show_resource(mut s, "/skill:review")
+    let .Some(read) = s.inspector.pending.clone() else { assert false; return }
+    let old = s.revision
+    disabled_review(mut s)
+    chat_received(mut s, read, old, agent.Reply { status: "ok", message: "private skill body" }, 2)
+    assert s.inspector.resources.doc.source.is_empty() && s.inspector.resources.selected.is_empty()
+    assert !catalog_lookup(s.inspector.resources, "/skill:review") && catalog_lookup(s.inspector.resources, "/prompt:test")
+    insert_resource(mut s, "/skill:review")
+    assert s.note.doc.text() == "保留输入" && inspecting(s)
+}
+
+test "re-enabling after a disabled keyboard choice refreshes discovery and never picks its replacement" {
+    let s = mention_demo()
+    act(mut s, .Typed { value: "/" })
+    let .Some(list) = completion_request(s) else { assert false; return }
+    chat_received(mut s, list, s.revision, catalog_items(), 1)
+    act(mut s, .Edit { key: .Down, mods: ui.Mods {} })
+    assert s.slash.rows[s.slash.index].name == "/skill:review"
+    disabled_review(mut s)
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.note.doc.text() == "/" && completing(s)
+    let read = extension_preferences_request(s)
+    control_rpc_received(mut s, read, agent.Reply { status: "ok", content: "{}" })
+    let .Some(again) = completion_request(s) else { assert false; return }
+    assert again.after != list.after
+    chat_received(mut s, again, s.revision, catalog_items(), 3)
+    assert s.slash.rows.any(|e: Completion| -> bool { e.name == "/skill:review" })
+    act(mut s, .Complete { generation: s.book.generation, name: "/skill:review" })
+    assert s.note.doc.text() == "/skill:review " && can_post(s)
+}
+
+test "legacy opt-outs stay local to their scope after an explicit choice and stale switches cannot follow a new root" {
+    let s = mention_demo()
+    disabled_review(mut s)
+    let old = providers.skill_key("1:42", "/skill:review", false)
+    let current = providers.skill_key("2:43", "/skill:review", false)
+    let item = ExtensionEntry { id: old.clone(), name: "/skill:review", source: "skill", default_enabled: false, enabled: false }
+    s.ext_manager.entries = [item.clone()]
+    act(mut s, control(.ToggleExtension { id: old.clone() }))
+    let .Some(write) = extension_write(s) else { assert false; return }
+    assert s.ext_manager.prefs.enabled_ids == [old.clone()] && s.ext_manager.prefs.disabled_ids == ["skill./skill:review"]
+    assert providers.skill_enabled(s.ext_manager.prefs, "1:42", item.name, false)
+    assert !providers.skill_enabled(s.ext_manager.prefs, "2:43", item.name, false)
+    assert !providers.skill_enabled(s.ext_manager.prefs, "1:42", item.name, true)
+    control_rpc_received(mut s, write, agent.Reply { status: "ok" })
+    act(mut s, .Typed { value: "/skill:review 确认" })
+    assert can_post(s)
+    remember_folder(mut s, "/demo", "2:43")
+    assert s.ext_manager.entries.is_empty() && !can_post(s)
+    act(mut s, control(.ToggleExtension { id: old.clone() }))
+    assert extension_write(s).is_none() && !s.ext_manager.prefs.enabled_ids.contains(current)
+}
+
+test "an extension switch affects just the selected personal resource and failures restore the last acknowledged state" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", root: "1:42", phase: "done" })
+    let personal = providers.skill_key("1:42", "/skill:review", true)
+    s.ext_manager.entries = [ExtensionEntry { id: personal.clone(), name: "/skill:review", source: "skill" }]
+    act(mut s, .Typed { value: "/skill:review 继续" })
+    assert can_post(s)
+    act(mut s, control(.ToggleExtension { id: personal.clone() }))
+    let .Some(write) = extension_write(s) else { assert false; return }
+    assert !can_post(s) && !providers.skill_enabled(s.ext_manager.prefs, "2:43", "/skill:review", true)
+    assert providers.skill_enabled(s.ext_manager.prefs, "1:42", "/skill:review", false)
+    control_rpc_received(mut s, write, agent.Reply { status: "denied" })
+    assert s.controls.ext_prefs_pending && !can_post(s)
+    let read = extension_preferences_request(s)
+    control_rpc_received(mut s, read, agent.Reply { status: "ok", content: "{}" })
+    assert can_post(s) && s.note.doc.text() == "/skill:review 继续"
+}
+
+test "freshly reopened local skills can be chosen when only their inherited project default is off" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", root: "1:42", phase: "done" })
+    let read = extension_preferences_request(s)
+    let personal = providers.skill_key("1:42", "/skill:review", true)
+    let saved = providers.ExtensionPrefs { disabled_ids: ["skill./skill:review"], enabled_ids: [personal] }
+    control_rpc_received(mut s, read, agent.Reply { status: "ok", content: std.json.encode(saved) })
+    act(mut s, .Typed { value: "/skill:review" })
+    let .Some(list) = completion_request(s) else { assert false; return }
+    chat_received(mut s, list, s.revision, agent.Reply { status: "ok", entries: [
+        agent.Inspection { path: "/skill:review", kind: "skill", status: "local", skill_origin: .Some(.Personal) }
+    ] }, 1)
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.note.doc.text() == "/skill:review " && can_post(s)
+}
+
+test "an unrelated extension refresh leaves a finished resource lookup and its selected prompt alone" {
+    let s = mention_demo()
+    let prefs = extension_preferences_request(s)
+    control_rpc_received(mut s, prefs, agent.Reply { status: "ok", content: "{}" })
+    act(mut s, .Typed { value: "/prompt:test" })
+    let .Some(list) = completion_request(s) else { assert false; return }
+    chat_received(mut s, list, s.revision, catalog_items(), 1)
+    let ticket = s.slash.ticket
+    let next = extension_preferences_request(s)
+    control_rpc_received(mut s, next, agent.Reply { status: "ok", content: "{\"disabled_ids\":[\"amazme.reply-dock\"]}" })
+    assert completion_request(s).is_none() && s.slash.ticket == ticket && s.slash.rows[0].name == "/prompt:test"
+}
+
+test "the skill filter and real switch leave the uncreated draft untouched in compact and wide windows" {
+    for w in [600.0f32, 1120.0f32] {
+        let s = mention_demo()
+        s.conversation.viewport = w
+        s.conversation.viewport_h = 600.0
+        act(mut s, .Typed { value: "/skill:review 保留工作" })
+        let old = std.json.encode(s.book)
+        act(mut s, control(.ToggleExtManager))
+        let .Some(request) = next_control_rpc(s) else { assert false; return }
+        let id = providers.skill_key("1:42", "/skill:review", false)
+        let payload = providers.ExtensionRegistrySnapshot { entries: [
+            providers.ExtensionManifest { id: id.clone(), name: "/skill:review", source: "skill", summary: "当前项目 · 核对" }
+        ] }
+        control_rpc_received(mut s, request, agent.Reply { status: "ok", content: std.json.encode(payload) })
+        let scene = ui.Scene.open<Msg>(4096, w, 600.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let root = ui.key("root").child("body").child("settings").child("ext-manager")
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        click(mut scene, mut s, root.child("filters").child("src:skill"))
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        let toggle = root.child("entries-card").child("ext:0").child("toggle:$id")
+        let before = box(scene, toggle)
+        click(mut scene, mut s, toggle)
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        assert s.ext_manager.source_filter == "skill" && !s.ext_manager.entries[0].enabled && box(scene, toggle) == before
+        assert extension_write(s) is .Some(q) && q.text.contains(id)
+        act(mut s, control(.ToggleExtManager))
+        assert std.json.encode(s.book) == old && !can_post(s)
+        act(mut s, .Start)
+        assert s.notice.is_empty() && !blocked(s)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        let body = ui.key("root").child("body")
+        let commands = body.child("composer").child("commands")
+        let label = box(scene, commands.child("skill-status"))
+        let action = commands.child("manage-skill")
+        assert label.right() <= box(scene, action).x && box(scene, action).right() < w
+        click(mut scene, mut s, action)
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        assert extension_home(s) && s.ext_manager.source_filter == "skill" && s.ext_manager.query == "/skill:review"
+        let card = root.child("entries-card")
+        click(mut scene, mut s, card.child("ext:0").child("info"))
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        let info = card.child("details")
+        assert scene.rect_of(info.child("scope")).is_some() && scene.rect_of(info.child("usage")).is_some()
+        assert scene.rect_of(info.child("identity")).is_none() && scene.rect_of(info.child("version")).is_none()
+        click(mut scene, mut s, toggle)
+        assert s.ext_manager.entries[0].enabled
+        let .Some(save) = extension_write(s) else { assert false; return }
+        control_rpc_received(mut s, save, agent.Reply { status: "ok" })
+        act(mut s, control(.ToggleExtManager))
+        assert std.json.encode(s.book) == old && can_post(s) && s.notice.is_empty()
+    }
+}
+
+test "stale resource controls cannot copy a revoked preview or insert a new project's namesake" {
+    let s = seeded_chat(agent.Session { id: "a", folder: "/before", root: "1:42", phase: "done" })
+    act(mut s, .Typed { value: "保留" })
+    open_inspector(mut s, "resources")
+    inspected_reply(mut s, catalog_items())
+    let first = resource_control(s, "/skill:review", .Preview)
+    act(mut s, first)
+    inspected_reply(mut s, agent.Reply { status: "ok", message: "previous-body" })
+    let stale_copy = resource_control(s, "/skill:review", .Copy)
+    let stale_insert = resource_control(s, "/skill:review", .Insert)
+    disabled_review(mut s)
+    act(mut s, stale_copy)
+    assert s.copy.is_empty() && s.inspector.resources.doc.source.is_empty()
+    navigate(mut s, "b", "/next")
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(agent.Session { id: "b", folder: "/next", root: "2:43", phase: "done" }) })
+    let prefs = extension_preferences_request(s)
+    control_rpc_received(mut s, prefs, agent.Reply { status: "ok", content: "{}" })
+    open_inspector(mut s, "resources")
+    inspected_reply(mut s, catalog_items())
+    act(mut s, first)
+    assert inspecting(s) && s.inspector.resources.selected.is_empty() && s.inspector.pending.is_none()
+    act(mut s, stale_insert)
+    assert inspecting(s) && s.note.doc.len() == 0 && s.book.session == "b"
+}
+
+test "an unbound skill draft cannot create an unverified project or leak its arguments in discovery" {
+    let s = chat_demo()
+    act(mut s, .Typed { value: "/skill:review 尚未选择" })
+    let before = std.json.encode(s.book)
+    act(mut s, .Start)
+    assert !blocked(s) && s.book.session.is_empty() && !can_post(s) && std.json.encode(s.book) == before
+    assert skill_send_error(s, s.note.doc.text()).contains("选择项目")
+    act(mut s, control(.ToggleExtManager))
+    let .Some(q) = next_control_rpc(s) else { assert false; return }
+    assert q.op == "extensions_list" && q.folder.is_empty() && q.seal.is_empty() && q.text.is_empty()
+}
+
+test "older registries cannot offer ineffective skill switches or advertise prompt templates as skills" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", root: "1:42", phase: "done" })
+    disabled_review(mut s)
+    let id = "skill./skill:review"
+    let payload = providers.ExtensionRegistrySnapshot { entries: [
+        providers.ExtensionManifest { id: id.clone(), name: "/skill:review", source: "skill" },
+        providers.ExtensionManifest { id: "skill./prompt:test", name: "/prompt:test", source: "skill" }
+    ] }
+    let req = agent.Request { op: "extensions_list", session: "s", after: s.controls.ext_revision }
+    control_rpc_received(mut s, req, agent.Reply { status: "ok", content: std.json.encode(payload) })
+    assert s.ext_manager.entries.len() == 1
+    let skill = s.ext_manager.entries[0]
+    assert skill.id == id && !skill.toggleable && skill.error.contains("更新")
+    act(mut s, control(.ToggleExtension { id }))
+    assert extension_write(s).is_none() && !providers.skill_default(s.ext_manager.prefs, "/skill:review")
+}
+
+test "reopening an in-flight disable waits for the service before starting a new project" {
+    let s = mention_demo()
+    let id = providers.skill_key("1:42", "/skill:review", false)
+    s.ext_manager.entries = [ExtensionEntry { id: id.clone(), name: "/skill:review", source: "skill" }]
+    act(mut s, .Typed { value: "/skill:review 保留工作" })
+    act(mut s, control(.ToggleExtension { id: id.clone() }))
+    let .Some(first) = extension_write(s) else { assert false; return }
+    act(mut s, control(.ToggleExtension { id: id.clone() }))
+    let .Some(latest) = extension_write(s) else { assert false; return }
+    control_rpc_received(mut s, first, agent.Reply { status: "ok" })
+    assert !can_post(s) && skill_send_error(s, s.note.doc.text()).contains("正在保存")
+    act(mut s, .Start)
+    assert !blocked(s)
+    control_rpc_received(mut s, latest, agent.Reply { status: "ok" })
+    assert can_post(s) && s.note.doc.text() == "/skill:review 保留工作"
+}
+
+test "explicitly stopping a project skill must override an inherited opt-out even after the file is removed" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", root: "1:42", phase: "done" })
+    let tag = "/skill:review"
+    let local = providers.skill_key("1:42", tag, true)
+    let project = providers.skill_key("1:42", tag, false)
+    let prefs = providers.ExtensionPrefs { disabled_ids: ["skill./skill:review"], enabled_ids: [local.clone(), project.clone()] }
+    let read = extension_preferences_request(s)
+    control_rpc_received(mut s, read, agent.Reply { status: "ok", content: std.json.encode(prefs) })
+    s.ext_manager.entries = [ExtensionEntry { id: project.clone(), name: tag.clone(), source: "skill", default_enabled: false }]
+    act(mut s, control(.ToggleExtension { id: project.clone() }))
+    let .Some(write) = extension_write(s) else { assert false; return }
+    let saved = std.json.decode<providers.ExtensionPrefs>(write.text)?
+    assert !providers.skill_enabled(saved, "1:42", tag, false)
+    assert !providers.skill_enabled(saved, "1:42", tag, true)
+    assert providers.skill_enabled(saved, "2:43", tag, true)
+    assert !providers.skill_default(saved, tag)
+    control_rpc_received(mut s, write, agent.Reply { status: "ok" })
+    act(mut s, control(.ToggleExtension { id: project.clone() }))
+    assert providers.skill_enabled(s.ext_manager.prefs, "1:42", tag, false)
+    assert providers.skill_enabled(s.ext_manager.prefs, "1:42", tag, true)
+}

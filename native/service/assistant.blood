@@ -752,31 +752,13 @@ priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Re
             })
         }
     }
-    // Append workspace skills (no display-only .amazme/plugins/plugin.json stubs).
-    if !req.session.is_empty() {
-        if agentdb.project(mut a.db, req.session)? is .Some(binding) {
-            let (folder, root) = move binding
-            if project.authorize(folder, a.home) == root {
-                let res = project.resources(folder, root, a.home, agent.Request { op: "resources" })
-                if res.status == "ok" {
-                    for e in res.entries {
-                        let sid = "skill.${e.path}"
-                        if !seen.insert(sid.clone()) { continue }
-                        let summary = if e.text.is_empty() { e.status.clone() } else { "${e.status} · ${e.text}" }
-                        extra.push(providers.ExtensionManifest {
-                            id: move sid, name: e.path.clone(), source: "skill", category: "skills"
-                            summary: move summary, extension_points: ["skill", "command"]
-                            toggleable: true, enabled: true, healthy: true
-                        })
-                    }
-                }
-            }
-        }
-    }
+    let skill_note = if saved.is_none() { SKILL_PREFS_ERROR }
+        else { collect_skill_switches(mut a, req, ext_prefs, mut extra)? }
     for item in providers.apply_extension_prefs(extra, ext_prefs) {
         entries.push(item.clone())
     }
     let out = providers.ExtensionRegistrySnapshot {
+        skill_note,
         host_version: providers.AMAZME_ENGINE_VERSION
         mcp_config_path: mcp_path.clone()
         mcp_config_exists: mcp_exists

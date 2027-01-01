@@ -1,6 +1,13 @@
 namespace desktop
 
 @derive(Copy)
+priv enum ScrollPosition {
+    Automatic
+    Restore { offset: f32 }
+    Revealed { offset: f32 }
+}
+
+@derive(Copy)
 priv struct ScrollTarget {
     viewport: ui.Id
     target: ui.Id
@@ -8,7 +15,7 @@ priv struct ScrollTarget {
     start: bool = false
     focus: bool = false
     review: Option<ReviewMove> = .None
-    revealed_at: Option<f32> = .None
+    position: ScrollPosition = .Automatic
 }
 
 priv fn scroll_item(scene: ui.Scene<Msg>, request: ScrollTarget) -> Option<(ui.Rect, ui.Rect)> {
@@ -39,6 +46,15 @@ priv fn reveal_scroll_target(mut scene: ui.Scene<Msg>, request: ScrollTarget) ->
         height = std.f32.max(height, last.y + last.h - item.y)
     }
     let margin = std.f32.max(0.0, std.f32.min(8.0, (view.h - height) / 2.0))
+    if request.position is .Restore { offset: saved } {
+        let distance = std.f32.clamp(saved, 0.0, range.most) - scene.scroll_of(request.viewport)
+        let y = item.y - distance
+        // A refreshed or shorter list can move the row. In that case fall
+        // through to the usual visibility check for the resolved identity.
+        if y >= view.y && y + height <= view.y + view.h {
+            return distance.abs() > 0.1 && scene.eph.scroll_by(request.viewport, distance, range.most, scene.now_ns)
+        }
+    }
     let top = item.y - view.y - margin
     let bottom = item.y + height + margin - (view.y + view.h)
     let dy = if top < 0.0 || height >= view.h { top } else if bottom > 0.0 { bottom } else { return false }
@@ -50,7 +66,7 @@ priv fn reveal_scroll_target(mut scene: ui.Scene<Msg>, request: ScrollTarget) ->
 priv fn apply_reveal(mut scene: ui.Scene<Msg>, mut s: State, request: ScrollTarget) -> bool {
     if request.review is .Some(step) { return move_review(mut scene, mut s, request.viewport, step) }
     if request.focus && !scene.focused().is_none() && scene.focused() != request.target { return false }
-    if request.revealed_at is .Some(offset) {
+    if request.position is .Revealed { offset } {
         if !request.focus || !scene.focused().is_none() || scene.scroll_of(request.viewport) != offset { return false }
         let .Some((view, item)) = scroll_item(scene, request) else { return false }
         if item.y >= view.y + view.h || item.y + item.h <= view.y { return false }
@@ -59,7 +75,7 @@ priv fn apply_reveal(mut scene: ui.Scene<Msg>, mut s: State, request: ScrollTarg
     }
     if !reveal_scroll_target(mut scene, request) { return false }
     if request.focus && scene.focused().is_none() {
-        s.pending_reveal = .Some(ScrollTarget { revealed_at: .Some(scene.scroll_of(request.viewport)), ..request })
+        s.pending_reveal = .Some(ScrollTarget { position: .Revealed { offset: scene.scroll_of(request.viewport) }, ..request })
     }
     true
 }

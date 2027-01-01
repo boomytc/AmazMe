@@ -60,7 +60,7 @@ priv enum Browse {
     Change { id: u64 }
     FocusChange { id: u64 }
     Delivery { choice: DeliveryAction }
-    Resource { name: str }, UseResource { name: str }
+    Resource { name: str, revision: u64, action: ResourceAction }
     ResourceFilter { query: str }, ResourceOffset { offset: f32 }
     ChangePage { offset: u64 }
     Undo { session: str, change: u64, version: str }
@@ -249,6 +249,7 @@ priv fn inspect_action(mut s: State, action: Browse, mut cmds: ui.Cmds<Msg>) {
             if s.inspector.outputs.confirm != 0 {
                 delivery_request(mut s, .Keep, mut cmds)
             } else if !s.inspector.resources.selected.is_empty() {
+                s.revision += 1
                 s.inspector.resources.selected = ""
                 s.inspector.resources.doc = Document {}
                 s.inspector.resources.feed = Transcript {}
@@ -296,8 +297,9 @@ priv fn inspect_action(mut s: State, action: Browse, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .Delivery { choice } => delivery_request(mut s, choice, mut cmds)
-        .Resource { name } => show_resource(mut s, name)
-        .UseResource { name } => insert_resource(mut s, name)
+        .Resource { name, revision, action: choice } => if s.revision == revision {
+            select_resource(mut s, name, choice)
+        }
         .ResourceFilter { query } => catalog_query(mut s, query)
         .ResourceOffset { offset } => s.inspector.resources.position = offset
         .Change { id } => show_patch(mut s, id)

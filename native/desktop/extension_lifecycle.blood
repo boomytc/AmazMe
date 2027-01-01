@@ -25,8 +25,19 @@ priv fn extension_preferences_request(s: State) -> agent.Request {
 priv fn advance_extension_revision(mut s: State) {
     s.controls.ext_revision += 1
     for q in mut s.controls.pending_rpc {
-        if extension_read(q) { q.after = s.controls.ext_revision }
-        if q.op == "extensions_list" { q.session = s.book.session.clone() }
+        bind_extension_read(s.book, s.controls.ext_revision, mut q)
+    }
+}
+
+// A registry snapshot also contains project overrides, permissions and
+// trust decisions. Keep preference writes independent of the visible rows.
+priv fn reset_extension_scope(mut s: State) {
+    s.ext_manager.entries.clear()
+    s.ext_manager.skill_note = ""
+    s.ext_manager.expanded = ""
+    advance_extension_revision(mut s)
+    if in_settings(s) && settings_tab(s) == "extensions" {
+        enqueue_control_rpc(mut s, agent.Request { op: "extensions_list" })
     }
 }
 
@@ -80,7 +91,12 @@ priv fn toggle_extension(mut s: State, id: str) {
         return
     }
     let prefs = s.ext_manager.prefs.clone()
-    let _ = providers.toggle_extension_enabled_with_default(mut prefs, id, default_on)
+    let enabled = providers.toggle_extension_enabled_with_default(mut prefs, id, default_on)
+    // Explicitly pausing a project also blocks a personal fallback, even
+    // when an older release already defaulted this command to off.
+    if !enabled && !default_on && id.starts_with("skill.project.") && id.contains("./skill:") {
+        prefs.disabled_ids.push(id.clone())
+    }
     // set_prefs replaces the complete snapshot. Only the latest one is needed,
     // including when an earlier write has reached the worker but has no reply.
     s.controls.pending_rpc.retain(|q: agent.Request| -> bool { !extension_read(q) && !extension_save(q) })

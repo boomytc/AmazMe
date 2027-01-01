@@ -361,12 +361,12 @@ priv fn begin_read(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>)
             else if q.expected == "side" { draft_browse_work(q) } else { mention_work(q) }
         let .Some(w) = move work else { return inspection_error("请重新选择项目目录。") }
         if project.authorize(w.folder, a.home) != w.root { return inspection_error("请重新选择项目目录。") }
-        return start_reader(a, q, w, mut reader)
+        return start_reader(mut a, q, w, mut reader)?
     }
     if q.op == "verify_artifact" || q.op == "verify_review" {
         let .Some(w) = verification_work(mut a, q)? else { return verification_missing(q) }
         if project.authorize(w.folder, a.home) != w.root { return verification_reply(q, w, .None, true) }
-        return start_reader(a, q, w, mut reader)
+        return start_reader(mut a, q, w, mut reader)?
     }
     let resource = q.op != "inspect"
     if resource {
@@ -403,11 +403,13 @@ priv fn begin_read(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>)
         })
         readonly: true
     }
-    start_reader(a, q, w, mut reader)
+    start_reader(mut a, q, w, mut reader)?
 }
 
-priv fn start_reader(a: Assistant, q: agent.Request, w: agent.Work, mut reader: Vec<Attempt>) -> agent.Reply
-    needs { std.sys.Process, std.sys.Clock } {
+priv fn start_reader(mut a: Assistant, q: agent.Request, w: agent.Work, mut reader: Vec<Attempt>) -> agent.Reply
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { bsqlite.Error } {
+    let error = skill_read_error(mut a, w)?
+    if !error.is_empty() { return inspection_error(error) }
     let packet = std.bytes.Bytes.new()
     packet.push_str(std.json.encode(w))
     packet.push_byte(10)
@@ -471,12 +473,8 @@ priv fn end_read(mut a: Assistant, mut reader: Vec<Attempt>) -> Option<agent.Rep
         return .Some(agent.Reply { status: "ok", content: std.json.encode(snap), seq: st })
     }
     if w.run == "draft-resources" {
-        if project.authorize(w.folder, a.home) != w.root { return .Some(inspection_error("项目目录已变化，请重新选择。")) }
         if state is .Finished && result is .Some(r) && !r.failed && r.inspection is .Some(view) && view.status == "ok" {
-            if w.call is .Some(call) && call.name == "resources" {
-                return .Some(agent.Reply { status: "ok", entries: view.entries.clone(), more: view.more })
-            }
-            return .Some(agent.Reply { status: "ok", message: view.message.clone() })
+            return .Some(checked_resource(mut a, w, view.clone())?)
         }
         return .Some(inspection_error("无法读取项目技能或模板，请刷新后重试。"))
     }
@@ -505,8 +503,12 @@ priv fn end_read(mut a: Assistant, mut reader: Vec<Attempt>) -> Option<agent.Rep
     if directive is .Some(q) && agentdb.receipt(mut a.db, q)? is .Some(prior) { return .Some(prior.clone()) }
     if state is .Finished && result is .Some(r) {
         if r.inspection is .Some(reply) {
-            if directive is .Some(q) && reply.status == "ok" {
-                return .Some(command(mut a, q, .Some(reply.message.clone()))?)
+            if w.call is .Some(call) && (call.name == "resources" || call.name == "expand") {
+                let checked = checked_resource(mut a, w, reply.clone())?
+                if directive is .Some(q) && checked.status == "ok" {
+                    return .Some(command(mut a, q, .Some(checked.message.clone()))?)
+                }
+                return .Some(move checked)
             }
             return .Some(reply.clone())
         }

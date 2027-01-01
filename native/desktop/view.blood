@@ -279,9 +279,10 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
             }) { mut v =>
                 icon_button(mut v, "prefs", .Settings, "设置", t,
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: settings_rail_active(s) }, chat(.Panel { name: "settings" }), "⌘,")
+                let (open, hint) = extension_rail(s)
                 guarded_icon_button(mut v, "extensions", .Puzzle, "插件", t,
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: extension_home(s), disabled: !can_toggle_extensions(s) },
-                    control(.ToggleExtManager), if extension_home(s) { "返回对话" } else { "扩展与技能" })
+                    move open, hint)
                 v.spacer("space", .Fill, .Hug)
                 let waiting = has_attention(s)
                 if s.navigation.attention {

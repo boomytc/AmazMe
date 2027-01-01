@@ -96,7 +96,10 @@ priv enum ExtensionPage { Catalog, Install, Manage, Provider }
 /// Unified Plugin Platform Manager (built-in modules, providers, native external plugins, Pi packages, MCP & skills)
 /// with round-trip draft & scroll preservation, Pi package installer, Pi import preview, project trust & Node config.
 priv struct ExtensionManagerState {
+    skill_note: str = ""
+    skill_choices: Option<providers.ExtensionPrefs> = .None
     page: ExtensionPage = .Catalog
+    list_offset: f32 = 0.0
     provider_entry: str = ""
     source_filter: str = "all"
     only_errors: bool = false
@@ -135,6 +138,7 @@ priv fn extension_entry_id(e: ExtensionEntry) -> str {
 
 priv fn read_extension_catalog(mut s: State) {
     s.ext_manager.page = .Catalog
+    s.ext_manager.list_offset = 0.0
     s.ext_manager.provider_entry = ""
     enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
     enqueue_control_rpc(mut s, agent.Request { op: "packages_list" })
@@ -338,6 +342,7 @@ priv fn filter_extensions(mgr: ExtensionManagerState) -> Vec<ExtensionEntry> {
 priv enum ExtensionNavigation {
     Focus { target: ui.Id }
     Page { page: ExtensionPage, target: ui.Id }
+    Switch { id: str, revision: u64 }
     Provider { id: str }
     ProviderBack { id: str }
     EndImport { ticket: str, target: ui.Id }
@@ -362,6 +367,16 @@ priv fn extension_row_origin(mgr: ExtensionManagerState, id: str, provider: bool
     .None
 }
 
+// The provider drawer shares the settings scroll view. Keep the last
+// position seen in the catalog, never one sampled from the drawer itself.
+priv fn remember_catalog_offset(scene: ui.Scene<Msg>, mut s: State) {
+    if !in_settings(s) || settings_tab(s) != "extensions" || s.ext_manager.page != .Catalog || s.nav { return }
+    let viewport = ui.key("root").child("body").child("settings")
+    if scene.rect_of(viewport.child("ext-manager").child("entries-card")).is_some() {
+        s.ext_manager.list_offset = scene.scroll_of(viewport)
+    }
+}
+
 priv fn navigate_extensions(mut s: State, action: ExtensionNavigation, mut cmds: ui.Cmds<Msg>) {
     if !in_settings(s) || settings_tab(s) != "extensions" || s.nav { return }
     let target = match action {
@@ -372,6 +387,11 @@ priv fn navigate_extensions(mut s: State, action: ExtensionNavigation, mut cmds:
             s.ext_manager.page = page
             if page == .Manage { query_node(mut s) }
             target
+        }
+        .Switch { id, revision } => {
+            if revision == s.controls.ext_revision && s.ext_manager.page == .Catalog &&
+                extension_row_origin(s.ext_manager, id).is_some() { toggle_extension(mut s, id) }
+            return
         }
         .Provider { id } => {
             if s.ext_manager.page != .Catalog || extension_provider_origin(s.ext_manager, id).is_none() { return }
@@ -412,6 +432,7 @@ priv fn navigate_extensions(mut s: State, action: ExtensionNavigation, mut cmds:
         through: if opening { .Some(viewport.child("ext-manager").child("entries-card").child("details")) } else { .None }
         start: action is .Page { .. } | .EndImport { .. } | .Provider { .. }
         focus: action is .Provider { .. } | .ProviderBack { .. }
+        position: if action is .ProviderBack { .. } { .Restore { offset: s.ext_manager.list_offset } } else { .Automatic }
     })
     cmds.focus(target)
 }
@@ -755,6 +776,7 @@ priv fn extension_detail(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, la
 }
 
 priv fn extension_details(e: ExtensionEntry, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if e.source == "skill" { skill_details(e, mut v, t); return }
     v.col("details", ui.Box { gap: 4.0, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 12.0 } }) { mut v =>
         if e.source != "builtin" { extension_detail(mut v, t, "name", "名称", e.name) }
         extension_detail(mut v, t, "identity", "标识", extension_entry_id(e))
@@ -872,7 +894,8 @@ priv fn extension_row(s: State, e: ExtensionEntry, expanded: bool, i: u64, count
         if provider_entry(e) {
             extension_provider_link(s, e, mut v, t)
         } else if extension_can_toggle(e) {
-            toggle_switch(s, mut v, "toggle:$eid", e.enabled, name, t, control(.ToggleExtension { id: eid.clone() }))
+            toggle_switch(s, mut v, "toggle:$eid", e.enabled, name, t,
+                extension_nav(.Switch { id: eid.clone(), revision: s.controls.ext_revision }))
         } else {
             v.row("state", ui.Box { w: .Fixed { pt: 38.0 }, align: .Center, justify: .Center }) { mut v =>
                 if extension_issue(e) {
@@ -889,14 +912,35 @@ priv fn extension_row(s: State, e: ExtensionEntry, expanded: bool, i: u64, count
     if expanded { extension_details(e, mut v, t) }
 }
 
+priv fn extension_back(mgr: ExtensionManagerState, root: ui.Id) -> ExtensionNavigation {
+    if mgr.page == .Catalog {
+        let target = if extension_row_origin(mgr, mgr.expanded) is .Some(row) { row.child("info") }
+            else { root.child("search-bar").child("search").child("query") }
+        return .Close { target }
+    }
+    if mgr.page == .Provider { return .ProviderBack { id: mgr.provider_entry.clone() } }
+    if mgr.page == .Install && !mgr.picker.ticket.is_empty() {
+        let scan = root.child("pkg-installer").child("pi-import-row").child("scan-pi")
+        return .EndImport { ticket: mgr.picker.ticket.clone(), target: scan }
+    }
+    let target = root.child("search-bar").child(if mgr.page == .Install { "install" } else { "manage" })
+    .Page { page: .Catalog, target }
+}
+
+priv fn extension_rail(s: State) -> (Msg, str) {
+    let mgr = s.ext_manager
+    if !extension_home(s) { return (control(.ToggleExtManager), "扩展与技能") }
+    if mgr.page == .Catalog && mgr.expanded.is_empty() { return (control(.ToggleExtManager), "返回对话") }
+    let root = ui.key("root").child("body").child("settings").child("ext-manager")
+    let label = if mgr.page == .Catalog { "收起详情" }
+        else if mgr.page == .Install && !mgr.picker.ticket.is_empty() { "返回安装" } else { "返回列表" }
+    (Msg.ExtensionNavigation { action: extension_back(mgr, root), rail: true }, label)
+}
+
 priv fn extension_page_header(s: State, mgr: ExtensionManagerState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let install = mgr.page == .Install
-    let origin = v.scope_id().child("search-bar").child(if install { "install" } else { "manage" })
     let picking = install && !mgr.picker.ticket.is_empty()
-    let scan = v.scope_id().child("pkg-installer").child("pi-import-row").child("scan-pi")
-    let back = if picking { extension_nav(.EndImport { ticket: mgr.picker.ticket.clone(), target: scan }) }
-        else if mgr.page == .Provider { extension_nav(.ProviderBack { id: mgr.provider_entry.clone() }) }
-        else { extension_nav(.Page { page: .Catalog, target: origin }) }
+    let back = extension_nav(extension_back(mgr, v.scope_id()))
     if mgr.page == .Provider && s.setup.stage is .Confirm {
         v.key(.Escape, ui.Mods {}, Msg.Keychain { action: .Cancel { ticket: s.setup.ticket } })
     } else { v.key(.Escape, ui.Mods {}, back.clone()) }
@@ -935,7 +979,10 @@ priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.V
             if results.rows.is_empty() {
                 v.row("empty", ui.Box { pad: ui.Insets.xy(16.0, 18.0), align: .Center }) { mut v =>
                     let msg = if mgr.entries.is_empty() && !s.online { "连接服务后读取扩展列表" }
-                        else if mgr.entries.is_empty() { "正在读取扩展列表…" }
+                        else if mgr.entries.is_empty() && s.controls.pending_rpc.any(|r: agent.Request| -> bool { r.op == "extensions_list" }) {
+                            "正在读取扩展列表…"
+                        } else if mgr.entries.is_empty() { "未能读取扩展列表，请刷新重试。" }
+                        else if mgr.source_filter == "skill" && !mgr.skill_note.is_empty() { mgr.skill_note.clone() }
                         else if !mgr.query.trim().is_empty() { "没有匹配的扩展或技能" }
                         else if mgr.only_errors { "没有异常或待信任的扩展" }
                         else if results.selected == "mine" { "还没有添加插件，点「安装」添加或导入。" }

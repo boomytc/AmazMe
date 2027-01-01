@@ -17,7 +17,10 @@ priv fn remember_folder(mut s: State, folder: str, root: str) {
         switch_right_session(mut s)
     }
     s.book.selection = SelectedFolder { folder: folder.clone(), root: root.clone() }
-    if s.book.session.is_empty() { sync_voice_destination(mut s) }
+    if s.book.session.is_empty() {
+        reset_extension_scope(mut s)
+        sync_voice_destination(mut s)
+    }
     s.dirty = true
 }
 

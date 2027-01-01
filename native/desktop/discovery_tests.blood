@@ -58,13 +58,13 @@ test "preview and insertion are inert on a selected project before the first sen
     chat_received(mut s, list, s.revision, project_catalog(), 1)
     act(mut s, browse(.Select { tab: "list" }))
     assert s.inspector.tab == "resources" && s.inspector.pending.is_none()
-    act(mut s, browse(.Resource { name: "/prompt:release" }))
+    act(mut s, resource_control(s, "/prompt:release", .Preview))
     let .Some(read) = chat_request(s, 2) else { assert false; return }
     assert read.op == "expand" && read.text == "/prompt:release" && read.seal == list.seal
     assert read.folder == list.folder && read.session.is_empty() && read.id.is_empty()
     chat_received(mut s, read, s.revision, agent.Reply { status: "ok", message: "只读样例正文" }, 3)
     assert s.inspector.resources.doc.source == "只读样例正文" && !std.json.encode(s.book).contains("只读样例正文")
-    act(mut s, browse(.UseResource { name: "/prompt:release" }))
+    act(mut s, resource_control(s, "/prompt:release", .Insert))
     assert !inspecting(s) && s.note.doc.text() == "/prompt:release 保留参数"
     assert s.book.session.is_empty() && !blocked(s) && draft_for(s.book) == s.note.doc.text()
     // The first explicit send must still verify the project selected by the user.
@@ -91,18 +91,18 @@ test "root changes, cancelled previews and malformed commands cannot populate th
     items.entries.push(agent.Inspection { kind: "skill", path: "/skill:cmd arg" })
     chat_received(mut s, list, s.revision, items, 4)
     assert s.inspector.resources.all.len() == 2
-    act(mut s, browse(.Resource { name: "/skill:review-code" }))
+    act(mut s, resource_control(s, "/skill:review-code", .Preview))
     let .Some(first) = chat_request(s, 5) else { assert false; return }
     let current = s.revision
     act(mut s, browse(.Back))
     chat_received(mut s, first, current, agent.Reply { status: "offline" }, 6)
     assert s.online && s.inspector.resources.doc.source.is_empty()
-    act(mut s, browse(.Resource { name: "/skill:review-code" }))
+    act(mut s, resource_control(s, "/skill:review-code", .Preview))
     let .Some(next) = chat_request(s, 7) else { assert false; return }
     let latest = s.revision
     remember_folder(mut s, "/demo", "1:100")
     chat_received(mut s, next, latest, agent.Reply { status: "ok", message: "过期内容" }, 8)
-    act(mut s, browse(.UseResource { name: "/skill:review-code" }))
+    act(mut s, resource_control(s, "/skill:review-code", .Insert))
     assert !inspecting(s) && s.inspector.resources.all.is_empty() && s.inspector.resources.doc.source.is_empty()
     assert s.note.doc.text() == "/技能" && !blocked(s)
 }

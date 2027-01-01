@@ -1,0 +1,21 @@
+namespace providers
+
+// Earlier releases persisted one undifferentiated key for a command. Keep
+// that choice as an inherited default. New edits affect just one source.
+pub fn skill_default(prefs: ExtensionPrefs, tag: str) -> bool {
+    is_extension_enabled(prefs, "skill.$tag")
+}
+
+pub fn skill_key(root: str, tag: str, personal: bool) -> str {
+    if personal { "skill.local.$tag" } else { "skill.project.$root.$tag" }
+}
+
+// Losing a disabled project file must not enable its personal namesake.
+pub fn project_skill_disabled(prefs: ExtensionPrefs, root: str, tag: str) -> bool {
+    prefs.disabled_ids.contains(skill_key(root, tag, false))
+}
+
+pub fn skill_enabled(prefs: ExtensionPrefs, root: str, tag: str, personal: bool) -> bool {
+    if personal && project_skill_disabled(prefs, root, tag) { return false }
+    is_extension_enabled_with_default(prefs, skill_key(root, tag, personal), skill_default(prefs, tag))
+}

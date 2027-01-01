@@ -258,6 +258,13 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         paused_reference_controls(s, mut v, t)
         return
     }
+    let skill_error = skill_send_error(s, s.note.doc.text())
+    if ordinary && !in_ime && !pending && !active && !local_command && s.voice.phase == .Idle &&
+        s.note.references.is_empty() && attached(s) == 0 && s.media_preview.items.is_empty() &&
+        !skill_error.is_empty() && !(s.conversation.view is .Some(c) && c.archived) {
+        paused_skill_controls(s, mut v, t, skill_error)
+        return
+    }
     let refs = ordinary && !in_ime && !s.note.references.is_empty() && references_enabled(s)
     let detach = ordinary && !in_ime && !active && attached(s) > 0
     let followup = ordinary && !in_ime && !pending && active && !voice_holds_draft(s.voice) && !has_draft_images(s.media_preview) &&
@@ -387,6 +394,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
                 else if s.voice.phase != .Idle { "请等待语音识别完成或取消录音" }
                 else if s.voice.manual_edit_conflict { "请先插入或丢弃语音稿" }
                 else if refs && !reference_send_error(s).is_empty() { reference_send_error(s) }
+                else if !skill_error.is_empty() { skill_error.clone() }
                 else if s.book.command_enter { "⌘回车" } else { "回车发送，⇧回车换行" }
             let key = if active { run_control(s, "stop") } else { run_control(s, "send", true) }
             guarded_icon_button(mut v, key, if active { .Stop } else { .ArrowUp }, if active { "停止" } else { "发送" }, t,
