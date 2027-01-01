@@ -1,0 +1,210 @@
+namespace agentdb
+
+// Scan the selected branch in bounded key ranges. The local store also
+// contains forks and internal messages, neither of which can be a source
+// of previews for the selected conversation.
+priv const TURN_BATCH: u64 = 32
+priv const TURN_SCAN: u64 = 128
+// Even a pre-marks database can finish a turn begun at the scan boundary
+// (up to 128 rounds of one response and 32 tool receipts). Only the role
+// is needed for these extra keys, never a transcript of tool payloads.
+priv const TURN_KEY_LIMIT: u64 = TURN_SCAN + 128 * 33
+
+priv fn turn_navigation(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !agentcore.identifier(req.branch) || req.text.len() > 16_384 || req.offset != 0 ||
+        !req.expected.is_empty() || req.after != 0 { return refusal("invalid") }
+    let s = load(mut db, req.session)?
+    let v = s.view
+    if v.seq == 0 { return refusal("missing") }
+    if !agent.turn_session(v) || key_material(std.text.ascii_lower_str(v.id)) ||
+        key_material(std.text.ascii_lower_str(v.branch)) {
+        return agent.Reply { status: "denied", message: "仅可查看主会话的对话记录。" }
+    }
+    if v.branch != req.branch || !exists(mut db, v.id, req.branch)? { return refusal("conflict") }
+    if req.op == "turn_locate" {
+        if req.at == 0 || !req.text.is_empty() { return refusal("invalid") }
+        return locate_turn(mut db, v, req.at)?
+    }
+    if req.at != 0 { return refusal("invalid") }
+    let q = std.json.decode<agent.TurnQuery>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if q.query.len() > agent.TURN_QUERY_BYTES || q.query.contains("\0") || q.limit == 0 || q.limit > agent.PAGE ||
+        q.before > v.seq + 1 || q.bookmarks.len() > agent.TURN_BOOKMARK_LIMIT { return refusal("invalid") }
+    let marks = Set.new<u64>()
+    for seq in q.bookmarks {
+        if seq == 0 || seq > std.i64.MAX.to_u64() { return refusal("invalid") }
+        let _ = marks.insert(seq)
+    }
+    turn_index(mut db, v, q, marks)?
+}
+
+// File snapshots and quoted originals are appended inside the user text.
+// Discard them before searching, even if the match lies beyond the excerpt.
+priv fn turn_text(m: agent.Message) -> str {
+    if m.reference_hidden == .Some(true) || !m.calls.is_empty() ||
+        m.run.starts_with("plugin-user-") || m.run.starts_with("plugin-turn-") ||
+        m.run.starts_with("plugin-cont-") || m.run.starts_with("sched-") { return "" }
+    let body = m.text.trim()
+    if m.role == "user" {
+        if body.is_empty() && !m.images.is_empty() { return "图片提问" }
+        if body.starts_with("只读任务计划\n[") || body.starts_with("文件快照  ") ||
+            (body.starts_with("引用 \"") && body.contains("\n> ")) { return "" }
+        for marker in ["\n文件快照  ", "\n\n引用 \""] {
+            if (try body.find(marker)) is .Ok(at) { body = body[0..at].trim() }
+        }
+    }
+    if key_material(std.text.ascii_lower_str(body)) { return "" }
+    move body
+}
+
+priv fn turn_message(mut db: bsqlite.Database, sid: str, seq: u64, mut bytes: u64)
+    -> agent.Message needs { std.sys.Fs } fails { bsqlite.Error } {
+    let row = db.query_params("SELECT body FROM messages WHERE sid=? AND seq=?", [text(sid), num(seq)])?
+    let raw = cell(row, 0, 0)?
+    bytes += raw.len()
+    let m = decode<agent.Message>(raw)?
+    if m.seq != seq { fail .Corrupt }
+    move m
+}
+
+priv fn turn_entry(mut db: bsqlite.Database, sid: str, prompt: agent.Message, candidate: u64, needle: str, mut bytes: u64)
+    -> Option<agent.TurnEntry> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let question = turn_text(prompt)
+    if question.is_empty() { return .None }
+    let answer = ""
+    if candidate != 0 {
+        let m = turn_message(mut db, sid, candidate, mut bytes)?
+        if m.role == "assistant" { answer = turn_text(m) }
+    }
+    let qpos = std.text.ascii_lower_str(question).find(needle) ?? question.len()
+    let apos = std.text.ascii_lower_str(answer).find(needle) ?? answer.len()
+    if !needle.is_empty() && qpos == question.len() && apos == answer.len() { return .None }
+    .Some(agent.TurnEntry {
+        seq: prompt.seq, question: fragment(question, if qpos == question.len() { 0 } else { qpos }, needle.len())
+        answer_seq: if answer.is_empty() { 0 } else { candidate }
+        answer: fragment(answer, if apos == answer.len() { 0 } else { apos }, needle.len())
+    })
+}
+
+// Jump over long tool groups or long gaps between bookmarks. Forks share
+// the marks table. A miss in this bounded range merely disables the skip.
+priv fn adjacent_prompt(mut db: bsqlite.Database, v: agent.Session, at: u64, newer: bool)
+    -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let op = if newer { ">" } else { "<" }
+    let order = if newer { "ASC" } else { "DESC" }
+    let rows = db.query_params("""
+        SELECT a.seq FROM (
+            SELECT sid,seq FROM context_marks WHERE sid=? AND role='user' AND seq $op ?
+            ORDER BY seq $order LIMIT 16
+        ) a JOIN history h ON h.sid=a.sid AND h.seq=a.seq AND h.branch=?
+        ORDER BY a.seq $order LIMIT 1
+        """, [text(v.id), num(at), text(v.branch)])?
+    if rows.is_empty() { 0 } else { integer(rows, 0, 0)? }
+}
+
+priv fn newest_bookmark(marks: Set<u64>, upper: u64) -> u64 {
+    let at = 0u64
+    for seq in marks.items_view() { if seq <= upper && seq > at { at = seq } }
+    at
+}
+
+priv fn turn_index(mut db: bsqlite.Database, v: agent.Session, q: agent.TurnQuery, marks: Set<u64>)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let page = agent.TurnPage { session: v.id.clone(), branch: v.branch.clone() }
+    let needle = std.text.ascii_lower_str(q.query.trim())
+    // Old databases predate user context marks. Only the prefix before
+    // the first mark needs to inspect roles in the original message bodies.
+    let first = db.query_params("SELECT seq FROM context_marks WHERE sid=? AND role='user' ORDER BY seq LIMIT 1", [text(v.id)])?
+    let legacy = if first.is_empty() { v.seq + 1 } else { integer(first, 0, 0)? }
+    let upper = if q.before == 0 { v.seq } else { q.before - 1 }
+    let answer = 0u64
+    let scanned = 0u64
+    let bytes = 0u64
+    let next = 0u64
+    while upper > 0 {
+        if q.bookmarks_only && answer == 0 {
+            let top = newest_bookmark(marks, upper)
+            if top == 0 { break }
+            if top >= legacy && upper - top > TURN_BATCH {
+                let end = adjacent_prompt(mut db, v, top, true)?
+                if end != 0 { upper = std.num.min(upper, end - 1) }
+            }
+        }
+        // LIMIT applies before joining. A broad join can scan every fork
+        // and pulling all bodies would read unrelated large tool responses.
+        let old = upper < legacy
+        let table = if old { "messages" } else { "context_marks" }
+        let column = if old { "json_extract(a.body,'$.role')" } else { "COALESCE(a.role,'')" }
+        let rows = db.query_params("""
+            SELECT h.seq,$column FROM (
+                SELECT sid,seq FROM history WHERE sid=? AND branch=? AND seq<=?
+                ORDER BY seq DESC LIMIT ?
+            ) h LEFT JOIN $table a ON h.sid=a.sid AND h.seq=a.seq ORDER BY h.seq DESC
+            """, [text(v.id), text(v.branch), num(upper), num(TURN_BATCH + 1)])?
+        for i in 0..std.num.min(rows.len(), TURN_BATCH) {
+            let seq = integer(rows, i, 0)?
+            if seq == 0 || seq > upper { fail .Corrupt }
+            upper = seq - 1
+            scanned += 1
+            // At most one batch straddles the first recorded user mark.
+            let role = if !old && seq < legacy { turn_message(mut db, v.id, seq, mut bytes)?.role.clone() }
+                else { cell(rows, i, 1)? }
+            if role != "user" {
+                if role != "summary" && answer == 0 { answer = seq }
+                continue
+            }
+            if !q.bookmarks_only || marks.contains(seq) {
+                let m = turn_message(mut db, v.id, seq, mut bytes)?
+                if m.role != "user" { fail .Corrupt }
+                if turn_entry(mut db, v.id, m, answer, needle, mut bytes)? is .Some(entry) { page.entries.push(entry.clone()) }
+            }
+            // Hidden questions still separate turns. Stop on a boundary to
+            // keep the previous question paired with its answer on resume.
+            answer = 0
+            if scanned >= TURN_SCAN || bytes >= SCAN_BYTES || page.entries.len() == q.limit {
+                if i + 1 < rows.len() && (!q.bookmarks_only || newest_bookmark(marks, upper) > 0) { next = seq }
+                return agent.Reply { status: "ok", seq: v.seq, content: std.json.encode(page), more: next != 0, next }
+            }
+        }
+        if rows.len() <= TURN_BATCH { break }
+        if scanned >= TURN_KEY_LIMIT {
+            next = upper + 1
+            break
+        }
+        if answer != 0 && upper >= legacy {
+            let prompt = adjacent_prompt(mut db, v, upper + 1, false)?
+            if prompt != 0 { upper = prompt }
+        }
+    }
+    agent.Reply { status: "ok", seq: v.seq, content: std.json.encode(page), more: next != 0, next }
+}
+
+// Pick a message anchor, never an estimated page offset. Let show construct
+// the current controls, stamps, older-page flag and actual head for watch.
+priv fn locate_turn(mut db: bsqlite.Database, v: agent.Session, target: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("""
+        SELECT h.seq,length(CAST(m.body AS BLOB)) FROM (
+            SELECT sid,seq FROM history WHERE sid=? AND branch=? AND seq>=?
+            ORDER BY seq LIMIT ?
+        ) h JOIN messages m ON m.sid=h.sid AND m.seq=h.seq ORDER BY h.seq
+        """, [text(v.id), text(v.branch), num(target), num(agent.PAGE)])?
+    if rows.is_empty() || integer(rows, 0, 0)? != target { return refusal("missing") }
+    let bytes = 0u64
+    let m = turn_message(mut db, v.id, target, mut bytes)?
+    if m.role != "user" || turn_text(m).is_empty() { return refusal("missing") }
+    let anchor = target
+    bytes += 1
+    for i in 1..rows.len() {
+        bytes += integer(rows, i, 1)? + 1
+        if bytes > 6_000_000 { break }
+        anchor = integer(rows, i, 0)?
+    }
+    let req = agent.Request { op: "show", session: v.id.clone(), branch: v.branch.clone(), at: anchor }
+    let page = show(mut db, req)?
+    if page.status != "ok" { return move page }
+    for item in page.messages { if item.seq == target { return move page } }
+    // An unusually large live session view can further shorten a page.
+    req.at = target
+    show(mut db, req)?
+}

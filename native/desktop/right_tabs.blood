@@ -53,7 +53,7 @@ priv fn save_tabs(mut book: Book, move tabs: RightTabs) {
 priv fn valid_tab(session: str, key: str) -> bool {
     key == "overview" || key == "changes" || key == "activity" ||
         (key.starts_with("plugin:") && key.len() > 9 && key[7..key.len()].contains(":")) ||
-        (!session.is_empty() && (key == "list" || key == "details")) ||
+        (!session.is_empty() && (key == "list" || key == "details" || key == "questions")) ||
         (!session.is_empty() && key.starts_with("file:") && agent.relative_source(key[5..key.len()].clone()))
 }
 
@@ -79,6 +79,7 @@ priv fn normalize_tabs(mut book: Book) {
 }
 
 priv fn switch_right_session(mut s: State) {
+    reset_turns(mut s)
     s.side_search = SideSearch {}
     s.controls.draft_tabs = .None
     s.controls.synced_session = ""
@@ -135,6 +136,7 @@ priv fn tab_title(key: str) -> str {
         "activity" => "活动"
         "list" => "文件"
         "details" => "管理"
+        "questions" => "问答"
         "artifacts" => "成果"
         "resources" => "技能"
         _ => if key.starts_with("file:") { visible_name(project(key[5..key.len()].clone())) }
@@ -151,6 +153,7 @@ priv fn tab_icon(key: str) -> icons.Symbol {
         "activity" => .Clock
         "list" => .Folder
         "details" => .More
+        "questions" => .List
         "artifacts" => .Box
         "resources" => .Book
         _ => if key.starts_with("plugin:") { .Layers } else if key.starts_with("dir:") { .Folder } else { .File }

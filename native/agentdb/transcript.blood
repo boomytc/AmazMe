@@ -88,10 +88,12 @@ priv fn show(mut db: bsqlite.Database, req: agent.Request)
         if req.branch != v.branch || req.at > v.seq {
             return agent.Reply { status: "conflict", seq: v.seq }
         }
+        // Bind the same branch twice. Correlating the head lookup with
+        // the anchor row makes the locked engine scan the entire branch.
         let row = db.query_params("""
-            SELECT (SELECT seq FROM history WHERE sid=h.sid AND branch=h.branch ORDER BY seq DESC LIMIT 1)
-            FROM history h WHERE sid=? AND branch=? AND seq=?
-            """, [text(v.id),text(branch),num(req.at)])?
+            SELECT (SELECT seq FROM history WHERE sid=? AND branch=? ORDER BY seq DESC LIMIT 1)
+            FROM history WHERE sid=? AND branch=? AND seq=?
+            """, [text(v.id),text(branch),text(v.id),text(branch),num(req.at)])?
         if row.is_empty() { return agent.Reply { status: "conflict", seq: v.seq } }
         head = integer(row, 0, 0)?
     }

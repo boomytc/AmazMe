@@ -135,7 +135,8 @@ private func info() {
     if let window = element(ax, kAXFocusedWindowAttribute) ?? element(ax, kAXMainWindowAttribute) {
         var rows: [[String: String]] = []
         func append(_ node: AXUIElement, depth: Int) {
-            guard depth <= 12, rows.count < 128 else { return }
+            // A three-column window includes the virtualized transcript before the inspector.
+            guard depth <= 12, rows.count < 320 else { return }
             rows.append(summary(node))
             let children = attribute(node, kAXChildrenAttribute) as? [AXUIElement] ?? []
             for child in children.prefix(64) { append(child, depth: depth + 1) }
@@ -228,6 +229,8 @@ case "cmd-f": send(3, .maskCommand)
 case "cmd-j": send(38, .maskCommand)
 case "cmd-r": send(15, .maskCommand)
 case "cmd-shift-a": send(0, [.maskCommand, .maskShift])
+case "cmd-shift-o": send(31, [.maskCommand, .maskShift])
+case "cmd-d": send(2, .maskCommand)
 case "ctrl-c": send(8, .maskControl)
 case "tab": send(48)
 case "opt-tab": send(48, .maskAlternate)

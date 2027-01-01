@@ -71,8 +71,9 @@ priv fn add_plugin_choices(s: State, q: str, mut out: Vec<SideChoice>) {
 priv fn side_choices(s: State) -> Vec<SideChoice> {
     let q = std.text.lower(s.side_search.query.trim())
     let out = Vec.new<SideChoice>()
-    for key in ["changes", "activity", "overview", "list", "artifacts", "resources"] {
-        if s.book.folder.is_empty() && key != "overview" { continue }
+    for key in ["changes", "activity", "overview", "list", "artifacts", "resources", "questions"] {
+        if key == "questions" && !turn_destination(s) { continue }
+        if s.book.folder.is_empty() && key != "overview" && key != "questions" { continue }
         if s.book.session.is_empty() && (key == "artifacts" || key == "activity" ||
             (key == "list" && !draft_project_bound(s.book))) { continue }
         let alias = match key {
@@ -81,6 +82,7 @@ priv fn side_choices(s: State) -> Vec<SideChoice> {
             "activity" => "tasks 用量 任务"
             "artifacts" => "outputs 产物"
             "resources" => "skills 模板"
+            "questions" => "turns bookmark 书签 提问 回答 索引"
             _ => "项目"
         }
         if q.is_empty() || tab_title(key).contains(q) || key.starts_with(q) || alias.contains(q) {

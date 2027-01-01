@@ -1,0 +1,32 @@
+namespace service
+
+test "turn navigation stays local and read-only under every remote scope" {
+    for op in ["turn_index", "turn_locate"] {
+        let req = agent.Request { op: op.clone(), session: "s", branch: "main" }
+        assert !agent.request_mutates(req) && wire.agent_operation(req) == "agent"
+        assert !remote_read_allowed(req)
+        for scope in ["readonly", "approve", "approve_and_send"] { assert !remote_op_allowed(scope, req) }
+    }
+}
+
+test "local turn navigation never starts a worker or sends plugin and session notifications" {
+    provide { std.sys.SystemEnv, std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc } {
+        let a = Assistant {
+            db: agentdb.open("/turn-service.db")?, plugins: new_plugin_manager("/demo")
+            home: "/demo", bin: "", steps: Vec.new<Attempt>(), wake: false
+        }
+        defer close_assistant(move a)
+        let setup = agent.Request { op: "create", id: "open", session: "s", folder: "/demo" }
+        assert agentdb.request(mut a.db, setup, 1, "root")?.status == "ok"
+        let ask = agent.Request { op: "send", id: "r", session: "s", text: "待处理" }
+        assert agentdb.request(mut a.db, ask, 2)?.status == "ok"
+        let req = agent.Request { op: "turn_index", session: "s", branch: "main", text: std.json.encode(agent.TurnQuery {}) }
+        let index = command(mut a, req)?
+        assert index.status == "ok"
+        let entry = std.json.decode<agent.TurnPage>(index.content)?.entries[0]
+        let locate = agent.Request { op: "turn_locate", session: "s", branch: "main", at: entry.seq }
+        let page = command(mut a, locate)?
+        assert page.status == "ok" && page.messages[0].text == ask.text && page.seq == index.seq
+        assert !a.wake && a.steps.is_empty() && a.notices.is_empty() && a.plugins.sup.list_running_keys().is_empty()
+    }
+}

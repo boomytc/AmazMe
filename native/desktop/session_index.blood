@@ -1,6 +1,6 @@
 namespace desktop
 
-// Retain previously saved bookmarks when updating other workspace preferences.
+// Device-local message identities only. Never serialize previews or queries.
 @derive(std.Json, Eq)
 priv struct TurnBookmark {
     session: str

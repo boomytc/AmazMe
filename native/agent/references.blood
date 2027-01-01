@@ -56,10 +56,14 @@ pub fn reference_tool(name: str) -> bool {
     name == "session_recent" || name == "session_search" || name == "session_read"
 }
 
-pub fn reference_session(c: Session) -> bool {
-    !c.id.is_empty() && !c.archived && !c.readonly && !c.review && c.parent.is_empty() && c.origin.is_empty() &&
+// Archived main conversations may be browsed locally but cannot be granted
+// to another session. Exclude synthetic and read-only contexts in both cases.
+pub fn turn_session(c: Session) -> bool {
+    !c.id.is_empty() && !c.readonly && !c.review && c.parent.is_empty() && c.origin.is_empty() &&
         !c.id.starts_with("member-") && !c.id.starts_with("am-author-")
 }
+
+pub fn reference_session(c: Session) -> bool { !c.archived && turn_session(c) }
 
 pub fn reference_token(title: str) -> str {
     let label = ""

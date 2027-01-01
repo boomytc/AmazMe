@@ -494,6 +494,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
             }
             runner.invalidate_all()
         }
+        if sync_turns(mut s) { runner.invalidate_all() }
         key_recheck(mut s)
         if s.safety.skip_settings && settings_only(s) { return 0 }
         if s.safety.export {

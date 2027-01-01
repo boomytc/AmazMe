@@ -20,6 +20,7 @@ priv fn right_sidebar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             }
             return
         }
+        if tab == "questions" { turn_navigator(s, mut v, t); return }
         if tab == "list" { right_directory(s, mut v, t); return }
         if tab.starts_with("file:") || (tab == "changes" && !s.side_search.preview.op.is_empty()) { right_file(s, mut v, t); return }
         v.scroll("right-body:$tab", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.all(18.0) }) { mut v =>
@@ -745,7 +746,9 @@ priv fn all_shortcuts() -> Vec<ShortcutItem> {
         ShortcutItem { category: "nav", title: "快捷键速查表", desc: "直接打开本页并检索所有快捷键", keys: "⌘ /" }
         ShortcutItem { category: "nav", title: "搜索侧栏会话", desc: "按标题或项目路径过滤会话列表", keys: "⌘ F" }
         ShortcutItem { category: "nav", title: "切换最近会话", desc: "按标题、项目路径或分支筛选，回车切换", keys: "⌥ Tab" }
-        ShortcutItem { category: "nav", title: "查找对话正文", desc: "在当前会话全部消息中全文检索", keys: "⌘ ⌥ F" }
+        ShortcutItem { category: "nav", title: "浏览问答", desc: "搜索当前分支的提问和回答，回车跳转", keys: "⌘ ⇧ O" }
+        ShortcutItem { category: "nav", title: "切换书签", desc: "在问答搜索框中收藏或移除当前提问", keys: "⌘ D" }
+        ShortcutItem { category: "nav", title: "查找对话正文", desc: "搜索本机各会话的消息，包含已归档会话", keys: "⌘ ⌥ F" }
         ShortcutItem { category: "nav", title: "快速查看待处理", desc: "跳转至等待审批、回答或核实的会话", keys: "⌘ ⇧ A" }
         ShortcutItem { category: "nav", title: "对话分支面板", desc: "查看、切换或创建当前会话分支", keys: "⌘ B" }
         ShortcutItem { category: "editor", title: "按文件名查找", desc: "打开工作区文件快速跳转列表", keys: "⌘ P" }
@@ -1777,6 +1780,11 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
                     confirm_label: "永久删除"
                     request: .Some(agent.Request { op: "delete", session: c.id.clone() })
                 }))
+        }
+        if turn_destination(s) {
+            icon_pill(mut v, "questions", .List, "浏览问答", t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) },
+                turn_msg(s.revision, .Open))
+            hint_for(mut v, "浏览问答和书签  ⌘⇧O", t, "questions")
         }
         if !c.goal.is_empty() || !c.evidence.is_empty() || c.verified {
             bloodlineui.divider(mut v, "goal-edge", t, false)

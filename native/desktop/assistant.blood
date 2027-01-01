@@ -412,7 +412,7 @@ priv fn is_empty_session(s: State, c: agent.Session) -> bool {
         c.question.is_none()
 }
 
-priv fn conversation(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn conversation(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, turn_shift: f32 = 0.0) {
     if chat_welcome(s) { greeting(s, mut v, t); return }
     if inspecting(s) { workspace(s, mut v, t); return }
     if s.conversation.panel == "settings" { settings(s, mut v, t); return }
@@ -436,6 +436,6 @@ priv fn conversation(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             v.spacer("above-slash", .Fill, .Fill)
             return
         }
-        dialogue(s, mut v, t, c)
+        dialogue(s, mut v, t, c, turn_shift)
     } else { v.spacer("opening-session", .Fill, .Fill) }
 }

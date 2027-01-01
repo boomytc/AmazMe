@@ -1,0 +1,173 @@
+namespace desktop
+
+priv const TURN_ROW: f32 = 61.0
+priv const TURN_PAD: f32 = 12.0
+priv const TURN_LIST_GAP: f32 = 8.0
+priv const TURN_HEADING: f32 = 30.0
+priv const TURN_SEARCH: f32 = 34.0
+priv const TURN_FOOTER: f32 = 26.0
+
+priv fn turn_search(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let n = s.turns
+    let ticket = n.ticket
+    let seq = if n.cursor < n.entries.len() { n.entries[n.cursor].seq } else { 0u64 }
+    let saved = n.saved
+    let focus = s.side_search.focused
+    v.row("search", ui.Box { h: .Fixed { pt: TURN_SEARCH }, align: .Center, gap: 6.0, pad: ui.Insets { left: 10.0, right: 4.0 },
+        style: v.style(ui.Style { radius: 12.0, squircle: true, corners: .Squircle, bg: .Some(bloodlineui.color(t.panel)),
+            border_w: 1.0, border: .Some(if focus { ui.Color.from_rgb(t.accent, 0.48) } else { glass_hairline(t) }) })
+    }) { mut v =>
+        icons.icon(mut v, "icon", .Search, 15.0, t.muted)
+        v.field("query", if saved { "搜索书签" } else { "搜索提问和回答" }, n.query, ui.FieldSpec {
+            h: .Fixed { pt: 24.0 }, style: v.style(ui.Style { font: ui.Font { size_pt: 13.5 },
+                color: .Some(bloodlineui.color(if n.query.is_empty() { t.muted } else { t.text })),
+                caret_ink: .Some(bloodlineui.color(t.accent)), bg: .Some(ui.Color.clear()),
+                hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(2.0, 0.0) })
+        }) { move value => turn_msg(ticket, .Search { text: move value }) }
+        v.on_input { move ev =>
+            if ev.kind is .Focus { return .Send(turn_msg(ticket, .Focus)) }
+            if ev.kind is .Blur { return .Send(turn_msg(ticket, .Blur)) }
+            if ev.mods.ctrl || ev.mods.opt || ev.mods.shift { return .Pass }
+            if ev.mods.cmd {
+                if ev.kind is .Key { key: .Char { ch: 'd' }, repeat: false } && seq > 0 {
+                    return .Send(turn_msg(ticket, .Mark { seq }))
+                }
+                if ev.kind is .Key { key: .Enter, .. } { return .Take }
+                return .Pass
+            }
+            match ev.kind {
+                .Key { key: .Up, .. } => .Send(turn_msg(ticket, .Step { down: false }))
+                .Key { key: .Down, .. } => .Send(turn_msg(ticket, .Step { down: true }))
+                .Key { key: .Home, .. } => .Send(turn_msg(ticket, .Step { down: false, edge: true }))
+                .Key { key: .End, .. } => .Send(turn_msg(ticket, .Step { down: true, edge: true }))
+                .Key { key: .PageUp, repeat: false } => .Send(turn_msg(ticket, .Page { older: false }))
+                .Key { key: .PageDown, repeat: false } => .Send(turn_msg(ticket, .Page { older: true }))
+                .Key { key: .Escape, repeat: false } => .Send(turn_msg(ticket, .Back))
+                .Key { key: .Enter, repeat } => if repeat || seq == 0 { .Take } else { .Send(turn_msg(ticket, .Locate { seq })) }
+                _ => .Pass
+            }
+        }
+        let a = bloodlineui.Action { kind: .Ghost, height: 26.0 }
+        if !n.query.is_empty() {
+            icon_button(mut v, "clear", .Close, "清空关键词", t, a, turn_msg(ticket, .Back))
+        }
+        icon_button(mut v, "saved", if saved { .BookmarkFilled } else { .Bookmark }, if saved { "显示全部问答" } else { "只看书签" }, t,
+            bloodlineui.Action { selected: saved, ..a }, turn_msg(ticket, .Saved))
+    }
+}
+
+priv fn turn_item(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f32, i: u64, pitch: f32) {
+    let n = s.turns
+    let row = n.entries[i]
+    let active = i == n.cursor
+    let marked = s.book.bookmarks.contains(turn_mark(s.book, row.seq))
+    let term = excerpt_term(n.query)
+    let title = ui.Font { size_pt: 13.5, face: ui.FACE_MEDIUM }
+    let font = ui.Font { size_pt: 12.5 }
+    let question = excerpt_snippet(mut v, if row.question.is_empty() { "图片提问" } else { row.question }, term, width - 55.0, title)
+    let answer = if row.answer.is_empty() { "暂无回答" } else { excerpt_snippet(mut v, row.answer, term, width - 55.0, font) }
+    let owner = v.scope_id().child("turn:${row.seq}").child("jump")
+    let bg = bloodlineui.color(t.accent_soft)
+    let reply_ink = if active && icon_contrast(t.muted, t.accent_soft) < 4.5 { t.text } else { t.muted }
+    v.row("turn:${row.seq}", ui.Box { h: .Fixed { pt: pitch - 3.0 }, gap: 4.0, align: .Center, pad: ui.Insets { right: 5.0 },
+        style: v.style(ui.Style { radius: 10.0, squircle: true, corners: .Squircle,
+            bg: .Some(if active { bg } else { ui.Color.clear() }), hover_bg: .Some(if active { bg } else { glass_hover_bg(t) }) })
+    }) { mut v =>
+        v.col("jump", ui.Box { w: .Fill, h: .Fill, justify: .Center, gap: 4.0, pad: ui.Insets { left: 10.0 },
+            style: v.style(ui.Style { radius: 9.0, focus_for: owner }) }) { mut v =>
+            excerpt_copy(mut v, t, question, term, title)
+            v.col("reply", ui.Box { h: .Fixed { pt: 18.0 } }) { mut v =>
+                excerpt_copy(mut v, bloodlineui.Theme { text: reply_ink, ..t }, answer, term, font)
+            }
+        }
+        v.on_click(turn_msg(n.ticket, .Locate { seq: row.seq }))
+        v.describe_label("跳转到提问，$question，$answer")
+        v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "")
+        if question != row.question || (!row.answer.is_empty() && answer != row.answer) {
+            hint_for(mut v, if row.answer.is_empty() { row.question.clone() } else { "${row.question}\n${row.answer}" }, t, "jump")
+        }
+        let mark: icons.Symbol = if marked { .BookmarkFilled } else { .Bookmark }
+        let ink = if marked { t.accent } else { reply_ink }
+        icon_button(mut v, "bookmark", mark, if marked { "移除书签" } else { "添加书签" },
+            bloodlineui.Theme { text: ink, ..t }, bloodlineui.Action { kind: .Ghost, height: 28.0 },
+            turn_msg(n.ticket, .Mark { seq: row.seq }), "⌘D")
+        v.describe(ui.SELECTABLE | (if marked { ui.SELECTED } else { 0u8 }), "")
+    }
+}
+
+priv fn turn_footer(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let n = s.turns
+    let idle = n.pending.is_none()
+    let updated = s.conversation.view is .Some(c) && (n.run != c.run || n.phase != c.phase)
+    let a = bloodlineui.Action { kind: .Ghost, height: 26.0 }
+    v.row("footer", ui.Box { h: .Fixed { pt: TURN_FOOTER }, align: .Center, gap: 3.0 }) { mut v =>
+        let status = if !n.error.is_empty() { n.error.clone() }
+            else if n.pending is .Some(p) && p.op == "turn_locate" { "正在定位…" }
+            else if updated && idle { "有新内容" }
+            else if n.saved { "已收藏" }
+            else if n.entries.is_empty() { "" }
+            else { "↑↓ 选择   ↩ 跳转" }
+        line(mut v, "status", status, if n.error.is_empty() { t.muted } else { t.warning }, 12.0, false)
+        if !n.error.is_empty() || updated { v.describe_live_polite() }
+        v.spacer("space", .Fill, .Hug)
+        icon_button(mut v, "refresh", .Refresh, "重新加载问答", t, bloodlineui.Action { disabled: !idle, ..a }, turn_msg(n.ticket, .Refresh))
+        if n.next > 0 || !n.pages.is_empty() {
+            icon_button(mut v, "newer", .ChevronUp, "更新的提问", t, bloodlineui.Action { disabled: !idle || n.pages.is_empty(), ..a },
+                turn_msg(n.ticket, .Page { older: false }), "Page Up")
+            icon_button(mut v, "older", .ChevronDown, "更早的提问", t, bloodlineui.Action { disabled: !idle || n.next == 0, ..a },
+                turn_msg(n.ticket, .Page { older: true }), "Page Down")
+        }
+    }
+}
+
+priv fn turn_navigator(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let inline = inline_turns(s)
+    let width = if inline { content_width_for(s, v.width()) } else { RIGHT_SIDEBAR_WIDTH - TURN_PAD * 2.0 }
+    let room = turn_room(s, v.height())
+    let n = s.turns
+    let ticket = n.ticket
+    v.col("turns", ui.Box { h: .Fill, gap: TURN_LIST_GAP, pad: if inline { ui.Insets {} } else { ui.Insets.all(TURN_PAD) } }) { mut v =>
+        if inline {
+            v.row("heading", ui.Box { h: .Fixed { pt: TURN_HEADING }, align: .Center }) { mut v =>
+                line(mut v, "title", "问答", t.text, 16.0, true)
+                v.describe_heading()
+                v.spacer("space", .Fill, .Hug)
+                icon_button(mut v, "close", .Close, "返回对话", t, bloodlineui.Action { kind: .Ghost, height: 28.0 }, turn_msg(ticket, .Close), "Esc")
+            }
+        }
+        if !current_turns(s) {
+            body_text(mut v, "loading", if turn_destination(s) { "正在读取…" } else { "此会话暂不可用" }, t)
+            return
+        }
+        turn_search(s, mut v, t)
+        if n.entries.is_empty() {
+            v.col("empty", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
+                let note = if n.pending.is_some() { "正在查找…" } else if !n.error.is_empty() { "暂时无法查看问答" }
+                    else if n.next > 0 { "本页没有匹配项，可继续向前查找" } else if !n.query.trim().is_empty() { "没有匹配的问答" }
+                    else if n.saved { "此分支还没有书签" } else { "此分支还没有提问" }
+                line(mut v, "note", note, t.muted, 13.0, false)
+                v.describe_live_polite()
+            }
+        } else {
+            let count = n.entries.len()
+            let pitch = turn_stride(room)
+            let limit = std.f32.max(0.0, count.to_f32() * pitch - room)
+            let offset = std.f32.min(n.scroll, limit)
+            let at = visible_rows(count, offset, pitch, room)
+            v.list("results", ui.Box { h: .Fill }, at) { mut v =>
+                for i in at.first..at.end {
+                    v.col("row:$i", ui.Box { h: .Fixed { pt: pitch }, justify: .Center }) { mut v =>
+                        turn_item(s, mut v, t, width, i, pitch)
+                    }
+                }
+            }
+            v.on_input { move ev =>
+                if ev.kind is .Wheel { dy, .. } {
+                    return .Send(turn_msg(ticket, .Scroll { y: std.f32.min(limit, std.f32.max(0.0, offset + dy)) }))
+                }
+                .Pass
+            }
+        }
+        turn_footer(s, mut v, t)
+    }
+}

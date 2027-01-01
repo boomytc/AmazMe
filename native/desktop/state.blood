@@ -64,6 +64,7 @@ priv struct Book {
 
 priv enum Msg {
     Excerpt { epoch: u64, action: ExcerptAction }
+    Turns { ticket: u64, action: TurnAction }
     QuickSwitch { token: u64, action: SwitchAction }
     JobLog { session: str, revision: u64, generation: u64, action: LogAction }
     Projects { action: ProjectAction }
@@ -105,6 +106,7 @@ priv enum Msg {
 priv struct State {
     excerpts: Excerpts = Excerpts {}
     source_visit: Option<SourceVisit> = .None
+    turns: TurnNavigator = TurnNavigator {}
     reopen: Option<ReopenTarget> = .None
     creation: Option<NewProject> = .None
     projects: ProjectMenu = ProjectMenu {}
@@ -530,6 +532,10 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
 
 priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.source_visit.is_some() && !(msg is .Tick | .Blur | .Release | .Hint { .. }) { s.source_visit = .None }
+    if s.turns.pending is .Some(q) && q.op == "turn_locate" &&
+        !(msg is .Tick | .Release | .Blur | .Hint { .. } | .Turns { action: .Focus, .. } | .Turns { action: .Blur, .. }) {
+        s.turns.pending = .None
+    }
     if s.excerpts.open && !current_excerpt(s) { reset_excerpts(mut s) }
     if s.switcher.open && !switch_allowed(s) { close_switcher(mut s) }
     if msg is .QuickSwitch { token, action } { switch_action(mut s, token, action, mut cmds); return }
@@ -621,7 +627,8 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let picker_open = s.model_picker.open
     let context_open = s.context_monitor.open
     let catalog_open = s.model_picker.layer == "catalog"
-    let returning_panel = s.conversation.panel == "review" || in_settings(s)
+    let at_turns = showing_turns(s)
+    let returning_panel = s.conversation.panel == "review" || in_settings(s) || inline_turns(s)
     let was_answer = s.book.intent == "answer"
     if msg is .Edit { .. } | .Position { .. } | .Blur | .CancelMark { s.note.confirmation = .None }
     match msg {
@@ -641,6 +648,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ContextFocus { target } => focus_context(s.context_monitor, target, mut cmds)
         .EditFile { target, version } => open_buffer(mut s, target, version, mut cmds)
         .FileAction { .. } => {}
+        .Turns { ticket, action } => turn_action(mut s, ticket, action, mut cmds)
         .Lookup { action } => lookup_action(mut s, action, mut cmds)
         .Keychain { action } => key_action(mut s, action)
         .Navigate { item } => point_to(mut s, item, mut cmds)
@@ -666,7 +674,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.conversation.focus_search && s.book.chat && s.conversation.searching {
                 cmds.focus(ui.key("root").child("nav").child("search").child("query"))
                 s.conversation.focus_search = false
-            } else if s.focus_on_open && s.creation.is_none() && !s.projects.open && !finding_text(s) && (s.book.chat || !s.book.folder.is_empty()) && !s.nav && !inspecting(s) && !showing_graph(s) {
+            } else if s.focus_on_open && !inline_turns(s) && s.creation.is_none() && !s.projects.open && !finding_text(s) && (s.book.chat || !s.book.folder.is_empty()) && !s.nav && !inspecting(s) && !showing_graph(s) {
                 s.focus_on_open = false
                 s.note.focused = true
                 cmds.focus(ui.key("root").child("body").child("composer").child("note"))
@@ -769,6 +777,10 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             editing(mut s, key, mods)
         }
     }
+    if !at_turns && showing_turns(s) && (msg is .ToggleRightPane | .SetRightPane { .. } | .Side { .. }) {
+        let _ = sync_turns(mut s)
+        if current_turns(s) { focus_turns(mut s, mut cmds) }
+    } else if at_turns && !showing_turns(s) { reset_turns(mut s) }
     if (msg is .ToggleRightPane | .SetRightPane { .. } | .Side { action: .Search { query: "" } }) &&
         s.book.right_pane == "new" && right_pane_shown(s, s.conversation.viewport) {
         s.focus_on_open = false

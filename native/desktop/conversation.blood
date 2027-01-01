@@ -44,6 +44,7 @@ priv enum ChatCmd {
 priv struct Conversation {
     view: Option<agent.Session> = .None
     history: HistoryPages = HistoryPages {}
+    glide: TurnGlide = TurnGlide {}
     board: Board = Board {}
     inbox: Inbox = Inbox {}
     audit: Acceptance = Acceptance {}
@@ -103,6 +104,7 @@ priv fn reset_conversation(mut s: State) {
     s.lookup = Lookup {}
     s.inspector = Inspector {}
     s.conversation.history = HistoryPages {}
+    s.conversation.glide.distance = 0.0
     s.conversation.board = Board {}
     s.conversation.inbox = Inbox {}
     s.conversation.audit = Acceptance {}
@@ -398,6 +400,7 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
             rebuild_feed(mut s, width)
         }
         .Scroll { y, bottom } => {
+            s.conversation.glide.distance = 0.0
             if bottom && s.conversation.history.held { latest_chat(mut s); return }
             s.conversation.mark = .None
             s.conversation.scroll = y

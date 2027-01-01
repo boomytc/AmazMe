@@ -25,6 +25,7 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
         return .Some(p.request.clone())
     }
     if s.source_visit is .Some(p) { return .Some(p.request.clone()) }
+    if current_turns(s) && s.turns.pending is .Some(q) && now >= s.turns.due { return .Some(q.clone()) }
     if current_excerpt(s) && s.excerpts.pending is .Some(request) { return .Some(request.clone()) }
     if next_control_rpc(s) is .Some(ctrl) { return .Some(ctrl) }
     if finding_text(s) && s.lookup.pending is .Some(query) { return .Some(query.clone()) }
@@ -105,6 +106,7 @@ priv fn apply_sidebar_ack(mut s: State, req: agent.Request, reply: agent.Reply) 
         "delete" => {
             if !sid.is_empty() { s.book.voice_drafts.retain(|draft: VoiceDraft| -> bool { draft.session != sid }) }
             s.book.right_tabs.retain(|tabs: RightTabs| -> bool { tabs.session != sid })
+            s.book.bookmarks.retain(|mark: TurnBookmark| -> bool { mark.session != sid })
             s.places.retain(|place: ReadingPlace| -> bool { place.session != sid })
             s.conversation.sessions.retain(|row: agent.Session| -> bool { row.id != sid })
             s.conversation.pinned.retain(|row: agent.Session| -> bool { row.id != sid })
@@ -432,6 +434,8 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
             !inspecting(s) || !(s.inspector.pending is .Some(p) && req == p)))) { return }
     if (names || catalog) && (revision != s.revision || !(completion_request(s) is .Some(q) && q == req)) { return }
     if req.op == "queue" && !current_inbox(s, req, revision) { return }
+    let turns = req.op == "turn_index" || req.op == "turn_locate"
+    if turns && !matching_turns(s, req, revision) { return }
     if req.op == "session_preview" && req.expected == "locate" {
         source_received(mut s, req, revision, reply)
         return
@@ -456,6 +460,10 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     // A worker refusal (including failed skill expansion) is a reply.
     // Only transport or protocol loss leaves delivery unconfirmed.
     if reply.status == "offline" || reply.status == "version" {
+        if turns {
+            s.turns.pending = .None
+            s.turns.error = "连接已中断，连接后可重试。"
+        }
         if req.op == "session_preview" { receive_excerpts(mut s.excerpts, req, reply) }
         if req.op == "fetch_balance" { receive_balance(mut s, req, reply) }
         if req.op == "bg_read" && !req.expected.is_empty() { control_rpc_received(mut s, req, reply.clone()) }
@@ -476,6 +484,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     s.connection = ""
     s.backoff = 0
     if reconnected { refresh_plugin_snapshots(mut s) }
+    if turns { receive_turns(mut s, req, move reply, now); return }
     if side { side_received(mut s, req, move reply); return }
     if names { mention_reply(mut s, req, revision, reply, now); return }
     if catalog { completion_reply(mut s, req, revision, reply); return }

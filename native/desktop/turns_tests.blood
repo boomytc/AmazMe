@@ -1,0 +1,211 @@
+namespace desktop
+
+priv fn turn_demo(width: f32 = 1120.0, height: f32 = 640.0) -> State {
+    let c = agent.Session { id: "questions", folder: "/demo", title: "阅读体验", seq: 201, phase: "done", turn: 24 }
+    let s = seeded_chat(c.clone())
+    s.book.right_pane = ""
+    s.conversation.viewport = width
+    s.conversation.viewport_h = height
+    let reply = agent.Reply { status: "ok", view: .Some(c.clone()), more: true }
+    for i in 0..12u64 {
+        reply.messages.push(agent.Message { seq: 101 + i * 2, role: "user", text: "在窄窗口里查看第 ${i+1} 条提问" })
+        reply.messages.push(agent.Message { seq: 102 + i * 2, role: "assistant", text: "打开问答列表，找到这一轮对话。" })
+    }
+    install_chat(mut s, move reply)
+    act(mut s, .Typed { value: "保留草稿" })
+    move s
+}
+
+priv fn turn_results(mut s: State) {
+    let .Some(req) = s.turns.pending.clone() else { assert false; return }
+    let page = agent.TurnPage { session: req.session.clone(), branch: req.branch.clone() }
+    for i in 0..16u64 {
+        let seq = 123 - i * 2
+        page.entries.push(agent.TurnEntry { seq, question: "第 ${24 - i} 条提问", answer_seq: seq + 1, answer: "第 ${24 - i} 条回答" })
+    }
+    let rev = s.revision
+    chat_received(mut s, req, rev, agent.Reply { status: "ok", content: std.json.encode(page), more: true, next: 93 }, 1)
+    assert s.turns.entries.len() == 16 && s.turns.pending.is_none() && s.turns.error.is_empty()
+}
+
+test "turn navigator reveals keyboard targets and restores the original draft on small and large windows" {
+    for width in [600.0f32, 824.0, 1120.0] {
+        let height = if width == 600.0 { 520.0f32 } else { 680.0f32 }
+        let s = turn_demo(width, height)
+        let scene = ui.Scene.open<Msg>(8192, width, height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let root = ui.key("root")
+        let note = root.child("body").child("composer").child("note")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, note)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let selected = s.note.selected
+        scene.input(mut s, .Key { key: .Char { ch: 'o' }, mods: ui.Mods { cmd: true, shift: true } })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert current_turns(s) && scene.focused() == turn_field(s)
+        assert inline_turns(s) == (width < RIGHT_BREAKPOINT)
+        turn_results(mut s)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let host = root.child(if inline_turns(s) { "body" } else { "right-pane" }).child("turns")
+        let results = host.child("results")
+        let list = box(scene, results)
+        assert aligned(list.h, turn_room(s, height))
+        let rows = (list.h / TURN_ROW).round().to_u64()
+        let end = box(scene, results.child("row:${rows-1}"))
+        assert aligned(end.y + end.h, list.y + list.h)
+        scene.input(mut s, .Key { key: .End })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.turns.cursor == 15
+        let last = box(scene, results.child("row:15").child("turn:93").child("jump"))
+        assert last.y >= list.y && last.y + last.h <= list.y + list.h + 1.0
+        assert last.y + last.h >= list.y + list.h - 3.0
+        scene.input(mut s, .Key { key: .Char { ch: 'd' }, mods: ui.Mods { cmd: true } })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.book.bookmarks == [turn_mark(s.book, 93)]
+        scene.input(mut s, .Key { key: .Home })
+        scene.input(mut s, .Key { key: .Down })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.turns.cursor == 1 && s.turns.scroll == 0.0
+        let target = results.child("row:1").child("turn:121")
+        click(mut scene, mut s, target.child("bookmark"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.book.bookmarks.len() == 2 && scene.focused() == turn_field(s)
+        click(mut scene, mut s, target.child("jump"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert !inline_turns(s) && !s.conversation.tail && s.conversation.scroll > 0.0
+        if showing_turns(s) {
+            scene.input(mut s, .Key { key: .Escape })
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        }
+        scene.input(mut s, .Tick { now_ns: 1_000_000_000 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert !showing_turns(s) && scene.focused() == note
+        assert s.note.doc.text() == "保留草稿" && s.note.selected == selected && s.book.outgoing.is_none()
+    }
+}
+
+priv fn turn_act(mut s: State, move action: TurnAction) {
+    let ticket = if action is .Open { s.revision } else { s.turns.ticket }
+    act(mut s, turn_msg(ticket, move action))
+}
+
+test "bookmark filters stay on their branch, survive archive, and disappear only with confirmed deletion" {
+    let s = turn_demo()
+    s.book.bookmarks = [
+        TurnBookmark { session: "questions", branch: "other", seq: 121 }
+        TurnBookmark { session: "another", branch: "main", seq: 123 }
+    ]
+    turn_act(mut s, .Open)
+    turn_results(mut s)
+    turn_act(mut s, .Saved)
+    assert s.turns.saved && s.turns.pending.is_none() && s.turns.entries.is_empty()
+    turn_act(mut s, .Saved)
+    turn_results(mut s)
+    turn_act(mut s, .Mark { seq: 121 })
+    assert s.dirty && branch_marks(s.book) == [121u64]
+    turn_act(mut s, .Saved)
+    let .Some(req) = s.turns.pending.clone() else { assert false; return }
+    let query = std.json.decode<agent.TurnQuery>(req.text)?
+    assert query.bookmarks_only && query.bookmarks == [121u64] && req.branch == "main"
+    turn_act(mut s, .Search { text: "不记住这段搜索" })
+    let persisted = std.json.encode(s.book)
+    assert !persisted.contains("不记住这段搜索") && !persisted.contains("第 24 条回答")
+    let restored = std.json.decode<Book>(persisted)?
+    assert restored.bookmarks == s.book.bookmarks && visible_tabs(s).active == "questions"
+    apply_sidebar_ack(mut s, agent.Request { op: "archive", session: "questions" }, agent.Reply { status: "ok" })
+    assert s.book.bookmarks.len() == 3
+    apply_sidebar_ack(mut s, agent.Request { op: "delete", session: "questions" }, agent.Reply { status: "ok" })
+    assert s.book.bookmarks.len() == 1 && s.book.bookmarks[0].session == "another"
+}
+
+test "a visit, filter, branch or cursor replacement invalidates older pages and never exposes cached previews" {
+    let s = turn_demo()
+    let rev = s.revision
+    turn_act(mut s, .Open)
+    let .Some(old) = s.turns.pending.clone() else { assert false; return }
+    turn_act(mut s, .Search { text: "设计" })
+    let .Some(search) = s.turns.pending.clone() else { assert false; return }
+    assert search != old
+    chat_received(mut s, old, rev, agent.Reply { status: "offline" }, 1)
+    assert s.turns.pending is .Some(p) && p == search && s.online
+    let page = agent.TurnPage { session: "questions", branch: "main" }
+    chat_received(mut s, search, rev, agent.Reply { status: "ok", content: std.json.encode(page), next: 84, more: true }, 1)
+    assert s.turns.next == 84 && s.turns.entries.is_empty()
+    turn_act(mut s, .Page { older: true })
+    let .Some(older) = s.turns.pending.clone() else { assert false; return }
+    assert std.json.decode<agent.TurnQuery>(older.text)?.before == 84 && s.turns.pages == [0u64]
+    let stale = s.turns.ticket
+    turn_act(mut s, .Close)
+    turn_act(mut s, .Open)
+    let reopened = s.turns.pending.clone()
+    chat_received(mut s, older, rev, agent.Reply { status: "offline" }, 1)
+    act(mut s, turn_msg(stale, .Close))
+    assert s.online && current_turns(s) && s.turns.pending == reopened
+    turn_results(mut s)
+    let .Some(c) = s.conversation.view.clone() else { assert false; return }
+    c.branch = "other"
+    c.seq += 1
+    install_chat(mut s, message_page(c, 10, 2, 11))
+    assert !current_turns(s)
+    assert sync_turns(mut s) && s.turns.entries.is_empty() && s.turns.pending is .Some(q) && q.branch == "other"
+    turn_act(mut s, .Search { text: "一".repeat(100) })
+    assert !s.turns.error.is_empty() && s.turns.pending.is_none()
+}
+
+test "a short locate page keeps live approvals, retraces actual pages and leaves the draft in place" {
+    let s = turn_demo()
+    turn_act(mut s, .Open)
+    turn_results(mut s)
+    let rev = s.revision
+    turn_act(mut s, .Locate { seq: 93 })
+    let .Some(req) = chat_request(s, 1) else { assert false; return }
+    assert req.op == "turn_locate" && req.at == 93 && req.branch == "main"
+    let .Some(c) = s.conversation.view.clone() else { assert false; return }
+    c.phase = "approval"
+    c.run = "active"
+    c.seq = 205
+    c.pending = .Some(agent.Call { id: "one", name: "write", arguments: "{}", preview: "保存", seal: "v1" })
+    chat_received(mut s, req, rev, message_page(c, 91, 4, 123), 1)
+    assert reading_history(s) && s.conversation.history.at == 94 && s.conversation.history.unread
+    let slot = transcript_height(s, s.conversation.viewport_h, s.conversation.viewport)
+    assert s.conversation.feed.total < slot && !s.conversation.tail && s.conversation.scroll == 0.0
+    assert turn_y(s.conversation.feed, 93).is_some() && s.note.doc.text() == "保留草稿"
+    assert s.conversation.view is .Some(active) && active.pending == c.pending
+    let watch = chat_page_request(s)
+    assert watch.expected == "watch" && watch.at == 94 && watch.after == 205 && watch.offset == 0
+    turn_history(mut s, true)
+    assert s.offset == 4 && s.conversation.history.at == 94
+    receive_page(mut s, message_page(c, 88, 3, 123))
+    turn_history(mut s, false)
+    assert s.offset == 0 && chat_page_request(s).at == 94
+    receive_page(mut s, message_page(c, 91, 4, 123))
+    latest_chat(mut s)
+    assert chat_page_request(s).at == 0 && s.conversation.tail && s.note.doc.text() == "保留草稿"
+}
+
+test "manual input, a second jump or a superseded reply cannot move the current reading position" {
+    for mode in ["wheel", "other", "switch", "stale", "wrong", "missing"] {
+        let s = turn_demo()
+        turn_act(mut s, .Open)
+        turn_results(mut s)
+        let rev = s.revision
+        turn_act(mut s, .Locate { seq: 93 })
+        let .Some(req) = s.turns.pending.clone() else { assert false; return }
+        let .Some(c) = s.conversation.view.clone() else { assert false; return }
+        if mode == "wheel" { act(mut s, chat(.Scroll { y: 46.0, bottom: false })) }
+        if mode == "other" { turn_act(mut s, .Locate { seq: 95 }) }
+        if mode == "switch" { navigate(mut s, "new", "/demo") }
+        if mode == "wrong" { c.branch = "old" }
+        if mode == "stale" { c.seq -= 1 }
+        let previous = s.conversation.scroll
+        let page = message_page(c, if mode == "missing" { 94 } else { 91 }, 4, 123)
+        chat_received(mut s, req, rev, move page, 1)
+        assert !reading_history(s) && s.conversation.scroll == previous
+        if mode == "other" { assert s.turns.pending is .Some(q) && q.at == 95 }
+        if mode == "switch" { assert s.book.session == "new" && s.turns.ticket == 0 }
+        if mode == "stale" || mode == "wrong" || mode == "missing" { assert !s.turns.error.is_empty() }
+    }
+}

@@ -602,5 +602,11 @@
       </g>
       <text y="39">RightSidebar</text>
     </g>
+    <g transform="translate(180 1128)">
+      <g transform="translate(-19.2 -19.2) scale(1.6)">
+        <path id="BookmarkFilled" stroke-width="4.1" d="M7 5.1H17V18.6L12 15.3L7 18.6ZM10.35 8.4H13.65V13.1L12 12L10.35 13.1Z" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text y="39">BookmarkFilled</text>
+    </g>
   </g>
 </svg>

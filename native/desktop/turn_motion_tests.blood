@@ -1,0 +1,48 @@
+namespace desktop
+
+test "question jumps ease only the final viewport, honor instant motion and yield to the first wheel sample" {
+    for mode in ["ease", "wheel", "reduce", "instant"] {
+        let s = turn_demo(1120.0, 720.0)
+        s.conversation.tail = false
+        s.conversation.scroll = 0.0
+        turn_act(mut s, .Open)
+        turn_results(mut s)
+        if mode == "reduce" { let _ = apply_display_options(mut s, 1) }
+        let scene = ui.Scene.open<Msg>(8192, 1120.0, 720.0)
+        defer scene.close()
+        if mode == "instant" { scene.prefer(.Instant) } else { scene.prefer(window_spec(s).motion) }
+        let sh = ui.FakeShell {}
+        let list = ui.key("root").child("body").child("dialogue")
+        let feed = s.conversation.feed
+        let at = for i in 0..feed.rows.len() {
+            if feed.rows[i].origin == 115 && feed.rows[i].bubble.is_some() { break i }
+        } else { assert false; return }
+        let target = list.child("row:$at")
+        scene.input(mut s, .Tick { now_ns: 1_000_000_000 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        turn_act(mut s, .Locate { seq: 115 })
+        scene.invalidate()
+        let final = s.conversation.scroll
+        assert final > 500.0
+        let prior = 300.0f32
+        let stopped = 0.0f32
+        for i in 0..18 {
+            scene.input(mut s, .Tick { now_ns: 1_016_666_667 + i * 16_666_667 })
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            let area = box(scene, list)
+            let top = box(scene, target).y - area.y
+            assert top <= 250.0 && top >= 7.0 && top <= prior + 1.0
+            if mode == "reduce" || mode == "instant" { assert aligned(top, 8.0) }
+            else if i == 0 { assert top > 100.0 && top <= area.h }
+            if i == 2 && mode == "wheel" {
+                scene.input(mut s, .Wheel { x: area.x + 18.0, y: area.y + 26.0, dy: 12.0 })
+                stopped = s.conversation.scroll
+                assert aligned(stopped, final + 8.0 - top + 12.0)
+                assert s.conversation.glide.distance == 0.0
+            }
+            if i > 2 && mode == "wheel" { assert s.conversation.scroll == stopped && aligned(top, 8.0 + final - stopped) }
+            prior = top
+        }
+        if mode != "wheel" { assert aligned(prior, 8.0) && s.conversation.scroll == final }
+    }
+}

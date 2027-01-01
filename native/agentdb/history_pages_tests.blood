@@ -65,6 +65,39 @@ test "pinned history survives preview ticks and reopen while controls remain liv
     }
 }
 
+test "anchored show takes the head only from the active session and branch containing the anchor" {
+    provide { std.sys.MemFs } {
+        let d = open("/anchors.db")?
+        defer close(move d)
+        for sid in ["a", "b"] {
+            start_session(mut d, sid)?
+            assert send(mut d, sid, "r", "question")?.status == "ok"
+            let first = take(mut d, "model")?
+            assert complete(mut d, first, answer("answer"), 4)?
+        }
+        let req = agent.Request { op: "show", session: "a", branch: "main" }
+        let main = request(mut d, req, 5)?
+        req.at = main.messages[0].seq
+        let cutoff = request(mut d, req, 6)?
+        assert cutoff.messages.len() == 1 && cutoff.next == main.messages[1].seq
+        let fork = agent.Request { op: "fork", session: "a", id: "short", branch: "short", at: req.at }
+        assert request(mut d, fork, 7)?.status == "ok"
+        assert request(mut d, req, 8)?.status == "conflict"
+        req.branch = "short"
+        let shared = request(mut d, req, 9)?
+        assert shared.messages == cutoff.messages && shared.next == req.at
+        req.expected = "watch"
+        assert request(mut d, req, 10)?.next == req.at
+        req.at = main.messages[1].seq
+        assert request(mut d, req, 11)?.status == "conflict"
+        req.expected = ""
+        assert request(mut d, req, 12)?.status == "conflict"
+        req.session = "b"
+        req.branch = "main"
+        assert request(mut d, req, 13)?.next == req.at
+    }
+}
+
 test "reply stamps recover exact run time excluding a pause and leave the transcript immutable" {
     provide { std.sys.MemFs } {
         let show = agent.Request { op: "show", session: "s" }

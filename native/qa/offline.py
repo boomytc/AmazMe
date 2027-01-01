@@ -137,6 +137,7 @@ def acceptance(clients):
     import queue_test
     import review_test
     import sent_images_test
+    import turn_window_test
 
     with tempfile.TemporaryDirectory(prefix="am-accept-", dir="/tmp") as tmp:
         fixture = Path(tmp).resolve() / "fixtures"
@@ -149,6 +150,7 @@ def acceptance(clients):
         excerpt_window_test.window(fixture, clients)
         model_window_test.window(fixture, clients)
         sent_images_test.window(fixture, clients)
+        turn_window_test.window(fixture, clients)
         plan_test.window(fixture, clients)
         history_search_test.check(fixture, clients, True)
         review_test.check(fixture, clients)

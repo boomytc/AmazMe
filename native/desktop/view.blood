@@ -440,6 +440,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         popover_overlay(s, mut v, t)
         context_menu_overlay(s, mut v, t)
         plugin_notifications_overlay(s, mut v, t)
+        let turn_shift = turn_glide(s, mut v)
         let switching = s.switcher.open && switch_allowed(s)
         let terminal = showing_plugin_terminal(s)
         let entrance = panel_entrance(s, mut v, switching || terminal || s.excerpts.open)
@@ -480,9 +481,10 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
             v.col("body", ui.Box { h: .Fill, gap: body_gap(v.height()), pad: ui.Insets { left: pad, right: pad, top: 0.0, bottom: composer_margin(s, vw, v.height()) } }) { mut v =>
                 toolbar(s, mut v, t, compact)
                 if finding_text(s) { lookup_panel(s, mut v, t); return }
+                if inline_turns(s) { turn_navigator(s, mut v, t); return }
                 if s.book.chat {
                     if completing(s) && s.conversation.view.is_none() { v.spacer("above-slash", .Fill, .Fill) }
-                    else { conversation(s, mut v, t) }
+                    else { conversation(s, mut v, t, turn_shift) }
                     if !in_settings(s) && !inspecting(s) {
                         extensions_above(s, mut v, t)
                         if !completing(s) { composer_inline_strips(s, mut v, t) }
@@ -520,6 +522,11 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'n' }, cmd, .New)
     v.key(.Char { ch: 'r' }, cmd, if inspecting(s) { browse(.Refresh) } else { .Refresh })
     if s.book.chat {
+        if turn_destination(s) { v.key(.Char { ch: 'o' }, ui.Mods { cmd: true, shift: true }, turn_msg(s.revision, .Open)) }
+        if inline_turns(s) {
+            v.key(.Escape, ui.Mods {}, turn_msg(s.turns.ticket, .Back))
+            return
+        }
         v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, opt: true }, lookup(.Open))
         if can_post(s) { v.key(.Enter, cmd, .Start) }
         if s.conversation.view.is_some() {

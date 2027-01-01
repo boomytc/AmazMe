@@ -1,0 +1,281 @@
+namespace agentdb
+
+priv fn read_turns(mut d: Store, q: agent.TurnQuery, branch: str = "main") -> agent.Reply
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    request(mut d, agent.Request { op: "turn_index", session: "s", branch: branch.clone(), text: std.json.encode(q) }, 20)?
+}
+
+priv fn jump_turn(mut d: Store, seq: u64, branch: str = "main") -> agent.Reply
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    request(mut d, agent.Request { op: "turn_locate", session: "s", branch: branch.clone(), at: seq }, 20)?
+}
+
+priv fn seed_turns(mut d: Store, messages: Vec<agent.Message>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    d.db.transaction_immediate(|mut db: bsqlite.Database| -> () {
+        let state = load(mut db, "s")?
+        let prior = state.view.seq
+        let rows = Vec.new<agent.Message>()
+        for item in messages {
+            state.view.seq += 1
+            let m = item.clone()
+            m.seq = state.view.seq
+            rows.push(move m)
+        }
+        state.view.seq += 1
+        persist(mut db, prior, state, "fixture", rows)?
+    })?
+}
+
+test "turns use only the final reply and preserve the live watch across tool work and reopening" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        std.test.with_temp_dir("turns") { tmp =>
+            let transcript = agent.Reply {}
+            {
+                let d = open("$tmp/turns.db")?
+                defer close(move d)
+                start_session(mut d, "s")?
+                assert decode<agent.TurnPage>(read_turns(mut d, agent.TurnQuery {})?.content)?.entries.is_empty()
+                assert send(mut d, "s", "r", "中文 Alpha\n请检查")?.status == "ok"
+                let model = take(mut d, "model")?
+                let tool = tool_request("read", "read1")
+                tool.text = "excluded progress"
+                tool.reasoning = "excluded reasoning"
+                tool.calls[0].arguments = "{\"path\":\"excluded file\"}"
+                assert complete(mut d, model, tool, 4)?
+                let job = take(mut d, "tool")?
+                assert complete(mut d, job, agent.Result { text: "excluded tool result" }, 5)?
+                let next = take(mut d, "model")?
+                assert partial(mut d, next, "excluded live text", 6)?
+                let live = show_one(mut d, "s")?
+                let first = read_turns(mut d, agent.TurnQuery { query: " 中文 aLPHA " })?
+                let active = decode<agent.TurnPage>(first.content)?
+                assert first.seq == live.seq && !first.more && first.next == 0 && first.view.is_none()
+                assert active.session == "s" && active.branch == "main" && active.entries.len() == 1
+                let e = active.entries[0]
+                assert e.question == "中文 Alpha 请检查" && e.answer_seq == 0 && e.answer.is_empty()
+                let watch = agent.Request { op: "show", session: "s", branch: "main", expected: "watch", after: live.seq,
+                    at: jump_turn(mut d, e.seq)?.next }
+                assert request(mut d, watch, 7)?.status == "unchanged"
+                assert show_one(mut d, "s")? == live && claim(mut d, 7)?.is_none()
+                let prefix = std.text.repeat("前缀🔎", 56)
+                let result = answer("${prefix}最终 Beta")
+                result.reasoning = "excluded private"
+                assert complete(mut d, next, result, 8)?
+                let update = request(mut d, watch, 9)?
+                assert update.status == "ok" && update.messages.is_empty() && update.next > watch.at
+                transcript = request(mut d, agent.Request { op: "show", session: "s" }, 10)?
+                assert transcript.messages.len() == 4 && transcript.messages[0].seq == e.seq
+            }
+            let d = open("$tmp/turns.db", 12)?
+            defer close(move d)
+            let before = table_count(mut d.db, "commands", "s")?
+            let page = read_turns(mut d, agent.TurnQuery { query: "最终 bEtA" })?
+            let entries = decode<agent.TurnPage>(page.content)?.entries
+            assert entries.len() == 1 && entries[0].answer.ends_with("最终 Beta") && entries[0].answer.starts_with("…")
+            assert entries[0].answer_seq == transcript.messages[3].seq && !page.content.contains("excluded")
+            assert decode<agent.TurnPage>(read_turns(mut d, agent.TurnQuery { query: "excluded" })?.content)?.entries.is_empty()
+            let located = jump_turn(mut d, entries[0].seq)?
+            assert located.messages == transcript.messages && located.stamps == transcript.stamps && !located.more
+            assert located.view == transcript.view && located.seq == transcript.seq && located.next == entries[0].answer_seq
+            for i in 1..4 { assert jump_turn(mut d, transcript.messages[i].seq)?.status == "missing" }
+            assert table_count(mut d.db, "commands", "s")? == before && claim(mut d, 21)?.is_none()
+        }?
+    }
+}
+
+test "turns keep synthetic prompts, attachments, injected text and hidden responses out of search" {
+    provide { std.sys.MemFs } {
+        let d = open("/visible.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let im = image_command().images
+        seed_turns(mut d, [
+            agent.Message { role: "user", text: "原题\n文件快照  \"excluded\"\nexcluded", images: im.clone() },
+            agent.Message { role: "assistant", text: "excluded partial", reference_hidden: .Some(true) },
+            agent.Message { role: "user", text: "只读任务计划\n[excluded]" },
+            agent.Message { role: "assistant", text: "excluded plan" },
+            agent.Message { role: "user", text: "excluded", run: "plugin-turn-r" },
+            agent.Message { role: "user", text: "excluded", run: "sched-r" },
+            agent.Message { role: "user", text: "excluded expansion", reference_hidden: .Some(true), images: im.clone() },
+            agent.Message { role: "user", text: "Authorization: Bearer excluded", images: im.clone() },
+            agent.Message { role: "user", text: "他题\n\n引用 \"excluded\"\n> excluded" },
+            agent.Message { role: "user", text: "引用 \"excluded\"\n> excluded" },
+            agent.Message { role: "user", images: im.clone(), reference_hidden: .Some(true) },
+            agent.Message { role: "user", images: im.clone() }
+        ])?
+        let page = read_turns(mut d, agent.TurnQuery {})?
+        assert !page.content.contains("excluded") && !page.content.contains(im[0].name) && !page.content.contains(im[0].hash)
+        let entries = decode<agent.TurnPage>(page.content)?.entries
+        assert entries == [
+            agent.TurnEntry { seq: 13, question: "图片提问" },
+            agent.TurnEntry { seq: 10, question: "他题" },
+            agent.TurnEntry { seq: 2, question: "原题" }
+        ]
+        assert jump_turn(mut d, 13)?.status == "ok"
+        for seq in [3u64, 4, 5, 6, 7, 8, 9, 11, 12] { assert jump_turn(mut d, seq)?.status == "missing" }
+        let prompt = agent.Request { op: "send", id: "directive", session: "s", text: "/prompt:check README" }
+        assert request(mut d, prompt, 8, "", .Some("excluded expanded instruction"))?.status == "ok"
+        let w = take(mut d, "model")?
+        assert complete(mut d, w, answer("excluded directive response"), 9)?
+        assert decode<agent.TurnPage>(read_turns(mut d, agent.TurnQuery { query: "excluded" })?.content)?.entries.is_empty()
+    }
+}
+
+test "turns follow the current branch and its inherited prefix without granting access to internal sessions" {
+    provide { std.sys.MemFs } {
+        let d = open("/turn-branch.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        seed_turns(mut d, [
+            agent.Message { role: "user", text: "共同的问题" },
+            agent.Message { role: "assistant", text: "原答" },
+            agent.Message { role: "user", text: "另一个问题" }
+        ])?
+        let fork = agent.Request { op: "fork", session: "s", id: "alt", branch: "alt", at: 2 }
+        assert request(mut d, fork, 6)?.status == "ok"
+        assert read_turns(mut d, agent.TurnQuery {})?.status == "conflict" && jump_turn(mut d, 2)?.status == "conflict"
+        let q = agent.TurnQuery { bookmarks_only: true, bookmarks: [2, 4, 999] }
+        let prefix = decode<agent.TurnPage>(read_turns(mut d, q, "alt")?.content)?
+        assert prefix.branch == "alt" && prefix.entries == [agent.TurnEntry { seq: 2, question: "共同的问题" }]
+        assert jump_turn(mut d, 4, "alt")?.status == "missing" && jump_turn(mut d, 999, "alt")?.status == "missing"
+        let shared = jump_turn(mut d, 2, "alt")?
+        assert shared.messages.len() == 1 && shared.next == 2 && !shared.more && shared.view is .Some(v) && v.branch == "alt"
+        let back = agent.Request { op: "switch", session: "s", id: "back", branch: "main" }
+        assert request(mut d, back, 7)?.status == "ok"
+        assert jump_turn(mut d, 2, "alt")?.status == "conflict"
+        assert request(mut d, agent.Request { op: "archive", session: "s", id: "archive" }, 8)?.status == "ok"
+        let archived = show_one(mut d, "s")?
+        assert archived.archived && agent.turn_session(archived) && !agent.reference_session(archived)
+        let original = decode<agent.TurnPage>(read_turns(mut d, q)?.content)?
+        assert original.entries.len() == 2 && original.entries[0].seq == 4 && original.entries[1].answer == "原答"
+        assert jump_turn(mut d, 2)?.view == .Some(archived.clone()) && show_one(mut d, "s")? == archived
+        start_session(mut d, "team")?
+        let delegate = agent.Request { op: "delegate", session: "team", id: "job", text: "one instruction" }
+        assert request(mut d, delegate, 9)?.status == "ok"
+        let worker = take(mut d, "model")?
+        for op in ["turn_index", "turn_locate"] {
+            let req = agent.Request { op: op.clone(), session: worker.session.clone(), branch: "main" }
+            assert request(mut d, req, 10)?.status == "denied"
+        }
+        assert !agent.turn_session(agent.Session { id: "member-abc" })
+        assert !agent.turn_session(agent.Session { id: "am-author-abc" })
+        assert !agent.turn_session(agent.Session { id: "x", parent: "s" })
+        assert !agent.turn_session(agent.Session { id: "x", origin: "s" })
+        assert !agent.turn_session(agent.Session { id: "x", review: true })
+        assert !agent.turn_session(agent.Session { id: "x", readonly: true })
+        let _ = d.db.exec_params("DELETE FROM history WHERE sid=? AND branch='main'", [text("s")])?
+        let _ = d.db.exec_params("DELETE FROM branches WHERE sid=? AND name='main'", [text("s")])?
+        assert read_turns(mut d, q)?.status == "conflict" && jump_turn(mut d, 2)?.status == "conflict"
+    }
+}
+
+test "turn cursors are exclusive across misses, sparse bookmarks, legacy prefixes and exact show anchors" {
+    provide { std.sys.MemFs } {
+        let d = open("/turn-cursors.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let rows = Vec.new<agent.Message>()
+        for i in 1..=80 {
+            rows.push(agent.Message { role: "user", text: "问题 $i" })
+            rows.push(agent.Message { role: "assistant", text: if i == 1 { "最早" } else { "答案 $i" } })
+        }
+        seed_turns(mut d, rows)?
+        let first = read_turns(mut d, agent.TurnQuery { limit: 32 })?
+        let entries = decode<agent.TurnPage>(first.content)?.entries
+        assert first.more && first.next == 98 && entries.len() == 32 && entries[0].seq == 160 && entries[31].seq == 98
+        let next = read_turns(mut d, agent.TurnQuery { before: first.next })?
+        assert decode<agent.TurnPage>(next.content)?.entries[0].seq == 96
+        let miss = read_turns(mut d, agent.TurnQuery { query: "最早" })?
+        assert miss.more && miss.next > 2 && decode<agent.TurnPage>(miss.content)?.entries.is_empty()
+        let tail = read_turns(mut d, agent.TurnQuery { query: "最早", before: miss.next })?
+        assert !tail.more && tail.next == 0 && decode<agent.TurnPage>(tail.content)?.entries[0].seq == 2
+        let empty = read_turns(mut d, agent.TurnQuery { bookmarks_only: true })?
+        assert !empty.more && decode<agent.TurnPage>(empty.content)?.entries.is_empty()
+        let bookmarks = agent.TurnQuery { bookmarks_only: true, bookmarks: [4, 2, 4, 999_999] }
+        let sparse = read_turns(mut d, bookmarks)?
+        let pair = decode<agent.TurnPage>(sparse.content)?.entries
+        assert !sparse.more && pair.len() == 2 && pair[0].answer_seq == 5 && pair[1].answer_seq == 3
+        let _ = d.db.exec_params("DELETE FROM context_marks WHERE sid=? AND seq<=10", [text("s")])?
+        bookmarks.before = 12
+        assert read_turns(mut d, bookmarks)? == sparse
+        for seq in [2u64, 60, 160] {
+            let found = jump_turn(mut d, seq)?
+            let anchor = found.messages[found.messages.len() - 1].seq
+            let req = agent.Request { op: "show", session: "s", branch: "main", at: anchor }
+            assert found.status == "ok" && found == request(mut d, req, 21)?
+            assert found.next == 161 && found.more == (seq > 2) && found.messages.len() == agent.PAGE
+            assert found.messages[0].seq <= seq && anchor >= seq + 1 && found.stamps.len() == found.messages.len()
+            if found.more {
+                req.offset = found.messages.len()
+                let prior = request(mut d, req, 22)?
+                assert prior.messages[prior.messages.len() - 1].seq + 1 == found.messages[0].seq
+            }
+        }
+    }
+}
+
+test "long tool groups keep their answer even across a legacy prefix without context marks" {
+    provide { std.sys.MemFs } {
+        let d = open("/turn-groups.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let rows = Vec.new<agent.Message>()
+        rows.push(agent.Message { role: "user", text: "检查进度" })
+        for _ in 0..560 { rows.push(agent.Message { role: "tool", text: "工具结果" }) }
+        rows.push(agent.Message { role: "assistant", text: "最终结果" })
+        seed_turns(mut d, rows)?
+        let q = agent.TurnQuery { query: "最终" }
+        let modern = read_turns(mut d, q)?
+        let page = decode<agent.TurnPage>(modern.content)?
+        assert !modern.more && page.entries.len() == 1 && page.entries[0].seq == 2 && page.entries[0].answer_seq == 563
+        let _ = d.db.exec_params("DELETE FROM context_marks WHERE sid=?", [text("s")])?
+        assert read_turns(mut d, q)? == modern
+    }
+}
+
+test "turn requests bound the query, bookmark set and numeric cursors" {
+    provide { std.sys.MemFs } {
+        let d = open("/turn-limits.db")?
+        defer close(move d)
+        assert read_turns(mut d, agent.TurnQuery {})?.status == "missing"
+        start_session(mut d, "s")?
+        let q = agent.TurnQuery { query: std.text.repeat("🔎", 64), limit: 32, bookmarks_only: true }
+        for i in 1..=512 { q.bookmarks.push(i) }
+        assert read_turns(mut d, q)?.status == "ok"
+        q.bookmarks.push(513)
+        for invalid in [
+            q.clone(), agent.TurnQuery { query: std.text.repeat("汉", 86) }, agent.TurnQuery { query: "a\0b" },
+            agent.TurnQuery { limit: 0 }, agent.TurnQuery { limit: 33 }, agent.TurnQuery { before: std.u64.MAX },
+            agent.TurnQuery { bookmarks: [0] }, agent.TurnQuery { bookmarks: [std.u64.MAX] }
+        ] { assert read_turns(mut d, invalid)?.status == "invalid" }
+        assert read_turns(mut d, agent.TurnQuery {}, "")?.status == "invalid"
+        assert jump_turn(mut d, 0)?.status == "invalid" && jump_turn(mut d, std.u64.MAX)?.status == "invalid"
+        let req = agent.Request { op: "turn_index", session: "s", branch: "main", text: "bad" }
+        assert request(mut d, req, 1)?.status == "invalid"
+        req.text = std.json.encode(agent.TurnQuery {})
+        req.images = image_command().images
+        assert request(mut d, req, 2)?.status == "invalid"
+    }
+}
+
+test "locating keeps the prompt when a single tool group exceeds the page transport budget" {
+    provide { std.sys.MemFs } {
+        let d = open("/large-turn.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let rows = Vec.new<agent.Message>()
+        rows.push(agent.Message { role: "user", text: "查看全部" })
+        let chunk = std.text.repeat("x", 656_000)
+        for _ in 0..11 { rows.push(agent.Message { role: "tool", text: chunk.clone() }) }
+        rows.push(agent.Message { role: "assistant", text: "已检查" })
+        seed_turns(mut d, rows)?
+        let entries = decode<agent.TurnPage>(read_turns(mut d, agent.TurnQuery {})?.content)?.entries
+        assert entries.len() == 1 && entries[0].answer_seq == 14 && entries[0].answer == "已检查"
+        let page = jump_turn(mut d, 2)?
+        assert !page.more && page.next == 14 && page.messages[0].seq == 2 && page.messages.len() < rows.len()
+        let anchor = page.messages[page.messages.len() - 1].seq
+        assert anchor > 2 && anchor < page.next && std.json.encode(page).len() < 8_388_608
+        let anchored = agent.Request { op: "show", session: "s", branch: "main", at: anchor }
+        assert page == request(mut d, anchored, 22)?
+    }
+}

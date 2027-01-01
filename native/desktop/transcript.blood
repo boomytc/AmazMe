@@ -514,6 +514,7 @@ priv fn collect_message_tools(s: State, chat: Conversation, i: u64, rows: u64, t
 
 priv fn rebuild_feed(mut s: State, width: f32) {
     resize_navigation(mut s, width)
+    if width != s.conversation.viewport { s.conversation.glide.distance = 0.0 }
     let column = content_width_for(s, width)
     if !s.inspector.resources.selected.is_empty() && s.inspector.resources.column_width != column {
         format_resource(mut s.inspector.resources, column)
@@ -970,12 +971,12 @@ priv fn transcript_height(s: State, height: f32, width: f32) -> f32 {
     std.f32.max(60.0, available - menu_size(s, height, width) - body_gap(height))
 }
 
-priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
+priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session, turn_shift: f32 = 0.0) {
     let state = s.conversation
     let feed = state.feed
     let height = transcript_height(s, v.height(), v.width())
     let last = std.f32.max(0.0, feed.total - height)
-    let offset = if state.tail { last } else { std.f32.min(state.scroll, last) }
+    let offset = if state.tail { last } else { std.f32.clamp(state.scroll + turn_shift, 0.0, last) }
     let col_w = content_width_for(s, v.width())
     let header = plugin_regions(s, v.width(), v.height()).header
     if header > 0.0 {

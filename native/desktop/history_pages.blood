@@ -21,6 +21,7 @@ priv fn chat_page_request(s: State) -> agent.Request {
 }
 
 priv fn latest_chat(mut s: State) {
+    s.conversation.glide.distance = 0.0
     s.conversation.mark = .None
     s.conversation.tail = true
     if !reading_history(s) && s.offset == 0 { return }
@@ -55,6 +56,7 @@ priv fn turn_history(mut s: State, older: bool) {
         let page = s.conversation.history.newer.pop() catch { std.NotFound {} => return }
         s.offset = page
     }
+    s.conversation.glide.distance = 0.0
     s.conversation.history.held = false
     s.conversation.mark = .None
     s.conversation.tail = false

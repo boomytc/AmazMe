@@ -797,6 +797,7 @@ priv fn restore_checkpoint(mut a: Assistant, req: agent.Request) -> agent.Reply
 
 priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .None, reference_send: bool = false) -> agent.Reply
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
+    if req.op == "turn_index" || req.op == "turn_locate" { return agentdb.request(mut a.db, req, wall())? }
     let reference_model = Option.None<agent.ModelSelection>
     if !req.references.is_empty() {
         if !reference_send || expansion.is_some() { return agent.Reply { status: "denied", message: REFERENCE_COMMAND_ERROR } }

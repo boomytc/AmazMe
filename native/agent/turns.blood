@@ -1,0 +1,32 @@
+namespace agent
+
+// Local navigation on the selected branch. Bookmarks are client-owned
+// message IDs and an empty bookmark filter must never select all prompts.
+pub const TURN_BOOKMARK_LIMIT: u64 = 512
+pub const TURN_QUERY_BYTES: u64 = 256
+
+@derive(std.Json, Eq)
+pub struct TurnQuery {
+    pub query: str = ""
+    pub before: u64 = 0
+    pub limit: u64 = 16
+    pub bookmarks_only: bool = false
+    pub bookmarks: Vec<u64> = []
+}
+
+@derive(std.Json, Eq)
+pub struct TurnEntry {
+    pub seq: u64
+    pub question: str
+    pub answer_seq: u64 = 0
+    pub answer: str = ""
+}
+
+// Reply.next is an exclusive cursor. Bounded searches can return an empty
+// page with more=true. Only turn_locate returns a regular transcript page.
+@derive(std.Json, Eq)
+pub struct TurnPage {
+    pub session: str
+    pub branch: str
+    pub entries: Vec<TurnEntry> = []
+}

@@ -20,7 +20,9 @@ test "plugin panels open on demand by title or id, stay closed and never show a 
     assert scene.rect_of(root.child("body").child("slot:panel.right_tab")).is_none()
     act(mut s, .SetRightPane { tab: "overview" })
     act(mut s, .SetRightPane { tab: "new" })
-    assert side_choices(s).len() == 8
+    let panels = Vec.new<str>()
+    for item in side_choices(s) { if item.key.starts_with("plugin:") { panels.push(item.key.clone()) } }
+    assert panels == [tab.clone(), plugin_right_tab_key(b)]
     act(mut s, side_msg(.Search { query: "REVIEW" }))
     assert side_choices(s).len() == 1
     act(mut s, side_msg(.Accept))
