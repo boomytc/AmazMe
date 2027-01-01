@@ -370,7 +370,9 @@ priv fn begin_read(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>)
     let resource = q.op != "inspect"
     if resource {
         if q.op == "send" {
-            if agentdb.receipt(mut a.db, q)? is .Some(prior) { return prior.clone() }
+            if q.delivery_generation.is_some() {
+                if agentdb.prepare_delivery(mut a.db, q)? is .Some(reply) { return move reply }
+            } else if agentdb.receipt(mut a.db, q)? is .Some(prior) { return prior.clone() }
             if !valid_id(q.id) { return agent.Reply { status: "invalid" } }
         }
         if !q.call.is_empty() { return inspection_error("无效的技能或模板请求。") }

@@ -1,0 +1,92 @@
+namespace desktop
+
+test "current and newly created recipients survive disk and transport loss without a later snapshot" {
+    for first in [false, true] {
+        let c = reference_target(REFERENCE_A)
+        let s = if first { chat_demo() } else { seeded_chat(c.clone()) }
+        act(mut s, .Typed { value: "测试草稿" })
+        act(mut s, .Start)
+        let .Some(r) = s.conversation.plan.take() else { assert false; return }
+        submit_agent(mut s, move r, "once", c.id, "open")
+        s.dirty = false
+        if first {
+            let .Some(q) = chat_request(s, 0) else { assert false; return }
+            assert q.op == "create" && q.delivery_generation.is_none()
+            chat_received(mut s, q, s.revision, agent.Reply { status: "ok", view: .Some(c.clone()) }, 2)
+        }
+        let restored = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+        let .Some(send) = chat_request(restored, 0) else { assert false; return }
+        assert send.op == "send" && send.session == c.id && send.branch == c.branch && send.id == "once"
+        assert send.delivery_generation == .Some(c.generation.clone())
+        chat_received(mut restored, send, 0, agent.Reply { status: "offline" }, 3)
+        assert chat_request(restored, 3_000_000_000) == .Some(send.clone())
+        let other = agent.Request { delivery_generation: .Some(REFERENCE_B), ..send.clone() }
+        chat_received(mut restored, other, 0, agent.Reply { status: "ok" }, 4)
+        assert blocked(restored) && !restored.online && draft_for(restored.book) == "测试草稿"
+        chat_received(mut restored, send, 0, agent.Reply { status: "conflict" }, 5)
+        assert !blocked(restored) && restored.note.doc.text() == "测试草稿"
+    }
+}
+
+test "turning goals on or off binds both durable commands without rerunning the prelude" {
+    for enable in [false, true] {
+        let c = reference_target(REFERENCE_A)
+        if !enable { c.goal = "旧目标" }
+        let s = seeded_chat(c.clone())
+        s.book.goal_mode = enable
+        act(mut s, .Typed { value: "已确认的消息" })
+        act(mut s, .Start)
+        let .Some(r) = s.conversation.plan.take() else { assert false; return }
+        submit_agent(mut s, move r, "once", "", "")
+        let retry = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+        let .Some(goal) = chat_request(retry, 0) else { assert false; return }
+        assert goal.op == "goal" && goal.text.is_empty() != enable && goal.delivery_generation == .Some(REFERENCE_A)
+        let ack = agent.Reply { status: "ok", view: .Some(c.clone()) }
+        chat_received(mut retry, goal, 0, ack.clone(), 2)
+        let resumed = new_state(std.json.decode<Book>(std.json.encode(retry.book))?)
+        let .Some(post) = chat_request(resumed, 0) else { assert false; return }
+        assert post.op == "send" && post.text == "已确认的消息" && post.delivery_generation == goal.delivery_generation
+        chat_received(mut resumed, goal, 0, ack.clone(), 3)
+        assert chat_request(resumed, 3) == .Some(post.clone())
+        act(mut resumed, .Typed { value: "，续写" })
+        chat_received(mut resumed, post, 0, ack, 4)
+        assert !blocked(resumed) && draft_for(resumed.book) == "已确认的消息，续写"
+        chat_received(mut s, goal, 0, agent.Reply { status: "ok", view: .Some(reference_target(REFERENCE_B)) }, 5)
+        assert !blocked(s) && s.notice.contains("草稿已保留") && s.note.doc.text() == "已确认的消息"
+    }
+}
+
+test "a replaced plan and an obsolete service keep the draft and release the composer" {
+    let s = seeded_chat(reference_target(REFERENCE_A))
+    act(mut s, .Typed { value: "保留这段" })
+    act(mut s, .Start)
+    let .Some(r) = s.conversation.plan.take() else { assert false; return }
+    s.conversation.view = .Some(reference_target(REFERENCE_B))
+    submit_agent(mut s, r.clone(), "once", "", "")
+    assert !blocked(s) && s.notice.contains("草稿已保留")
+    s.conversation.view = .Some(reference_target(REFERENCE_A))
+    submit_agent(mut s, move r, "once", "", "")
+    s.dirty = false
+    let .Some(send) = chat_request(s, 0) else { assert false; return }
+    chat_received(mut s, send, 0, agent.Reply { status: "invalid", message: "草稿已保留" }, 1)
+    assert s.online && !blocked(s) && s.notice == "草稿已保留" && s.note.doc.text() == "保留这段"
+}
+
+test "unbound legacy outboxes never adopt the first modern generation that replies" {
+    let send = agent.Request { op: "send", id: "send", branch: "main", session: "s", text: "旧稿" }
+    let goal = agent.Request { op: "goal", id: "goal", branch: "main", session: "s", text: "旧稿" }
+    for first in [false, true] {
+        let p = if first { Outgoing { request: goal.clone(), then_send: .Some(send.clone()), generation: 1 } }
+            else { Outgoing { request: send.clone(), generation: 1 } }
+        let book = Book { chat: true, session: "s", outgoing: .Some(move p) }
+        let raw = std.json.encode(book)
+        let s = new_state(move book)
+        let .Some(req) = chat_request(s, 0) else { assert false; return }
+        assert req.delivery_generation == .Some("") && std.json.encode(s.book) == raw
+        if first {
+            chat_received(mut s, req, 0, agent.Reply { status: "ok", view: .Some(reference_target("")) }, 1)
+            s.dirty = false
+            assert chat_request(s, 2) is .Some(post) && post.op == "send" && post.delivery_generation == .Some("")
+        }
+    }
+}

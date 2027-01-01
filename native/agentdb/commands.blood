@@ -26,8 +26,18 @@ priv fn replay(mut db: bsqlite.Database, req: agent.Request)
     let found = db.query_params("SELECT args,answer FROM commands WHERE sid=? AND id=?",
         [text(req.session), text(req.id)])?
     if found.is_empty() { return .None }
-    if decode<agent.Request>(cell(found, 0, 0)?)? != req { return .Some(refusal("conflict")) }
-    .Some(decode<agent.Reply>(cell(found, 0, 1)?)?)
+    let original = decode<agent.Request>(cell(found, 0, 0)?)?
+    if original == req { return .Some(decode<agent.Reply>(cell(found, 0, 1)?)?) }
+    // A pre-generation desktop may already have committed this exact
+    // command. Only its legacy recipient can confirm the lost response.
+    if req.delivery_generation != .Some("") || original.delivery_generation.is_some() ||
+        (req.op != "send" && req.op != "goal") ||
+        original != (agent.Request { delivery_generation: .None, ..req.clone() }) {
+        return .Some(refusal("conflict"))
+    }
+    let prior = decode<agent.Reply>(cell(found, 0, 1)?)?
+    if prior.view is .Some(v) && v.id == req.session && v.generation.is_empty() { return .Some(move prior) }
+    .Some(refusal("conflict"))
 }
 
 /// A previously accepted directive remains valid after its file disappears.
@@ -76,7 +86,8 @@ priv fn delete_session_tx(mut db: bsqlite.Database, sid: str)
 }
 
 priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str, expansion: Option<str>,
-    reference_model: Option<agent.ModelSelection> = .None, title_candidate: str = "", generation: str = "")
+    reference_model: Option<agent.ModelSelection> = .None, title_candidate: str = "", generation: str = "",
+    rewrite: Option<str> = .None)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if replay(mut db, req)? is .Some(prior) { return prior.clone() }
     // Only the scheduler can create an owned, budgeted child.
@@ -84,6 +95,10 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
         return refusal("invalid")
     }
     let state = load(mut db, req.session)?
+    if req.delivery_generation.is_some() {
+        if !delivery_shape(req) { return refusal("invalid") }
+        if delivery_error(req, state.view) is .Some(error) { return move error }
+    }
     if req.side_chat is .Some(side) {
         if root != side.root { return refusal("denied") }
         if side_scope(mut db, req, side, state.view)? is .Some(error) { return move error }
@@ -117,6 +132,7 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
     // The receipt binds the original input. Only the accepted transcript
     // and model work see the immutable expansion, never a later re-read.
     let effective = req.clone()
+    if rewrite is .Some(body) { effective.text = body.clone() }
     if !req.references.is_empty() {
         let .Some(model) = reference_model else { return refusal("denied") }
         if expansion.is_some() { return refusal("invalid") }
@@ -253,7 +269,7 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if !req.session_generation.is_empty() && req.op != "session_preview" { return refusal("denied") }
     if !valid_request_bounds(req) { return refusal("invalid") }
-    if req.side_chat.is_some() || !req.references.is_empty() { return refusal("denied") }
+    if req.delivery_generation.is_some() || req.side_chat.is_some() || !req.references.is_empty() { return refusal("denied") }
     if !req.images.is_empty() && req.op != "send" { return refusal("invalid") }
     if req.op == "session_preview" { return preview_session(mut store.db, req)? }
     if req.op == "usage" { return usage(mut store.db, req, now)? }

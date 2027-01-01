@@ -14,7 +14,8 @@ priv fn name_branch(mut s: State, value: str) {
     s.book.drafts.retain(|d: Draft| -> bool { d.key != key })
     s.book.generation += 1
     if !value.is_empty() {
-        s.book.drafts.push(Draft { key: key.clone(), note: value.clone(), generation: s.book.generation })
+        let recipient = reference_destination(s)
+        s.book.drafts.push(Draft { key: key.clone(), recipient, note: value.clone(), generation: s.book.generation })
     }
     s.dirty = true
 }

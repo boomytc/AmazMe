@@ -48,6 +48,8 @@ pub struct SideChat {
 
 @derive(std.Json, Eq)
 pub struct Request {
+    /// The main composer's recipient. An explicitly empty identity binds only a legacy session.
+    @std.Json(omit_empty) pub delivery_generation: Option<str> = .None
     /// Destination of a session reference or preview. Never a create parameter.
     @std.Json(omit_empty) pub session_generation: str = ""
     @std.Json(omit_empty) pub side_chat: Option<SideChat> = .None
@@ -199,6 +201,9 @@ pub struct ReplyStamp {
 
 @derive(std.Json, Eq)
 pub struct Reply {
+    // An unchanged read has no view. Report the observed identity even when
+    // it belongs to a legacy session whose generation is empty.
+    @std.Json(omit_empty) pub observed_generation: Option<str> = .None
     pub side_chat: bool = false
     pub image_inputs: bool = false
     pub session_references: bool = false

@@ -86,7 +86,7 @@ priv fn show(mut db: bsqlite.Database, mut restores: RestoreHints, req: agent.Re
     let head = 0u64
     if anchored {
         if req.branch != v.branch || req.at > v.seq {
-            return agent.Reply { status: "conflict", seq: v.seq }
+            return agent.Reply { status: "conflict", seq: v.seq, observed_generation: .Some(v.generation.clone()) }
         }
         // Bind the same branch twice. Correlating the head lookup with
         // the anchor row makes the locked engine scan the entire branch.
@@ -94,21 +94,21 @@ priv fn show(mut db: bsqlite.Database, mut restores: RestoreHints, req: agent.Re
             SELECT (SELECT seq FROM history WHERE sid=? AND branch=? ORDER BY seq DESC LIMIT 1)
             FROM history WHERE sid=? AND branch=? AND seq=?
             """, [text(v.id),text(branch),text(v.id),text(branch),num(req.at)])?
-        if row.is_empty() { return agent.Reply { status: "conflict", seq: v.seq } }
+        if row.is_empty() { return agent.Reply { status: "conflict", seq: v.seq, observed_generation: .Some(v.generation.clone()) } }
         head = integer(row, 0, 0)?
     }
     if branch != v.branch && !exists(mut db, req.session, branch)? { return agent.Reply { status: "missing" } }
     if req.after > v.seq || (!anchored && req.offset > 0 && req.after != 0 && req.after != v.seq) {
-        return agent.Reply { status: "conflict", seq: v.seq, message: "历史已更新，请重新读取。" }
+        return agent.Reply { status: "conflict", seq: v.seq, observed_generation: .Some(v.generation.clone()), message: "历史已更新，请重新读取。" }
     }
     if req.after == v.seq && (watch || (!anchored && req.offset == 0 && branch == v.branch)) {
-        return agent.Reply { status: "unchanged", seq: v.seq, run: v.run.clone() }
+        return agent.Reply { status: "unchanged", seq: v.seq, run: v.run.clone(), observed_generation: .Some(v.generation.clone()) }
     }
     // A historical view must never include controls (especially approval
     // seals), previews, or verified evidence from the current branch.
     let visible = if branch == v.branch { v.clone() } else {
         agent.Session {
-            id: v.id.clone(), title: v.title.clone(), folder: v.folder.clone(), root: v.root.clone()
+            id: v.id.clone(), generation: v.generation.clone(), title: v.title.clone(), folder: v.folder.clone(), root: v.root.clone()
             branch: branch.clone(), seq: v.seq, archived: v.archived, pinned: v.pinned, model: v.model.clone()
             updated: v.updated, readonly: true, detail: "正在查看其他分支。"
         }

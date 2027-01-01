@@ -3,6 +3,8 @@ namespace desktop
 @derive(std.Json)
 priv struct Draft {
     key: str
+    // None denotes a new draft with no confirmed session yet.
+    @std.Json(omit_empty) recipient: Option<str> = .None
     note: str
     parts: Vec<Attached> = []
     @std.Json(omit_empty)
@@ -78,6 +80,7 @@ priv enum Msg {
     ContextMenu { action: ContextMenuAction }
     PickText { index: u64, action: PickAction }
     Draft { action: DraftAction }
+    KeptDraft { revision: u64, generation: u64, restore: bool }
     Picture { revision: u64, action: PictureAction }
     Confirm { action: ConfirmAction }
     Connection { action: ConnectionAction }
@@ -177,6 +180,7 @@ priv struct State {
     restart_requested: bool = false
     restarting: bool = false
     notice: str = ""
+    hidden_kept: Option<u64> = .None
     connection: str = ""
     startup_error: str = ""
     confirm: Option<ConfirmTarget> = .None
@@ -277,6 +281,11 @@ priv fn remember(mut s: State, image_edit: bool = false) {
     let key = draft_key(s.book)
     let parts = preserved(s, key)
     let command = draft_command(s)
+    let recipient: Option<str> = if s.book.chat && s.conversation.view is .Some(c) && c.id == s.book.session {
+        .Some(c.generation.clone())
+    } else {
+        for d in s.book.drafts { if d.key == key { break d.recipient.clone() } } else { Option.None<str> }
+    }
     s.book.generation += 1
     let generation = s.book.generation
     let images = for d in mut s.book.drafts {
@@ -287,7 +296,7 @@ priv fn remember(mut s: State, image_edit: bool = false) {
     if image_edit { sync_draft_images(mut images, s.media_preview.items.view_of(), s.book.generation) }
     s.book.drafts.retain(|d: Draft| -> bool { d.key != key })
     if s.note.doc.len() > 0 || !images.is_empty() {
-        s.book.drafts.push(Draft { key: key.clone(), note: s.note.doc.to_str(), parts: move parts, images: move images,
+        s.book.drafts.push(Draft { key: key.clone(), recipient, note: s.note.doc.to_str(), parts: move parts, images: move images,
             reference_destination: reference_destination_for_send(s),
             references: draft_references(s), command: move command, generation })
     }
@@ -759,6 +768,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Sessions { offset } => { s.session_offset = offset; s.due_list = 0; s.sessions.clear(); s.conversation.sessions.clear() }
         .Filter => { s.exceptions = !s.exceptions; s.selected = "" }
         .Inspect { path } => s.selected = if s.selected == path { "" } else { path.clone() }
+        .KeptDraft { revision,generation,restore } => recover_kept(mut s,revision,generation,restore,mut cmds)
         .Copy { value } => s.copy = value.clone()
         .Typed { value, stamp } => {
             note_commit(mut s.note, stamp)

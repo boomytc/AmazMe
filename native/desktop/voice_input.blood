@@ -17,7 +17,13 @@ priv enum VoiceEvent {
 // Uninserted final text belongs to the local book only. It is separate from
 // Draft.note, which can feed composer.draft subscriptions and send requests.
 @derive(std.Json)
-priv struct VoiceDraft { key: str, session: str, root: str, text: str }
+priv struct VoiceDraft {
+    key: str
+    session: str
+    root: str
+    @std.Json(omit_empty) recipient: str = ""
+    text: str
+}
 
 /// Offline local voice input state (16kHz PCM + controlled external ASR child + pure Blood ITN).
 /// Strictly uses AmazMe-owned config/env, never reads Pi paths.
@@ -27,6 +33,7 @@ priv struct VoiceInputState {
     generation: u64 = 0
     draft: str = ""
     root: str = ""
+    recipient: str = ""
     elapsed_s: u64 = 0
     proofread_enabled: bool = false
     asr_available: bool = true
@@ -126,15 +133,20 @@ priv fn voice_root(book: Book) -> str {
     if book.session.is_empty() && book.folder == book.selection.folder { book.selection.root.clone() } else { "" }
 }
 
+priv fn voice_recipient(s: State) -> str {
+    if s.conversation.view is .Some(c) && c.id == s.book.session { c.generation.clone() } else { "" }
+}
+
 priv fn voice_destination_matches(s: State) -> bool {
-    s.voice.draft == draft_key(s.book) && s.voice.root == voice_root(s.book)
+    s.voice.draft == draft_key(s.book) && s.voice.root == voice_root(s.book) && s.voice.recipient == voice_recipient(s)
 }
 
 priv fn forget_voice_candidate(mut s: State) {
     if s.voice.manual_edit_conflict {
         let key = s.voice.draft.clone()
         let root = s.voice.root.clone()
-        s.book.voice_drafts.retain(|d: VoiceDraft| -> bool { d.key != key || d.root != root })
+        let recipient = s.voice.recipient.clone()
+        s.book.voice_drafts.retain(|d: VoiceDraft| -> bool { d.key != key || d.root != root || d.recipient != recipient })
         s.dirty = true
     }
     s.voice.pending_candidate = ""
@@ -172,11 +184,12 @@ priv fn sync_voice_destination(mut s: State) {
         let _ = cancel_voice_on_escape(mut s.voice)
         s.voice.draft = draft_key(s.book)
         s.voice.root = voice_root(s.book)
+        s.voice.recipient = voice_recipient(s)
         s.voice.pending_candidate = ""
         s.voice.manual_edit_conflict = false
         for draft in s.book.voice_drafts {
             if draft.session != s.book.session || draft.key != s.voice.draft ||
-                draft.root != s.voice.root || draft.text.trim().is_empty() { continue }
+                draft.root != s.voice.root || draft.recipient != s.voice.recipient || draft.text.trim().is_empty() { continue }
             s.voice.pending_candidate = draft.text.clone()
             s.voice.manual_edit_conflict = true
             break
@@ -210,7 +223,7 @@ priv fn voice_event(mut s: State, move event: VoiceEvent) {
                 // A pending candidate prevents another capture for its owner.
                 s.book.voice_drafts.push(VoiceDraft {
                     key: s.voice.draft.clone(), session: s.book.session.clone()
-                    root: s.voice.root.clone(), text: s.voice.pending_candidate.clone()
+                    root: s.voice.root.clone(), recipient: s.voice.recipient.clone(), text: s.voice.pending_candidate.clone()
                 })
                 s.dirty = true
             }

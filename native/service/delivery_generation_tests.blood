@@ -1,0 +1,43 @@
+namespace service
+
+test "generation-bound deliveries never fall back to an unprotected local or remote request" {
+    let old = std.json.decode<agent.Request>("{\"op\":\"send\",\"session\":\"same\",\"id\":\"r\"}")?
+    assert wire.agent_operation(old) == "agent" && !std.json.encode(old).contains("delivery_generation")
+    for generation in ["", "11111111111111111111111111111111"] {
+        for action in ["send", "goal"] {
+            let req = agent.Request { op: action.clone(), delivery_generation: .Some(generation.clone()), ..old.clone() }
+            let revived = std.json.decode<agent.Request>(std.json.encode(req))?
+            assert revived == req && wire.agent_operation(revived) == wire.DELIVERY
+            for scope in ["readonly", "approve", "approve_and_send"] { assert !remote_op_allowed(scope, revived) }
+            req.images.push(agent.ImageAttachment {})
+            assert wire.agent_operation(req) == wire.DELIVERY
+        }
+    }
+}
+
+test "stale input and confirmed retries never enter the plugin hook or wake another run" {
+    provide { std.sys.SystemEnv, std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, command.RewindMetadata } {
+        let a = Assistant {
+            db: agentdb.open("/delivery-service.db")?, plugins: new_plugin_manager("/demo")
+            home: "/demo", bin: "", steps: Vec.new<Attempt>(), wake: false
+        }
+        defer close_assistant(move a)
+        let generation = "11111111111111111111111111111111"
+        let setup = agent.Request { op: "create", id: "open", session: "s", folder: "/demo" }
+        assert agentdb.request(mut a.db, setup, 1, "root", .None, "", generation)?.status == "ok"
+        // A real user input resets this counter immediately before invoking the hook.
+        a.plugins.session_continuations.insert("s", 2)
+        let q = agent.Request { op: "send", session: "s", branch: "main", id: "once", text: "消息",
+            delivery_generation: .Some("") }
+        assert command(mut a, q)?.status == "conflict"
+        let directive = agent.Request { text: "/skill:review", ..q.clone() }
+        let reader = Vec.new<Attempt>()
+        defer dispose_steps(move reader)
+        assert begin_read(mut a, directive, mut reader)?.status == "conflict" && reader.is_empty()
+        q.delivery_generation = .Some(generation.clone())
+        let saved = agentdb.commit_delivery(mut a.db, q, 2, .None, "", .Some("插件改写"))?
+        assert saved.status == "ok" && command(mut a, q)? == saved
+        assert a.plugins.session_continuations.lookup("s") == .Some(2)
+        assert !a.wake && a.steps.is_empty() && a.notices.is_empty() && a.plugins.sup.list_running_keys().is_empty()
+    }
+}

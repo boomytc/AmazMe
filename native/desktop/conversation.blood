@@ -274,6 +274,7 @@ priv fn start_input(mut s: State) {
         "compact" => agent.Request { op: "compact", session: session.clone(), text: text.clone() }
         "child" => agent.Request { op: "delegate", session: session.clone(), text: text.clone(), budget: s.book.budget, rounds: s.book.rounds }
         "send" => agent.Request { op: "send", session: session.clone(), text: text.clone(),
+            delivery_generation: if session.is_empty() || !s.note.references.is_empty() { .None } else { reference_destination(s) }
             session_generation: reference_destination_for_send(s),
             branch: s.book.branch.clone(), images: s.media_preview.items.clone(), references: draft_references(s),
             budget: s.book.budget, rounds: s.book.rounds }
@@ -509,6 +510,10 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
         s.notice = RESELECT_REFERENCE
         return
     }
+    if ordinary_send(req) && !current_delivery(s, req) {
+        s.notice = DELIVERY_CHANGED
+        return
+    }
     if req.side_chat.is_some() { submit_peer(mut s,move req,id,session_id,create_id);return }
     let just_open = req.op == "create"
     let new_session = (req.op == "send" || req.op == "goal" || req.op == "plan" || just_open) && s.book.session.is_empty()
@@ -553,6 +558,7 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
     } else if req.op == "send" && !s.book.folder.is_empty() && s.conversation.view is .Some(c) && (s.book.goal_mode && c.goal.is_empty() || !s.book.goal_mode && !c.goal.is_empty()) {
         let goal_req = agent.Request {
             op: "goal", id: "$id-goal", session: req.session.clone(), branch: req.branch.clone()
+            delivery_generation: .Some(c.generation.clone())
             text: if s.book.goal_mode { short(std.text.trim(req.text), 8192) } else { "" }
         }
         s.book.outgoing = .Some(Outgoing { request: move goal_req, then_send: .Some(move req), generation, key: key.clone() })

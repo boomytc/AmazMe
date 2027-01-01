@@ -1980,6 +1980,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 if !voice_available(s) || s.voice.pending_cmd.is_some() { return }
                 s.voice.draft = draft_key(s.book)
                 s.voice.root = voice_root(s.book)
+                s.voice.recipient = voice_recipient(s)
                 s.voice.start_rev = s.note.doc.rev()
                 s.voice.start_selection = s.note.selected
             }

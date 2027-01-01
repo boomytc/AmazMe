@@ -1,0 +1,132 @@
+namespace desktop
+
+priv fn listed_replacement(rows: [agent.Session], current: agent.Session) -> bool {
+    for row in rows {
+        if row.id == current.id && row.generation != current.generation { return true }
+    }
+    false
+}
+
+// Sequence numbers order changes inside one conversation only. If an ID
+// is reused, clear every action and reading anchor from the old visit.
+// Keep unsent local text out of the delivery path and ask for a fresh read.
+priv fn replaced_visit(mut s: State) {
+    let id = s.book.session.clone()
+    if composing(s.note) { s.cancel_ime = true }
+    s.dismissed_question = .None
+    s.confirm = .None
+    s.context_menu = ContextMenuState {}
+    s.source_visit = .None
+    s.navigation.reminder = .None
+    s.reopen = .None
+    reset_excerpts(mut s)
+    s.pending_reveal = .None
+    s.conversation.plan = .None
+    let _ = cancel_voice_on_escape(mut s.voice)
+    s.voice.pending_candidate = ""
+    s.voice.manual_edit_conflict = false
+    hold_previous_drafts(mut s.book, id, "", true)
+    s.book.bookmarks.retain(|m: TurnBookmark| -> bool { m.session != id })
+    s.book.right_tabs.retain(|t: RightTabs| -> bool { t.session != id })
+    s.places.retain(|p: ReadingPlace| -> bool { p.session != id })
+    s.conversation.sessions.retain(|p: agent.Session| -> bool { p.id != id })
+    s.conversation.pinned.retain(|p: agent.Session| -> bool { p.id != id })
+    s.navigation.matches.retain(|p: agent.Session| -> bool { p.id != id })
+    s.controls.pending_rpc.retain(|q: agent.Request| -> bool { q.session != id })
+    s.book.right_pane = ""
+    reset_conversation(mut s)
+    reset_controls_for_session(mut s)
+    s.offset = 0
+    clear_page(mut s)
+    reset_plugin_session(mut s)
+    restore_draft(mut s)
+    sync_voice_destination(mut s)
+    s.focus_on_open = false
+    s.due_list = 0
+    s.notice = ""
+    s.dirty = true
+}
+
+priv fn hold_previous_drafts(mut book: Book, sid: str, generation: str, all: bool = false) -> bool {
+    let changed = false
+    let chat = "chat:$sid:"
+    let integrate = "integrate:$sid:"
+    let name = "handoff-branch:$sid:"
+    for item in mut book.drafts {
+        if !(item.key.starts_with(chat) || item.key.starts_with(integrate) || item.key.starts_with(name)) { continue }
+        // Legacy untagged drafts predate generated identities. Only a legacy
+        // recipient may inherit them without an explicit recovery gesture.
+        if all || (item.recipient.clone() ?? "") != generation {
+            item.key = "retained:$sid:${item.generation}"
+            changed = true
+        } else if item.recipient.is_none() {
+            item.recipient = .Some(generation.clone())
+            changed = true
+        }
+    }
+    // A displaced dictation is also a recoverable local document. Do not
+    // put it in the active field or publish it as a composer topic.
+    for item in book.voice_drafts {
+        if item.session != sid || (!all && item.recipient == generation) { continue }
+        book.generation += 1
+        book.drafts.push(Draft { key: "retained:$sid:${book.generation}", generation: book.generation,
+            recipient: .Some(item.recipient.clone()), note: item.text.clone() })
+        changed = true
+    }
+    if changed {
+        book.voice_drafts.retain(|item: VoiceDraft| -> bool {
+            item.session != sid || (!all && item.recipient == generation)
+        })
+    }
+    changed
+}
+
+priv fn kept_draft(s: State) -> Option<u64> {
+    if !s.book.chat || s.book.session.is_empty() || s.book.intent != "send" || !s.notice.is_empty() ||
+        !conversation_page(s) || save_failed(s) || composing(s.note) || s.note.doc.len() > 0 ||
+        !s.media_preview.items.is_empty() || !writable(s) { return .None }
+    let prefix = "retained:${s.book.session}:"
+    for item in s.book.drafts {
+        if item.key.starts_with(prefix) && s.hidden_kept != .Some(item.generation) {
+            return .Some(item.generation)
+        }
+    }
+    .None
+}
+
+priv fn recover_kept(mut s: State, revision: u64, generation: u64, restore: bool, mut cmds: ui.Cmds<Msg>) {
+    if revision != s.revision || kept_draft(s) != .Some(generation) { return }
+    if !restore { s.hidden_kept = .Some(generation); return }
+    let .Some(c) = s.conversation.view else { return }
+    let recipient = c.generation.clone()
+    let next = draft_key(s.book)
+    for item in s.book.drafts { if item.key == next { return } }
+    let old = "retained:${s.book.session}:$generation"
+    for d in mut s.book.drafts {
+        if d.key != old { continue }
+        d.key = next.clone()
+        d.recipient = .Some(move recipient)
+        // Restore the text, never the right to run a plugin command.
+        d.command = .None
+        s.book.generation += 1
+        d.generation = s.book.generation
+        break
+    }
+    restore_draft(mut s)
+    s.dirty = true
+    sync_plugin_state_broadcasts(mut s)
+    cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+}
+
+priv fn recovery_notice(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, generation: u64) {
+    let id = ui.key("recovery").index(s.revision).index(generation).hash()
+    v.row("kept:$id",ui.Box { align: .Center, gap: 8.0, h:.Fixed { pt:bloodlineui.CONTROL_HEIGHT } }) { mut v =>
+        line(mut v,"label","旧会话有一份本机草稿",t.muted,13.0,false)
+        v.describe_live_polite()
+        bloodlineui.action(mut v,"restore","取回草稿",t,bloodlineui.Action {height:28.0},
+            .KeptDraft {revision:s.revision,generation,restore:true})
+        guarded_hint(mut v,v.scope_id().child("restore"),"放入当前输入框，核对后再发送")
+        guarded_icon_button(mut v,"later",.Close,"暂不取回",t,bloodlineui.Action {kind:.Ghost,height:27.0},
+            .KeptDraft {revision:s.revision,generation,restore:false})
+    }
+}

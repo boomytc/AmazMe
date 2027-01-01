@@ -820,6 +820,9 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
     let blocked = a.plugins.sup.host.block_turn_callbacks
     if local_side { a.plugins.sup.host.block_turn_callbacks = true }
     defer { a.plugins.sup.host.block_turn_callbacks = blocked }
+    if req.delivery_generation.is_some() && agentdb.prepare_delivery(mut a.db, req)? is .Some(reply) {
+        return move reply
+    }
     if req.side_chat is .Some(side) {
         if !local_side || expansion.is_some() { return agent.Reply { status: "denied", message: SIDE_CHAT_ERROR } }
         if check_side_chat(mut a, req, side)? is .Some(reply) { return move reply }
@@ -1029,7 +1032,12 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
     }
     // Never derive a title from a plugin rewrite or a template's expansion.
     let title = if req.op == "send" && req.text.len() <= 32_768 { providers.sanitize_title(req.text) } else { "" }
-    let reply = if req.side_chat is .Some(side) {
+    let reply = if req.delivery_generation.is_some() {
+        let rewrite: Option<str> = if effective_exp.is_none() && effective_req.text != req.text {
+            .Some(effective_req.text.clone())
+        } else { .None }
+        agentdb.commit_delivery(mut a.db, req, wall(), effective_exp, title, rewrite)?
+    } else if req.side_chat is .Some(side) {
         let root = project.authorize(side.folder, a.home)
         agentdb.commit_side_chat(mut a.db, req, wall(), root, effective_exp, title, generation)?
     } else if reference_model is .Some(selection) {

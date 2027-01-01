@@ -1,0 +1,111 @@
+namespace agentdb
+
+priv fn delivery_fixture(op: str, generation: str) -> agent.Request {
+    agent.Request {
+        op: op.clone(), session: "same", branch: "main", text: "草稿", id: "once-$op"
+        delivery_generation: .Some(generation.clone())
+    }
+}
+
+test "the same id branch sequence and timestamp cannot redirect a main message or its goal" {
+    provide { std.sys.MemFs } {
+        let d = open("/same-id.db")?
+        defer close(move d)
+        let create = agent.Request { op: "create", id: "open", session: "same", folder: "/demo" }
+        assert request(mut d, create, 1, "1:123", .None, "", BIRTH_A)?.status == "ok"
+        let old = show_one(mut d, "same")?
+        let send = delivery_fixture("send", old.generation)
+        let goal = delivery_fixture("goal", old.generation)
+        assert prepare_delivery(mut d, send)?.is_none() && prepare_delivery(mut d, goal)?.is_none()
+        assert request(mut d, agent.Request { op: "delete", id: "gone", session: "same" }, 1)?.status == "ok"
+        assert request(mut d, create, 1, "1:123", .None, "", BIRTH_B)?.status == "ok"
+        let fresh = show_one(mut d, "same")?
+        assert fresh.generation != old.generation && fresh.seq == old.seq && fresh.updated == old.updated
+        for q in [send, goal, delivery_fixture("send", "")] {
+            assert prepare_delivery(mut d, q)? is .Some(rejected) && rejected.status == "conflict"
+            assert commit_delivery(mut d, q, 2)?.status == "conflict"
+            assert receipt(mut d, q)?.is_none()
+        }
+        assert show_one(mut d, "same")? == fresh && claim(mut d, 3)?.is_none()
+    }
+}
+
+test "a goal and a transformed message replay their original receipts exactly once" {
+    provide { std.sys.MemFs } {
+        let d = open("/deliver.db")?
+        defer close(move d)
+        let create = agent.Request { op: "create", id: "open", session: "same", folder: "/demo" }
+        assert request(mut d, create, 1, "1:123", .None, "", BIRTH_A)?.status == "ok"
+        let goal = delivery_fixture("goal", BIRTH_A)
+        let started = commit_delivery(mut d, goal, 2)?
+        assert started.status == "ok" && started.view is .Some(v) && v.goal == goal.text
+        assert prepare_delivery(mut d, goal)? == .Some(started.clone())
+        assert commit_delivery(mut d, goal, 3)? == started && claim(mut d, 3)?.is_none()
+        let send = delivery_fixture("send", BIRTH_A)
+        assert prepare_delivery(mut d, send)?.is_none()
+        assert request(mut d, send, 4)?.status == "denied"
+        let saved = commit_delivery(mut d, send, 4, .None, "", .Some("经插件整理"))?
+        assert saved.status == "ok" && saved.seq > started.seq
+        assert prepare_delivery(mut d, send)? == .Some(saved.clone())
+        assert commit_delivery(mut d, send, 5)? == saved
+        let w = take(mut d, "model")?
+        assert w.messages.len() == 1 && w.messages[0].text == "经插件整理" && w.messages[0].reference_hidden.is_none()
+        assert w.goal == goal.text
+        let stop = agent.Request { op: "stop", session: "same", expected: send.id.clone(), id: "halt" }
+        assert request(mut d, stop, 6)?.status == "ok"
+        assert claim(mut d, 7)?.is_none()
+        assert request(mut d, agent.Request { op: "fork", branch: "other", id: "fork", session: "same" }, 8)?.status == "ok"
+        assert prepare_delivery(mut d, send)? == .Some(saved.clone()) && commit_delivery(mut d, goal, 9)? == started
+        send.text = "经插件整理"
+        assert commit_delivery(mut d, send, 10)?.status == "conflict"
+        send.id = "new"
+        assert prepare_delivery(mut d, send)? is .Some(block) && block.status == "conflict"
+        assert commit_delivery(mut d, send, 10)?.status == "conflict" && claim(mut d, 11)?.is_none()
+    }
+}
+
+test "an upgraded legacy outbox can confirm the exact old receipt without weakening modern identity checks" {
+    provide { std.sys.MemFs } {
+        let d = open("/old-command.db")?
+        defer close(move d)
+        start_session(mut d, "same")?
+        for action in ["goal", "send"] {
+            let retry = delivery_fixture(action, "")
+            if action == "goal" { retry.text = "" }
+            let original = agent.Request { delivery_generation: .None, ..retry.clone() }
+            let ack = request(mut d, original, 2)?
+            assert ack.status == "ok"
+            assert prepare_delivery(mut d, retry)? == .Some(ack.clone()) && commit_delivery(mut d, retry, 3)? == ack
+            retry.delivery_generation = .Some(BIRTH_A)
+            assert commit_delivery(mut d, retry, 3)?.status == "conflict"
+            retry.delivery_generation = .Some("")
+            retry.text = "其他内容"
+            assert commit_delivery(mut d, retry, 3)?.status == "conflict"
+        }
+        let w = take(mut d, "model")?
+        assert w.messages.len() == 1 && complete(mut d, w, answer("完成"), 4)?
+        assert claim(mut d, 5)?.is_none()
+        let fresh = delivery_fixture("send", "")
+        fresh.id = "fresh"
+        assert prepare_delivery(mut d, fresh)?.is_none() && commit_delivery(mut d, fresh, 6)?.status == "ok"
+        fresh.delivery_generation = .None
+        assert request(mut d, fresh, 7)?.status == "conflict"
+    }
+}
+
+test "an old unbound receipt for a modern session is never accepted as a legacy match" {
+    provide { std.sys.MemFs } {
+        let d = open("/modern-receipt.db")?
+        defer close(move d)
+        let create = agent.Request { op: "create", id: "open", session: "same", folder: "/demo" }
+        assert request(mut d, create, 1, "1:123", .None, "", BIRTH_A)?.status == "ok"
+        let old = delivery_fixture("goal", "")
+        old.delivery_generation = .None
+        assert request(mut d, old, 2)?.status == "ok"
+        for dest in ["", BIRTH_A] {
+            old.delivery_generation = .Some(dest.clone())
+            assert prepare_delivery(mut d, old)? is .Some(rejected) && rejected.status == "conflict"
+            assert commit_delivery(mut d, old, 3)?.status == "conflict"
+        }
+    }
+}

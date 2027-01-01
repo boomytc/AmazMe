@@ -1,0 +1,47 @@
+namespace agentdb
+
+priv fn delivery_shape(req: agent.Request) -> bool {
+    if req.delivery_generation.is_none() || !agentcore.identifier(req.session) ||
+        !agentcore.identifier(req.id) || !agentcore.identifier(req.branch) || req.text.len() > 32_768 { return false }
+    let allowed = agent.Request {
+        op: req.op.clone(), id: req.id.clone(), session: req.session.clone(), branch: req.branch.clone()
+        delivery_generation: req.delivery_generation.clone(), text: req.text.clone()
+    }
+    if req.op == "send" {
+        if req.text.trim().is_empty() { return false }
+        allowed.budget = req.budget
+        allowed.rounds = req.rounds
+        allowed.images = req.images.clone()
+    } else if req.op != "goal" || req.text.len() > 8192 { return false }
+    allowed == req
+}
+
+priv fn delivery_error(req: agent.Request, v: agent.Session) -> Option<agent.Reply> {
+    if v.seq == 0 || v.id != req.session || req.delivery_generation != .Some(v.generation.clone()) ||
+        req.branch != v.branch || v.archived || v.readonly || agent.active(v) || v.phase == "unknown" {
+        return .Some(agent.Reply { status: "conflict", message: "会话或分支已变化，草稿已保留。请核对后再发送。" })
+    }
+    .None
+}
+
+// Check before running a directive or plugin. An already accepted command
+// returns its receipt even if the user has since switched branches.
+pub fn prepare_delivery(mut store: Store, req: agent.Request) -> Option<agent.Reply>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !delivery_shape(req) { return .Some(refusal("invalid")) }
+    if replay(mut store.db, req)? is .Some(prior) { return .Some(move prior) }
+    delivery_error(req, load(mut store.db, req.session)?.view)
+}
+
+// submit repeats the identity check inside the write transaction. Preserve
+// the original for replay even when a plugin rewrites ordinary user text.
+pub fn commit_delivery(mut store: Store, req: agent.Request, now: u64, expansion: Option<str> = .None,
+    title_candidate: str = "", rewrite: Option<str> = .None) -> agent.Reply
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !delivery_shape(req) || (rewrite.is_some() && (expansion.is_some() || req.op != "send" || !req.images.is_empty())) {
+        return refusal("invalid")
+    }
+    store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+        submit(mut db, req, now, "", expansion, .None, title_candidate, "", rewrite)?
+    })?
+}

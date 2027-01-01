@@ -23,7 +23,7 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
         if p.request.op == "send" && s.controls.pending_rpc.any(title_write) && next_control_rpc(s) is .Some(ctrl) {
             return .Some(ctrl)
         }
-        return .Some(p.request.clone())
+        return .Some(outgoing_request(p))
     }
     if s.source_visit is .Some(p) && current_source_visit(s, p) { return .Some(p.request.clone()) }
     if current_turns(s) && s.turns.pending is .Some(q) && now >= s.turns.due { return .Some(q.clone()) }
@@ -155,7 +155,7 @@ priv fn apply_sidebar_ack(mut s: State, req: agent.Request, reply: agent.Reply) 
 
 priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
     let .Some(p) = s.book.outgoing.clone() else { return }
-    if req != p.request { return }
+    if req != outgoing_request(p) { return }
     s.book.outgoing = .None
     s.dirty = true
     s.due_list = 0
@@ -181,6 +181,16 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
         } else { problem(reply) }
         return
     }
+    if req.delivery_generation is .Some(g) && reply.view is .Some(c) &&
+        (c.id != req.session || c.branch != req.branch || c.generation != g) {
+        s.notice = if requires_references(p) { RESELECT_REFERENCE } else { DELIVERY_CHANGED }
+        return
+    }
+    if req.op == "create" && reply.view is .Some(created) && created.id == req.session {
+        for d in mut s.book.drafts {
+            if d.key == p.key && d.recipient.is_none() { d.recipient = .Some(created.generation.clone()) }
+        }
+    }
     if p.then_send is .Some(next) {
         if req.op == "create" && req.initial_model is .Some(choice) &&
             !(reply.view is .Some(created) && created.id == req.session && agent.session_model(created) == choice) {
@@ -188,6 +198,7 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
             return
         }
         let send = next.clone()
+        if !bind_delivery(req, reply, mut send) { s.notice = DELIVERY_CHANGED; return }
         if !bind_reference_send(mut s, p, reply, mut send) { s.notice = RESELECT_REFERENCE; return }
         s.book.outgoing = .Some(Outgoing { request: move send, generation: p.generation, key: p.key.clone() })
         return
@@ -255,6 +266,14 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
 
 priv fn sync_conversation_row(mut s: State, from_list: bool = false) {
     let .Some(c) = s.conversation.view else { return }
+    // A list row may already name a replacement, even with a smaller
+    // sequence number. Wait for its full view before enabling old actions.
+    if from_list && (listed_replacement(s.conversation.sessions.view_of(), c) ||
+        listed_replacement(s.conversation.pinned.view_of(), c)) {
+        s.due_view = 0
+        s.conversation.stale = true
+        return
+    }
     let other_branch = c.readonly && c.detail == "正在查看其他分支。"
     if s.navigation.attention && !other_branch && !needs_attention(c) {
         s.conversation.sessions.retain(|row: agent.Session| -> bool { row.id != c.id || row.seq > c.seq })
@@ -304,7 +323,17 @@ priv fn sync_conversation_row(mut s: State, from_list: bool = false) {
 priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false, now: u64 = 0) {
     let .Some(current) = reply.view else { return }
     if current.id != s.book.session { return }
-    if s.conversation.view is .Some(previous) && previous.seq > current.seq { return }
+    if s.conversation.view is .Some(previous) {
+        if previous.generation != current.generation {
+            let reading = watch || reading_history(s) || s.offset != 0
+            replaced_visit(mut s)
+            if reading { return }
+        } else if previous.seq > current.seq { return }
+    }
+    if s.conversation.view.is_none() && hold_previous_drafts(mut s.book,current.id,current.generation) {
+        restore_draft(mut s)
+        s.dirty = true
+    }
     let entering = s.conversation.view.is_none() || current.branch != s.book.branch
     let restoring = s.conversation.history.restoring
     let held = !watch && hold_if_evicted(mut s, reply)
@@ -382,6 +411,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
     if watch || held {
         s.conversation.branches = move reply.branches
         s.conversation.view = move reply.view
+        sync_voice_destination(mut s)
         let _ = sync_tracker_timer(mut s, now)
         if held {
             let width = s.conversation.viewport
@@ -417,6 +447,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
     s.conversation.branches = move reply.branches
     s.more = reply.more
     s.conversation.view = move reply.view
+    sync_voice_destination(mut s)
     let width = s.conversation.viewport
     rebuild_feed(mut s, width)
     s.conversation.stale = false
@@ -469,8 +500,8 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         return
     }
     if req.op == "session_preview" && !excerpt_match(s, req, revision) { return }
-    if req.op == "send" && !req.references.is_empty() &&
-        !(s.book.outgoing is .Some(p) && p.request == req) { return }
+    if (req.delivery_generation.is_some() || (req.op == "send" && !req.references.is_empty())) &&
+        !(s.book.outgoing is .Some(p) && outgoing_request(p) == req) { return }
     let finding = text_retrieval(req.op)
     if finding && !lookup_matches(s, req, revision) { return }
     // Reconnects can reach an older server. Never drop an unconfirmed ticket
@@ -593,6 +624,10 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     }
     if req.session != s.book.session || req.offset != s.offset || req.at != s.conversation.history.at { return }
     s.due_view = now + (if s.watch_live { 15_000_000_000 } else { 2_000_000_000 })
+    if reply.observed_generation is .Some(seen) && s.conversation.view is .Some(c) && seen != c.generation {
+        replaced_visit(mut s)
+        return
+    }
     if reply.status == "ok" { install_chat(mut s, move reply, req.expected == "watch", now) }
     else if reply.status == "unchanged" && s.conversation.tracker.detached && !reading_history(s) {
         let _ = sync_tracker_timer(mut s, now, true)

@@ -1,0 +1,46 @@
+namespace desktop
+
+priv const DELIVERY_CHANGED: str = "会话已变化，草稿已保留。请核对会话后再发送。"
+
+priv fn ordinary_send(req: agent.Request) -> bool {
+    req.op == "send" && req.side_chat.is_none() && req.references.is_empty()
+}
+
+// The plan is based on what the user saw, even if another snapshot arrives
+// before the main loop publishes the durable request.
+priv fn current_delivery(s: State, req: agent.Request) -> bool {
+    if req.session != s.book.session { return false }
+    if req.session.is_empty() { return req.delivery_generation.is_none() }
+    req.branch == s.book.branch && req.delivery_generation.is_some() && req.delivery_generation == reference_destination(s)
+}
+
+// Never rewrite a pending receipt on launch. An old unbound request may
+// retry against a legacy recipient only, independent of any newer snapshot.
+priv fn outgoing_request(p: Outgoing) -> agent.Request {
+    let req = p.request.clone()
+    if req.delivery_generation.is_some() { return move req }
+    if ordinary_send(req) { req.delivery_generation = .Some("") }
+    if req.op == "goal" && p.then_send is .Some(next) {
+        req.delivery_generation = if next.references.is_empty() { .Some((next.delivery_generation ?? "").clone()) }
+            else { .Some(next.session_generation.clone()) }
+    }
+    move req
+}
+
+// A create is the only step permitted to bind an uncreated destination.
+// A goal prelude must carry the same recipient as the following send.
+priv fn bind_delivery(req: agent.Request, reply: agent.Reply, mut next: agent.Request) -> bool {
+    if !ordinary_send(next) { return true }
+    if req.session != next.session { return false }
+    if req.op == "goal" {
+        if next.delivery_generation.is_none() { next.delivery_generation = .Some("") }
+        return req.branch == next.branch && req.delivery_generation.is_some() &&
+            req.delivery_generation == next.delivery_generation
+    }
+    let .Some(c) = reply.view else { return false }
+    if req.op != "create" || next.delivery_generation.is_some() || c.id != next.session || c.branch != next.branch ||
+        (!c.folder.is_empty() && c.folder != req.folder) ||
+        (!req.expected.is_empty() && !c.root.is_empty() && req.expected != c.root) { return false }
+    next.delivery_generation = .Some(c.generation.clone())
+    true
+}

@@ -1,0 +1,148 @@
+namespace desktop
+
+priv fn prior_visit() -> State {
+    let prior = agent.Session { id:"reuse", generation:"first", folder:"/demo", root:"1:123", title:"上一会话",
+        seq:15, phase:"done", run:"r", input:72, output:19, turn:1, used:91 }
+    let s = seeded_dialogue_chat(prior)
+    act(mut s,.Typed { value:"本机草稿" })
+    s.controls.pending_rpc.clear()
+    s.conversation.expanded = "old"
+    s.book.bookmarks.push(turn_mark(s.book,1))
+    s.book.right_pane = "side-chat"
+    s.conversation.side_chat = true
+    let _ = sync_peer(mut s,1)
+    s
+}
+
+test "a new identity with a shorter sequence cannot leave the replaced conversation on screen" {
+    let s = prior_visit()
+    let before = s.revision
+    let next = agent.Session { id:"reuse",generation:"next",folder:"/demo",root:"1:123",seq:1,title:"新会话",phase:"idle" }
+    let q = chat_page_request(s)
+    chat_received(mut s, q,before,agent.Reply { status:"ok",view:.Some(next.clone()) },20)
+    assert s.revision > before && s.conversation.view == .Some(next.clone())
+    assert s.conversation.messages.is_empty() && s.conversation.expanded.is_empty() && s.book.bookmarks.is_empty()
+    assert s.peer.ticket == 0 && s.note.doc.len() == 0 && kept_draft(s).is_some()
+    assert !build_state_topic_json(s,"composer.draft").contains("本机草稿")
+    assert s.conversation.plan.is_none() && s.book.outgoing.is_none()
+    chat_received(mut s,q,before,agent.Reply { status:"ok",view:.Some(agent.Session {id:"reuse",generation:"first",seq:16}) },21)
+    assert s.conversation.view == .Some(next)
+}
+
+test "ordinary reordered snapshots still cannot move the current conversation backwards" {
+    let s = prior_visit()
+    let revision = s.revision
+    let prior = s.conversation.view.clone()
+    let late = agent.Session { id:"reuse",generation:"first",seq:7,folder:"/demo" }
+    install_chat(mut s,agent.Reply { status:"ok",view:.Some(late) })
+    assert s.revision == revision && s.conversation.view == prior && s.conversation.expanded == "old"
+    assert !s.book.bookmarks.is_empty() && s.note.doc.text() == "本机草稿"
+}
+
+test "a replacement is detected even when a watch returns the same sequence without a view" {
+    for status in ["conflict","unchanged"] {
+        let s = prior_visit()
+        let old = s.revision
+        let q = chat_page_request(s)
+        let refresh = agent.Reply {status:status.clone(),seq:q.after,observed_generation:.Some("other")}
+        chat_received(mut s,q,old,move refresh,12)
+        assert s.revision > old && s.due_view == 0 && s.conversation.view.is_none() && s.note.doc.len() == 0
+        assert chat_page_request(s).after == 0 && s.book.session == "reuse"
+        let c = agent.Session { id:"reuse",generation:"other",seq:15,folder:"/demo",root:"1:123",phase:"idle" }
+        install_chat(mut s,agent.Reply {status:"ok",view:.Some(c)})
+        let .Some(generation) = kept_draft(s) else {assert false;return}
+        let revision = s.revision
+        act(mut s,.KeptDraft { revision:old,generation,restore:true })
+        assert s.note.doc.len() == 0
+        act(mut s,.Typed { value:"已有新稿" })
+        act(mut s,.KeptDraft { revision,generation,restore:true })
+        assert s.note.doc.text() == "已有新稿" && kept_draft(s).is_none()
+    }
+}
+
+test "a displaced draft stays private until deliberately restored after a restart" {
+    let s = prior_visit()
+    let cold = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+    cold.online = true
+    cold.conversation.config_known = true
+    cold.conversation.configured = true
+    let c = agent.Session { id:"reuse",generation:"new",seq:1,folder:"/demo",root:"1:123",phase:"idle" }
+    install_chat(mut cold,agent.Reply {status:"ok",view:.Some(c.clone())})
+    assert cold.note.doc.len() == 0 && !build_state_topic_json(cold,"composer.draft").contains("本机草稿")
+    let .Some(generation) = kept_draft(cold) else {assert false;return}
+    let previous = cold.revision
+    let second = agent.Session {generation:"newer",..c.clone()}
+    install_chat(mut cold,agent.Reply {status:"ok",view:.Some(second.clone())})
+    assert cold.revision != previous && kept_draft(cold) == .Some(generation)
+    let scene = ui.Scene.open<Msg>(4096,600.0,520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_outline(cold,mut host,ui.OutlineText {})
+    let hash = ui.key("recovery").index(cold.revision).index(generation).hash()
+    let bar = ui.key("root").child("body").child("kept:$hash")
+    let recover = box(scene,bar.child("restore"))
+    let other = box(scene,bar.child("later"))
+    assert recover.x + recover.w <= other.x && other.x + other.w <= 600.0
+    click(mut scene,mut cold,bar.child("restore"))
+    assert cold.note.doc.text() == "本机草稿" && cold.book.drafts.len() == 1
+    assert cold.book.drafts[0].recipient == .Some(second.generation.clone())
+    assert !blocked(cold) && kept_draft(cold).is_none() && cold.note.commands.active.is_none()
+    let again = new_state(std.json.decode<Book>(std.json.encode(cold.book))?)
+    assert again.note.doc.text() == "本机草稿"
+}
+
+test "a fresh sidebar page prompts a reread instead of replacing a new row with the longer old visit" {
+    let s = prior_visit()
+    s.due_view = 5_000
+    let next = agent.Session { id:"reuse",generation:"new",title:"重建",seq:1,folder:"/demo",root:"1:123",pinned:1 }
+    let list = agent.Request { op:"list" }
+    chat_received(mut s,list,s.revision,agent.Reply { status:"ok",sessions:[next.clone()],pinned:[next.clone()] },100)
+    assert s.due_view == 0
+    assert s.conversation.sessions == [next.clone()] && s.conversation.pinned == [move next]
+    assert s.conversation.stale && !writable(s) && s.conversation.plan.is_none()
+}
+
+test "a pending voice transcript cannot appear in the reopened namesake" {
+    let old = agent.Session { id:"a",generation:"old",seq:2,folder:"/demo",root:"1:9",phase:"done" }
+    let s = seeded_chat(old.clone())
+    keep_recognized_draft(mut s)
+    let saved = std.json.encode(s.book)
+    let next = agent.Session { generation:"new", ..old.clone() }
+    install_chat(mut s,agent.Reply { status:"ok",view:.Some(next.clone()) })
+    assert !s.voice.manual_edit_conflict && s.voice.pending_candidate.is_empty() && s.note.doc.len() == 0
+    assert s.book.voice_drafts.is_empty() && kept_draft(s).is_some()
+    assert !build_state_topic_json(s,"composer.draft").contains("识别稿")
+    let cold = new_state(std.json.decode<Book>(saved)?)
+    assert cold.voice.pending_candidate.is_empty()
+    install_chat(mut cold,agent.Reply {status:"ok",view:.Some(move old)})
+    assert cold.voice.pending_candidate == "识别稿"
+    let swapped = new_state(std.json.decode<Book>(saved)?)
+    install_chat(mut swapped,agent.Reply {status:"ok",view:.Some(move next)})
+    assert swapped.voice.pending_candidate.is_empty() && swapped.book.voice_drafts.is_empty()
+    assert std.json.encode(swapped.book).contains("识别稿") && swapped.note.doc.len() == 0
+}
+
+test "a recognizer result after recreation cannot enter the replacement composer" {
+    let c = agent.Session { id:"a",generation:"old",seq:2,folder:"/demo",root:"1:9",phase:"done" }
+    let s = seeded_chat(c.clone())
+    begin_dictation(mut s)
+    let next = agent.Session { generation:"new", ..c.clone() }
+    install_chat(mut s,agent.Reply { status:"ok",view:.Some(move next) })
+    assert s.voice.phase == .Idle && s.voice.pending_cmd is .Some(.Cancel)
+    end_dictation(mut s)
+    assert !s.voice.manual_edit_conflict && s.voice.pending_candidate.is_empty() && s.note.doc.len() == 0
+}
+
+test "the first confirmed view binds a draft from a legacy book but never grants it to a recreated session" {
+    let s = new_state(Book { chat:true,session:"legacy",folder:"/demo",generation:1,drafts:[
+        Draft {key:"chat:legacy:send:0:main",note:"个人记录",generation:1}
+    ]})
+    let c = agent.Session {id:"legacy",folder:"/demo",phase:"done",seq:1}
+    install_chat(mut s,agent.Reply {status:"ok",view:.Some(c.clone())})
+    assert s.book.drafts[0].recipient == .Some("") && s.dirty && s.note.doc.text() == "个人记录"
+    let cold = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+    let next = agent.Session { generation:"new", ..c.clone() }
+    install_chat(mut cold,agent.Reply {status:"ok",view:.Some(move next)})
+    assert cold.note.doc.len() == 0 && cold.book.drafts[0].key == "retained:legacy:1"
+}

@@ -92,3 +92,25 @@ test "session generation is required before selection, not only after a referenc
         assert send_references(mut d, cmd, agent.ModelSelection {}, 4)?.status == "ok"
     }
 }
+
+test "unchanged and stale historical reads report which session actually owns the sequence" {
+    provide {std.sys.MemFs} {
+        let d = open("/read-replacement.db")?
+        defer close(move d)
+        let create = agent.Request { op:"create",id:"start",session:"s",folder:"/demo" }
+        let first = request(mut d,create,10,"1:123",.None,"",BIRTH_A)?
+        let after = show_one(mut d,"s")?.seq
+        assert first.status == "ok" && after > 0
+        let q = agent.Request { op:"show",session:"s",after }
+        assert request(mut d,q,11)?.observed_generation == .Some(BIRTH_A.clone())
+        assert request(mut d,agent.Request {op:"delete",id:"gone",session:"s"},10)?.status == "ok"
+        assert request(mut d,create,10,"1:123",.None,"",BIRTH_B)?.status == "ok"
+        let changed = request(mut d,q,12)?
+        assert changed.status == "unchanged" && changed.observed_generation == .Some(BIRTH_B.clone())
+        let late = agent.Request { after:after+10,..q.clone() }
+        let old = request(mut d,late,12)?
+        assert old.status == "conflict" && old.observed_generation == changed.observed_generation
+        let watch = agent.Request { at:20,branch:"not-active",expected:"watch",..late }
+        assert request(mut d,watch,12)?.observed_generation == changed.observed_generation
+    }
+}

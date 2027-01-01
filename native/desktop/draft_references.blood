@@ -98,7 +98,10 @@ priv fn bind_created_references(mut s: State, p: Outgoing, created: agent.Sessio
         return false
     }
     for d in mut s.book.drafts {
-        if d.key == p.key && !d.references.is_empty() { d.reference_destination = created.generation.clone() }
+        if d.key == p.key {
+            d.recipient = .Some(created.generation.clone())
+            if !d.references.is_empty() { d.reference_destination = created.generation.clone() }
+        }
     }
     if draft_key(s.book) == p.key && !s.note.references.is_empty() {
         s.note.reference_destination = created.generation.clone()
