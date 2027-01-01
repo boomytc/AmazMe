@@ -1,0 +1,144 @@
+namespace desktop
+
+test "opening archives restarts the unfiltered list and keeps the active search and draft" {
+    let s = sidebar_example()
+    s.conversation.viewport = 824.0
+    act(mut s, .Typed { value: "保留草稿" })
+    act(mut s, chat(.Search))
+    act(mut s, chat(.Find { value: "查找" }))
+    act(mut s, navigation(.Attention))
+    assert s.navigation.attention
+    let rev = s.revision
+    s.session_offset = agent.PAGE
+    s.due_list = 5_000_000_000
+    let row = agent.Session { id: "pending", title: "查找旧投影", phase: "approval" }
+    s.navigation.matches = [row.clone()]
+    s.conversation.sessions = [row.clone()]
+    act(mut s, chat(.Archive))
+    assert s.conversation.archive && !s.navigation.attention && s.conversation.query == "查找"
+    assert s.session_offset == 0 && s.conversation.sessions.is_empty() && s.navigation.matches.is_empty() && s.due_list == 0
+    chat_received(mut s, agent.Request { op: "list", expected: "attention", offset: agent.PAGE },
+        rev, agent.Reply { status: "ok", sessions: [row.clone()] }, 3)
+    assert s.conversation.sessions.is_empty()
+    let regular = agent.Session { id: "open", title: "查找普通会话" }
+    chat_received(mut s, agent.Request { op: "list" }, s.revision,
+        agent.Reply { status: "ok", sessions: [regular.clone()] }, 4)
+    assert s.conversation.sessions == [regular.clone()] && s.note.doc.text() == "保留草稿"
+}
+
+test "blank search and archive visibility preserve the navigation page and an in-progress text match" {
+    let s = sidebar_example()
+    s.session_offset = agent.PAGE
+    let rows = s.conversation.sessions.clone()
+    act(mut s, chat(.Search))
+    act(mut s, chat(.Find { value: "   " }))
+    assert !filtering(s) && s.session_offset == agent.PAGE && s.conversation.sessions == rows
+    act(mut s, chat(.Find { value: "项目" }))
+    s.navigation.matches = [rows[0].clone()]
+    s.session_offset = agent.PAGE
+    act(mut s, chat(.Archive))
+    assert s.session_offset == agent.PAGE && s.navigation.matches == [rows[0].clone()]
+}
+
+test "archive drawer keeps wheel scrolling local and distinguishes loading, retry and empty pages" {
+    for width in [600.0f32, 824.0, 1120.0] {
+        let s = sidebar_example()
+        s.nav = width < BREAKPOINT
+        s.conversation.viewport = width
+        s.conversation.viewport_h = 520.0
+        s.conversation.archive = true
+        s.conversation.archived_more = true
+        for i in 0..agent.PAGE {
+            s.conversation.archived_sessions.push(agent.Session {
+                id: "old$i", folder: "/demo/archive", title: "归档记录 $i", seq: i+1, archived: true
+            })
+        }
+        let scene = ui.Scene.open<Msg>(8192, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let nav = ui.key("root").child("nav")
+        let dock = nav.child("archived-dock")
+        let list = dock.child("archived-list")
+        let items = list.child("archived-project:/demo/archive").child("items")
+        let current = nav.child("chats-0-false").child("project:/demo/AmazMe").child("items").child("work")
+        let before = box(scene, current)
+        let area = box(scene, list)
+        assert box(scene, dock).h <= 260.0
+        scene.input(mut s, .Wheel { x: area.x+36.0, y: area.y+22.0, dy: 1400.0 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert box(scene, current) == before && box(scene, items.child("old31")).y < area.y + area.h
+        let header = dock.child("header")
+        let advance = box(scene, header.child("next"))
+        let page = s.conversation.archived_sessions.clone()
+        click(mut scene, mut s, header.child("next"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let next = dock.child("archived-list:32")
+        assert box(scene, next) == area && scene.rect_of(next.child("loading")).is_some()
+        assert scene.rect_of(next.child("empty")).is_none()
+        assert box(scene, header.child("prev")).x < advance.x && box(scene, header.child("next")) == advance
+        click(mut scene, mut s, header.child("next"))
+        assert s.conversation.archived_offset == agent.PAGE
+        let req = agent.Request { op: "list", expected: "archived", offset: agent.PAGE }
+        chat_received(mut s, req, s.revision, agent.Reply { status: "denied" }, 50)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let retry = next.child("error").child("retry")
+        assert scene.rect_of(retry).is_some() && scene.rect_of(next.child("empty")).is_none()
+        click(mut scene, mut s, retry)
+        assert s.conversation.archived_due == 0 && s.conversation.archived_offset == agent.PAGE
+        archive_reply(mut s, agent.PAGE, page, true)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let fresh = next.child("archived-project:/demo/archive").child("items")
+        assert scene.rect_of(fresh.child("old0")).is_some()
+        assert box(scene, fresh.child("old0")).y >= area.y
+        scene.input(mut s, .Wheel { x: area.x+36.0, y: area.y+22.0, dy: 1400.0 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, header.child("next"))
+        archive_reply(mut s, 2*agent.PAGE, page, true)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let third = dock.child("archived-list:64").child("archived-project:/demo/archive").child("items")
+        assert scene.rect_of(third.child("old0")).is_some()
+        assert box(scene, third.child("old0")).y >= area.y
+        archive_reply(mut s, 2*agent.PAGE, [], false)
+        archive_reply(mut s, agent.PAGE, [], false)
+        archive_reply(mut s, 0, [], false)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(list.child("empty")).is_some() && scene.rect_of(retry).is_none()
+    }
+}
+
+test "archive manager marks page counts and distinguishes offline, pending and empty searches" {
+    let s = archive_fixture(600.0)
+    let sh = ui.FakeShell {}
+    let root = archive_test_root()
+    let scene = ui.Scene.open<Msg>(8192, 600.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    act(mut s, chat(.ArchivedPage { offset: agent.PAGE }))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(root.child("loading")).is_some() && scene.rect_of(root.child("empty")).is_none()
+    s.online = false
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(root.child("offline")).is_some()
+    s.online = true
+    let record = agent.Session { id: "found", title: "第二页的会话", archived: true }
+    archive_reply(mut s, agent.PAGE, [record.clone()], true)
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let ax = scene.a11y.curr.name_bytes()
+    assert std.bytes.find(ax, 0, ax.len(), std.bytes.of_str("本页 1 条")) < ax.len()
+    act(mut s, control(.SearchArchived { query: "没有命中" }))
+    archive_reply(mut s, 0, [record.clone()], true)
+    archive_reply(mut s, agent.PAGE, [record.clone()], false)
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let empty = scene.a11y.curr.name_bytes()
+    assert std.bytes.find(empty, 0, empty.len(), std.bytes.of_str("本页没有匹配项")) < empty.len()
+    assert scene.rect_of(root.child("arch-head").child("prev")).is_some()
+}

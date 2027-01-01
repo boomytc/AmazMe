@@ -1,0 +1,90 @@
+namespace desktop
+
+@derive(Copy, Eq)
+priv enum ArchiveSeek { None, Forward, Backward }
+
+priv fn managing_archives(s: State) -> bool {
+    in_settings(s) && s.controls.settings_tab == "usage"
+}
+
+priv fn showing_archives(s: State) -> bool { s.conversation.archive || managing_archives(s) }
+
+priv fn filtering_archives(s: State) -> bool {
+    !s.controls.archived_query.trim().is_empty() || !s.controls.archived_project.is_empty()
+}
+
+priv fn archive_matches(s: State, row: agent.Session, query: str) -> bool {
+    let folder = s.controls.archived_project
+    (folder.is_empty() || same_project(row.folder, folder)) &&
+        (query.is_empty() || std.text.lower(row.title).contains(query) || std.text.lower(row.folder).contains(query))
+}
+
+priv fn archive_hit(s: State, rows: [agent.Session]) -> bool {
+    let query = std.text.lower(s.controls.archived_query.trim())
+    for row in rows { if archive_matches(s, row, query) { return true } }
+    false
+}
+
+priv fn load_archive_page(mut s: State, offset: u64, seek: ArchiveSeek = .None) {
+    if s.conversation.archive && !s.conversation.archived_sessions.is_empty() {
+        let folders = archive_folders(s)
+        s.conversation.archived_reserve = archived_list_height(s, folders.view_of(), s.conversation.viewport_h)
+    }
+    s.controls.archived_seek = seek
+    s.conversation.archived_error = ""
+    s.conversation.archived_offset = offset
+    s.conversation.archived_sessions.clear()
+    s.conversation.archived_more = false
+    s.conversation.archived_due = 0
+}
+
+priv fn refilter_archives(mut s: State) {
+    if !managing_archives(s) { return }
+    s.controls.archived_seek = .None
+    if s.conversation.archived_offset == 0 && !s.conversation.archived_sessions.is_empty() {
+        if !s.conversation.archived_more || archive_hit(s, s.conversation.archived_sessions.view_of()) { return }
+        load_archive_page(mut s, agent.PAGE, .Forward)
+        return
+    }
+    load_archive_page(mut s, 0, if filtering_archives(s) { .Forward } else { .None })
+}
+
+// The service cursor counts raw rows. Seek only after an explicit filter or
+// page action, keeping one page in memory and never moving the active list.
+priv fn advance_archive_page(mut s: State, reply: agent.Reply) -> bool {
+    let offset = s.conversation.archived_offset
+    let seek = s.controls.archived_seek
+    s.controls.archived_seek = .None
+    if offset > 0 && reply.sessions.is_empty() && !reply.more {
+        load_archive_page(mut s, offset.saturating_sub(agent.PAGE))
+        return true
+    }
+    if !managing_archives(s) || seek == .None || !filtering_archives(s) ||
+        archive_hit(s, reply.sessions.view_of()) { return false }
+    if seek == .Forward && reply.more && !reply.sessions.is_empty() {
+        load_archive_page(mut s, offset + agent.PAGE, seek)
+        return true
+    }
+    if seek == .Backward && offset > 0 {
+        load_archive_page(mut s, offset.saturating_sub(agent.PAGE), seek)
+        return true
+    }
+    false
+}
+
+priv fn archive_placeholder(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, height: f32 = 32.0) {
+    let failure = s.conversation.archived_error
+    let (key, message) = if !s.online { ("offline", "连接后可查看归档") }
+        else if !failure.is_empty() { ("error", "读取归档失败") }
+        else if s.conversation.archived_due == 0 {
+            ("loading", if s.controls.archived_seek == .None { "正在读取归档…" } else { "正在查找归档…" })
+        } else { ("empty", "没有归档会话") }
+    v.row(key, ui.Box { h: .Fixed { pt: height }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        line(mut v, "hint", message, t.muted, 13.0, false)
+        if s.online && !failure.is_empty() {
+            icon_button(mut v, "retry", .Refresh, "重试读取归档", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0 },
+                chat(.ArchivedPage { offset: s.conversation.archived_offset }), failure)
+        }
+    }
+}

@@ -1,7 +1,7 @@
 namespace desktop
 
 priv enum Destination {
-    NewInProject { folder: str }
+    NewInProject { folder: str, root: str }
     Fold { folder: str }
     FoldArchived { folder: str }
     FoldPinned
@@ -26,7 +26,7 @@ priv fn navigation(move item: Destination) -> Msg { .Navigate { item: move item 
 
 priv fn needs_attention(c: agent.Session) -> bool { agent.needs_attention(c) }
 
-priv fn filtering(s: State) -> bool { s.navigation.attention || !s.conversation.query.is_empty() }
+priv fn filtering(s: State) -> bool { s.navigation.attention || !s.conversation.query.trim().is_empty() }
 
 priv fn restart_search(mut s: State) {
     s.conversation.sessions.clear()
@@ -46,7 +46,7 @@ priv fn reveal_navigation(mut s: State) {
 }
 
 priv fn end_search(mut s: State, clear_attention: bool = false) {
-    let refresh = !s.conversation.query.is_empty() || (clear_attention && s.navigation.attention)
+    let refresh = !s.conversation.query.trim().is_empty() || (clear_attention && s.navigation.attention)
     if clear_attention { s.navigation.attention = false }
     s.conversation.searching = false
     s.conversation.search_focused = false
@@ -231,11 +231,8 @@ priv fn point_to(mut s: State, item: Destination, mut _cmds: ui.Cmds<Msg>) {
         .Pending { session, folder, run, phase } => {
             direct_request(mut s, Reminder { session: session.clone(), run: run.clone(), phase: phase.clone() }, folder)
         }
-        .NewInProject { folder } => {
-            expand_group(mut s, folder)
-            navigate(mut s, "", folder)
-            s.nav = false
-            s.focus_on_open = true
+        .NewInProject { folder, root } => {
+            s.pending_project = .Some(PendingProject { folder: folder.clone(), root: root.clone(), revision: s.revision })
         }
         _ => {}
     }
@@ -346,7 +343,8 @@ priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folde
     let waiting = for c in s.conversation.sessions {
         if !shown_pinned(s, c.id) && same_project(c.folder, folder) && needs_attention(c) { break true }
     } else { false }
-    let proj_menu = ContextMenuTarget.Project { folder: folder.clone(), name: name.clone(), expanded }
+    let root = known_project_root(s, folder)
+    let proj_menu = ContextMenuTarget.Project { folder: folder.clone(), root: root.clone(), name: name.clone(), expanded }
     let header_st = v.style(ui.Style {
         radius: row_radius(s), squircle: true, corners: .Squircle
         bg: .Some(ui.Color.clear())
@@ -383,8 +381,8 @@ priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folde
             let hint = if waiting { "待处理  ·  ${visible_name(folder)}" } else { visible_name(folder) }
             hint_with_context_menu(mut v, v.scope_id().child("open"), hint, proj_menu.clone(), !blocked(s))
             icon_button(mut v, "new-in-project", .PlusSmall, "在 $name 中新建对话", t,
-                bloodlineui.Action { height: 24.0, kind: .Ghost, disabled: blocked(s) },
-                navigation(.NewInProject { folder: folder.clone() }), "", hot)
+                bloodlineui.Action { height: 24.0, kind: .Ghost, disabled: blocked(s) || composing(s.note) },
+                navigation(.NewInProject { folder: folder.clone(), root: root.clone() }), "", hot)
             let more_id = v.scope_id().child("more")
             v.row("more", ui.Box {
                 w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center
@@ -454,12 +452,12 @@ priv const ARCHIVE_GAP: f32 = 2.0
 priv const ARCHIVE_ACTION: f32 = 26.0
 
 priv fn archived_list_height(s: State, folders: [str], viewport_h: f32) -> f32 {
-    if folders.is_empty() { return 34.0 }
     let rows = folders.len()
     for c in s.conversation.archived_sessions {
         if !archived_folded(s, c.folder) { rows += 1 }
     }
-    let content = rows.to_f32() * NAV_CONTROL + (folders.len()-1).to_f32() * ARCHIVE_GAP
+    let content = if folders.is_empty() { std.f32.max(34.0, s.conversation.archived_reserve) }
+        else { rows.to_f32() * NAV_CONTROL + (folders.len()-1).to_f32() * ARCHIVE_GAP }
     // The cap includes both actions, the divider, padding and three gaps.
     let chrome = 2.0 * ARCHIVE_ACTION + 1.0 + 6.0 + 3.0 * 4.0
     std.f32.min(content, std.f32.max(NAV_CONTROL, viewport_h * 0.5 - chrome))
@@ -500,12 +498,19 @@ priv fn archived_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, fold
     }
 }
 
-priv fn archived_dock(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn archive_folders(s: State) -> Vec<str> {
     let folders: Vec<str> = []
     for c in s.conversation.archived_sessions {
         if !folders.contains(c.folder) { folders.push(c.folder.clone()) }
     }
+    move folders
+}
+
+priv fn archived_dock(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let folders = archive_folders(s)
     let scroll_h = archived_list_height(s, folders.view_of(), v.height())
+    let offset = s.conversation.archived_offset
+    let paged = s.conversation.archived_more || offset > 0
     v.col("archived-dock", ui.Box { gap: 4.0, pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: 6.0 },
         style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) }) { mut v =>
         bloodlineui.divider(mut v, "edge", t, false)
@@ -513,26 +518,23 @@ priv fn archived_dock(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0) }) { mut v =>
             icons.icon(mut v, "icon", .Archive, 13.0, t.muted)
             let count = s.conversation.archived_sessions.len()
-            let plus = if s.conversation.archived_more || s.conversation.archived_offset > 0 { "+" } else { "" }
-            let title = if count > 0 { "归档会话 ($count$plus)" } else { "归档会话" }
+            let title = if paged { "归档会话 · 第 ${offset / agent.PAGE + 1} 页" }
+                else if count > 0 { "归档会话 ($count)" } else { "归档会话" }
             line(mut v, "title", title, t.muted, 12.0, true)
             v.describe_heading()
-            if s.conversation.archived_offset > 0 {
-                let prev = s.conversation.archived_offset.saturating_sub(agent.PAGE)
+            if paged {
                 icon_button(mut v, "prev", .ChevronLeft, "上一页归档", t,
-                    bloodlineui.Action { kind: .Ghost, height: 24.0 }, chat(.ArchivedPage { offset: prev }))
-            }
-            if s.conversation.archived_more {
-                let next = s.conversation.archived_offset + agent.PAGE
+                    bloodlineui.Action { kind: .Ghost, height: 24.0, disabled: offset == 0 },
+                    chat(.ArchivedPage { offset: offset.saturating_sub(agent.PAGE) }))
                 icon_button(mut v, "next", .ChevronRight, "下一页归档", t,
-                    bloodlineui.Action { kind: .Ghost, height: 24.0 }, chat(.ArchivedPage { offset: next }))
+                    bloodlineui.Action { kind: .Ghost, height: 24.0, disabled: !s.conversation.archived_more },
+                    chat(.ArchivedPage { offset: offset + agent.PAGE }))
             }
         }
-        v.scroll("archived-list", ui.Box { h: .Fixed { pt: scroll_h }, gap: ARCHIVE_GAP }) { mut v =>
+        let key = if offset == 0 { "archived-list" } else { "archived-list:$offset" }
+        v.scroll(key, ui.Box { h: .Fixed { pt: scroll_h }, gap: ARCHIVE_GAP }) { mut v =>
             if s.conversation.archived_sessions.is_empty() {
-                v.col("empty", ui.Box { pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
-                    bloodlineui.text(mut v, "hint", "没有归档会话", t, bloodlineui.Text { muted: true, fill: true, size: 13.0 })
-                }
+                archive_placeholder(s, mut v, t, scroll_h)
             } else {
                 for folder in folders { archived_group(s, mut v, t, folder) }
             }

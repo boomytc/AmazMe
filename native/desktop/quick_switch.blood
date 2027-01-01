@@ -32,7 +32,7 @@ priv fn switch_allowed(s: State) -> bool {
         !composing(s.note) && !completing(s) && !inspecting(s) && !finding_text(s) && !blocked(s) &&
         !s.safety.closing && !connection_alert(s) && s.creation.is_none() && s.confirm.is_none() &&
         !has_plugin_dialog(s) && !has_open_popover(s) && !s.context_menu.open && s.plugin_ui.focused_ansi_key.is_empty() &&
-        s.voice.phase == .Idle && !s.voice.manual_edit_conflict && !s.picking && s.pending_project.is_empty() &&
+        s.voice.phase == .Idle && !s.voice.manual_edit_conflict && !s.picking && s.pending_project.is_none() &&
         !s.conversation.stale && s.conversation.reviewing.is_empty() && !s.note.drag && !s.pick.drag
 }
 

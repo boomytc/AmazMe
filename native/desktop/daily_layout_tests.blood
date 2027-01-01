@@ -436,5 +436,5 @@ test "project keyboard selection follows the visible rows on short screens witho
     let selected = box(scene, menu.child("list").child("row:18"))
     assert selected.y >= list.y && selected.y + selected.h <= list.y + list.h + 0.5
     act(mut s, project_action(.Accept))
-    assert s.pending_project == "/demo/project-17" && !s.picking && s.note.doc.text() == "one\ntwo\nthree\nfour"
+    assert s.pending_project is .Some(p) && p.folder == "/demo/project-17" && p.carry_draft && !s.picking && s.note.doc.text() == "one\ntwo\nthree\nfour"
 }

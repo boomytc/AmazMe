@@ -29,6 +29,7 @@ priv struct Pending {
 priv struct Book {
     icon: IconPrefs = IconPrefs {}
     projects: Vec<str> = []
+    @std.Json(omit_empty) project_bindings: Vec<SelectedFolder> = []
     selection: SelectedFolder = SelectedFolder {}
     edits: Vec<LocalEdit> = []
     session: str = ""
@@ -118,7 +119,7 @@ priv struct State {
     creation: Option<NewProject> = .None
     projects: ProjectMenu = ProjectMenu {}
     switcher: QuickSwitcher = QuickSwitcher {}
-    pending_project: str = ""
+    pending_project: Option<PendingProject> = .None
     wall_ms: u64 = 0
     tasks_due: u64 = 0
     tasks_checked: str = ""

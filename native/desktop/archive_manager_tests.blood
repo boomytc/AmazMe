@@ -1,0 +1,116 @@
+namespace desktop
+
+priv fn archive_test_root() -> ui.Id { ui.key("root").child("body").child("settings").child("archived-manager") }
+
+priv fn archive_fixture(width: f32 = 824.0) -> State {
+    let s = chat_demo()
+    s.conversation.viewport = width
+    s.conversation.viewport_h = 740.0
+    act(mut s, control(.OpenUsageSettings))
+    s.controls.pending_rpc.clear()
+    s.usage.pending = false
+    s.conversation.archived_sessions = [
+        agent.Session { id: "one", title: "第一项", folder: "/demo/one/work", archived: true },
+        agent.Session { id: "two", title: "第二项", folder: "/demo/two/work", archived: true }
+    ]
+    s.conversation.archived_due = std.u64.MAX
+    move s
+}
+
+test "archived manager exposes both pages independently of active navigation" {
+    let s = archive_fixture()
+    s.session_offset = 96
+    s.conversation.archived_offset = agent.PAGE
+    s.conversation.archived_more = true
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(8192, 824.0, 740.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let header = archive_test_root().child("arch-head")
+    assert scene.rect_of(header.child("prev")).is_some() && scene.rect_of(header.child("next")).is_some()
+    click(mut scene, mut s, header.child("next"))
+    assert s.conversation.archived_offset == 2*agent.PAGE && s.session_offset == 96 && s.conversation.archived_due == 0
+}
+
+test "archived manager permits clearing an orphaned project filter after restore or deletion" {
+    for op in ["restore", "delete"] {
+        let s = archive_fixture()
+        act(mut s, control(.FilterArchivedProject { folder: "/demo/one/work" }))
+        apply_sidebar_ack(mut s, agent.Request { op: op.clone(), session: "one" }, agent.Reply { status: "ok" })
+        assert s.conversation.archived_sessions.len() == 1
+        let sh = ui.FakeShell {}
+        let scene = ui.Scene.open<Msg>(8192, 824.0, 740.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let root = archive_test_root()
+        let close = root.child("arch-projects").child("clear")
+        assert scene.rect_of(close).is_some()
+        click(mut scene, mut s, close)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.controls.archived_project.is_empty()
+        assert scene.rect_of(root.child("grp:/demo/two/work").child("row:two")).is_some()
+    }
+}
+
+priv fn archive_reply(mut s: State, offset: u64, rows: Vec<agent.Session>, more: bool) {
+    chat_received(mut s, agent.Request { op: "list", expected: "archived", offset }, s.revision,
+        agent.Reply { status: "ok", sessions: rows.clone(), more }, 4)
+}
+
+test "archived manager seeks across sparse matches in both directions and abandons a late page" {
+    let s = archive_fixture()
+    s.session_offset = 64
+    s.conversation.archived_more = true
+    let miss = agent.Session { id: "miss", folder: "/demo/unknown", title: "未命中", archived: true }
+    let hit = agent.Session { id: "found", folder: "/demo/one/work", title: "Issue 号", archived: true }
+    act(mut s, control(.SearchArchived { query: "issue" }))
+    assert s.conversation.archived_offset == agent.PAGE
+    archive_reply(mut s, agent.PAGE, [miss.clone()], true)
+    assert s.conversation.archived_offset == 2*agent.PAGE
+    archive_reply(mut s, 2*agent.PAGE, [hit.clone()], true)
+    assert s.conversation.archived_sessions == [hit.clone()]
+    act(mut s, chat(.ArchivedPage { offset: agent.PAGE }))
+    archive_reply(mut s, agent.PAGE, [miss.clone()], true)
+    assert s.conversation.archived_offset == 0
+    archive_reply(mut s, 0, [hit.clone()], true)
+    act(mut s, chat(.ArchivedPage { offset: agent.PAGE }))
+    act(mut s, control(.SearchArchived { query: "" }))
+    archive_reply(mut s, agent.PAGE, [hit.clone()], true)
+    assert s.conversation.archived_offset == 0 && s.conversation.archived_sessions.is_empty()
+    archive_reply(mut s, 0, [miss.clone()], false)
+    assert s.conversation.archived_sessions == [miss.clone()] && s.session_offset == 64
+}
+
+test "archived manager returns to the preceding page when the last item was removed" {
+    let s = archive_fixture()
+    s.conversation.archived_offset = agent.PAGE
+    archive_reply(mut s, agent.PAGE, [], false)
+    assert s.conversation.archived_offset == 0 && s.conversation.archived_due == 0
+    assert s.book.outgoing.is_none() && s.conversation.plan.is_none()
+}
+
+test "archived manager keeps project filters and row actions in bounds for any number of projects" {
+    for width in [600.0f32, 824.0, 1120.0] {
+        let s = archive_fixture(width)
+        for i in 0..7 {
+            let suffix = std.text.repeat("很长的目录", 11)
+            s.conversation.archived_sessions.push(agent.Session {
+                id: "p$i", folder: "/work/$i/$suffix", title: "测试 $i", archived: true
+            })
+        }
+        let scene = ui.Scene.open<Msg>(8192, width, 740.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let root = archive_test_root()
+        for c in s.conversation.archived_sessions {
+            let group = root.child("grp:${c.folder}")
+            let button = box(scene, group.child("group").child("filter"))
+            let action = box(scene, group.child("row:${c.id}").child("delete"))
+            assert button.x > 0.0 && button.x + button.w <= width && action.x + action.w <= width
+        }
+    }
+}

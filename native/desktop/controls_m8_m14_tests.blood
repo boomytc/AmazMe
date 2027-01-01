@@ -597,7 +597,8 @@ test "floating policy popover, 2-layer model picker keyboard nav, context overvi
     assert scene.rect_of(plus).is_some() && scene.rect_of(grp.child("more").child("glyph")).is_some()
     let other = ui.key("root").child("nav").child("chats-0-false").child("project:/demo/Other").child("header")
     click(mut scene, mut s, other.child("new-in-project"))
-    assert s.book.session.is_empty() && s.book.folder == "/demo/Other"
+    assert s.pending_project is .Some(p) && p.folder == "/demo/Other" && !p.carry_draft
+    s.pending_project = .None
     act(mut s, control(.OpenModelSettings))
     assert in_settings(s) && s.controls.settings_tab == "providers"
 }

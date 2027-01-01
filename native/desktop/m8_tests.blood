@@ -221,7 +221,7 @@ test "the project popover selects a fresh destination and never jumps into an ol
     act(mut w, project_action(.Search { query: "BETA" }))
     assert matched_projects(w.projects) == ["/work/beta"]
     act(mut w, project_action(.Accept))
-    assert w.pending_project == "/work/beta" && w.book.session.is_empty() && !w.picking
+    assert w.pending_project is .Some(p) && p.folder == "/work/beta" && p.carry_draft && w.book.session.is_empty() && !w.picking
 
     // An empty session keeps the workspace switcher available.
     let empty_sess = agent.Session { id: "empty-1", folder: "/demo/app", title: "新会话", phase: "idle", seq: 1 }

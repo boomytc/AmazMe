@@ -220,13 +220,15 @@ priv fn usage_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 priv fn archived_manager_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let q = std.text.lower(s.controls.archived_query.trim())
     let proj_filter = s.controls.archived_project
-    let projects = Vec.new<str>()
+    let offset = s.conversation.archived_offset
+    let paged = offset > 0 || s.conversation.archived_more
+    let room = v.width() - sidebar_span(s, v.width()) - 156.0
+    let font = ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD }
     let matched = Vec.new<agent.Session>()
+    let multiple = false
     for c in s.conversation.archived_sessions {
-        let seen = for p in projects { if p == c.folder { break true } } else { false }
-        if !seen && !c.folder.is_empty() { projects.push(c.folder.clone()) }
-        if !proj_filter.is_empty() && c.folder != proj_filter { continue }
-        if !q.is_empty() && !std.text.lower(c.title).contains(q) && !std.text.lower(c.folder).contains(q) { continue }
+        if !archive_matches(s, c, q) { continue }
+        if !matched.is_empty() && !same_project(matched[0].folder, c.folder) { multiple = true }
         matched.push(c.clone())
     }
     v.col("archived-manager", ui.Box {
@@ -234,7 +236,22 @@ priv fn archived_manager_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
         v.row("arch-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            line(mut v, "title", "已归档会话 (${matched.len()} / ${s.conversation.archived_sessions.len()})", t.text, 14.0, true)
+            let count = matched.len()
+            let title = if s.conversation.archived_sessions.is_empty() { "已归档会话" }
+                else if paged && filtering_archives(s) { "已归档会话 · 本页匹配 $count 条" }
+                else if paged { "已归档会话 · 本页 $count 条" }
+                else if filtering_archives(s) { "已归档会话 ($count / ${s.conversation.archived_sessions.len()})" }
+                else { "已归档会话 ($count)" }
+            line(mut v, "title", title, t.text, 14.0, true)
+            if paged {
+                icon_button(mut v, "prev", .ChevronLeft, "上一页归档", t,
+                    bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: offset == 0 },
+                    chat(.ArchivedPage { offset: offset.saturating_sub(agent.PAGE) }))
+                bloodlineui.text(mut v, "page", "第 ${offset / agent.PAGE + 1} 页", t, bloodlineui.Text { muted: true, size: 12.0 })
+                icon_button(mut v, "next", .ChevronRight, "下一页归档", t,
+                    bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: !s.conversation.archived_more },
+                    chat(.ArchivedPage { offset: offset + agent.PAGE }))
+            }
             icon_button(mut v, "refresh-arch", .Refresh, "刷新归档列表", t,
                 bloodlineui.Action { kind: .Ghost, height: 28.0 },
                 chat(.ArchivedPage { offset: s.conversation.archived_offset }))
@@ -244,22 +261,25 @@ priv fn archived_manager_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
                 ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
                 control(.SearchArchived { query: move value })
             }
-        }
-        if projects.len() > 1 {
-            v.row("arch-projects", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                bloodlineui.action(mut v, "proj:all", "全部项目", t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0, selected: proj_filter.is_empty() },
-                    control(.FilterArchivedProject { folder: "" }))
-                for i in 0..std.num.min(projects.len(), 5) {
-                    let p = projects[i]
-                    bloodlineui.action(mut v, "proj:$i", visible_name(project(p)), t,
-                        bloodlineui.Action { kind: .Ghost, height: 26.0, selected: proj_filter == p },
-                        control(.FilterArchivedProject { folder: p.clone() }))
-                }
+            if !s.controls.archived_query.is_empty() {
+                icon_button(mut v, "clear-query", .Close, "清空归档搜索", t,
+                    bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.SearchArchived { query: "" }))
             }
         }
-        if matched.is_empty() {
-            body_text(mut v, "empty", if s.conversation.archived_sessions.is_empty() { "当前没有已归档会话。" } else { "没有匹配的归档会话。" }, t)
+        if !proj_filter.is_empty() {
+            v.row("arch-projects", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                icons.icon(mut v, "icon", .Filter, 13.0, t.muted)
+                let name = nav_label(mut v, visible_name(proj_filter), room, font)
+                line(mut v, "name", name, t.text, 12.0, true)
+                icon_button(mut v, "clear", .Close, "清除项目筛选", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.FilterArchivedProject { folder: "" }))
+            }
+        }
+        if s.conversation.archived_sessions.is_empty() {
+            archive_placeholder(s, mut v, t)
+        } else if matched.is_empty() {
+            let text = if paged { "本页没有匹配项，试试翻页或清除筛选。" } else { "没有匹配项，试试清除筛选。" }
+            body_text(mut v, "empty", text, t)
         } else {
             let grouped = Vec.new<str>()
             for ci in 0..matched.len() {
@@ -268,7 +288,17 @@ priv fn archived_manager_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
                 if seen { continue }
                 grouped.push(folder.clone())
                 v.col("grp:$folder", ui.Box { gap: 2.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
-                    line(mut v, "proj", visible_name(project_title_for(s, folder)), t.muted, 12.0, true)
+                    if proj_filter.is_empty() {
+                        let name = visible_name(project_title_for(s, folder))
+                        let title = nav_label(mut v, name, room, font)
+                        v.row("group", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                            line(mut v, "proj", title, t.muted, 12.0, true)
+                            if !folder.is_empty() && (paged || multiple) {
+                                icon_button(mut v, "filter", .Filter, "只看项目，$name", t,
+                                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.FilterArchivedProject { folder: folder.clone() }))
+                            }
+                        }
+                    }
                     let row_idx = 0u64
                     for item in matched {
                         if item.folder != folder { continue }

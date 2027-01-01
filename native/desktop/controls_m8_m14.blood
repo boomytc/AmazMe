@@ -342,6 +342,7 @@ priv struct ControlState {
     shortcuts_category: str = "all"
     shortcuts_query: str = ""
     archived_query: str = ""
+    archived_seek: ArchiveSeek = .None
     archived_project: str = ""
     // Right Sidebar inline Git status
     right_git_entries: Vec<agent.Inspection> = []
@@ -1549,9 +1550,13 @@ priv fn control_action(mut s: State, action: ControlAction) {
         }
         .SearchShortcuts { query } => { s.controls.shortcuts_query = query.clone() }
         .SetShortcutsCategory { category } => { s.controls.shortcuts_category = category.clone() }
-        .SearchArchived { query } => { s.controls.archived_query = query.clone() }
+        .SearchArchived { query } => if s.controls.archived_query != query {
+            s.controls.archived_query = query.clone()
+            refilter_archives(mut s)
+        }
         .FilterArchivedProject { folder } => {
             s.controls.archived_project = if s.controls.archived_project == folder { "" } else { folder.clone() }
+            refilter_archives(mut s)
         }
         .SetProviderGroup { group } => { s.controls.provider_group = group.clone() }
         .ToggleProviderOnlyConfigured => { s.controls.provider_only_configured = !s.controls.provider_only_configured }

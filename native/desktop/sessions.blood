@@ -22,9 +22,9 @@ priv fn search_field(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 }
 
 priv fn search_for(mut s: State, value: str) {
-    if s.conversation.query == value { return }
+    let changed = s.conversation.query.trim() != value.trim()
     s.conversation.query = value.clone()
-    restart_search(mut s)
+    if changed { restart_search(mut s) }
 }
 
 priv fn append_match(mut s: State, c: agent.Session, query: str) {

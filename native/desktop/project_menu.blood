@@ -3,9 +3,35 @@ namespace desktop
 priv struct ProjectMenu {
     open: bool = false
     folders: Vec<str> = []
+    roots: Map<str, str> = Map.new()
     query: str = ""
     cursor: u64 = 0
     offset: f32 = 0.0
+}
+
+priv struct PendingProject {
+    folder: str
+    root: str
+    revision: u64
+    carry_draft: bool = false
+}
+
+// Resolve the displayed destination without touching the filesystem in a view.
+// An explicit choice survives switching to another yet-unsent project.
+priv fn known_project_root(s: State, folder: str) -> str {
+    for p in s.book.project_bindings { if same_project(p.folder, folder) { return p.root.clone() } }
+    let selected = s.book.selection
+    if same_project(selected.folder, folder) && !selected.root.is_empty() && selected.root != "invalid" {
+        return selected.root.clone()
+    }
+    for rows in [s.conversation.sessions.view_of(), s.conversation.pinned.view_of(), s.conversation.archived_sessions.view_of()] {
+        for c in rows {
+            if same_project(c.folder, folder) && agent.turn_session(c) && !c.root.is_empty() && c.root != "invalid" {
+                return c.root.clone()
+            }
+        }
+    }
+    ""
 }
 
 priv enum ProjectAction {
@@ -54,18 +80,23 @@ priv fn matched_projects(menu: ProjectMenu) -> Vec<str> {
 }
 
 priv fn choose_workspace(mut s: State, folder: str) {
+    let root = s.projects.roots.lookup(folder) ?? ""
     close_composer_popovers(mut s)
     s.focus_on_open = true
-    if folder == s.book.folder { return }
     if folder.is_empty() { navigate(mut s, "", "") }
-    else { s.pending_project = folder.clone() }
+    else {
+        s.pending_project = .Some(PendingProject { folder: folder.clone(), root, revision: s.revision, carry_draft: true })
+    }
 }
 
 priv fn handle_projects(mut s: State, action: ProjectAction, mut cmds: ui.Cmds<Msg>) {
     if !chat_welcome(s) || blocked(s) || composing(s.note) { return }
     if action is .Open {
         close_composer_popovers(mut s)
-        s.projects = ProjectMenu { open: true, folders: project_choices(s) }
+        let folders = project_choices(s)
+        let roots = Map.new<str, str>()
+        for path in folders { roots.insert(path.clone(), known_project_root(s, path)) }
+        s.projects = ProjectMenu { open: true, folders: move folders, roots: move roots }
         s.focus_on_open = false
         cmds.focus(project_menu_id().child("filter").child("query"))
         return
@@ -262,21 +293,57 @@ priv fn creation_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }
 }
 
-priv fn open_project(mut s: State, folder: str) needs { std.sys.Fs } {
+// lstat alone follows replaced ancestors. Reopen the displayed directory
+// through held parents and keep the server's expected identity on first send.
+priv fn project_choice_matches(p: PendingProject) -> bool
+    needs { std.os.Libc } fails { std.os.Errno } {
+    if p.root.is_empty() || !agent.project_root(p.folder) { return false }
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    defer std.os.DirFd.close_quiet(move dir)
+    for part in agent.system_path(p.folder).split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." { return false }
+        let next = dir.open_dir_at_nofollow(part)?
+        std.os.DirFd.close_quiet(move dir)
+        dir = move next
+    }
+    let info = std.sys.stat_meta(dir.borrow().fstat()?)
+    info.mode & 0o444 != 0 && info.mode & 0o111 != 0 && info.file_id().is_some() &&
+        p.root == "${info.dev}:${info.inode}"
+}
+
+// Return a request only if the user needs to choose a directory again.
+// Merely opening the system panel must not switch, clear or rebind a draft.
+priv fn check_project_choice(mut s: State) -> Option<PendingProject> needs { std.os.Libc } {
+    let .Some(p) = std.mem.replace(mut s.pending_project, .None) else { return .None }
+    if !s.book.chat || p.revision != s.revision || blocked(s) || composing(s.note) || s.creation.is_some() { return .None }
+    if !((try project_choice_matches(p)).ok() ?? false) {
+        s.notice = "无法确认原项目目录，请重新选择。"
+        return .Some(move p)
+    }
+    enter_project(mut s, p.folder, p.root, p.carry_draft)
+    .None
+}
+
+priv fn open_project(mut s: State, folder: str, carry_draft: bool = true) needs { std.sys.Fs } {
     let root = selected_root(folder)
     if root.is_empty() {
         s.notice = "无法打开项目目录，请检查位置和访问权限。"
         return
     }
-    let source = if s.book.session.is_empty() && s.book.folder.is_empty() && s.book.intent == "send" &&
+    enter_project(mut s, folder, root, carry_draft)
+}
+
+priv fn enter_project(mut s: State, folder: str, root: str, carry_draft: bool) {
+    let source = if carry_draft && s.book.session.is_empty() && s.book.folder.is_empty() && s.book.intent == "send" &&
         (!s.note.doc.text().is_empty() || !s.media_preview.items.is_empty()) { draft_key(s.book) } else { "" }
-    chat_action(mut s, .SearchDone)
-    s.navigation.attention = false
+    end_search(mut s, true)
     s.session_offset = 0
     s.due_list = 0
     expand_group(mut s, folder)
     navigate(mut s, "", folder)
     remember_folder(mut s, folder, root)
+    s.notice = ""
     if !source.is_empty() && s.note.doc.text().is_empty() && s.media_preview.items.is_empty() {
         let dest = draft_key(s.book)
         for draft in mut s.book.drafts { if draft.key == source { draft.key = dest.clone() } }
@@ -288,6 +355,10 @@ priv fn open_project(mut s: State, folder: str) needs { std.sys.Fs } {
         if recent.len() >= 64 { break }
         add_folder(mut recent, path)
     }
+    s.book.project_bindings.retain(|p: SelectedFolder| -> bool {
+        !same_project(p.folder, folder) && recent.contains(p.folder)
+    })
+    s.book.project_bindings.push(SelectedFolder { folder: folder.clone(), root: root.clone() })
     s.book.projects = move recent
     s.dirty = true
     s.focus_on_open = true

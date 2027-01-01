@@ -46,7 +46,7 @@ priv fn chat_title(c: agent.Session) -> str {
 }
 
 priv fn chat_sessions(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let key = if filtering(s) { "matches:${s.navigation.attention}:${s.conversation.query}" } else { "chats-${s.session_offset}-false" }
+    let key = if filtering(s) { "matches:${s.navigation.attention}:${s.conversation.query.trim()}" } else { "chats-${s.session_offset}-false" }
     v.scroll(key, ui.Box { h: .Fill, gap: if filtering(s) { 0.0 } else { bloodlineui.SPACE_XS },
         pad: ui.Insets.xy(NAV_PAD, 6.0) }) { mut v =>
         if s.session_more && filtering(s) { body_text(mut v, "limit", "显示前 128 条，请缩小搜索范围。", t) }

@@ -58,6 +58,8 @@ priv struct Conversation {
     archived_offset: u64 = 0
     archived_more: bool = false
     archived_due: u64 = 0
+    archived_error: str = ""
+    archived_reserve: f32 = 0.0
     stamps: Vec<agent.ReplyStamp> = []
     messages: Vec<agent.Message> = []
     branches: Vec<str> = []
@@ -162,6 +164,8 @@ priv fn change_mode(mut s: State) {
     s.conversation.archived_offset = 0
     s.conversation.archived_more = false
     s.conversation.archived_due = 0
+    s.conversation.archived_error = ""
+    s.conversation.archived_reserve = 0.0
     s.confirm = .None
     s.navigation = Navigation {}
     s.conversation.archive = false
@@ -437,24 +441,18 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         .Budget { tokens } => { s.book.budget = tokens; s.dirty = true }
         .Rounds { turns } => { s.book.rounds = turns; s.dirty = true }
         .Archive => {
-            s.navigation.attention = false
-            s.navigation.matches.clear()
+            if s.navigation.attention {
+                s.navigation.attention = false
+                restart_search(mut s)
+            } else { s.revision += 1 }
             s.conversation.archive = !s.conversation.archive
-            if s.conversation.archive {
-                s.conversation.archived_sessions.clear()
-                s.conversation.archived_offset = 0
-                s.conversation.archived_more = false
-                s.conversation.archived_due = 0
-            } else {
-                s.due_list = 0
-            }
-            s.revision += 1
+            if s.conversation.archive { load_archive_page(mut s, 0) }
+            else { s.due_list = 0 }
         }
         .ArchivedPage { offset } => {
-            s.conversation.archived_offset = offset
-            s.conversation.archived_sessions.clear()
-            s.conversation.archived_more = false
-            s.conversation.archived_due = 0
+            let seek = if !managing_archives(s) || !filtering_archives(s) { ArchiveSeek.None }
+                else if offset < s.conversation.archived_offset { ArchiveSeek.Backward } else { ArchiveSeek.Forward }
+            load_archive_page(mut s, offset, seek)
         }
         .History { older } => turn_history(mut s, older)
         .Question { revision, target, action } => if revision == s.revision { handle_question(mut s, target, action) }

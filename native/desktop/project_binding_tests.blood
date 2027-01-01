@@ -1,0 +1,118 @@
+namespace desktop
+
+test "project binding follows the sidebar plus and project menu without transferring the global draft" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("amazme-project-choice")?
+        defer dir.close_quiet()
+        let path = dir.path()
+        let root = selected_root(path)
+        let s = chat_demo()
+        s.book.folder = ""
+        s.conversation.sessions = [agent.Session { id: "target", folder: path.clone(), root: root.clone(), seq: 1 }]
+        s.conversation.viewport = 824.0
+        act(mut s, .Typed { value: "未发送的全局草稿" })
+        let scene = ui.Scene.open<Msg>(4096, 824.0, 620.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let header = ui.key("root").child("nav").child("chats-0-false").child("project:$path").child("header")
+        click(mut scene, mut s, header.child("new-in-project"))
+        assert check_project_choice(mut s).is_none()
+        assert draft_project_bound(s.book) && s.book.folder == path && s.book.selection.root == root
+        assert s.note.doc.len() == 0 && s.book.outgoing.is_none() && s.book.session.is_empty()
+        act(mut s, .Typed { value: "项目自己的草稿" })
+        navigate(mut s, "", "")
+        assert s.note.doc.text() == "未发送的全局草稿"
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Activate { id: header.child("more") })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Key { key: .Enter })
+        assert check_project_choice(mut s).is_none()
+        assert s.book.selection.root == root && s.note.doc.text() == "项目自己的草稿"
+        let copy = s.clone()
+        submit_agent(mut copy, agent.Request { op: "send", text: "项目自己的草稿" }, "send", "session", "open")
+        assert copy.book.outgoing is .Some(out) && out.request.folder == path && out.request.expected == root
+        assert s.book.outgoing.is_none()
+    }
+}
+
+test "project binding verifies a frozen identity before opening any draft or changing the recent list" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("amazme-project-check")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let a = "$base/first"
+        let b = "$base/second"
+        std.sys.Fs.make_dir_all(a)?
+        std.sys.Fs.make_dir_all(b)?
+        let s = chat_demo()
+        open_project(mut s, b)
+        act(mut s, .Typed { value: "B" })
+        open_project(mut s, a)
+        act(mut s, .Typed { value: "A" })
+        let saved = std.json.encode(s.book)
+        let restored = new_state(std.json.decode<Book>(saved)?)
+        let root = known_project_root(restored, b)
+        assert !root.is_empty() && root == selected_root(b) && root != selected_root(a)
+        let fd = std.os.open(b, std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow(), 0)?
+        defer std.os.close_quiet(move fd)
+        std.os.fchmod(fd.borrow().raw_fd(), 0)?
+        let plus = navigation(.NewInProject { folder: b.clone(), root: root.clone() })
+        act(mut s, plus)
+        let retry = check_project_choice(mut s)
+        std.os.fchmod(fd.borrow().raw_fd(), 0o700)?
+        assert retry is .Some(p) && !p.carry_draft && p.folder == b
+        assert std.json.encode(s.book) == saved && s.note.doc.text() == "A"
+        act(mut s, plus)
+        std.sys.Fs.rename(b, "$base/original")?
+        std.sys.Fs.make_dir_all(b)?
+        assert selected_root(b) != root && check_project_choice(mut s).is_some()
+        assert std.json.encode(s.book) == saved && s.note.doc.text() == "A"
+        act(mut s, plus)
+        navigate(mut s, "", "")
+        assert check_project_choice(mut s).is_none() && s.book.folder.is_empty()
+        act(mut s, project_action(.Open))
+        act(mut s, project_action(.Choose { folder: b.clone() }))
+        assert check_project_choice(mut s) is .Some(p) && p.carry_draft
+        assert s.book.folder.is_empty() && s.book.session.is_empty() && s.book.outgoing.is_none()
+    }
+}
+
+test "project binding requires confirmation for legacy paths and keeps deliberate global moves" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("amazme-project-legacy")?
+        defer dir.close_quiet()
+        let b = dir.path()
+        let s = new_state(Book { chat: true, projects: [b.clone()] })
+        act(mut s, .Typed { value: "全局草稿" })
+        act(mut s, navigation(.NewInProject { folder: b.clone(), root: known_project_root(s, b) }))
+        assert check_project_choice(mut s).is_some() && s.note.doc.text() == "全局草稿"
+        assert s.book.folder.is_empty() && s.book.project_bindings.is_empty()
+        s.conversation.sessions = [agent.Session { id: "peer", folder: b.clone(), root: selected_root(b) }]
+        act(mut s, project_action(.Open))
+        act(mut s, project_action(.Choose { folder: b.clone() }))
+        assert check_project_choice(mut s).is_none()
+        assert s.book.folder == b && s.note.doc.text() == "全局草稿" && draft_project_bound(s.book)
+        assert s.book.project_bindings.len() == 1 && s.book.outgoing.is_none()
+    }
+}
+
+test "project binding rejects a new ancestor symlink even when the leaf inode matches" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("amazme-project-alias")?
+        defer dir.close_quiet()
+        let base = dir.path()
+        let path = "$base/dir/project"
+        std.sys.Fs.make_dir_all(path)?
+        let root = selected_root(path)
+        let s = chat_demo()
+        s.book.folder = ""
+        act(mut s, .Typed { value: "保留原稿" })
+        act(mut s, navigation(.NewInProject { folder: path.clone(), root: root.clone() }))
+        std.sys.Fs.rename("$base/dir", "$base/other")?
+        std.sys.Fs.symlink("$base/other", "$base/dir")?
+        assert root == selected_root(path) && check_project_choice(mut s).is_some()
+        assert s.book.folder.is_empty() && s.note.doc.text() == "保留原稿" && s.pending_project.is_none()
+    }
+}

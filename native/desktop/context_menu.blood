@@ -13,6 +13,7 @@ priv enum ContextMenuTarget {
     }
     Project {
         folder: str
+        root: str
         name: str
         expanded: bool
     }
@@ -228,9 +229,9 @@ priv fn execute_context_menu_item(mut s: State, target: ContextMenuTarget, id: s
                 _ => {}
             }
         }
-        .Project { folder, .. } => {
+        .Project { folder, root, .. } => {
             match id {
-                "new" => point_to(mut s, .NewInProject { folder: folder.clone() }, mut cmds)
+                "new" => point_to(mut s, .NewInProject { folder: folder.clone(), root: root.clone() }, mut cmds)
                 "reveal" => s.reveal_path = folder.clone()
                 "fold" => point_to(mut s, .Fold { folder: folder.clone() }, mut cmds)
                 "copy-path" => s.copy = folder.clone()

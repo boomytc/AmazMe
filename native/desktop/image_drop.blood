@@ -20,7 +20,7 @@ priv struct ImageDrop {
 priv fn drop_capacity(s: State) -> u64 {
     if s.excerpts.open || s.switcher.open || s.bg_terminals.reader.open || showing_plugin_terminal(s) ||
         !may_import_images(s) || !show_composer_insert(s) || blocked(s) || importing_images(s.media_preview) ||
-        s.picking || s.media_preview.picking_image || s.file_picker.in_flight || !s.pending_project.is_empty() ||
+        s.picking || s.media_preview.picking_image || s.file_picker.in_flight || s.pending_project.is_some() ||
         s.creation.is_some() || s.confirm.is_some() || connection_alert(s) || has_plugin_dialog(s) ||
         !s.plugin_ui.focused_ansi_key.is_empty() || s.context_menu.open || has_open_popover(s) ||
         completing(s) || showing_inbox(s) || (!s.book.session.is_empty() && s.conversation.view.is_none()) ||
