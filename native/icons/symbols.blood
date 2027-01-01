@@ -7,7 +7,7 @@ pub enum Symbol {
     ChevronDown, ChevronLeft, ChevronUp, ArrowUp, ArrowDown, Send, Stop, Pause, Play, Retry,
     Close, Refresh, Back, Forward, Archive, Restore, History, Clock, Branch, Fork,
     Merge, Git, Diff, Undo, Redo, Edit, Copy, Quote, Clip, Link,
-    More, List, Grid, ListCheck, Team, User, Target, Graph, Box, Book,
+    More, List, Grid, ListCheck, Team, User, Target, Graph, Chart, Box, Puzzle, Book,
     Bolt, Prompt, Key, Shield, Info, Help, Alert, Bell, Trash, Eye,
     Filter, Globe, Download, Square, Circle, FilledDot, Expand, Collapse, Rewind, Compass,
     Layers, Keyboard, CheckCircle, AlertTriangle, PlusCircle, FileText, FileDiff, FolderPlus, PlusSmall, Bookmark, BookmarkFilled, Busy, CopyMessage, Mic,

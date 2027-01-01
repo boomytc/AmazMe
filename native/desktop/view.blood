@@ -278,7 +278,10 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
                 pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: 7.0, bottom: 7.0 }
             }) { mut v =>
                 icon_button(mut v, "prefs", .Settings, "设置", t,
-                    bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: in_settings(s) }, chat(.Panel { name: "settings" }), "⌘,")
+                    bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: settings_rail_active(s) }, chat(.Panel { name: "settings" }), "⌘,")
+                guarded_icon_button(mut v, "extensions", .Puzzle, "插件", t,
+                    bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: extension_home(s), disabled: !can_toggle_extensions(s) },
+                    control(.ToggleExtManager), if extension_home(s) { "返回对话" } else { "扩展与技能" })
                 v.spacer("space", .Fill, .Hug)
                 let waiting = has_attention(s)
                 if s.navigation.attention {
@@ -306,10 +309,10 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bo
     }) { mut v =>
         if compact {
             v.spacer("traffic-clearance", .Fixed { pt: TRAFFIC_LIGHT_INSET }, .Hug)
-            icon_button(mut v, "nav", .Sidebar, if in_settings(s) { "设置分类" } else { "会话" }, t,
+            icon_button(mut v, "nav", .Sidebar, if settings_rail_active(s) { "设置分类" } else { "会话" }, t,
                 bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.Sidebar)
-        } else if !sidebar_shown(s, v.width()) && !in_settings(s) {
-            let pad = body_padding_for(s, v.width())
+        } else if !sidebar_shown(s, v.width()) && !settings_rail_active(s) {
+            let pad = if extension_home(s) { centered_padding(v.width(), v.width(), 24.0) } else { body_padding_for(s, v.width()) }
             let pin_clear = std.f32.max(0.0, TRAFFIC_LIGHT_INSET + 14.0 + NAV_CONTROL + 10.0 - pad)
             if pin_clear > 0.0 {
                 v.spacer("collapsed-clearance", .Fixed { pt: pin_clear }, .Hug)
@@ -405,15 +408,15 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     let vw = v.width()
     let compact = vw < BREAKPOINT
     let in_set = in_settings(s)
-    let show_side = if in_set { !compact || s.nav } else { sidebar_shown(s, vw) }
+    let show_side = if settings_rail_active(s) { !compact || s.nav } else { sidebar_shown(s, vw) }
     let show_right = right_pane_shown(s, vw)
-    let side_span = if in_set { if compact { 0.0f32 } else { SIDEBAR_WIDTH + 1.0 } } else { sidebar_span(s, vw) }
+    let side_span = if settings_rail_active(s) { if compact { 0.0f32 } else { SIDEBAR_WIDTH + 1.0 } } else { sidebar_span(s, vw) }
     let main_w = std.f32.max(0.0, vw - side_span - right_pane_span(show_right))
     let pad = if in_set {
         if compact { 14.0 } else { centered_padding(vw, main_w, 24.0) }
     } else { body_padding_for(s, vw) }
     v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
-        if !compact && !in_set && !show_side && s.buffer.is_none() {
+        if !compact && !settings_rail_active(s) && !show_side && s.buffer.is_none() {
             v.col("collapsed-nav-pin", ui.Box {
                 w: .Fixed { pt: 0.0 }, h: .Fill
                 style: v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
@@ -462,7 +465,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         else { hint_overlay(s.hint, mut v, t) }
         if s.buffer is .Some(b) { file_page(s, b, mut v, t); return }
         if show_side {
-            if in_set { settings_rail(s, mut v, t, compact) }
+            if settings_rail_active(s) { settings_rail(s, mut v, t, compact) }
             else { side(s, mut v, t, compact) }
         }
         if !compact && show_side { bloodlineui.divider(mut v, "edge", t, true) }
@@ -567,9 +570,9 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         if in_set && !(s.setup.stage is .Confirm) {
             if compact && s.nav {
                 v.key(.Escape, ui.Mods {}, .Sidebar)
-            } else if s.controls.settings_tab == "providers" && s.controls.adding_custom_provider {
+            } else if settings_tab(s) == "providers" && s.controls.adding_custom_provider {
                 v.key(.Escape, ui.Mods {}, control(.ShowProviderForm { show: false }))
-            } else if s.controls.settings_tab == "appearance" && s.icon_editor.editing {
+            } else if settings_tab(s) == "appearance" && s.icon_editor.editing {
                 v.key(.Char { ch: 'z' }, cmd, icon_msg(.Undo))
                 v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, icon_msg(.Redo))
                 v.key(.Escape, ui.Mods {}, icon_msg(.Editor { show: false }))

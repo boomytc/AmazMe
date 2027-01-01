@@ -1,0 +1,76 @@
+namespace desktop
+
+test "direct catalog opens by the settings gear without replacing session navigation or the last settings tab" {
+    for width in [600.0f32, 824.0f32, 1120.0f32] {
+        let s = sidebar_example()
+        act(mut s, .Typed { value: "继续检查" })
+        s.controls.settings_tab = "appearance"
+        s.conversation.viewport = width
+        s.conversation.tail = false
+        s.conversation.scroll = 147.0
+        s.nav = width < BREAKPOINT
+        let id = s.book.generation
+        let rev = s.note.doc.rev()
+        let selected = s.note.selected
+        let scene = ui.Scene.open<Msg>(8192, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let nav = ui.key("root").child("nav")
+        let dock = nav.child("manage")
+        let entry = dock.child("extensions")
+        let current = nav.child("chats-0-false").child("project:/demo/AmazMe").child("items").child("work")
+        let search = ui.key("root").child("body").child("settings").child("ext-manager").child("search-bar").child("search").child("query")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let button = box(scene, entry)
+        let settings = box(scene, dock.child("prefs"))
+        assert sidebar_button(scene, entry, "插件")
+        assert button.x >= settings.x + settings.w && aligned(settings.y, button.y)
+        assert button.x + button.w <= box(scene, dock.child("pending")).x
+        click(mut scene, mut s, entry)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert extension_home(s) && !settings_rail_active(s) && settings_tab(s) == "extensions" && !s.nav
+        assert s.controls.settings_tab == "appearance" && scene.focused() == search
+        scene.input(mut s, .Commit { text: "插件", composed: false })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.ext_manager.query == "插件" && s.note.doc.text() == "继续检查"
+        scene.input(mut s, .Key { key: .Escape })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.ext_manager.query.is_empty() && extension_home(s)
+        if width < BREAKPOINT { scene.input(mut s, .Key { key: .Char { ch: '\\' }, mods: ui.Mods { cmd: true } }) }
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert sidebar_button(scene, current, "会话，完善项目选择")
+        click(mut scene, mut s, current)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert conversation_page(s) && !s.nav && s.controls.settings_tab == "appearance" && s.book.session == "work"
+        assert s.book.generation == id && s.note.doc.rev() == rev && s.note.selected == selected
+        assert s.conversation.scroll == 147.0 && !s.conversation.tail
+        assert scene.focused() == ui.key("root").child("body").child("composer").child("note")
+        scene.input(mut s, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+        assert s.note.doc.text().is_empty()
+    }
+}
+
+test "visiting the catalog keeps reference identities and images attached, including over a late input" {
+    let s = reference_demo()
+    act(mut s, .Typed { value: "@索引" })
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.note.references.len() == 1
+    let image_a = draft_image_fixture("a")
+    assert add_draft_image(mut s, image_a)
+    let refs = s.note.references.clone()
+    let version = s.book.generation
+    let doc = "@索引 🧭 "
+    assert s.note.doc.text() == doc
+    act(mut s, control(.ToggleExtManager))
+    assert extension_home(s)
+    act(mut s, .Typed { value: "迟到输入" })
+    act(mut s, .Start)
+    act(mut s, control(.ToggleExtManager))
+    assert conversation_page(s) && s.book.generation == version && s.note.doc.text() == doc
+    assert s.media_preview.items.len() == 1 && s.media_preview.items[0] == image_a
+    assert s.note.references == refs && s.book.outgoing.is_none() && s.conversation.plan.is_none()
+    act(mut s, .Compose { text: "shu", stamp: 100_000_000 })
+    act(mut s, control(.ToggleExtManager))
+    assert conversation_page(s) && composing(s.note)
+}

@@ -34,7 +34,7 @@ priv fn read_project_trust(mut s: State) {
 }
 
 priv fn set_project_trust(mut s: State, root: str, trusted: bool, ticket: u64) {
-    if !in_settings(s) || s.controls.settings_tab != "extensions" || s.ext_manager.page != .Manage || s.nav ||
+    if !in_settings(s) || settings_tab(s) != "extensions" || s.ext_manager.page != .Manage || s.nav ||
         ticket == 0 || ticket != s.ext_manager.trust_ticket || !s.online ||
         root.is_empty() || root != trust_root(s) || root != s.ext_manager.project_trust.project_dir ||
         trusted == s.ext_manager.project_trust.trusted || s.controls.pending_rpc.any(trust_request) { return }

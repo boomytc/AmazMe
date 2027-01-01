@@ -28,11 +28,14 @@ test "declarative views, orthogonal theme studio, extension manager and offline 
         ExtensionEntry { name: "broken-mcp", source: "mcp", healthy: false, summary: "连接超时" }
         ExtensionEntry { name: "atomic-commit", source: "skill", healthy: true, summary: "原子提交" }
     ]
-    let draft_now = "${s.note.doc.text()}"
-    open_extension_manager(mut s.ext_manager, draft_now, 142.5)
+    s.conversation.scroll = 142.5
+    act(mut s, control(.ToggleExtManager))
+    assert extension_home(s)
     s.ext_manager.only_errors = true
     assert filter_extensions(s.ext_manager).len() == 1 && filter_extensions(s.ext_manager)[0].name == "broken-mcp"
     s.ext_manager.only_errors = false
+    act(mut s, control(.ToggleExtManager))
+    assert !in_settings(s) && s.note.doc.text() == "保留草稿内容" && s.conversation.scroll == 142.5
 
     // 4. Offline voice input: Escape cancels recording ONLY, 5-min cap & 30s countdown, dot-matrix levels, ITN + conflict recovery!
     assert toggle_voice_recording(mut s.voice)
@@ -68,8 +71,8 @@ test "declarative views, orthogonal theme studio, extension manager and offline 
     assert scene.rect_of(body.child("scheduler-panel")).is_none()
     assert scene.rect_of(body.child("ext-manager")).is_some()
 
-    let (restored_draft, restored_scroll) = close_extension_manager(mut s.ext_manager)
-    assert restored_draft == "保留草稿内容" && restored_scroll == 142.5
+    act(mut s, chat(.Panel { name: "" }))
+    assert !in_settings(s) && s.note.doc.text() == "保留草稿内容"
 }
 
 test "voice has a single finish action and binds late events to the original capture and draft" {
@@ -160,11 +163,11 @@ test "unified plugin page renders builtin, provider, external and pi packages wi
     let em = ui.key("root").child("body").child("settings").child("ext-manager")
     let card = em.child("entries-card")
     // Verify override badges, capability line, untrusted badge, and unified directory card all render.
-    assert scene.rect_of(card.child("ext:0").child("info").child("head").child("overridden-by")).is_some()
-    assert scene.rect_of(card.child("ext:0").child("info").child("caps")).is_some()
-    assert scene.rect_of(card.child("ext:2").child("info").child("head").child("overrides")).is_some()
-    assert scene.rect_of(card.child("ext:2").child("info").child("head").child("facet")).is_some()
-    assert scene.rect_of(card.child("ext:3").child("info").child("head").child("untrusted")).is_some()
+    assert scene.rect_of(card.child("ext:0").child("info").child("words").child("head").child("overridden-by")).is_some()
+    assert scene.rect_of(card.child("ext:0").child("info").child("words").child("caps")).is_some()
+    assert scene.rect_of(card.child("ext:2").child("info").child("words").child("head").child("overrides")).is_some()
+    assert scene.rect_of(card.child("ext:2").child("info").child("words").child("head").child("facet")).is_some()
+    assert scene.rect_of(card.child("ext:3").child("info").child("words").child("head").child("untrusted")).is_some()
     assert scene.rect_of(em.child("plugin-platform-dir")).is_none()
     click(mut scene, mut s, em.child("search-bar").child("manage"))
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})

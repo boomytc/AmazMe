@@ -25,7 +25,7 @@ priv fn import_msg(p: ImportPicker, action: ImportAction) -> Msg {
 }
 
 priv fn in_installer(s: State) -> bool {
-    in_settings(s) && s.controls.settings_tab == "extensions" && s.ext_manager.page == .Install && !s.nav
+    in_settings(s) && settings_tab(s) == "extensions" && s.ext_manager.page == .Install && !s.nav
 }
 
 priv fn scan_import(mut s: State) {
@@ -50,7 +50,7 @@ priv fn valid_import(preview: plugins.PiImportPreview) -> bool {
 
 priv fn receive_import(mut s: State, req: agent.Request, reply: agent.Reply) {
     if req.call.is_empty() || s.ext_manager.picker.ticket != req.call { return }
-    if !in_settings(s) || s.controls.settings_tab != "extensions" || s.ext_manager.page != .Install {
+    if !in_settings(s) || settings_tab(s) != "extensions" || s.ext_manager.page != .Install {
         s.ext_manager.picker = ImportPicker {}
         return
     }

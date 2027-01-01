@@ -41,7 +41,15 @@ priv struct KeySetup {
     delete_pending: str = ""
 }
 
-priv fn in_settings(s: State) -> bool { s.book.chat && s.conversation.panel == "settings" }
+priv fn extension_home(s: State) -> bool { s.book.chat && s.conversation.panel == "extensions" }
+
+priv fn settings_rail_active(s: State) -> bool { s.book.chat && s.conversation.panel == "settings" }
+
+priv fn in_settings(s: State) -> bool { settings_rail_active(s) || extension_home(s) }
+
+priv fn settings_tab(s: State) -> str {
+    if extension_home(s) { "extensions" } else { s.controls.settings_tab.clone() }
+}
 
 priv fn reset_consent(mut s: State) {
     if s.setup.stage is .Confirm | .Requested { s.setup.stage = .Idle }
@@ -51,8 +59,10 @@ priv fn reset_consent(mut s: State) {
 
 priv fn enter_settings(mut s: State) {
     s.ext_manager.picker = ImportPicker {}
-    let period = s.usage.period.clone()
-    load_usage(mut s, period)
+    if !extension_home(s) {
+        let period = s.usage.period.clone()
+        load_usage(mut s, period)
+    }
     if s.conversation.searching { chat_action(mut s, .SearchDone) }
     s.conversation.focus_search = false
     s.conversation.search_focused = false

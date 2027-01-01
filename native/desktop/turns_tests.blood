@@ -209,3 +209,56 @@ test "manual input, a second jump or a superseded reply cannot move the current 
         if mode == "stale" || mode == "wrong" || mode == "missing" { assert !s.turns.error.is_empty() }
     }
 }
+
+test "a settings visit preserves question filters and scroll but invalidates old actions and requests" {
+    for direct in [false, true] {
+        let s = turn_demo()
+        turn_act(mut s, .Open)
+        turn_act(mut s, .Search { text: "提问" })
+        turn_results(mut s)
+        turn_act(mut s, .Step { down: true, edge: true })
+        let scroll = s.turns.scroll
+        assert scroll > 0.0
+        let old = s.turns.ticket
+        if direct { act(mut s, control(.ToggleExtManager)) }
+        else { act(mut s, chat(.Panel { name: "settings" })) }
+        let _ = sync_turns(mut s)
+        assert in_settings(s) && !current_turns(s) && !s.side_search.focused
+        act(mut s, turn_msg(old, .Mark { seq: 93 }))
+        act(mut s, chat(.Panel { name: "" }))
+        let _ = sync_turns(mut s)
+        assert current_turns(s) && s.turns.query == "提问" && s.turns.ticket != old && s.turns.pending.is_none()
+        assert s.turns.scroll == scroll && s.turns.cursor == 15 && s.turns.entries.len() == 16
+        act(mut s, turn_msg(old, .Close))
+        assert current_turns(s) && s.book.bookmarks.is_empty() && s.note.doc.text() == "保留草稿"
+
+        turn_act(mut s, .Search { text: "回答" })
+        let .Some(req) = s.turns.pending.clone() else { assert false; return }
+        let rev = s.revision
+        act(mut s, control(.ToggleExtManager))
+        assert !matching_turns(s, req, rev)
+        chat_received(mut s, req, rev, agent.Reply { status: "offline" }, 2)
+        assert s.online
+        act(mut s, control(.ToggleExtManager))
+        let _ = sync_turns(mut s)
+        assert s.turns.pending is .Some(next) && next.id != req.id && next.text == req.text
+        assert !matching_turns(s, req, rev)
+        act(mut s, control(.ToggleExtManager))
+        disable_turns(mut s)
+        assert s.turns.entries.is_empty() && s.turns.query.is_empty() && s.turns.ticket == 0
+    }
+}
+
+test "hidden question list cannot be recovered by a different session or branch" {
+    for replaced in [false, true] {
+        let s = turn_demo()
+        turn_act(mut s, .Open)
+        turn_act(mut s, .Search { text: "这页" })
+        turn_results(mut s)
+        act(mut s, control(.ToggleExtManager))
+        if replaced { replaced_visit(mut s) }
+        else { act(mut s, .Visit { session: "elsewhere", folder: "/demo" }) }
+        let _ = sync_turns(mut s)
+        assert s.turns.ticket == 0 && s.turns.query.is_empty() && s.turns.entries.is_empty()
+    }
+}

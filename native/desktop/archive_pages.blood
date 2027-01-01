@@ -4,7 +4,7 @@ namespace desktop
 priv enum ArchiveSeek { None, Forward, Backward }
 
 priv fn managing_archives(s: State) -> bool {
-    in_settings(s) && s.controls.settings_tab == "usage"
+    in_settings(s) && settings_tab(s) == "usage"
 }
 
 priv fn showing_archives(s: State) -> bool { s.conversation.archive || managing_archives(s) }

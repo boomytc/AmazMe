@@ -31,15 +31,22 @@ test "extension permissions, errors and filter counts keep contrast while hovere
             let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
             let .Some(card) = caption_style(scene, list).bg else { assert false; return }
             let surface = over_luminance(card, panel)
-            let badge = list.child("ext:2").child("info").child("head").child("untrusted")
+            let badge = list.child("ext:2").child("info").child("words").child("head").child("untrusted")
             let .Some(fill) = caption_style(scene, badge).bg else { assert false; return }
             assert caption_readable(scene, badge.child("t"), over_luminance(fill, surface))
-            let row = list.child("ext:3").child("info")
-            let style = caption_style(scene, row)
-            for layer in [style.bg, style.hover_bg, style.pressed_bg] {
-                let bg = over_luminance(layer ?? ui.Color.clear(), surface)
-                assert caption_readable(scene, row.child("error"), bg)
-                assert caption_readable(scene, row.child("meta"), bg)
+            for index in ["ext:0", "ext:3"] {
+                let row = list.child(index).child("info")
+                let style = caption_style(scene, row)
+                let words = row.child("words")
+                for layer in [style.bg, style.hover_bg, style.pressed_bg] {
+                    let bg = over_luminance(layer ?? ui.Color.clear(), surface)
+                    if index == "ext:0" {
+                        assert caption_readable(scene, words.child("caps"), bg)
+                    } else {
+                        assert caption_readable(scene, words.child("error"), bg)
+                        assert caption_readable(scene, words.child("meta"), bg)
+                    }
+                }
             }
             for key in ["only-errors", "src:all", "src:plugin"] {
                 let filter = root.child("filters").child(key)

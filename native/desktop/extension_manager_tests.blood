@@ -116,9 +116,9 @@ test "extension controls fit the compact and two-column settings widths and only
         let toggle = first.child("toggle:acme.review")
         let button = box(scene, toggle)
         assert button.w == 38.0 && button.h == 22.0 && button.x >= info.x + info.w
-        assert box(scene, first.child("info").child("head").child("name")).w > 270.0
+        assert box(scene, first.child("info").child("words").child("head").child("name")).w > 270.0
         assert scene.rect_of(card.child("ext:2").child("toggle:pi.demo")).is_none()
-        assert scene.rect_of(card.child("ext:3").child("info").child("error")).is_some()
+        assert scene.rect_of(card.child("ext:3").child("info").child("words").child("error")).is_some()
         click(mut scene, mut s, first.child("info"))
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         assert box(scene, card.child("details").child("origin")).h > 17.0
@@ -128,7 +128,7 @@ test "extension controls fit the compact and two-column settings widths and only
         click(mut scene, mut s, bar.child("only-errors"))
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         assert s.ext_manager.only_errors && s.ext_manager.expanded.is_empty()
-        assert scene.rect_of(card.child("ext:0").child("info").child("head").child("untrusted")).is_some()
+        assert scene.rect_of(card.child("ext:0").child("info").child("words").child("head").child("untrusted")).is_some()
         assert scene.rect_of(root.child("pkg-installer")).is_none() && scene.rect_of(root.child("project-trust-card")).is_none()
         let tools = root.child("search-bar")
         let search = box(scene, tools.child("search"))
@@ -270,4 +270,38 @@ test "extension pages preserve detail, install and path drafts and never activat
         assert !s.ext_manager.project_trust.trusted && s.controls.pending_rpc.is_empty()
         assert s.note.doc.text() == "保留工作区草稿"
     }
+}
+
+test "module descriptions distinguish features without hiding permissions or accepting a package's branding" {
+    let entry = ExtensionEntry {
+        id: "amazme.voice-input", name: "离线语音输入", summary: "在本机把语音转成可编辑的草稿"
+        capabilities: ["ui:editor", "host:exec"]
+    }
+    let caps = capability_summary_text(entry.capabilities.view_of())
+    let (copy, warning) = extension_subtitle(entry, caps)
+    assert !warning && copy == entry.summary && module_symbol(entry) == .Mic
+    entry.source = "plugin"
+    let (external, declared) = extension_subtitle(entry, caps)
+    assert declared && external.contains("执行命令") && !external.contains(entry.summary) && module_symbol(entry) == .Puzzle
+    let s = extension_example()
+    s.ext_manager.entries = [ExtensionEntry { source: "builtin", ..entry.clone() }]
+    let scene = ui.Scene.open<Msg>(4096, 824.0, 520.0)
+    defer scene.close()
+    let sh = ui.FakeShell {}
+    scene.prefer(.Instant)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let root = ui.key("root").child("body").child("settings").child("ext-manager").child("entries-card")
+    let row = root.child("ext:0")
+    let info = row.child("info")
+    let mark = box(scene, info.child("symbol"))
+    let more = box(scene, info.child("chevron"))
+    let toggle = box(scene, row.child("toggle:amazme.voice-input"))
+    assert aligned(mark.y + mark.h / 2.0, toggle.y + toggle.h / 2.0)
+    assert aligned(more.y + more.h / 2.0, toggle.y + toggle.h / 2.0)
+    assert mark.x + mark.w < box(scene, info.child("words")).x && more.x + more.w < toggle.x
+    assert sidebar_button(scene, info, "离线语音输入，$copy，$caps")
+    click(mut scene, mut s, info)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(root.child("details").child("permissions")).is_some()
+    assert s.controls.pending_rpc.is_empty() && s.ext_manager.entries[0].enabled
 }

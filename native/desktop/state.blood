@@ -662,6 +662,9 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Control { action } => {
             let capture = s.voice.phase
             control_action(mut s, action)
+            if action is .ToggleExtManager && extension_home(s) {
+                cmds.focus(ui.key("root").child("body").child("settings").child("ext-manager").child("search-bar").child("search").child("query"))
+            }
             if (action is .ToggleVoice | .CancelVoice && capture != s.voice.phase) ||
                 (action is .VoiceInsert | .VoiceDiscard && !s.voice.manual_edit_conflict) {
                 cmds.focus(ui.key("root").child("body").child("composer").child("note"))
@@ -744,6 +747,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SourceVisit { revision, seq, item } => visit_source(mut s, revision, seq, item)
         .Visit { session, folder } => if !composing(s.note) && !blocked(s) {
             if inspecting(s) { close_inspector(mut s) }
+            if extension_home(s) { chat_action(mut s, .Panel { name: "" }) }
             navigate(mut s, session, folder)
         }
         .Theme => choose_appearance(mut s, if dark_appearance(s) { .Light } else { .Dark })
@@ -812,7 +816,9 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if !at_turns && showing_turns(s) && (msg is .ToggleRightPane | .SetRightPane { .. } | .Side { .. }) {
         let _ = sync_turns(mut s)
         if current_turns(s) { focus_turns(mut s, mut cmds) }
-    } else if at_turns && !showing_turns(s) { reset_turns(mut s) }
+    } else if (at_turns && !showing_turns(s)) || (s.turns.covered && !in_settings(s)) {
+        let _ = sync_turns(mut s)
+    }
     if (msg is .ToggleRightPane | .SetRightPane { .. } | .Side { action: .Search { query: "" } }) &&
         s.book.right_pane == "new" && right_pane_shown(s, s.conversation.viewport) {
         s.focus_on_open = false

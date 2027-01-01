@@ -1684,6 +1684,66 @@ def package_selection(bindir):
     print("ok • selected packages across pages, changed source list, held keys and confirmed local removal")
 
 
+def extension_home(bindir):
+    with Lab(bindir) as lab:
+        sid, title, draft = "inspect", "校对笔记", "在这里继续编辑"
+        created = lab.ask("agent", flow=dict(op="create", id="open", session=sid, title=title,
+                                            folder=str(lab.folder)))["flow"]
+        assert created["status"] == "ok"
+        ui = Workbench(lab)
+
+        def press(label):
+            ui.visible(label)
+            ui.act("press", label)
+
+        def enter():
+            press("插件")
+            ui.visible("管理", "安装", "刷新扩展列表")
+            until(lambda: ui.info().get("focused", {}).get("description") == "搜索扩展与技能",
+                  "extension filter focus")
+
+        def back():
+            until(lambda: ui.note() == draft and ui.drafts() == [draft], "conversation draft and focus")
+            assert json.loads(ui.book.read_text())["session"] == sid
+
+        with ui.open("--session", sid, "--width", "1120", "--height", "700", isolated=True):
+            ui.act("type", draft)
+            back()
+            ui.evidence("extension-sidebar")
+            enter()
+            ui.visible("会话，" + title)
+            ui.evidence("extension-home")
+            ui.act("type", "校对笔记")
+            ui.visible("没有匹配的扩展或技能")
+            ui.act("escape")
+            ui.visible("管理")
+            assert ui.note() == ""
+            ui.act("escape")
+            back()
+            enter()
+            press("插件")
+            back()
+            enter()
+            press("会话，" + title)
+            back()
+            ui.act("cmd-comma")
+            ui.visible("发送快捷键")
+            ui.act("escape")
+            back()
+        with ui.open("--session", sid, "--width", "600", "--height", "520", "--dark", isolated=True):
+            back()
+            press("会话")
+            enter()
+            ui.evidence("extension-home-compact")
+            press("管理")
+            ui.visible("返回列表")
+            ui.act("escape")
+            ui.visible("管理")
+            press("返回对话")
+            back()
+    print("ok • direct plugin entry, search, keyboard return, sidebar return and unchanged settings tab")
+
+
 def extension_management(bindir):
     with Lab(bindir) as lab:
         ui = Workbench(lab)
@@ -1834,6 +1894,7 @@ if __name__ == "__main__":
     side_panels(Path(sys.argv[1]))
     plugin_controls(Path(sys.argv[1]))
     plugin_terminal(Path(sys.argv[1]))
+    extension_home(Path(sys.argv[1]))
     extension_management(Path(sys.argv[1]))
     package_selection(Path(sys.argv[1]))
     palette_persistence(Path(sys.argv[1]))

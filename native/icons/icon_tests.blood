@@ -1,12 +1,12 @@
 namespace icons
 
-priv const ALL: [Symbol; 101] = [
+priv const ALL: [Symbol; 103] = [
     .Mark, .Folder, .FolderOpen, .FolderCode, .FolderCheck, .File, .Code, .Terminal, .Search, .SearchText,
     .Settings, .Sun, .Moon, .Sidebar, .RightSidebar, .Plus, .NewChat, .Chat, .Stack, .Check, .ChevronRight,
     .ChevronDown, .ChevronLeft, .ChevronUp, .ArrowUp, .ArrowDown, .Send, .Stop, .Pause, .Play, .Retry,
     .Close, .Refresh, .Back, .Forward, .Archive, .Restore, .History, .Clock, .Branch, .Fork,
     .Merge, .Git, .Diff, .Undo, .Redo, .Edit, .Copy, .Quote, .Clip, .Link,
-    .More, .List, .Grid, .ListCheck, .Team, .User, .Target, .Graph, .Box, .Book,
+    .More, .List, .Grid, .ListCheck, .Team, .User, .Target, .Graph, .Chart, .Box, .Puzzle, .Book,
     .Bolt, .Prompt, .Key, .Shield, .Info, .Help, .Alert, .Bell, .Trash, .Eye,
     .Filter, .Globe, .Download, .Square, .Circle, .FilledDot, .Expand, .Collapse, .Rewind, .Compass,
     .Layers, .Keyboard, .CheckCircle, .AlertTriangle, .PlusCircle, .FileText, .FileDiff, .FolderPlus, .PlusSmall, .Bookmark, .BookmarkFilled, .Busy, .CopyMessage, .Mic,
@@ -47,7 +47,7 @@ test "all glyphs fit the viewBox, have real geometry and survive the native canv
 }
 
 test "navigation marks retain a centered silhouette at their smallest desktop sizes" {
-    for symbol in [Symbol.ChevronDown, .ChevronUp, .ChevronLeft, .ChevronRight, .Sidebar, .RightSidebar, .PlusSmall] {
+    for symbol in [Symbol.ChevronDown, .ChevronUp, .ChevronLeft, .ChevronRight, .Sidebar, .RightSidebar, .Chart, .PlusSmall] {
         let b = svg.path_bbox(parse(symbol))
         assert (b.min_x + b.max_x - 24.0).abs() < 0.01 && (b.min_y + b.max_y - 24.0).abs() < 0.01
         if symbol is .ChevronDown | .ChevronUp | .ChevronLeft | .ChevronRight {

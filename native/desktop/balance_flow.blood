@@ -78,7 +78,7 @@ priv fn cancel_hidden_balances(mut s: State) {
     for item in pending {
         let keep = match item.surface {
             .Context => s.context_monitor.open && providers.same_provider(item.provider, s.model_picker.selected_provider)
-            .Settings => in_settings(s) && s.controls.settings_tab == "usage"
+            .Settings => in_settings(s) && settings_tab(s) == "usage"
         }
         if keep { s.context_monitor.queued_balances.push(item.clone()); continue }
         let n = s.controls.pending_rpc.len()
@@ -155,7 +155,7 @@ priv fn request_balance(mut s: State, provider: str, reason: providers.BalanceRe
     if !providers.begin_balance_fetch(mut s.context_monitor.quota, prov, account,
         std.perf.now_ns() / 1_000_000, reason, route.supported, route.owner) { return }
     let ticket = next_control_id(mut s, "balance")
-    if s.context_monitor.open || (in_settings(s) && s.controls.settings_tab == "usage") {
+    if s.context_monitor.open || (in_settings(s) && settings_tab(s) == "usage") {
         s.context_monitor.queued_balances.push(QueuedBalance {
             ticket: ticket.clone(), provider: prov.clone()
             surface: if s.context_monitor.open { .Context } else { .Settings }

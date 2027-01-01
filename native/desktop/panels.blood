@@ -316,7 +316,7 @@ priv fn settings_rail_item(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, 
 }
 
 priv fn settings_rail(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool) {
-    let active_tab = normalize_settings_tab(s.controls.settings_tab)
+    let active_tab = normalize_settings_tab(settings_tab(s))
     let q = s.controls.settings_query
     v.col("settings-rail", ui.Box {
         w: if compact { .Fill } else { .Fixed { pt: SIDEBAR_WIDTH } }, h: .Fill, gap: 0.0
@@ -366,7 +366,7 @@ priv fn settings_rail(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compa
                 }
                 if settings_rail_matches(q, "providers") { settings_rail_item(s, mut v, t, "providers", .Layers, active_tab) }
                 if settings_rail_matches(q, "agent") { settings_rail_item(s, mut v, t, "agent", .Shield, active_tab) }
-                if settings_rail_matches(q, "extensions") { settings_rail_item(s, mut v, t, "extensions", .Box, active_tab) }
+                if settings_rail_matches(q, "extensions") { settings_rail_item(s, mut v, t, "extensions", .Puzzle, active_tab) }
             }
             // Group 3: 工作区与数据
             let g3 = settings_rail_matches(q, "workspace") || settings_rail_matches(q, "usage") || settings_rail_matches(q, "remote")
@@ -426,7 +426,7 @@ priv fn settings_link_needed(s: State, width: f32, tab: str) -> bool {
 }
 
 priv fn settings_nav_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let tab = normalize_settings_tab(s.controls.settings_tab)
+    let tab = normalize_settings_tab(settings_tab(s))
     let app_icon = tab == "appearance" && s.icon_editor.editing
     line(mut v, "label", if app_icon { "图标外观" } else { settings_section_title(tab) }, t.text, 15.0, true)
     v.describe_heading()
@@ -454,7 +454,7 @@ priv fn settings_row_divider(mut v: ui.View<Msg>, key: str, t: bloodlineui.Theme
 
 /// Full-window macOS InsetGrouped 2-Pane Settings Detail Canvas.
 priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let tab = normalize_settings_tab(s.controls.settings_tab)
+    let tab = normalize_settings_tab(settings_tab(s))
     if !s.controls.status_line.is_empty() {
         v.row("settings-toast", ui.Box {
             gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 7.0)
@@ -1534,7 +1534,7 @@ priv fn settings_agent_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme)
 }
 
 priv fn settings_extensions_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    extension_manager_view(s, s.ext_manager, mut v, t, true)
+    extension_manager_view(s, s.ext_manager, mut v, t)
 }
 
 priv fn settings_workspace_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {

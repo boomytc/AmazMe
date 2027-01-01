@@ -608,5 +608,17 @@
       </g>
       <text y="39">BookmarkFilled</text>
     </g>
+    <g transform="translate(300 1128)">
+      <g transform="translate(-19.2 -19.2) scale(1.6)">
+        <path id="Puzzle" stroke-width="1.8" d="M5 6H8C7 0.7 14 0.7 13 6H16Q18 6 18 8V11C23.3 10 23.3 17 18 16V19Q18 21 16 21H13C14 15.7 7 15.7 8 21H5Q3 21 3 19V16C8.3 17 8.3 10 3 11V8Q3 6 5 6Z" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text y="39">Puzzle</text>
+    </g>
+    <g transform="translate(420 1128)">
+      <g transform="translate(-19.2 -19.2) scale(1.6)">
+        <path id="Chart" stroke-width="1.8" d="M10 3C5.7 3.8 2.5 7.6 2.5 12.1C2.5 17.3 6.7 21.5 11.9 21.5C16.4 21.5 20.2 18.3 21 14H10ZM13.6 2.5V10.4H21.5C20.9 6.3 17.7 3.1 13.6 2.5Z" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text y="39">Chart</text>
+    </g>
   </g>
 </svg>

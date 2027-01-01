@@ -96,7 +96,6 @@ priv enum ExtensionPage { Catalog, Install, Manage }
 /// Unified Plugin Platform Manager (built-in modules, providers, native external plugins, Pi packages, MCP & skills)
 /// with round-trip draft & scroll preservation, Pi package installer, Pi import preview, project trust & Node config.
 priv struct ExtensionManagerState {
-    open: bool = false
     page: ExtensionPage = .Catalog
     source_filter: str = "all"
     only_errors: bool = false
@@ -111,8 +110,6 @@ priv struct ExtensionManagerState {
     pi_packages_dir_exists: bool = false
     prefs: providers.ExtensionPrefs = providers.ExtensionPrefs {}
     entries: Vec<ExtensionEntry> = []
-    saved_draft: str = ""
-    saved_scroll: f32 = 0.0
     // Package Installer & Pi Import state
     install_source: str = ""
     install_preview: Option<PackageInstallPreview> = .None
@@ -135,16 +132,27 @@ priv fn extension_entry_id(e: ExtensionEntry) -> str {
     "${e.source}.${e.name}"
 }
 
-priv fn open_extension_manager(mut mgr: ExtensionManagerState, current_draft: str, current_scroll: f32) {
-    mgr.open = true
-    mgr.saved_draft = current_draft.clone()
-    mgr.saved_scroll = current_scroll
+priv fn read_extension_catalog(mut s: State) {
+    s.ext_manager.page = .Catalog
+    enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+    enqueue_control_rpc(mut s, agent.Request { op: "packages_list" })
+    read_project_trust(mut s)
 }
 
-priv fn close_extension_manager(mut mgr: ExtensionManagerState) -> (str, f32) {
-    mgr.picker = ImportPicker {}
-    mgr.open = false
-    (mgr.saved_draft.clone(), mgr.saved_scroll)
+priv fn can_toggle_extensions(s: State) -> bool {
+    (extension_home(s) || conversation_page(s)) && settings_available(s) && !blocked(s)
+}
+
+// This destination uses the same catalog as Settings. The editor and the
+// reading position remain owned by the conversation throughout the visit.
+priv fn toggle_extension_home(mut s: State) {
+    if !can_toggle_extensions(s) { return }
+    let closing = extension_home(s)
+    chat_action(mut s, .Panel { name: "extensions" })
+    if closing { return }
+    s.slash = Slash {}
+    enter_settings(mut s)
+    read_extension_catalog(mut s)
 }
 
 priv fn ext_source_label(src: str) -> str {
@@ -301,7 +309,7 @@ priv enum ExtensionNavigation {
 priv fn extension_nav(move action: ExtensionNavigation) -> Msg { .ExtensionNavigation { action: move action } }
 
 priv fn navigate_extensions(mut s: State, action: ExtensionNavigation, mut cmds: ui.Cmds<Msg>) {
-    if !in_settings(s) || s.controls.settings_tab != "extensions" || s.nav { return }
+    if !in_settings(s) || settings_tab(s) != "extensions" || s.nav { return }
     let target = match action {
         .Focus { target } => target
         .Page { page, target } => {
@@ -673,19 +681,19 @@ priv fn extension_detail(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, la
 
 priv fn extension_details(e: ExtensionEntry, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     v.col("details", ui.Box { gap: 4.0, pad: ui.Insets { left: 16.0, right: 16.0, bottom: 12.0 } }) { mut v =>
-        extension_detail(mut v, t, "name", "名称", e.name)
+        if e.source != "builtin" { extension_detail(mut v, t, "name", "名称", e.name) }
         extension_detail(mut v, t, "identity", "标识", extension_entry_id(e))
         extension_detail(mut v, t, "version", "版本", e.version)
         extension_detail(mut v, t, "source", "包来源", e.package_source)
         extension_detail(mut v, t, "origin", "路径", e.origin_path)
         if !e.trusted { extension_detail(mut v, t, "trust", "信任", "尚未信任，扩展不会加载", true) }
         extension_detail(mut v, t, "error", "异常", e.error, true)
-        extension_detail(mut v, t, "summary", "说明", e.summary)
+        if e.source != "builtin" || extension_issue(e) { extension_detail(mut v, t, "summary", "说明", e.summary) }
         extension_detail(mut v, t, "permissions", "声明权限", std.text.join(e.capabilities, " · "))
         let points = Vec.new<str>()
         for ep in e.extension_points { points.push(ext_point_label(ep)) }
         extension_detail(mut v, t, "points", "扩展点", std.text.join(points, " · "))
-        extension_detail(mut v, t, "owner", "数据归属", e.data_owner)
+        if e.id != e.data_owner { extension_detail(mut v, t, "owner", "数据归属", e.data_owner) }
         for i in 0..e.overridden_by.len() {
             extension_detail(mut v, t, "incoming:$i", "被覆盖", extension_override(e.overridden_by[i], true))
         }
@@ -695,6 +703,46 @@ priv fn extension_details(e: ExtensionEntry, mut v: ui.View<Msg>, t: bloodlineui
     }
 }
 
+priv fn module_symbol(e: ExtensionEntry) -> icons.Symbol {
+    if e.source != "builtin" {
+        return match e.source {
+            "mcp" => .Terminal
+            "skill" => .Book
+            "provider" => .Layers
+            "pi_package" => .Box
+            _ => .Puzzle
+        }
+    }
+    match e.id {
+        "amazme.filesystem" => .FolderCode
+        "amazme.git" => .Branch
+        "amazme.model-manager" => .Layers
+        "amazme.context-monitor" => .Chart
+        "amazme.reply-dock" => .Bolt
+        "amazme.session-reference" => .Link
+        "amazme.voice-input" => .Mic
+        "amazme.side-chat" => .RightSidebar
+        "amazme.background-runner" => .Terminal
+        "amazme.session-navigation" => .Bookmark
+        "amazme.rewind" => .Rewind
+        "amazme.swarm" => .Team
+        "amazme.computer-use" => .Eye
+        "amazme.theme-studio" => .Sliders
+        "amazme.remote-gateway" => .Globe
+        _ => .Puzzle
+    }
+}
+
+// Installed packages keep declared permissions ahead of their own copy.
+priv fn extension_subtitle(e: ExtensionEntry, permissions: str) -> (str, bool) {
+    if (e.source == "builtin" || e.source == "provider") && !extension_issue(e) && !e.summary.is_empty() {
+        return (e.summary.clone(), false)
+    }
+    let source = ext_source_label(e.source)
+    if !permissions.is_empty() { return ("$source · $permissions", true) }
+    if e.summary.is_empty() || extension_issue(e) { (source, false) } else { ("$source · ${e.summary}", false) }
+}
+
 priv fn extension_row(s: State, e: ExtensionEntry, expanded: bool, i: u64, count: u64, query: ui.Id,
     mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let eid = extension_entry_id(e)
@@ -702,35 +750,38 @@ priv fn extension_row(s: State, e: ExtensionEntry, expanded: bool, i: u64, count
     let broken = !e.healthy || !e.error.is_empty()
     let parent = v.scope_id()
     let info = parent.child("ext:$i").child("info")
-    let source = ext_source_label(e.source)
     let permissions = capability_summary_text(e.capabilities.view_of())
-    let meta = if !permissions.is_empty() { "$source · $permissions" }
-        else if !e.summary.is_empty() && !broken { "$source · ${e.summary}" } else { source.clone() }
+    let (meta, has_caps) = extension_subtitle(e, permissions)
     v.row("ext:$i", ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(10.0, 3.0) }) { mut v =>
-        v.col("info", ui.Box {
-            gap: 3.0, pad: ui.Insets.xy(6.0, 6.0)
+        v.row("info", ui.Box {
+            gap: 10.0, align: .Center, pad: ui.Insets.xy(6.0, 6.0)
             style: v.style(ui.Style {
                 radius: 6.0, hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t))
             })
         }) { mut v =>
-            v.row("head", ui.Box { gap: 6.0, align: .Center, h: .Fixed { pt: 18.0 } }) { mut v =>
-                v.text_box("name", name, .Fill, .Hug, v.style(ui.Style {
-                    font: theme_font(s, 13.5, true), color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
-                }))
-                if e.has_service_facet || e.has_session_facet {
-                    let label = if e.has_service_facet && e.has_session_facet { "服务与会话" }
-                        else if e.has_service_facet { "服务" } else { "会话" }
-                    extension_badge_pill(s, mut v, "facet", label, t.muted, t)
+            if s.ext_manager.only_errors || s.ext_manager.source_filter == "all" || e.source == "builtin" {
+                icons.icon(mut v, "symbol", module_symbol(e), 17.0, if expanded { t.accent } else { t.muted })
+            }
+            v.col("words", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+                v.row("head", ui.Box { gap: 6.0, align: .Center, h: .Fixed { pt: 18.0 } }) { mut v =>
+                    v.text_box("name", name, .Fill, .Hug, v.style(ui.Style {
+                        font: theme_font(s, 13.5, true), color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                    }))
+                    if e.has_service_facet || e.has_session_facet {
+                        let label = if e.has_service_facet && e.has_session_facet { "服务与会话" }
+                            else if e.has_service_facet { "服务" } else { "会话" }
+                        extension_badge_pill(s, mut v, "facet", label, t.muted, t)
+                    }
+                    if !e.overridden_by.is_empty() { extension_badge_pill(s, mut v, "overridden-by", "已被覆盖", t.warning, t) }
+                    if !e.overrides.is_empty() { extension_badge_pill(s, mut v, "overrides", "覆盖内置", t.accent, t) }
+                    if !e.trusted { extension_badge_pill(s, mut v, "untrusted", "待信任", t.warning, t) }
                 }
-                if !e.overridden_by.is_empty() { extension_badge_pill(s, mut v, "overridden-by", "已被覆盖", t.warning, t) }
-                if !e.overrides.is_empty() { extension_badge_pill(s, mut v, "overrides", "覆盖内置", t.accent, t) }
-                if !e.trusted { extension_badge_pill(s, mut v, "untrusted", "待信任", t.warning, t) }
-                icons.icon(mut v, "chevron", if expanded { .ChevronDown } else { .ChevronRight }, 13.0, t.muted)
+                line(mut v, if has_caps { "caps" } else { "meta" }, meta, t.muted, 11.5, false)
+                if broken {
+                    line(mut v, "error", if e.error.is_empty() { "扩展不可用" } else { e.error.clone() }, t.warning, 11.5, false)
+                }
             }
-            line(mut v, if permissions.is_empty() { "meta" } else { "caps" }, meta, t.muted, 11.5, false)
-            if broken {
-                line(mut v, "error", if e.error.is_empty() { "扩展不可用" } else { e.error.clone() }, t.warning, 11.5, false)
-            }
+            icons.icon(mut v, "chevron", if expanded { .ChevronDown } else { .ChevronRight }, 13.0, t.muted)
         }
         v.on_click(extension_nav(.Toggle { id: eid.clone() }))
         if i + 1 < count {
@@ -741,7 +792,7 @@ priv fn extension_row(s: State, e: ExtensionEntry, expanded: bool, i: u64, count
         v.on_key(.Escape, ui.Mods {}, extension_nav(.Close { target: query }))
         if expanded { v.on_key(.Left, ui.Mods {}, extension_nav(.Close { target: info })) }
         else { v.on_key(.Right, ui.Mods {}, extension_nav(.Show { id: eid.clone(), target: info })) }
-        v.describe_label("$name，$meta")
+        v.describe_label(if has_caps || permissions.is_empty() { "$name，$meta" } else { "$name，$meta，$permissions" })
         v.describe_click_label(if expanded { "收起详情" } else { "展开详情" })
         if !extension_issue(e) && e.toggleable {
             toggle_switch(s, mut v, "toggle:$eid", e.enabled, name, t, control(.ToggleExtension { id: eid.clone() }))
@@ -780,8 +831,7 @@ priv fn extension_page_header(mgr: ExtensionManagerState, mut v: ui.View<Msg>, t
     }
 }
 
-priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.View<Msg>, t: bloodlineui.Theme, embedded: bool = false) {
-    if !embedded && !mgr.open { return }
+priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     v.col("ext-manager", ui.Box { gap: 8.0 }) { mut v =>
         let query = v.scope_id().child("search-bar").child("search").child("query")
         v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, extension_nav(.Page { page: .Catalog, target: query }))

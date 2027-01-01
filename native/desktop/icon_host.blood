@@ -33,7 +33,7 @@ priv fn export_icon(p: IconPrefs, kind: IconExport) -> str needs { ui.desktop.Ho
 priv fn icon_pump(mut s: State, mut prev: IconOutput, mut runner: ui.app.Runner<ui.app.Main, Msg>) -> bool
     needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, IconHost } {
     let changed = false
-    if !in_settings(s) || s.controls.settings_tab != "appearance" || !s.icon_editor.editing {
+    if !in_settings(s) || settings_tab(s) != "appearance" || !s.icon_editor.editing {
         s.icon_editor.editing = false
         s.icon_editor.picker = .None
         s.icon_editor.export = .None

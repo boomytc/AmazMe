@@ -803,34 +803,34 @@ pub fn builtin_extensions() -> Vec<ExtensionManifest> {
     [
         ExtensionManifest {
             id: "amazme.filesystem", name: "文件系统工具", version: "1.0.0", source: "builtin", category: "tools"
-            summary: "受限工作区文件读写、检索与精准补丁编辑", data_owner: "amazme.filesystem", engines_amazme: ">=0.1.0"
+            summary: "查找、读取和修改项目文件", data_owner: "amazme.filesystem", engines_amazme: ">=0.1.0"
             extension_points: ["tools"], capabilities: ["fs:project"], toggleable: false
         }
         ExtensionManifest {
             id: "amazme.git", name: "Git 与回退引擎", version: "1.0.0", source: "builtin", category: "sessions"
-            summary: "Git 状态差异、隔离工作树与零污染轮次检查点", data_owner: "amazme.git", engines_amazme: ">=0.1.0"
+            summary: "查看 Git 差异、管理工作树和回退点", data_owner: "amazme.git", engines_amazme: ">=0.1.0"
             extension_points: ["tools", "sidebar", "popover"], capabilities: ["fs:project", "host:exec"], toggleable: false
         }
         ExtensionManifest {
             id: "amazme.model-manager", name: "多供应商模型管理", version: "1.0.0", source: "builtin", category: "models"
-            summary: "多协议推理路由、思考强度档位、收藏与钥匙串凭据隔离", data_owner: "amazme.model-manager", engines_amazme: ">=0.1.0"
+            summary: "切换和收藏模型，设置思考强度与供应商凭据", data_owner: "amazme.model-manager", engines_amazme: ">=0.1.0"
             extension_points: ["provider", "popover", "panel"], capabilities: ["network:hosts", "providers:register", "state:read"], toggleable: false
         }
         ExtensionManifest {
             id: "amazme.pi-compat", name: "Pi 1.12 兼容层", version: "1.12.0", source: "builtin", category: "system"
-            summary: "兼容 Pi CLI 扩展、自定义工具、供应商与 TUI 面板（使用本机 Node）", data_owner: "amazme.pi-compat", engines_amazme: ">=0.1.0"
+            summary: "通过本机 Node.js 运行 Pi 扩展、工具和面板", data_owner: "amazme.pi-compat", engines_amazme: ">=0.1.0"
             extension_points: ["pi_compat", "provider", "tools", "command", "hook", "slot"]
             capabilities: ["providers:register", "approve:tools", "ui:dialogs", "ui:views", "ui:editor", "state:read", "session:read", "session:write", "storage:rw"]
             has_service_facet: true, has_session_facet: true, toggleable: true
         }
         ExtensionManifest {
             id: "amazme.context-monitor", name: "上下文与用量监测", version: "1.0.0", source: "builtin", category: "models"
-            summary: "上下文窗口占比、缓存命中、费用与官方账户余额监测", data_owner: "amazme.context-monitor", engines_amazme: ">=0.1.0"
+            summary: "查看上下文占用、缓存命中、费用和可用余额", data_owner: "amazme.context-monitor", engines_amazme: ">=0.1.0"
             extension_points: ["composer", "popover"], capabilities: ["state:read", "ui:views"], toggleable: true
         }
         ExtensionManifest {
             id: "amazme.reply-dock", name: "快捷答复", version: "1.0.0", source: "builtin", category: "composer"
-            summary: "在输入框上方直接发送简短选项，保留当前草稿", data_owner: "amazme.reply-dock", engines_amazme: ">=0.1.0"
+            summary: "点选简短答复，保留正在编辑的草稿", data_owner: "amazme.reply-dock", engines_amazme: ">=0.1.0"
             extension_points: ["composer"], capabilities: ["state:read", "ui:views"], toggleable: true
         }
         ExtensionManifest {
@@ -840,50 +840,50 @@ pub fn builtin_extensions() -> Vec<ExtensionManifest> {
         }
         ExtensionManifest {
             id: "amazme.voice-input", name: "离线语音输入", version: "1.0.0", source: "builtin", category: "composer"
-            summary: "本机 16 kHz 语音转写与中文 ITN 规范化", data_owner: "amazme.voice-input", engines_amazme: ">=0.1.0"
+            summary: "在本机把语音转成可编辑的草稿", data_owner: "amazme.voice-input", engines_amazme: ">=0.1.0"
             extension_points: ["composer", "tools"], capabilities: ["ui:editor", "host:exec"], toggleable: true
         }
         ExtensionManifest {
             id: "amazme.side-chat", name: "侧边聊天", source: "builtin", category: "sessions"
-            summary: "在右栏查看、创建或回复同项目会话。停用后保留侧边草稿。"
+            summary: "在右侧栏查看或回复同项目会话，停用后保留草稿"
             data_owner: "amazme.side-chat", engines_amazme: ">=0.1.0"
             extension_points: ["sidebar"], capabilities: ["session:read", "session:write", "ui:editor", "ui:views"]
         }
         ExtensionManifest {
             id: "amazme.background-runner", name: "后台终端运行器", version: "1.0.0", source: "builtin", category: "tools"
-            summary: "受控后台命令进程托管、实时日志流与一键终止", data_owner: "amazme.background-runner", engines_amazme: ">=0.1.0"
+            summary: "查看后台命令的运行日志，按需停止任务", data_owner: "amazme.background-runner", engines_amazme: ">=0.1.0"
             extension_points: ["tools", "popover", "sidebar"], capabilities: ["host:exec", "ui:views"], toggleable: true
         }
         ExtensionManifest {
             id: "amazme.session-navigation", name: "问答导航与书签", source: "builtin", category: "sessions"
-            summary: "在当前分支搜索问答、收藏提问并跳转到原文。停用后保留书签。"
+            summary: "搜索当前分支、收藏提问并跳转到原文，停用后保留书签"
             data_owner: "amazme.session-navigation", engines_amazme: ">=0.1.0"
             extension_points: ["sidebar", "panel"], capabilities: ["session:read", "ui:views"]
         }
         ExtensionManifest {
             id: "amazme.rewind", name: "回复中的文件快照与回退", source: "builtin", category: "sessions"
-            summary: "查看本轮文件差异，确认后恢复文件。停用后仍保留 Git 快照。"
+            summary: "对比并恢复本轮文件，停用后保留 Git 快照"
             data_owner: "amazme.rewind", engines_amazme: ">=0.1.0"
             extension_points: ["sidebar", "popover"], capabilities: ["session:read", "fs:project", "ui:views"]
         }
         ExtensionManifest {
             id: "amazme.swarm", name: "多智能体协作", version: "1.0.0", source: "builtin", category: "sessions"
-            summary: "并行作者隔离工作树、交叉复核与协作公告板", data_owner: "amazme.swarm", engines_amazme: ">=0.1.0"
+            summary: "并行处理任务，跟踪进度与复核结果", data_owner: "amazme.swarm", engines_amazme: ">=0.1.0"
             extension_points: ["tools", "popover", "sidebar"], capabilities: ["session:read", "session:write", "ui:views"], toggleable: true
         }
         ExtensionManifest {
             id: "amazme.computer-use", name: "桌面辅助控制", version: "1.0.0", source: "builtin", category: "system"
-            summary: "macOS 辅助功能树检查、截图 OCR 与受审批交互桥接", data_owner: "amazme.computer-use", engines_amazme: ">=0.1.0"
+            summary: "读取窗口、识别屏幕文字，经批准后操作桌面", data_owner: "amazme.computer-use", engines_amazme: ">=0.1.0"
             extension_points: ["tools"], capabilities: ["approve:tools", "host:exec"], toggleable: true
         }
         ExtensionManifest {
             id: "amazme.theme-studio", name: "主题工作室", version: "1.0.0", source: "builtin", category: "interface"
-            summary: "强调色、圆角密度与字体三轴正交实时主题引擎", data_owner: "amazme.theme-studio", engines_amazme: ">=0.1.0"
+            summary: "调整配色、圆角与字体，即时预览外观", data_owner: "amazme.theme-studio", engines_amazme: ">=0.1.0"
             extension_points: ["panel"], capabilities: ["ui:views", "state:read"], toggleable: true
         }
         ExtensionManifest {
             id: "amazme.remote-gateway", name: "Web 漫游网关", version: "1.0.0", source: "builtin", category: "system"
-            summary: "默认关闭的本机回环远程控制与 120s 一次性扫码配对", data_owner: "amazme.remote-gateway", engines_amazme: ">=0.1.0"
+            summary: "管理网页端配对和远程访问，默认关闭", data_owner: "amazme.remote-gateway", engines_amazme: ">=0.1.0"
             extension_points: ["gateway", "panel"], capabilities: ["network:hosts", "session:read"], default_enabled: false, toggleable: true
         }
     ]

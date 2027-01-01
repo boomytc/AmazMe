@@ -420,7 +420,7 @@ priv fn is_empty_session(s: State, c: agent.Session) -> bool {
 priv fn conversation(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, turn_shift: f32 = 0.0) {
     if chat_welcome(s) { greeting(s, mut v, t); return }
     if inspecting(s) { workspace(s, mut v, t); return }
-    if s.conversation.panel == "settings" { settings(s, mut v, t); return }
+    if in_settings(s) { settings(s, mut v, t); return }
     if s.book.intent == "plan" && s.conversation.view.is_none() { task_editor(s, mut v, t); return }
     if s.conversation.view is .Some(c) {
         if showing_inbox(s) { inbox_panel(s, mut v, t, c); return }

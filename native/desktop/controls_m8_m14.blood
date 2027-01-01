@@ -857,7 +857,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             }
         }
         if !reply.message.is_empty() { s.controls.status_line = reply.message.clone() }
-        else if req.op == "set_prefs" && req.expected == "ui_prefs" && in_settings(s) && s.controls.settings_tab == "appearance" {
+        else if req.op == "set_prefs" && req.expected == "ui_prefs" && in_settings(s) && settings_tab(s) == "appearance" {
             s.controls.status_line = "未能保存外观设置，请重新选择。"
         }
         if !s.book.session.is_empty() {
@@ -1001,7 +1001,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         }
         "set_prefs" => {
             // Keep the palette under the pointer when its live preview is acknowledged.
-            s.controls.status_line = if req.expected == "ui_prefs" && in_settings(s) && s.controls.settings_tab == "appearance" { "" }
+            s.controls.status_line = if req.expected == "ui_prefs" && in_settings(s) && settings_tab(s) == "appearance" { "" }
                 else if req.expected == "ui_prefs" { "界面偏好已同步" }
                 else { "模型偏好已同步" }
         }
@@ -1405,13 +1405,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
                         enqueue_control_rpc(mut s, agent.Request { op: "policy_audit", session: s.book.session.clone() })
                     }
                 }
-                "extensions" => {
-                    s.ext_manager.open = true
-                    s.ext_manager.page = .Catalog
-                    enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
-                    enqueue_control_rpc(mut s, agent.Request { op: "packages_list" })
-                    read_project_trust(mut s)
-                }
+                "extensions" => read_extension_catalog(mut s)
                 "usage" => {
                     let period = s.usage.period.clone()
                     load_usage(mut s, period)
@@ -2256,17 +2250,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             save_ui_prefs(mut s)
             sync_plugin_state_broadcasts(mut s)
         }
-        .ToggleExtManager => {
-            if s.ext_manager.open {
-                let (saved_draft, saved_scroll) = close_extension_manager(mut s.ext_manager)
-                if s.note.doc.len() == 0 && !saved_draft.is_empty() { s.note = editor(saved_draft) }
-                s.conversation.scroll = saved_scroll
-            } else {
-                let text = if s.note.references.is_empty() { s.note.doc.to_str() } else { "" }
-                open_extension_manager(mut s.ext_manager, text, s.conversation.scroll)
-                enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
-            }
-        }
+        .ToggleExtManager => toggle_extension_home(mut s)
         .FilterExtSource { source } => {
             s.ext_manager.source_filter = source.clone()
             s.ext_manager.only_errors = false

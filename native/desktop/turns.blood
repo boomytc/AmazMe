@@ -4,6 +4,7 @@ namespace desktop
 // request gets a fresh ticket even if it repeats exactly the same search.
 priv struct TurnNavigator {
     ticket: u64 = 0
+    covered: bool = false
     session: str = ""
     branch: str = ""
     visit: u64 = 0
@@ -55,7 +56,7 @@ priv fn showing_turns(s: State) -> bool {
 
 priv fn current_turns(s: State) -> bool {
     let n = s.turns
-    n.ticket != 0 && n.visit == s.revision && n.session == s.book.session && n.branch == s.book.branch &&
+    n.ticket != 0 && !n.covered && n.visit == s.revision && n.session == s.book.session && n.branch == s.book.branch &&
         showing_turns(s) && turn_destination(s)
 }
 
@@ -144,6 +145,16 @@ priv fn sync_turns(mut s: State) -> bool {
         reset_turns(mut s)
         return true
     }
+    // Settings temporarily covers the right tab. Keep only the same
+    // branch's list. A late locate must not pull the reader to another page.
+    if in_settings(s) && s.book.right_pane == "questions" && s.turns.ticket != 0 && turn_destination(s) &&
+        s.turns.session == s.book.session && s.turns.branch == s.book.branch {
+        if s.turns.covered { return false }
+        s.turns.covered = true
+        s.side_search.focused = false
+        if s.turns.pending is .Some(req) && req.op == "turn_locate" { s.turns.pending = .None }
+        return true
+    }
     if !showing_turns(s) || !turn_destination(s) {
         if s.turns.ticket == 0 { return false }
         reset_turns(mut s)
@@ -156,6 +167,7 @@ priv fn sync_turns(mut s: State) -> bool {
         s.side_ticket += 1
         s.turns.ticket = s.side_ticket
         s.turns.visit = s.revision
+        s.turns.covered = false
         if s.turns.pending is .Some(p) && p.op == "turn_index" { load_turns(mut s) }
         else { s.turns.pending = .None }
         return true

@@ -11,7 +11,7 @@ priv struct NodeEditor {
 }
 
 priv fn runtime_panel(s: State) -> bool {
-    in_settings(s) && s.controls.settings_tab == "extensions" && s.ext_manager.page == .Manage && !s.nav
+    in_settings(s) && settings_tab(s) == "extensions" && s.ext_manager.page == .Manage && !s.nav
 }
 
 priv fn node_request(q: agent.Request) -> bool { q.op == "picompat_config" }
