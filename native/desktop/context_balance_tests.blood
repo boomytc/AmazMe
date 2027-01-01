@@ -1,0 +1,197 @@
+namespace desktop
+
+priv fn ring_balance_sample() -> providers.BalanceEntry {
+    providers.BalanceEntry { provider: "deepseek", account_hash: "default", next_allowed_at: std.u64.MAX,
+        snapshot: providers.BalanceSnapshot { provider: "deepseek", ok: true, currency: "CNY", available_micros: 42_500_000,
+            funds: [providers.BalanceFund { currency: "CNY", amount_nanos: 42_500_000_000 }] } }
+}
+
+test "a new chat displays its known balance entirely inside the anchored panel without a session breakdown" {
+    for dark in [true, false] {
+        let s = chat_demo()
+        s.book.dark = dark
+        s.conversation.viewport = 600.0
+        s.conversation.viewport_h = 520.0
+        s.context_monitor.quota.entries.push(ring_balance_sample())
+        let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let composer = ui.key("root").child("body").child("composer")
+        let ring = composer.child("commands").child("ctx-ring")
+        let panel = popover_anchor().child("context-monitor")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let note = box(scene, composer.child("note"))
+        let window = s.context_monitor.metrics.context_window
+        click(mut scene, mut s, ring)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let rect = box(scene, panel)
+        let amount = box(scene, panel.child("quota-section").child("quota:deepseek").child("head").child("bal"))
+        assert amount.y >= rect.y && amount.y + amount.h <= rect.y + rect.h
+        assert window == s.context_monitor.metrics.context_window && window == active_model_spec(s.model_picker).context_window
+        assert box(scene, composer.child("note")) == note && rect.y + rect.h <= note.y
+        assert scene.rect_of(panel.child("breakdown")).is_none() && scene.rect_of(panel.child("scopes")).is_none()
+        assert scene.rect_of(panel.child("ring-bar").child("compact")).is_none()
+        assert s.controls.pending_rpc.is_empty()
+    }
+}
+
+test "the context popover opens the local lifetime ledger without requesting any provider balance" {
+    for fresh in [true, false] {
+        let s = if fresh { chat_demo() } else { seeded_dialogue_chat(agent.Session { id: "c", folder: "/demo", phase: "done" }) }
+        s.controls.pending_rpc.clear()
+        s.controls.provider_configured.insert("openrouter", true)
+        if !fresh {
+            s.context_monitor.sampled = true
+            s.context_monitor.global_tokens = 987654321
+        }
+        s.conversation.viewport = 600.0
+        s.conversation.viewport_h = 520.0
+        let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let composer = ui.key("root").child("body").child("composer")
+        let ring = composer.child("commands").child("ctx-ring")
+        let head = popover_anchor().child("context-monitor").child("ring-bar")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, ring)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let global = head.child("global")
+        assert querying_balances(s) && scene.rect_of(global).is_some()
+        if fresh {
+            assert scene.focused() == global
+            for target in [head.child("refresh"), head.child("close"), global] {
+                scene.input(mut s, .Key { key: .Tab })
+                let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+                assert scene.focused() == target
+            }
+            scene.input(mut s, .Key { key: .Enter })
+        } else {
+            hover_control(mut scene, mut s, global)
+            assert s.hint.text.contains("987,654,321")
+            click(mut scene, mut s, global)
+        }
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert in_settings(s) && s.usage.pending && s.usage.period == "all" && s.controls.settings_tab == "usage"
+        assert scene.focused() == ui.key("root").child("body").child("settings").child("usage-ledger-card").child("periods").child("all")
+        assert !s.context_monitor.open && !querying_balances(s) && s.book.outgoing.is_none() && s.conversation.plan.is_none()
+        for req in s.controls.pending_rpc { assert req.op == "usage_detail" }
+        if fresh { assert chat_request(s, 0) is .Some(req) && req.op == "usage" && req.text == "all" }
+    }
+}
+
+test "a stationary hover reads only the current visible snapshot and never schedules a provider query" {
+    let s = chat_demo()
+    s.conversation.viewport = 600.0
+    s.conversation.viewport_h = 520.0
+    s.context_monitor.quota.entries.push(ring_balance_sample())
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    hover_control(mut scene, mut s, context_ring_id())
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let second = tip_id().child("description:1")
+    assert hint_present(s.hint, scene) && scene.rect_of(second).is_some()
+    assert context_ring_hint(s).contains("DeepSeek 余额 ¥42.50") && !s.hint.text.contains("42.50")
+    let tip = box(scene, tip_id())
+    assert tip.x >= 6.0 && tip.x + tip.w <= 594.0 && tip.y + tip.h < box(scene, context_ring_id()).y
+    s.context_monitor.quota.entries[0].next_allowed_at = 1
+    assert context_ring_hint(s).contains("上次余额")
+    s.context_monitor.quota.entries[0].in_flight = true
+    assert context_ring_hint(s).contains("更新中")
+    s.context_monitor.quota.entries[0].in_flight = false
+    s.context_monitor.quota.entries[0].snapshot.available = .Some(false)
+    assert context_ring_hint(s).contains("当时不可用") && !context_ring_hint(s).contains("当前不可用")
+    s.context_monitor.quota.entries[0].next_allowed_at = std.u64.MAX
+    assert context_ring_hint(s).contains("当前不可用")
+    s.online = false
+    assert context_ring_hint(s).contains("当时不可用") && !context_ring_hint(s).contains("当前不可用")
+    s.online = true
+    s.model_picker.account_key = "other"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert hint_present(s.hint, scene) && scene.rect_of(second).is_none() && !context_ring_hint(s).contains("42.50")
+    s.model_picker.account_key = "default"
+    s.context_monitor.quota.entries[0].snapshot.funds = []
+    assert context_ring_hint(s).contains("上次余额")
+    s.model_picker.selected_provider = "openrouter"
+    assert !context_ring_hint(s).contains("42.50")
+    s.model_picker.selected_provider = "deepseek"
+    s.controls.provider_configured.insert("deepseek", false)
+    assert !context_ring_hint(s).contains("42.50")
+    assert s.controls.pending_rpc.is_empty() && !s.context_monitor.open
+}
+
+test "an unconfigured draft keeps keyboard focus within the two available controls and restores its caret" {
+    let s = chat_demo()
+    s.conversation.configured = false
+    s.conversation.viewport = 600.0
+    s.conversation.viewport_h = 520.0
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let head = popover_anchor().child("context-monitor").child("ring-bar")
+    let editor = ui.key("root").child("body").child("composer").child("note")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, editor)
+    scene.input(mut s, .Commit { text: "草稿", composed: false })
+    scene.input(mut s, .Key { key: .Left })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, context_ring_id())
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == head.child("global") && scene.focus_visible() && scene.rect_of(head.child("refresh")).is_none()
+    for target in [head.child("close"), head.child("global")] {
+        scene.input(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == target
+    }
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert !s.context_monitor.open && scene.focused() == editor && s.controls.pending_rpc.is_empty()
+    scene.input(mut s, .Commit { text: "原", composed: false })
+    assert s.note.doc.text() == "草原稿" && s.conversation.plan.is_none()
+}
+
+test "native short and tall panels show the complete account row, both credit amounts and the bar" {
+    provide { ui.WindowHost } {
+        for h in [520.0f32, 760.0f32] {
+            let s = seeded_dialogue_chat(agent.Session { id: "credit", folder: "/demo", seq: 2, phase: "done" })
+            s.conversation.viewport = 600.0
+            s.conversation.viewport_h = h
+            s.model_picker.selected_provider = "openrouter"
+            s.model_picker.selected_model = "deepseek/deepseek-v4.1-flash"
+            s.controls.provider_configured.insert("openrouter", true)
+            s.context_monitor.open = true
+            s.context_monitor.quota.entries = [providers.BalanceEntry {
+                provider: "openrouter", account_hash: "default", next_allowed_at: std.u64.MAX
+                snapshot: providers.parse_balance("openrouter", "{\"data\":{\"total_credits\":36.01,\"total_usage\":23.02}}", 1)
+            }]
+            let win = ui.Window.open(600.0, h, "Balance", .Light, .Headless { scale: .Scale1x })
+            defer win.close()
+            let scene = ui.Scene.open<Msg>(4096, 600.0, h)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let panel = popover_anchor().child("context-monitor")
+            let card = panel.child("quota-section").child("quota:openrouter")
+            let _ = scene.step_host(s, mut win)
+            let limit = box(scene, panel)
+            let row = box(scene, card)
+            assert row.y + row.h < limit.y + limit.h
+            let bar = box(scene, card.child("usage-bar"))
+            let avail = box(scene, card.child("usage-bar").child("avail"))
+            assert avail.x + avail.w <= bar.x + bar.w + 0.1
+            let used = if h < 600.0 { card.child("head").child("used") } else { card.child("sub").child("used-lbl") }
+            assert scene.rect_of(used).is_some() && scene.rect_of(card.child("head").child("bal")).is_some()
+            s.context_monitor.quota.entries[0].snapshot = providers.BalanceSnapshot { provider: "openrouter", error: "rate_limit" }
+            scene.invalidate()
+            let _ = scene.step_host(s, mut win)
+            let failed = box(scene, card)
+            let after = box(scene, panel)
+            assert failed.y + failed.h < after.y + after.h && scene.rect_of(card.child("usage-bar")).is_none()
+        }
+    }
+}

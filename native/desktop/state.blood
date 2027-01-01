@@ -267,6 +267,7 @@ priv fn new_state(move book: Book) -> State {
     normalize_tabs(mut book)
     let note = draft_editor(book)
     let s = State { note: move note, book: move book }
+    if s.book.chat && s.book.session.is_empty() { recompute_context_window(mut s) }
     restore_draft_images(mut s)
     sync_voice_destination(mut s)
     move s
@@ -541,6 +542,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         if s.plugin_ui.dialog.waiting_for_commit { finish_dialog_preedit(mut s, msg, mut cmds) }
         if showing_plugin_terminal(s) { terminal_tick(mut s, mut cmds) }
     }
+    cancel_hidden_balances(mut s)
     if in_settings(s) { finish_navigation(mut s) }
     if !s.controls.compact_panel.is_empty() && !compact_panels_shown(s, s.conversation.viewport) {
         s.controls.compact_panel = ""
@@ -665,7 +667,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ExtensionNavigation { action } => navigate_extensions(mut s, action, mut cmds)
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
         .Usage { period } => load_usage(mut s, period)
-        .ContextFocus { target } => focus_context(s.context_monitor, target, mut cmds)
+        .ContextFocus { target } => focus_context(s, target, mut cmds)
         .ReadReview { owner, step } => if review_can_read(s) {
             s.pending_reveal = .Some(ScrollTarget { viewport: owner, target: ui.Id.none(), review: .Some(step) })
         }
@@ -831,7 +833,10 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if msg is .Tick | .Control { action: .RewindEscape } { checkpoint_focus(mut s, mut cmds) }
     if s.context_monitor.open && (!context_open || msg is .Control { action: .SelectContextScope { .. } }) {
         s.focus_on_open = false
-        focus_context(s.context_monitor, .Selected, mut cmds)
+        focus_context(s, .Selected, mut cmds)
+    }
+    if in_settings(s) && msg is .Control { action: .OpenGlobalUsage } {
+        cmds.focus(ui.key("root").child("body").child("settings").child("usage-ledger-card").child("periods").child("all"))
     }
     if context_open && !s.context_monitor.open && msg is .Control { action } &&
         action is .RewindEscape | .ClosePopovers | .ToggleContextMonitor {

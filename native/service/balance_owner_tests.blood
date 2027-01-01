@@ -1,0 +1,60 @@
+namespace service
+
+test "a connected service receives balance reads only for its own declared provider after explicit user intent" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let dir = std.r#test.TempDir.with_prefix("provider-balance")?
+        defer dir.close_quiet()
+        let a = Assistant {
+            db: agentdb.open(dir.join("test.sqlite")?)?, plugins: new_plugin_manager(dir.path())
+            home: dir.path(), bin: "", steps: Vec.new<Attempt>()
+        }
+        defer close_assistant(move a)
+        let owner = "local.balance"
+        let script = std.sys.Fs.resolve("plugins/reference_plugin/plugin.py")?
+        let spec = plugins.PluginSpec {
+            id: owner.clone(), data_owner: owner.clone(), command: "/usr/bin/python3"
+            args: ["-B", "-u", script, "--facet=service", "--id=$owner", "--data-owner=$owner"]
+            granted_capabilities: ["providers:register", "secrets:provider/ref-cloud"]
+        }
+        let _ = a.plugins.sup.start_service(spec, 5_000_000_000)?
+        let reader = Vec.new<Attempt>()
+        defer dispose_steps(move reader)
+        let provider = "ref-cloud"
+        assert providers.provider_preset(provider).is_none()
+        let direct = agent.Request { op: "fetch_balance", model: provider.clone() }
+        let auto = agent.Request { expected: "ticket", call: providers.BALANCE_DETAILS.clone(), ..direct.clone() }
+        let manual = agent.Request { call: providers.BALANCE_MANUAL.clone(), text: owner.clone(), ..auto.clone() }
+        for declared in [false, true] {
+            register_service_provider_descriptor(mut a.plugins, owner, plugins.ProviderDescriptor {
+                id: provider.clone(), api: "ref-custom-stream", hasUsage: declared
+            })
+            // No vault, environment token or network is involved in this stdio fixture.
+            a.plugins.service_providers[0].auth_kind = "none_local"
+            for q in [auto.clone(), agent.Request { call: "", ..auto.clone() },
+                agent.Request { text: "different.owner", ..manual.clone() }] {
+                let response = begin_balance(mut a, q, mut reader)?
+                assert !std.json.decode<providers.BalanceSnapshot>(response.content)?.ok
+            }
+            for q in [manual.clone(), direct.clone()] {
+                let response = begin_balance(mut a, q, mut reader)?
+                let snap = std.json.decode<providers.BalanceSnapshot>(response.content)?
+                assert snap.ok == declared && reader.is_empty()
+                if declared {
+                    assert snap.available_micros == 42_500_000 && snap.used_micros == 0
+                    assert snap.funds.is_empty() == q.expected.is_empty()
+                }
+            }
+        }
+        assert a.plugins.sup.stop_plugin(plugins.service_key(owner), "test")
+        let closed = begin_balance(mut a, manual, mut reader)?
+        assert !std.json.decode<providers.BalanceSnapshot>(closed.content)?.ok && reader.is_empty()
+        spec.granted_capabilities = ["providers:register", "secrets:provider/deepseek"]
+        let _ = a.plugins.sup.start_service(spec, 5_000_000_000)?
+        let reconnected = begin_balance(mut a, manual, mut reader)?
+        assert !std.json.decode<providers.BalanceSnapshot>(reconnected.content)?.ok && reader.is_empty()
+        register_service_provider_descriptor(mut a.plugins, owner, plugins.ProviderDescriptor {
+            id: provider.clone(), api: "ref-custom-stream", hasUsage: true
+        })
+        assert !a.plugins.service_providers[0].has_usage
+    }
+}

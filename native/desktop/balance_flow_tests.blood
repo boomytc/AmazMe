@@ -78,6 +78,7 @@ test "closing the context panel leaves no automatic polling or stuck requests on
     assert next_control_rpc(s).is_none()
     act(mut s, control(.ToggleContextMonitor))
     let .Some(req) = next_control_rpc(s) else { assert false; return }
+    balance_dispatched(mut s, req)
     act(mut s, control(.ClosePopovers))
     chat_received(mut s, req, s.revision, agent.Reply { status: "offline" }, 10_000)
     assert !s.online && !querying_balances(s) && next_control_rpc(s).is_none()

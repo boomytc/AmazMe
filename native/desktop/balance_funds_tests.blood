@@ -1,0 +1,30 @@
+namespace desktop
+
+test "separate currencies retain their sign without inventing a total or a legacy dollar balance" {
+    let a = providers.BalanceFund { currency: "CNY", amount_nanos: 42_500_000_000 }
+    let b = providers.BalanceFund { currency: "USD", amount_nanos: -1_234_000 }
+    let snap = providers.BalanceSnapshot { provider: "deepseek", ok: true, funds: [a.clone(), b] }
+    assert balance_value(snap) == "¥42.50 · -$0.001234" && !positive_balance(snap)
+    assert balance_fund_label(providers.BalanceFund { currency: "USD", amount_nanos: -250_000_000 }) == "-$0.25"
+    assert balance_fund_label(providers.BalanceFund { currency: "USD", amount_nanos: 1 }) == "<$0.01"
+    let zero = providers.BalanceFund { currency: "USD", amount_nanos: 0 }
+    assert balance_value(providers.BalanceSnapshot { funds: [zero.clone(), a.clone()] }) == "¥42.50"
+    assert !positive_balance(providers.BalanceSnapshot { ok: true, funds: [zero.clone()] })
+    assert !positive_balance(providers.BalanceSnapshot { ok: true, available: .Some(false), funds: [a.clone()] })
+    let s = chat_demo()
+    act(mut s, control(.ToggleContextMonitor))
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    assert req.call == providers.BALANCE_DETAILS
+    control_rpc_received(mut s, req, agent.Reply { status: "ok", content: std.json.encode(snap), seq: 200 })
+    assert balance_entry(s, "deepseek") is .Some(entry) && entry.snapshot == snap
+    assert balance_snapshots(s).len() == 1 && !balance_snapshots(s)[0].ok
+    assert !build_state_topic_json(s,"usage.balance").contains("42500000000")
+}
+
+test "old balance replies must include a real amount and currency to count as observations" {
+    assert balance_payload("{\"provider\":\"deepseek\",\"ok\":true}").is_none()
+    assert balance_payload("{\"provider\":\"deepseek\",\"ok\":true,\"currency\":\"USD\"}").is_none()
+    assert balance_payload("{\"provider\":\"deepseek\",\"ok\":true,\"available_micros\":42}").is_none()
+    let old = "{\"provider\":\"deepseek\",\"ok\":true,\"currency\":\"CNY\",\"available_micros\":0}"
+    assert balance_payload(old) is .Some(snap) && balance_value(snap) == "¥0.00"
+}

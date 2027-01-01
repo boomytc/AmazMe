@@ -45,12 +45,7 @@ priv fn token_number(n: u64) -> str {
 }
 
 priv fn format_balance_amount(currency: str, micros: u64) -> str {
-    let sym = if currency == "CNY" { "¥" } else { "$" }
-    let cents = (micros + 5_000) / 10_000
-    let whole = cents / 100
-    let rem = cents % 100
-    let pad = if rem < 10 { "0$rem" } else { "$rem" }
-    "$sym${whole}.$pad"
+    format_currency_micros(currency, micros)
 }
 
 priv fn usage_summary(u: agent.Usage) -> (str, str, bool) {
@@ -166,7 +161,7 @@ priv fn usage_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }) { mut v =>
         v.row("bal-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             line(mut v, "title", "供应商余额", t.text, 14.0, true)
-            hint_for(mut v, "只在查看用量或主动刷新时查询已配置的供应商", t)
+            hint_for(mut v, "仅查询已配置的供应商，扩展余额需主动刷新", t)
             icon_button(mut v, "refresh-bal", if loading { .Busy } else { .Refresh },
                 if loading { "正在查询余额…" } else { "刷新供应商余额" }, t,
                 bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: loading || !s.online },
@@ -179,7 +174,7 @@ priv fn usage_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 if bi > 0 { bloodlineui.divider(mut v, "bal-div:$bi", t, false) }
                 let entry = balances[bi]
                 let bal = entry.snapshot
-                let stale = (entry.failures > 0 || !s.online) && bal.ok
+                let stale = previous_balance(s, entry) && bal.ok
                 v.row("bal:${entry.provider}", ui.Box {
                     gap: 8.0, align: .Center, h: .Fixed { pt: 34.0 }, pad: ui.Insets.xy(4.0, 0.0)
                     style: v.style(ui.Style {
@@ -187,15 +182,18 @@ priv fn usage_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                         bg: .Some(ui.Color.clear()), hover_bg: .Some(glass_hover_bg(t))
                     })
                 }) { mut v =>
-                    dot(mut v, if entry.in_flight { t.accent } else if bal.ok && !stale { t.success } else { t.warning })
+                    let status_ink = if !positive_balance(bal) { t.warning } else if stale { t.muted } else { t.success }
+                    dot(mut v, if entry.in_flight { t.accent } else { status_ink })
                     line(mut v, "prov", key_provider_label(entry.provider), t.text, 13.0, false)
                     if entry.in_flight && !bal.ok {
                         bloodlineui.text(mut v, "pending", "查询中…", t, bloodlineui.Text { size: 12.0, muted: true })
                     } else if bal.ok {
-                        let avail = format_balance_amount(bal.currency, bal.available_micros)
-                        let label = if stale || entry.in_flight { "上次可用 $avail" } else { "可用 $avail" }
+                        let avail = balance_value(bal)
+                        let label = if bal.available == .Some(false) { "${unavailable_balance_label(stale)} · $avail" }
+                            else if stale { "上次余额 $avail" }
+                            else { "余额 $avail" }
                         v.text_box("avail", label, .Hug, .Hug, v.style(ui.Style {
-                            font: tabular_font(13.0, true), color: .Some(bloodlineui.color(if stale { t.muted } else { t.success })), text_trim: .Cap
+                            font: tabular_font(13.0, true), color: .Some(bloodlineui.color(status_ink)), text_trim: .Cap
                         }))
                         if bal.used_micros > 0 {
                             let used = format_balance_amount(bal.currency, bal.used_micros)

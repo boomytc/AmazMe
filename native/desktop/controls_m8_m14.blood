@@ -7,6 +7,7 @@ priv enum ControlAction {
     OpenModelSettings
     OpenShortcutsSettings
     OpenUsageSettings
+    OpenGlobalUsage
     SearchSettings { query: str }
     CopySettingsText { value: str }
     RevealPath { path: str }
@@ -708,6 +709,7 @@ priv fn reset_controls_for_session(mut s: State) {
     s.controls.schedules.clear()
     s.controls.automation = agent.AutomationRecord {}
     for e in mut s.context_monitor.quota.entries { e.in_flight = false }
+    s.context_monitor.queued_balances.clear()
     s.controls.pending_rpc.retain(|r: agent.Request| -> bool { r.op == "set_prefs" || r.op == "set_model" })
     s.controls.status_line = ""
     s.controls.right_git_entries.clear()
@@ -866,6 +868,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 }
                 if decode_opt<providers.ModelPrefs>(reply.content) is .Some(p) {
                     if s.controls.pending_rpc.any(title_write) { p.title_model = s.model_picker.prefs.title_model.clone() }
+                    forget_changed_balance_routes(mut s, p)
                     s.model_picker.catalog = providers.effective_catalog(p)
                     s.model_picker.prefs = move p
                     if !s.model_picker.switching_lock {
@@ -890,6 +893,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                     }
                 }
             }
+            prune_balance_access(mut s)
             resolve_draft_model(mut s)
         }
         "test_provider" => {
@@ -1280,6 +1284,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 if decode_opt<ProviderCatalogPayload>(reply.content) is .Some(cat) {
                     s.controls.provider_catalog = cat.contracts.clone()
                     s.model_picker.live_contracts = move cat.contracts
+                    prune_balance_access(mut s)
                     if !cat.models_json_path.is_empty() {
                         s.controls.models_json_path = move cat.models_json_path
                     }
@@ -1497,7 +1502,11 @@ priv fn control_action(mut s: State, action: ControlAction) {
             s.nav = false
             enter_settings(mut s)
         }
-        .OpenUsageSettings => {
+        .OpenUsageSettings | .OpenGlobalUsage => {
+            if action is .OpenGlobalUsage {
+                close_composer_popovers(mut s)
+                s.usage.period = "all"
+            }
             s.controls.settings_tab = "usage"
             s.controls.status_line = ""
             s.conversation.panel = "settings"
@@ -1505,7 +1514,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             s.nav = false
             enter_settings(mut s)
             s.conversation.archived_due = 0
-            enqueue_balance_fetches(mut s)
+            if action is .OpenUsageSettings { enqueue_balance_fetches(mut s) }
         }
         .SearchSettings { query } => { s.controls.settings_query = query.clone() }
         .CopySettingsText { value } => {

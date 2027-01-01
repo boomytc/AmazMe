@@ -141,6 +141,8 @@ One shared process per AmazMe instance.
 | `provider.usage` | `{"provider": string, "auth": {"apiKey"?: string, "headers"?: object}}` | `{"available": boolean, "balance"?: number, "currency"?: string, "quotaUsed"?: number, "quotaLimit"?: number, "quotaUnit"?: string, "resetAt"?: string, "label"?: string, "details"?: object}` |
 | `contract.call` | `{"contract": string, "version": string, "method": string, "caller": string, "params": any}` | `{"value": any}` |
 
+A provider must declare `hasUsage: true` and have `secrets:provider/<id>` or `secrets:provider/*` to receive `provider.usage`. The desktop asks an extension for its balance only on explicit refresh. The service verifies the registered owner and permission before resolving credentials and again before accepting the reply. An absent or failed extension never falls back to an inherited provider endpoint.
+
 ### Streaming & Async Notifications (`service` facet)
 - Plugin → Host notification `provider.stream_chunk`:
   `{"streamId": string, "seq": number, "event": AssistantMessageEvent}`
@@ -351,7 +353,7 @@ All 7 canonical topics use the following JSON schemas in `state.changed` notific
 | `session.active` | `{"sessionId": string, "session_id": string, "cwd": string, "folder": string, "branch"?: string, "sessionName": string, "title": string, "phase"?: string}` | **Incremental metadata update only.** Consumers MUST update metadata in-place without clearing `entries`/`labels`/`leafId` unless an explicit `entries` array is present. |
 | `run.status` | `{"isIdle": boolean, "active": boolean, "hasPendingMessages": boolean, "phase": string, "run"?: string, "turn"?: number, "used"?: number}` | `isIdle === !active`. |
 | `usage.context` | `{"tokens": number, "contextWindow": number, "context_window": number, "percent": number, "fill_bps": number, "session_cost_micros"?: number} \| null` | `percent` is `0..100` (`fill_bps / 100`). An explicit `null` clears usage. A measured `tokens: 0` is valid. |
-| `usage.balance` | `{"balances": object}` | Read-only provider balance snapshot. |
+| `usage.balance` | `{"balances": [BalanceSnapshot...]}` | The legacy snapshot represents one nonnegative balance per provider. Multiple currencies, negative balances, and disabled spending return `ok: false` with `error: "details_required"`. |
 | `theme` | `{"name": "dark" \| "light" \| string, "dark": boolean, "palette"?: string, "shape"?: string, "font"?: string}` | `name` is `"dark"` or `"light"` (matching Pi themes); `dark` mirrors boolean dark mode. |
 
 ### Context usage ownership

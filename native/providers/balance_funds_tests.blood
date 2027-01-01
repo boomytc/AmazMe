@@ -1,0 +1,62 @@
+namespace providers
+
+test "a missing amount cannot turn into a successful zero balance" {
+    for row in ["{}", "{\"currency\":\"USD\"}", "{\"currency\":\"CNY\",\"total_balance\":null}",
+        "{\"currency\":\"USD\",\"total_balance\":\"0.123456junk\"}"] {
+        let raw = "{\"balance_infos\":[$row]}"
+        assert !parse_balance("deepseek", raw, 100).ok
+    }
+    for raw in ["{}", "{\"data\":{}}", "{\"data\":{\"total_usage\":1}}", "{\"data\":{\"total_credits\":1}}"] {
+        assert !parse_balance("openrouter", raw, 100).ok
+    }
+    let empty = parse_balance("deepseek", "{\"balance_infos\":[{\"currency\":\"CNY\",\"total_balance\":\"0.00\"}]}", 100)
+    assert empty.ok && empty.available_micros == 0
+}
+
+test "DeepSeek wallets retain currency, sign and service availability without adding grants twice" {
+    let source = """
+        {"is_available":false,"balance_infos":[
+          {"currency":"CNY","total_balance":"12.3400","granted_balance":"3","topped_up_balance":"9.34"},
+          {"currency":"USD","total_balance":"-0.001234"}
+        ]}
+        """
+    let both = parse_balance("deepseek", source, 1)
+    assert both.ok && both.available == .Some(false) && both.funds.len() == 2
+    assert both.funds[0] == BalanceFund { currency: "CNY", amount_nanos: 12_340_000_000 }
+    assert both.funds[1] == BalanceFund { currency: "USD", amount_nanos: -1_234_000 }
+    assert std.json.decode<BalanceSnapshot>(std.json.encode(both))? == both
+    assert balance_for_client(both,true) == both
+    let legacy = balance_for_client(both,false)
+    assert !legacy.ok && legacy.available_micros == 0 && legacy.error == "details_required" && legacy.funds.is_empty()
+    let row = "{\"currency\":\"CNY\",\"total_balance\":\"15\"}"
+    assert !parse_balance("deepseek", "{\"balance_infos\":[$row,$row]}", 1).ok
+    assert !parse_balance("deepseek", "{\"is_available\":\"false\",\"balance_infos\":[$row]}", 1).ok
+    let solo = parse_balance("deepseek", "{\"balance_infos\":[$row]}", 1)
+    let old = BalanceSnapshot { provider: "deepseek", ok: true, available_micros: 15_000_000, currency: "CNY", fetched_at: 1 }
+    assert std.json.encode(balance_for_client(solo,false)) == std.json.encode(old)
+    assert !std.json.encode(old).contains("funds") && !std.json.encode(old).contains("\"available\"")
+}
+
+test "credit accounting subtracts before rounding and never labels provider quota requests as money" {
+    let owed = parse_balance("openrouter", "{\"data\":{\"total_credits\":1,\"total_usage\":1.25}}", 1)
+    assert owed.ok && owed.funds[0].amount_nanos == -250_000_000 && owed.used_micros == 1_250_000
+    assert !balance_for_client(owed,false).ok
+    let tiny = parse_balance("openrouter", "{\"data\":{\"total_credits\":0.9999999,\"total_usage\":1}}", 1)
+    assert tiny.ok && tiny.funds[0].amount_nanos == -100
+    let left = parse_balance("openrouter", "{\"data\":{\"total_credits\":1,\"total_usage\":1e-7}}", 1)
+    assert left.ok && left.funds[0].amount_nanos == 999_999_900
+    let plugin = parse_balance_with_format("plug", "extension", "{\"available\":true,\"balance\":42.5,\"currency\":\"USD\",\"quotaUsed\":15,\"quotaUnit\":\"requests\"}", 1)
+    assert plugin.ok && plugin.available_micros == 42_500_000 && plugin.used_micros == 0 && plugin.source_quality == "extension"
+    assert !parse_balance_with_format("plug", "extension", "{\"available\":true,\"quotaUsed\":15}", 1).ok
+}
+
+test "amount parser validates all digits, precision, range and unit labels" {
+    for raw in ["", "-", "1.", ".2", "1..2", "34x", "NaN", "0.0000000001", "9223372036.854775808", "18446744073709551615"] {
+        assert balance_nanos(raw, false).is_none()
+    }
+    assert balance_nanos("9223372036.854775807", false) == .Some(std.i64.MAX)
+    assert balance_nanos("-12.3400000000000",false) == .Some(-12_340_000_000)
+    assert balance_nanos("1.2e+3",true) == .Some(1_200_000_000_000)
+    assert !valid_balance_currency("EUR\nadjusted") && !valid_balance_currency("")
+    assert !valid_balance_funds([]) && !valid_balance_funds([BalanceFund { currency: "USD", amount_nanos: std.i64.MIN }])
+}

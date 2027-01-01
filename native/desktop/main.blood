@@ -535,8 +535,10 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         if s.safety.closing { continue }
         if request_restart(mut s, queries) || request_terminal(mut s, queries) || request_gateway(mut s, queries) { runner.invalidate_all() }
         else if s.book.chat {
+            cancel_hidden_balances(mut s)
             if chat_request(s, now) is .Some(req) {
                 s.busy = queries.try_send(.Dialog { request: req.clone(), revision: s.revision }) is .Ok(_)
+                if s.busy { balance_dispatched(mut s, req) }
             }
         } else if next_request(s, now) is .Some(req) {
             s.busy = queries.try_send(.Check { request: req.clone(), revision: s.revision }) is .Ok(_)

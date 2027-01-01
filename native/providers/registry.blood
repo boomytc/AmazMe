@@ -58,8 +58,10 @@ pub struct AuthorizedRequest {
 @derive(std.Json, Eq)
 pub struct ProviderUsageSpec {
     pub supported: bool = false
+    /// A service-owned balance is requested explicitly, without a native URL fallback.
+    @std.Json(omit_empty) pub owner: str = ""
     pub endpoint: str = ""
-    /// "deepseek" | "openrouter" | "generic_cny" | "generic_usd" | ""
+    /// "deepseek" | "openrouter" | "generic_cny" | "generic_usd" | "extension" | ""
     pub format: str = ""
 }
 
@@ -112,6 +114,7 @@ pub struct ExtensionProviderEntry {
     pub compat: ModelCompat = ModelCompat {}
     pub balance_url: str = ""
     pub balance_format: str = ""
+    pub has_usage: bool = false
     pub oauth_flow: Option<CredentialFlow> = .None
     pub models: Vec<ModelSpec> = []
     pub enabled: bool = true
@@ -124,6 +127,20 @@ pub struct ProviderRegistry {
     pub extension_providers: Vec<ExtensionProviderEntry> = []
     pub models_json: ModelsJsonConfig = ModelsJsonConfig {}
     pub prefs: ModelPrefs = ModelPrefs {}
+}
+
+priv fn extension_usage(ext: ExtensionProviderEntry) -> ProviderUsageSpec {
+    if !ext.balance_url.is_empty() {
+        return ProviderUsageSpec {
+            supported: true, endpoint: ext.balance_url.clone()
+            format: if ext.balance_format.is_empty() { "generic_usd" } else { ext.balance_format.clone() }
+        }
+    }
+    // An extension taking over a preset without declaring hasUsage also
+    // replaces the preset's inherited billing route.
+    ProviderUsageSpec {
+        owner: ext.plugin_id.clone(), supported: !ext.plugin_id.is_empty() && ext.has_usage, format: "extension"
+    }
 }
 
 priv fn merge_headers(base: [KeyPair], overlay: [KeyPair]) -> Vec<KeyPair> {
@@ -277,12 +294,7 @@ pub fn resolve_provider_contracts(reg: ProviderRegistry) -> Vec<ProviderContract
             if !ext.api_key.is_empty() {
                 contracts[idx].authorize = parse_auth_spec(ext.api_key, contracts[idx].info.auth_header)
             }
-            if !ext.balance_url.is_empty() {
-                contracts[idx].usage = ProviderUsageSpec {
-                    supported: true, endpoint: ext.balance_url.clone()
-                    format: if ext.balance_format.is_empty() { "generic_usd" } else { ext.balance_format.clone() }
-                }
-            }
+            contracts[idx].usage = extension_usage(ext)
             if ext.oauth_flow is .Some(flow) {
                 contracts[idx].credential_flows.push(flow.clone())
             }
@@ -341,10 +353,7 @@ pub fn resolve_provider_contracts(reg: ProviderRegistry) -> Vec<ProviderContract
                 }
                 authorize: parse_auth_spec(ext.api_key, ext.auth_header)
                 credential_flows: move flows
-                usage: ProviderUsageSpec {
-                    supported: !ext.balance_url.is_empty(), endpoint: ext.balance_url.clone()
-                    format: if ext.balance_format.is_empty() { "generic_usd" } else { ext.balance_format.clone() }
-                }
+                usage: extension_usage(ext)
                 default_model: move def_m
             })
         }

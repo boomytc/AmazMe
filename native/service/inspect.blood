@@ -231,6 +231,44 @@ priv fn begin_probe(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>
     agent.Reply { status: "pending" }
 }
 
+priv fn plugin_balance_result(provider: str, raw: str, now_ms: u64) -> providers.BalanceSnapshot {
+    let doc = std.json.Cursor.new(raw)
+    if !((try doc.bool_or("available", false)).ok() ?? false) {
+        return providers.BalanceSnapshot { provider: provider.clone(), error: "unsupported", fetched_at: now_ms }
+    }
+    let snap = providers.parse_balance_with_format(provider, "extension", raw, now_ms)
+    if snap.ok && (try doc.get_field("resetAt")) is .Ok(.Some(rv)) {
+        snap.reset_at = match (try rv.kind()) {
+            .Ok(.Number) => {
+                let n = (try rv.as_u64()).ok() ?? 0u64
+                if n > 0 && n < 100_000_000_000 { n * 1000 } else { n }
+            }
+            .Ok(.Str) => parse_reset_at_ms((try rv.as_str()).ok() ?? "")
+            _ => 0u64
+        }
+    }
+    move snap
+}
+
+priv fn balance_reading(snap: providers.BalanceSnapshot, details: bool) -> agent.Reply {
+    agent.Reply { status: "ok", seq: 200, content: std.json.encode(providers.balance_for_client(snap, details)) }
+}
+
+priv fn live_balance_owner(pm: PluginManager, provider: str, owner: str) -> bool {
+    if owner.is_empty() || pm.provider_owners.lookup(provider) != .Some(owner.clone()) ||
+        !grants_balance_auth(pm, owner, provider) { return false }
+    for e in pm.service_providers {
+        if providers.same_provider(e.id, provider) { return e.plugin_id == owner && e.enabled && e.has_usage }
+    }
+    false
+}
+
+priv fn balance_failure(provider: str, error: str, now_ms: u64) -> agent.Reply {
+    agent.Reply { status: "ok", content: std.json.encode(providers.BalanceSnapshot {
+        provider: provider.clone(), error: error.clone(), fetched_at: now_ms
+    }) }
+}
+
 priv fn begin_balance(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>) -> agent.Reply
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
 {
@@ -239,11 +277,22 @@ priv fn begin_balance(mut a: Assistant, q: agent.Request, mut reader: Vec<Attemp
     let prov = providers.canonical_provider_id(if q.model.is_empty() { fallback_prov } else { q.model.clone() })
     let now_ms = wall()
     let (reg, _) = build_provider_registry(mut a)?
-    let contract_opt = providers.lookup_provider_contract(reg, prov)
+    let .Some(contract) = providers.balance_contract(reg, prov) else {
+        return balance_failure(prov, "unsupported", now_ms)
+    }
 
-    // Check if owned by a service plugin with provider.usage support first
-    if a.plugins.provider_owners.lookup(prov) is .Some(owner) {
-        let auth = if contract_opt is .Some(c) { resolve_provider_auth_live(mut a, c)? } else { providers.AuthorizedRequest { ok: true } }
+    let owner = contract.usage.owner
+    if !owner.is_empty() {
+        // Older direct clients have no ticket. A desktop request always has
+        // one and must bind an explicit refresh to its displayed owner.
+        let direct = q.expected.is_empty() && q.call.is_empty() && q.text.is_empty() && !q.model.is_empty()
+        let manual = q.call == providers.BALANCE_MANUAL && q.text == owner && !q.model.is_empty() && !q.expected.is_empty()
+        if (!direct && !manual) || !live_balance_owner(a.plugins, prov, owner) {
+            return balance_failure(prov, "unsupported", now_ms)
+        }
+        let auth = resolve_provider_auth_live(mut a, contract)?
+        if !live_balance_owner(a.plugins, prov, owner) { return balance_failure(prov, "unsupported", now_ms) }
+        if manual && !auth.ok { return balance_failure(prov, "unconfigured", now_ms) }
         let uw = std.json.Writer.new()
         uw.begin_object()
         uw.field_str("provider", prov)
@@ -259,75 +308,26 @@ priv fn begin_balance(mut a: Assistant, q: agent.Request, mut reader: Vec<Attemp
         uw.end_object()
         if (try a.plugins.sup.call_service(owner, "provider.usage", std.json.Writer.finish(move uw), 10_000_000_000)) is .Ok(raw_u) {
             flush_plugin_host_mutations(mut a)?
-            let doc = std.json.Cursor.new(raw_u)
-            if ((try doc.bool_or("available", false)).ok() ?? false) {
-                let avail_micros = if (try doc.get_field("balance")) is .Ok(.Some(bv)) {
-                    let f = (try bv.as_f64()).ok() ?? 0.0
-                    if f > 0.0 { (f * 1_000_000.0 + 0.5).to_u64() } else { 0u64 }
-                } else { 0u64 }
-                let used_micros = if (try doc.get_field("used")) is .Ok(.Some(uv)) {
-                    let f = (try uv.as_f64()).ok() ?? 0.0
-                    if f > 0.0 { (f * 1_000_000.0 + 0.5).to_u64() } else { 0u64 }
-                } else if (try doc.get_field("quotaUsed")) is .Ok(.Some(qv)) {
-                    (try qv.as_u64()).ok() ?? 0u64
-                } else { 0u64 }
-                let reset_at = if (try doc.get_field("resetAt")) is .Ok(.Some(rv)) {
-                    match (try rv.kind()) {
-                        .Ok(.Number) => {
-                            let n = (try rv.as_u64()).ok() ?? 0u64
-                            if n > 0 && n < 100_000_000_000 { n * 1000 } else { n }
-                        }
-                        .Ok(.Str) => {
-                            let s = (try rv.as_str()).ok() ?? ""
-                            parse_reset_at_ms(s)
-                        }
-                        _ => 0u64
-                    }
-                } else { 0u64 }
-                let cur = (try doc.str_or("currency", "USD")).ok() ?? "USD"
-                return agent.Reply {
-                    status: "ok"
-                    content: std.json.encode(providers.BalanceSnapshot {
-                        provider: prov, ok: true, currency: cur, available_micros: avail_micros
-                        used_micros: used_micros, reset_at: reset_at
-                        fetched_at: now_ms, source_quality: "extension"
-                    })
-                    seq: 200
-                }
-            }
+            if !live_balance_owner(a.plugins, prov, owner) { return balance_failure(prov, "unsupported", now_ms) }
+            let snap = plugin_balance_result(prov, raw_u, now_ms)
+            return balance_reading(snap, manual)
         }
+        return balance_failure(prov, if live_balance_owner(a.plugins, prov, owner) { "unavailable" } else { "unsupported" }, now_ms)
     }
 
-    let contract = contract_opt ?? providers.ProviderContract { info: providers.ProviderInfo { id: prov.clone(), api: "openai-completions", protocol: "openai_compat" } }
-    if !providers.is_native_api(contract.info.api) {
-        return agent.Reply {
-            status: "ok"
-            content: std.json.encode(providers.BalanceSnapshot {
-                provider: prov, ok: false, error: "unsupported", fetched_at: now_ms
-            })
-        }
+    if q.call == providers.BALANCE_MANUAL || a.plugins.provider_owners.lookup(prov).is_some() ||
+        !providers.is_native_api(contract.info.api) {
+        return balance_failure(prov, "unsupported", now_ms)
     }
     let bal_url = if contract.usage.supported && !contract.usage.endpoint.is_empty() {
         contract.usage.endpoint.clone()
     } else if providers.balance_endpoint(prov) is .Some(u) {
         u
     } else {
-        return agent.Reply {
-            status: "ok"
-            content: std.json.encode(providers.BalanceSnapshot {
-                provider: prov, ok: false, error: "unsupported", fetched_at: now_ms
-            })
-        }
+        return balance_failure(prov, "unsupported", now_ms)
     }
-    let auth = resolve_provider_auth_live(mut a, contract.clone())?
-    if !auth.ok {
-        return agent.Reply {
-            status: "ok"
-            content: std.json.encode(providers.BalanceSnapshot {
-                provider: prov, ok: false, error: "unconfigured", fetched_at: now_ms
-            })
-        }
-    }
+    let auth = resolve_provider_auth_live(mut a, contract)?
+    if !auth.ok { return balance_failure(prov, "unconfigured", now_ms) }
     let allow_custom_https = contract.info.source == "models_json" ||
         contract.info.source == "settings" || contract.info.source.starts_with("extension:") ||
         prov.starts_with("custom") || contract.info.protocol == "custom"
@@ -346,6 +346,7 @@ priv fn begin_balance(mut a: Assistant, q: agent.Request, mut reader: Vec<Attemp
             })
         }
     }
+    if q.call == providers.BALANCE_DETAILS { job.directive = .Some(agent.Request { op: "fetch_balance", call: q.call.clone() }) }
     reader.push(move job)
     agent.Reply { status: "pending" }
 }
@@ -458,7 +459,8 @@ priv fn end_read(mut a: Assistant, mut reader: Vec<Attempt>) -> Option<agent.Rep
         let now_ms = wall()
         if state is .Finished && result is .Some(r) && !r.failed && !r.text.is_empty() {
             let snap = providers.parse_balance(w.provider, r.text, now_ms)
-            return .Some(agent.Reply { status: "ok", content: std.json.encode(snap), seq: 200 })
+            let details = directive is .Some(req) && req.call == providers.BALANCE_DETAILS
+            return .Some(balance_reading(snap, details))
         }
         let (st, err_code) = if result is .Some(r) {
             (r.input, if !r.error_code.is_empty() { r.error_code.clone() } else { "transport" })

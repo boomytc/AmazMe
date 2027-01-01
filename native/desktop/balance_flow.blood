@@ -1,15 +1,100 @@
 namespace desktop
 
-priv fn registry_balance(s: State, provider: str) -> bool {
+@derive(Copy)
+priv enum BalanceSurface { Context, Settings }
+
+priv struct QueuedBalance {
+    ticket: str
+    provider: str
+    surface: BalanceSurface
+}
+
+priv fn balance_route(s: State, provider: str) -> providers.ProviderUsageSpec {
+    let none = providers.ProviderUsageSpec {}
+    if s.model_picker.account_key.is_empty() || !provider_is_configured(s, provider) { return none }
+    let cfg = provider_config_for(s.model_picker.prefs, provider) ?? providers.ProviderConfig {}
+    if !cfg.enabled { return none }
+    // Either side can arrive first while the settings and registry reload.
     for p in s.controls.provider_catalog {
-        if providers.same_provider(p.info.id, provider) { return p.usage.supported }
+        if providers.same_provider(p.info.id, provider) {
+            if !providers.balance_contract_allowed(p) || !providers.balance_route_allowed(provider, cfg.base_url, p.usage.endpoint) {
+                return none
+            }
+            // An old service cannot confirm which registered plugin owns a refresh.
+            if p.usage.owner.is_empty() && (p.info.source.starts_with("extension:") ||
+                p.info.overridden_by.starts_with("extension:")) { return none }
+            if p.usage.supported { return p.usage.clone() }
+            break
+        }
     }
-    false
+    if providers.balance_route_allowed(provider, cfg.base_url) { providers.provider_usage_spec(provider) } else { none }
+}
+
+priv fn balance_allowed(s: State, provider: str) -> bool {
+    balance_route(s, provider).supported
+}
+
+priv fn visible_balance(s: State, e: providers.BalanceEntry) -> bool {
+    if e.account_hash != s.model_picker.account_key ||
+        (!e.snapshot.provider.is_empty() && !providers.same_provider(e.snapshot.provider, e.provider)) { return false }
+    let route = balance_route(s, e.provider)
+    route.supported && route.owner == e.owner
+}
+
+// A preference reload can disable a provider without a local button press.
+// Drop the cached value and any pending publication before the next redraw.
+priv fn prune_balance_access(mut s: State) {
+    let stale = Vec.new<str>()
+    for e in s.context_monitor.quota.entries {
+        if !visible_balance(s, e) { stale.push(e.provider.clone()) }
+    }
+    for provider in stale { forget_balance(mut s, provider) }
+}
+
+priv fn forget_changed_balance_routes(mut s: State, prefs: providers.ModelPrefs) {
+    let stale = Vec.new<str>()
+    for e in s.context_monitor.quota.entries {
+        let old = provider_config_for(s.model_picker.prefs, e.provider) ?? providers.ProviderConfig {}
+        let next = provider_config_for(prefs, e.provider) ?? providers.ProviderConfig {}
+        if !next.enabled || old.base_url != next.base_url || old.protocol != next.protocol ||
+            old.account_label != next.account_label || old.oauth_slot != next.oauth_slot {
+            stale.push(e.provider.clone())
+        }
+    }
+    for provider in stale { forget_balance(mut s, provider) }
+}
+
+// The single worker may still be busy with an unrelated request. A balance
+// ticket stops belonging to the surface only once it has actually been sent.
+priv fn balance_dispatched(mut s: State, req: agent.Request) {
+    if req.op != "fetch_balance" { return }
+    s.context_monitor.queued_balances.retain(|q: QueuedBalance| -> bool { q.ticket != req.expected })
+}
+
+priv fn cancel_hidden_balances(mut s: State) {
+    if s.context_monitor.queued_balances.is_empty() { return }
+    prune_balance_access(mut s)
+    let pending = std.mem.take(mut s.context_monitor.queued_balances)
+    for item in pending {
+        let keep = match item.surface {
+            .Context => s.context_monitor.open && providers.same_provider(item.provider, s.model_picker.selected_provider)
+            .Settings => in_settings(s) && s.controls.settings_tab == "usage"
+        }
+        if keep { s.context_monitor.queued_balances.push(item.clone()); continue }
+        let n = s.controls.pending_rpc.len()
+        s.controls.pending_rpc.retain(|r: agent.Request| -> bool {
+            r.op != "fetch_balance" || r.expected != item.ticket
+        })
+        if n == s.controls.pending_rpc.len() { continue }
+        for e in mut s.context_monitor.quota.entries {
+            if providers.same_provider(e.provider, item.provider) { e.in_flight = false }
+        }
+    }
 }
 
 priv fn balance_entry(s: State, provider: str) -> Option<providers.BalanceEntry> {
     for e in s.context_monitor.quota.entries {
-        if e.account_hash == s.model_picker.account_key && providers.same_provider(e.provider, provider) &&
+        if providers.same_provider(e.provider, provider) && visible_balance(s, e) &&
             (e.in_flight || !e.snapshot.provider.is_empty()) {
             return .Some(e.clone())
         }
@@ -17,15 +102,24 @@ priv fn balance_entry(s: State, provider: str) -> Option<providers.BalanceEntry>
     .None
 }
 
+priv fn previous_balance(s: State, e: providers.BalanceEntry) -> bool {
+    e.in_flight || e.failures > 0 || !s.online || e.snapshot.funds.is_empty() ||
+        (e.next_allowed_at > 0 && std.perf.now_ns() / 1_000_000 >= e.next_allowed_at)
+}
+
+priv fn unavailable_balance_label(previous: bool) -> str {
+    if previous { "上次不可用" } else { "当前不可用" }
+}
+
 priv fn balance_snapshots(s: State) -> Vec<providers.BalanceSnapshot> {
     let snapshots = Vec.new<providers.BalanceSnapshot>()
     for e in s.context_monitor.quota.entries {
-        if e.account_hash == s.model_picker.account_key && !e.snapshot.provider.is_empty() {
+        if visible_balance(s, e) && !e.snapshot.provider.is_empty() {
             // A failed refresh may leave a labeled last-known value on screen.
             // A subscriber must not mistake it for a successful new observation.
             if e.failures > 0 && e.snapshot.ok {
                 snapshots.push(providers.BalanceSnapshot { provider: e.provider.clone(), error: "stale" })
-            } else { snapshots.push(e.snapshot.clone()) }
+            } else { snapshots.push(providers.balance_for_client(e.snapshot, false)) }
         }
     }
     move snapshots
@@ -34,7 +128,7 @@ priv fn balance_snapshots(s: State) -> Vec<providers.BalanceSnapshot> {
 priv fn balance_rows(s: State) -> Vec<providers.BalanceEntry> {
     let rows = Vec.new<providers.BalanceEntry>()
     for e in s.context_monitor.quota.entries {
-        if e.account_hash == s.model_picker.account_key && (e.in_flight || !e.snapshot.provider.is_empty()) {
+        if visible_balance(s, e) && (e.in_flight || !e.snapshot.provider.is_empty()) {
             rows.push(e.clone())
         }
     }
@@ -43,7 +137,7 @@ priv fn balance_rows(s: State) -> Vec<providers.BalanceEntry> {
 
 priv fn querying_balances(s: State) -> bool {
     for e in s.context_monitor.quota.entries {
-        if e.in_flight && e.account_hash == s.model_picker.account_key { return true }
+        if e.in_flight && visible_balance(s, e) { return true }
     }
     false
 }
@@ -51,23 +145,33 @@ priv fn querying_balances(s: State) -> bool {
 priv fn request_balance(mut s: State, provider: str, reason: providers.BalanceReason) {
     let prov = providers.canonical_provider_id(provider)
     let account = s.model_picker.account_key.clone()
+    let route = balance_route(s, prov)
     let changed = for e in s.context_monitor.quota.entries {
-        if e.account_hash != account && providers.same_provider(e.provider, prov) { break true }
+        if (e.account_hash != account || e.owner != route.owner) && providers.same_provider(e.provider, prov) { break true }
     } else { false }
     if changed { forget_balance(mut s, prov) }
-    if !s.online || s.controls.pending_rpc.len() >= CONTROL_QUEUE_LIMIT ||
-        !provider_is_configured(s, prov) || !provider_is_enabled(s.model_picker.prefs, prov) { return }
-    let known = registry_balance(s, prov)
+    if !s.online || s.controls.pending_rpc.len() >= CONTROL_QUEUE_LIMIT || !route.supported { return }
+    if !(reason is .Refresh) && s.controls.provider_catalog_pending && s.controls.provider_catalog.is_empty() { return }
     if !providers.begin_balance_fetch(mut s.context_monitor.quota, prov, account,
-        std.perf.now_ns() / 1_000_000, reason, known) { return }
+        std.perf.now_ns() / 1_000_000, reason, route.supported, route.owner) { return }
     let ticket = next_control_id(mut s, "balance")
-    enqueue_control_rpc(mut s, agent.Request { op: "fetch_balance", model: prov, expected: ticket })
+    if s.context_monitor.open || (in_settings(s) && s.controls.settings_tab == "usage") {
+        s.context_monitor.queued_balances.push(QueuedBalance {
+            ticket: ticket.clone(), provider: prov.clone()
+            surface: if s.context_monitor.open { .Context } else { .Settings }
+        })
+    }
+    let call = if route.owner.is_empty() { providers.BALANCE_DETAILS } else { providers.BALANCE_MANUAL }
+    enqueue_control_rpc(mut s, agent.Request { op: "fetch_balance", model: prov, expected: ticket, call, text: route.owner })
 }
 
 // All balance reads carry a unique ticket. Discarding a provider drops both
 // the last snapshot and the right of a delayed reply to repopulate it.
 priv fn forget_balance(mut s: State, provider: str) {
     providers.invalidate_account(mut s.context_monitor.quota, provider)
+    s.context_monitor.queued_balances.retain(|q: QueuedBalance| -> bool { !providers.same_provider(q.provider, provider) })
+    s.plugin_ui.pending_state_pushes.retain(|q: agent.Request| -> bool { q.call != "usage.balance" })
+    let _ = s.plugin_ui.last_pushed_topics.remove("usage.balance")
     s.controls.pending_rpc.retain(|q: agent.Request| -> bool {
         q.op != "fetch_balance" || !providers.same_provider(q.model, provider)
     })
@@ -76,15 +180,72 @@ priv fn forget_balance(mut s: State, provider: str) {
 
 priv fn receive_balance(mut s: State, req: agent.Request, reply: agent.Reply) {
     if !s.controls.pending_rpc.contains(req) { return }
+    balance_dispatched(mut s, req)
     pop_matching_rpc(mut s, req)
     let .Some(entry) = balance_entry(s, req.model) else { return }
     if !entry.in_flight { return }
     let snap = if reply.status == "ok" &&
-        decode_opt<providers.BalanceSnapshot>(reply.content) is .Some(b) && providers.same_provider(b.provider, req.model) &&
+        balance_payload(reply.content) is .Some(b) && providers.same_provider(b.provider, req.model) &&
         (!b.ok || reply.seq == 200) { b.clone() }
-        else { providers.BalanceSnapshot { provider: req.model.clone(), error: "unavailable" } }
+        else { providers.BalanceSnapshot { provider: req.model.clone(),
+            error: if reply.status == "ok" { "malformed" } else { "unavailable" } } }
+    if !snap.ok && (snap.error == "unconfigured" || snap.error == "unsupported") {
+        forget_balance(mut s, req.model)
+        return
+    }
     providers.finish_balance_fetch(mut s.context_monitor.quota, req.model, reply.seq, snap, std.perf.now_ns() / 1_000_000)
     sync_plugin_state_broadcasts(mut s)
+}
+
+priv fn balance_payload(raw: str) -> Option<providers.BalanceSnapshot> {
+    let .Some(snap) = decode_opt<providers.BalanceSnapshot>(raw) else { return .None }
+    if !snap.ok { return .Some(move snap) }
+    if snap.funds.is_empty() {
+        // A legacy snapshot's decoder defaults are not evidence of a real zero or a currency.
+        let doc = std.json.Cursor.new(raw)
+        if !((try doc.opt_u64("available_micros")) is .Ok(.Some(_))) ||
+            !((try doc.opt_str("currency")) is .Ok(.Some(code)) && providers.valid_balance_currency(code)) {
+            return .None
+        }
+    } else if !providers.valid_balance_funds(snap.funds.view_of()) { return .None }
+    .Some(move snap)
+}
+
+priv fn balance_fund_label(fund: providers.BalanceFund) -> str {
+    let n = fund.amount_nanos
+    if n == std.i64.MIN { return "—" }
+    let amount = if n < 0 { (-n).to_u64() } else { n.to_u64() }
+    if n < 0 && amount < 10_000_000 {
+        let digits = "${amount + 1_000_000_000}"
+        let end = digits.len()
+        while end > 1 && digits.byte(end - 1) == '0' { end -= 1 }
+        return "-${balance_unit(fund.currency)}0.${digits[1..end]}"
+    }
+    let formatted = format_currency_micros(fund.currency, if amount == 0 { 0 } else { std.num.max(1, amount / 1000) })
+    if n < 0 { "-$formatted" } else { formatted }
+}
+
+priv fn balance_value(snap: providers.BalanceSnapshot) -> str {
+    if snap.funds.is_empty() { return format_currency_micros(snap.currency, snap.available_micros) }
+    let positive = for fund in snap.funds { if fund.amount_nanos > 0 { break true } } else { false }
+    let text = ""
+    for fund in snap.funds {
+        if positive && fund.amount_nanos == 0 { continue }
+        if !text.is_empty() { text.push(" · ") }
+        text.push(balance_fund_label(fund))
+    }
+    move text
+}
+
+priv fn positive_balance(snap: providers.BalanceSnapshot) -> bool {
+    if !snap.ok || snap.available == .Some(false) { return false }
+    if snap.funds.is_empty() { return snap.available_micros > 0 }
+    let positive = false
+    for fund in snap.funds {
+        if fund.amount_nanos < 0 { return false }
+        if fund.amount_nanos > 0 { positive = true }
+    }
+    positive
 }
 
 priv fn balance_error(code: str) -> str {

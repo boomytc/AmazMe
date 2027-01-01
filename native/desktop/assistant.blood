@@ -347,7 +347,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
             bloodlineui.Action { kind: .Ghost }, control(.ToggleVoice), "⌥⇧V")
     }
     if context {
-        context_ring_trigger(s.context_monitor, mut v, t)
+        context_ring_trigger(s, mut v, t)
     }
     if in_ime {
         icon_button(mut v, "cancel", .Close, "取消拼写", t, bloodlineui.Action { kind: .Ghost }, Msg.CancelMark)

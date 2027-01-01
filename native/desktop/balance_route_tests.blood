@@ -1,0 +1,18 @@
+namespace desktop
+
+test "neither the current preferences nor a delayed catalog may enable a relay balance request" {
+    for catalog in [true, false] {
+        let s = chat_demo()
+        let prefs = providers.ModelPrefs { providers: [providers.ProviderConfig {
+            id: "deepseek", base_url: "https://relay.invalid/v1"
+        }] }
+        if !catalog { s.model_picker.prefs = prefs.clone() }
+        let reg = providers.ProviderRegistry { prefs: if catalog { prefs.clone() } else { providers.ModelPrefs {} } }
+        s.controls.provider_catalog = providers.resolve_provider_contracts(reg)
+        act(mut s, control(.ToggleContextMonitor))
+        assert !querying_balances(s) && s.controls.pending_rpc.is_empty()
+        act(mut s, control(.ClosePopovers))
+        act(mut s, control(.OpenUsageSettings))
+        assert !querying_balances(s) && s.controls.pending_rpc.is_empty()
+    }
+}

@@ -1,0 +1,15 @@
+namespace service
+
+test "an extension can report monetary balance and an unrelated request quota without adding them" {
+    let raw = """
+        {"available":true,"balance":42.5,"currency":"USD","quotaUsed":15,"quotaUnit":"requests","resetAt":"2027-01-01T00:00:00Z"}
+        """
+    let result = plugin_balance_result("example", raw, 1000)
+    let legacy = std.json.decode<providers.BalanceSnapshot>(balance_reading(result,false).content)?
+    assert legacy.ok && legacy.reset_at == 1798761600000 && legacy.available_micros == 42_500_000
+    assert legacy.used_micros == 0 && legacy.funds.is_empty()
+    let full = std.json.decode<providers.BalanceSnapshot>(balance_reading(result,true).content)?
+    assert full.ok && full.funds.len() == 1 && full.funds[0].amount_nanos == 42_500_000_000
+    assert !plugin_balance_result("example", "{\"available\":false}", 1000).ok
+    assert !plugin_balance_result("example", "{\"available\":true,\"quotaUsed\":1500}", 1000).ok
+}

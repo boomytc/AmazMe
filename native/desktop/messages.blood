@@ -466,7 +466,10 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     s.busy = false
     if title_write(req) && !s.controls.pending_rpc.contains(req) { return }
     if evidence_op(req.op) { evidence_received(mut s, req, revision, move reply, now); return }
-    if req.op == "fetch_balance" && !s.controls.pending_rpc.contains(req) { return }
+    if req.op == "fetch_balance" {
+        prune_balance_access(mut s)
+        if !s.controls.pending_rpc.contains(req) { return }
+    }
     if req.op == "usage_detail" && stale_usage(s, req, reply) { discard_usage(mut s, req); return }
     if !s.book.chat { return }
     if req.op == "bg_read" && !req.expected.is_empty() && !s.controls.pending_rpc.contains(req) { return }
@@ -575,6 +578,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         s.conversation.session_references = reply.status == "ok" && reply.session_references
         s.conversation.side_chat = reply.status == "ok" && reply.side_chat
         s.conversation.configured = reply.configured
+        prune_balance_access(mut s)
         s.conversation.config_text = reply.message.clone()
         s.conversation.due_config = now + (if reply.configured { 60_000_000_000 } else { 5_000_000_000 })
         if !s.controls.ui_prefs_loaded { s.controls.ui_prefs_pending = true }

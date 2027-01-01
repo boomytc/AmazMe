@@ -1,7 +1,19 @@
 namespace providers
 
+pub const BALANCE_DETAILS: str = "funds"
+pub const BALANCE_MANUAL: str = "funds_manual"
+pub const MAX_BALANCE_FUNDS: u64 = 8
+
+@derive(std.Json, Eq)
+pub struct BalanceFund {
+    pub currency: str
+    pub amount_nanos: i64
+}
+
 @derive(std.Json, Eq)
 pub struct BalanceSnapshot {
+    @std.Json(omit_empty) pub funds: Vec<BalanceFund> = []
+    @std.Json(omit_empty) pub available: Option<bool> = .None
     pub provider: str = ""
     pub ok: bool = false
     pub currency: str = "USD"
@@ -17,6 +29,7 @@ pub struct BalanceSnapshot {
 pub struct BalanceEntry {
     pub provider: str = ""
     pub account_hash: str = ""
+    @std.Json(omit_empty) pub owner: str = ""
     pub snapshot: BalanceSnapshot = BalanceSnapshot {}
     pub in_flight: bool = false
     pub failures: u64 = 0
@@ -36,11 +49,33 @@ pub fn provider_usage_spec(provider: str) -> ProviderUsageSpec {
     ProviderUsageSpec {}
 }
 
+// An inherited billing URL belongs to the preset's inference origin. Some
+// presets have a separate billing host. A relay using the same provider ID
+// must never send its authorization to that inherited URL.
+pub fn balance_route_allowed(provider: str, base_url: str, endpoint: str = "") -> bool {
+    if base_url.is_empty() { return true }
+    let .Some(p) = provider_preset(provider) else { return true }
+    if p.balance_url.is_empty() || (!endpoint.is_empty() && endpoint != p.balance_url) { return true }
+    if !valid_base_url(base_url) || !p.default_base_url.starts_with("https://") { return false }
+    let preset = p.default_base_url[8..p.default_base_url.len()]
+    let stop = preset.find("/") catch { std.NotFound {} => preset.len() }
+    let origin = p.default_base_url[0..8 + stop]
+    base_url == origin || base_url.starts_with("$origin/")
+}
+
+pub fn balance_contract_allowed(c: ProviderContract) -> bool {
+    if c.usage.format == "extension" && (c.usage.owner.is_empty() || !c.usage.supported) { return false }
+    c.model_filter.enabled && balance_route_allowed(c.info.id, c.info.default_base_url, c.usage.endpoint)
+}
+
+pub fn balance_contract(reg: ProviderRegistry, provider: str) -> Option<ProviderContract> {
+    let .Some(c) = lookup_provider_contract(reg, provider) else { return .None }
+    if balance_contract_allowed(c) { .Some(move c) } else { .None }
+}
+
 pub fn provider_usage_spec_in(reg: ProviderRegistry, provider: str) -> ProviderUsageSpec {
-    if lookup_provider_contract(reg, provider) is .Some(c) && c.usage.supported {
-        return c.usage
-    }
-    provider_usage_spec(provider)
+    let .Some(c) = balance_contract(reg, provider) else { return ProviderUsageSpec {} }
+    if c.usage.supported { c.usage } else { provider_usage_spec(provider) }
 }
 
 /// Official read-only balance endpoints only (redirects disabled at transport).
@@ -52,90 +87,155 @@ pub fn balance_endpoint(provider: str) -> Option<str> {
     .None
 }
 
-priv fn parse_decimal_micros(raw: str) -> Option<u64> {
+// Signed fixed point keeps fractional debits through subtraction. Reject
+// unrepresentable or malformed amounts instead of inventing a rounded zero.
+priv fn balance_nanos(raw: str, numeric: bool) -> Option<i64> {
     let s = raw.trim()
-    if s.is_empty() || s.starts_with("-") { return .None }
-    let dot = s.find(".") catch { std.NotFound {} => s.len() }
-    let whole = std.num.parse_u64(s[0..dot]) catch { std.Malformed { .. } | std.Overflow {} => return .None }
-    let frac = 0u64
-    if dot < s.len() {
-        let rest = s[dot + 1..s.len()]
-        let scale = 100_000u64
-        for i in 0..std.num.min(rest.len(), 6) {
-            let b = rest.byte(i)
-            if b < '0' || b > '9' { return .None }
-            frac += (b - '0').to_u64() * scale
-            scale /= 10
+    if s.is_empty() || s.len() > 64 { return .None }
+    let negative = s.starts_with("-")
+    let start = if negative { 1u64 } else { 0u64 }
+    let end = s.len()
+    let dot = s.len()
+    let exponent = 0i64
+    for i in start..s.len() {
+        let b = s.byte(i)
+        if b >= '0' && b <= '9' { continue }
+        if b == '.' && dot == s.len() { dot = i; continue }
+        if numeric && (b == 'e' || b == 'E') {
+            end = i
+            let suffix = s[i + 1..s.len()]
+            let digits = if suffix.starts_with("+") { suffix[1..suffix.len()].clone() } else { suffix.clone() }
+            let exp = std.num.parse_i64(digits) catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+            if exp < -64 || exp > 64 { return .None }
+            exponent = exp
+            break
         }
+        return .None
     }
-    .Some(whole.saturating_mul(1_000_000).saturating_add(frac))
+    let whole = std.num.min(dot, end)
+    if whole <= start || dot + 1 == end { return .None }
+    let places = (whole - start).to_i64() + 9 + exponent
+    let value = 0i64
+    let count = 0i64
+    for i in start..end {
+        if i == dot { continue }
+        let n = (s.byte(i) - '0').to_i64()
+        if count < places {
+            if value > (std.i64.MAX - n) / 10 { return .None }
+            value = value * 10 + n
+        } else if n != 0 { return .None }
+        count += 1
+    }
+    while count < places {
+        if value > std.i64.MAX / 10 { return .None }
+        value *= 10
+        count += 1
+    }
+    .Some(if negative { -value } else { value })
 }
 
-priv fn json_micros(cur: std.json.Cursor, key: str) -> Option<u64> fails { std.json.Bad } {
+priv fn wallet_amount(cur: std.json.Cursor, key: str) -> Option<i64> fails { std.json.Bad } {
     let .Some(field) = cur.opt_field(key)? else { return .None }
     match field.kind()? {
-        .Str => parse_decimal_micros(field.as_str()?)
+        .Str => balance_nanos(field.as_str()?, false)
         .Number => {
             let raw = field.raw()?
-            let text = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => return .None }
-            if parse_decimal_micros(text) is .Some(v) { return .Some(v) }
-            let f = field.as_f64()?
-            if f >= 0.0 { .Some((f * 1_000_000.0).to_u64()) } else { .None }
+            let .Ok(value) = try std.text.from_utf8_slice(raw) else { return .None }
+            balance_nanos(value, true)
         }
         _ => .None
     }
 }
 
+pub fn valid_balance_currency(currency: str) -> bool {
+    if currency.is_empty() || currency.len() > 12 { return false }
+    for c in std.bytes.of_str(currency) {
+        if !(('A' <= c && c <= 'Z') || ('a' <= c && c <= 'z')) { return false }
+    }
+    true
+}
+
+pub fn valid_balance_funds(funds: [BalanceFund]) -> bool {
+    if funds.len == 0 || funds.len > MAX_BALANCE_FUNDS { return false }
+    for i in 0..funds.len {
+        if !valid_balance_currency(funds[i].currency) || funds[i].amount_nanos == std.i64.MIN { return false }
+        for j in 0..i { if funds[j].currency == funds[i].currency { return false } }
+    }
+    true
+}
+
+// Older desktop and plugin consumers read only one unsigned amount. Never
+// expose a debt, several currencies, or disabled spending as spendable money.
+pub fn balance_for_client(snap: BalanceSnapshot, details: bool) -> BalanceSnapshot {
+    if details { return snap.clone() }
+    if !snap.ok {
+        return BalanceSnapshot { provider: snap.provider.clone(), error: snap.error.clone(), fetched_at: snap.fetched_at }
+    }
+    if snap.available == .Some(false) || snap.funds.len() > 1 ||
+        (!snap.funds.is_empty() && (snap.funds[0].amount_nanos < 0 ||
+            (snap.funds[0].amount_nanos > 0 && snap.funds[0].amount_nanos < 1000))) {
+        return BalanceSnapshot { provider: snap.provider.clone(), error: "details_required", fetched_at: snap.fetched_at }
+    }
+    let out = BalanceSnapshot { funds: [], available: .None, ..snap.clone() }
+    if !snap.funds.is_empty() {
+        out.currency = snap.funds[0].currency.clone()
+        out.available_micros = snap.funds[0].amount_nanos.to_u64() / 1000
+    }
+    move out
+}
+
 priv fn parse_balance_format_inner(provider: str, format: str, body: str, now_ms: u64) -> BalanceSnapshot fails { std.json.Bad } {
     let cur = std.json.Cursor.new(body)
+    let bad = BalanceSnapshot { provider: provider.clone(), error: "malformed", fetched_at: now_ms }
+    let snap = BalanceSnapshot { provider: provider.clone(), ok: true, fetched_at: now_ms }
     match format {
         "deepseek" => {
-            if cur.opt_field("balance_infos")? is .Some(infos_v) {
-                let infos = infos_v
-                if infos.next_elem()? is .Some(first) {
-                    let currency = first.opt_str("currency")? ?? "CNY"
-                    let avail = json_micros(first, "total_balance")? ?? 0
-                    return BalanceSnapshot { provider: provider.clone(), ok: true, currency, available_micros: avail, fetched_at: now_ms }
-                }
+            let .Some(infos) = cur.opt_field("balance_infos")? else { return bad }
+            snap.available = cur.opt_bool("is_available")?
+            while infos.next_elem()? is .Some(row) {
+                if snap.funds.len() >= MAX_BALANCE_FUNDS { return bad }
+                let currency = row.str_or("currency", "")?
+                if currency != "CNY" && currency != "USD" { return bad }
+                let .Some(n) = wallet_amount(row, "total_balance")? else { return bad }
+                snap.funds.push(BalanceFund { currency, amount_nanos: n })
             }
-            BalanceSnapshot { provider: provider.clone(), ok: false, error: "malformed", fetched_at: now_ms }
         }
         "openrouter" => {
-            if cur.opt_field("data")? is .Some(d) {
-                let total = json_micros(d, "total_credits")? ?? 0
-                let used = json_micros(d, "total_usage")? ?? 0
-                return BalanceSnapshot {
-                    provider: provider.clone(), ok: true, currency: "USD"
-                    available_micros: total.saturating_sub(used), used_micros: used, fetched_at: now_ms
-                }
-            }
-            BalanceSnapshot { provider: provider.clone(), ok: false, error: "malformed", fetched_at: now_ms }
+            let .Some(data) = cur.opt_field("data")? else { return bad }
+            let .Some(total) = wallet_amount(data, "total_credits")? else { return bad }
+            let .Some(used) = wallet_amount(data, "total_usage")? else { return bad }
+            if total < 0 || used < 0 { return bad }
+            snap.funds.push(BalanceFund { currency: "USD", amount_nanos: total - used })
+            snap.used_micros = used.to_u64() / 1000
         }
-        _ => {
-            let default_cur = if format == "generic_cny" { "CNY" } else { "USD" }
-            let reset_at = cur.opt_u64("reset_at")? ?? 0
-            if json_micros(cur, "available_balance")? is .Some(avail) {
-                let currency = cur.opt_str("currency")? ?? default_cur
-                let used = json_micros(cur, "used_balance")? ?? 0
-                return BalanceSnapshot {
-                    provider: provider.clone(), ok: true, currency
-                    available_micros: avail, used_micros: used, reset_at, fetched_at: now_ms
-                }
+        "extension" | "generic_usd" | "generic_cny" => {
+            let plugin = format == "extension"
+            let key = if plugin { "balance" } else { "available_balance" }
+            let used_key = if plugin { "used" } else { "used_balance" }
+            let currency = if format == "generic_cny" { "CNY" } else { "USD" }
+            if plugin && !cur.bool_or("available", false)? { return bad }
+            let row = if !plugin && cur.opt_field(key)?.is_none() {
+                let .Some(data) = cur.opt_field("data")? else { return bad }
+                data
+            } else { cur }
+            let .Some(n) = wallet_amount(row, key)? else { return bad }
+            if row.opt_field(used_key)?.is_some() {
+                let .Some(used) = wallet_amount(row, used_key)? else { return bad }
+                if used < 0 { return bad }
+                snap.used_micros = used.to_u64() / 1000
             }
-            if cur.opt_field("data")? is .Some(d) {
-                let d_reset = d.opt_u64("reset_at")? ?? reset_at
-                if json_micros(d, "available_balance")? is .Some(avail) {
-                    let currency = d.opt_str("currency")? ?? default_cur
-                    let used = json_micros(d, "used_balance")? ?? 0
-                    return BalanceSnapshot {
-                        provider: provider.clone(), ok: true, currency
-                        available_micros: avail, used_micros: used, reset_at: d_reset, fetched_at: now_ms
-                    }
-                }
-            }
-            BalanceSnapshot { provider: provider.clone(), ok: false, error: "malformed", fetched_at: now_ms }
+            if plugin { snap.source_quality = "extension" }
+            else { snap.reset_at = row.opt_u64("reset_at")? ?? cur.opt_u64("reset_at")? ?? 0 }
+            snap.funds.push(BalanceFund { currency: row.str_or("currency", if plugin { "" } else { currency })?, amount_nanos: n })
         }
+        _ => return bad
     }
+    if !valid_balance_funds(snap.funds.view_of()) { return bad }
+    snap.currency = snap.funds[0].currency.clone()
+    if snap.funds.len() == 1 && snap.funds[0].amount_nanos > 0 {
+        snap.available_micros = snap.funds[0].amount_nanos.to_u64() / 1000
+    }
+    move snap
 }
 
 /// Parse balance JSON strictly by declared balance format ("deepseek" | "openrouter" | "generic_cny" | "generic_usd").
@@ -163,13 +263,14 @@ pub enum BalanceReason { Panel, Settings, Refresh }
 /// Returns true if a new network fetch should start (deduplicating concurrent
 /// requests, honoring exponential backoff, and doing zero polling when hidden).
 pub fn begin_balance_fetch(mut tracker: QuotaTracker, provider: str, account_hash: str, now_ms: u64,
-    reason: BalanceReason = .Panel, registry_usage: bool = false) -> bool {
+    reason: BalanceReason = .Panel, registry_usage: bool = false, owner: str = "") -> bool {
+    if !owner.is_empty() && !(reason is .Refresh) { return false }
     if (reason is .Panel && !tracker.visible) || (!registry_usage && balance_endpoint(provider).is_none()) { return false }
     let canon = canonical_provider_id(provider)
     for i in 0..tracker.entries.len() {
         if canonical_provider_id(tracker.entries[i].provider) == canon {
-            if tracker.entries[i].account_hash != account_hash {
-                tracker.entries[i] = BalanceEntry { provider: canon.clone(), account_hash: account_hash.clone(), in_flight: true }
+            if tracker.entries[i].account_hash != account_hash || tracker.entries[i].owner != owner {
+                tracker.entries[i] = BalanceEntry { provider: canon.clone(), account_hash: account_hash.clone(), owner: owner.clone(), in_flight: true }
                 return true
             }
             if tracker.entries[i].in_flight { return false }
@@ -181,7 +282,7 @@ pub fn begin_balance_fetch(mut tracker: QuotaTracker, provider: str, account_has
             return true
         }
     }
-    tracker.entries.push(BalanceEntry { provider: canon, account_hash: account_hash.clone(), in_flight: true })
+    tracker.entries.push(BalanceEntry { provider: canon, account_hash: account_hash.clone(), owner: owner.clone(), in_flight: true })
     true
 }
 

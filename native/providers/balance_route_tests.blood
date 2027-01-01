@@ -1,0 +1,31 @@
+namespace providers
+
+test "an inference relay cannot inherit a built-in balance route from settings or models.json" {
+    for url in ["https://relay.invalid/v1", "http://127.0.0.1:9999", "https://api.deepseek.com.invalid",
+        "https://api.deepseek.com@relay.invalid", "https://api.deepseek.com:9443/v1"] {
+        let reg = ProviderRegistry { prefs: ModelPrefs { providers: [ProviderConfig { id: "deepseek", base_url: url.clone() }] } }
+        assert !provider_usage_spec_in(reg, "deepseek").supported
+    }
+    let parsed = parse_models_json("""
+        {"providers":{"moonshot-cn":{"baseUrl":"https://relay.invalid/v1"}}}
+        """)
+    assert parsed.ok
+    assert !provider_usage_spec_in(ProviderRegistry { models_json: parsed.config }, "moonshotai-cn").supported
+    let off = ProviderRegistry { prefs: ModelPrefs { providers: [ProviderConfig { id: "openrouter", enabled: false }] } }
+    assert !provider_usage_spec_in(off, "openrouter").supported
+}
+
+test "the preset's own inference host allows its declared billing endpoint even on a different hostname" {
+    for name in ["deepseek", "openrouter", "moonshot", "moonshot-cn", "minimax", "minimax-cn"] {
+        let spec = provider_usage_spec_in(ProviderRegistry {}, name)
+        assert spec.supported && !spec.endpoint.is_empty() && balance_endpoint(name) == .Some(spec.endpoint.clone())
+    }
+    let reg = ProviderRegistry { prefs: ModelPrefs { providers: [ProviderConfig {
+        id: "deepseek", base_url: "https://api.deepseek.com/v1/"
+    }] } }
+    assert provider_usage_spec_in(reg, "deepseek").supported
+    let own = ProviderRegistry { extension_providers: [ExtensionProviderEntry {
+        id: "ref-cloud", base_url: "https://ref.invalid/v1", balance_url: "https://ref.invalid/usage"
+    }] }
+    assert provider_usage_spec_in(own, "ref-cloud").endpoint == "https://ref.invalid/usage"
+}

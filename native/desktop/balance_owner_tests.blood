@@ -1,0 +1,102 @@
+namespace desktop
+
+priv fn balance_catalog(mut s: State, provider: str, owner: str, declared: bool) {
+    let reg = providers.ProviderRegistry { extension_providers: [providers.ExtensionProviderEntry {
+        id: provider.clone(), plugin_id: owner.clone(), has_usage: declared
+    }] }
+    let .Some(c) = providers.lookup_provider_contract(reg, provider) else { assert false; return }
+    let req = agent.Request { op: "provider_models_json", text: "{\"action\":\"catalog\"}" }
+    control_rpc_received(mut s, req, agent.Reply {
+        status: "ok", content: std.json.encode(ProviderCatalogPayload { contracts: [c.clone()] })
+    })
+}
+
+test "a registered provider never inherits an automatic read and only refreshes for the displayed owner" {
+    for provider in ["deepseek", "ref-cloud"] {
+        for declared in [false, true] {
+            let s = chat_demo()
+            s.model_picker.selected_provider = provider.clone()
+            s.controls.provider_configured.insert(provider.clone(), true)
+            balance_catalog(mut s, provider, "first", declared)
+            act(mut s, control(.ToggleContextMonitor))
+            assert s.controls.pending_rpc.is_empty() && !querying_balances(s)
+            assert balance_allowed(s, provider) == declared
+            act(mut s, control(.RefreshContext))
+            if declared {
+                let .Some(q) = next_control_rpc(s) else { assert false; return }
+                assert q.op == "fetch_balance" && q.model == provider && q.call == providers.BALANCE_MANUAL && q.text == "first"
+            } else { assert s.controls.pending_rpc.is_empty() }
+            act(mut s, control(.ClosePopovers))
+            assert !querying_balances(s) && s.controls.pending_rpc.is_empty()
+            act(mut s, control(.OpenUsageSettings))
+            assert s.controls.pending_rpc.is_empty()
+            act(mut s, control(.RefreshBalances))
+            assert querying_balances(s) == declared
+            if !declared { continue }
+            let .Some(q) = next_control_rpc(s) else { assert false; return }
+            balance_dispatched(mut s, q)
+            balance_catalog(mut s, provider, "second", true)
+            assert !querying_balances(s) && s.controls.pending_rpc.is_empty()
+            act(mut s, control(.RefreshBalances))
+            let .Some(current) = next_control_rpc(s) else { assert false; return }
+            assert current.text == "second" && current.expected != q.expected
+            control_rpc_received(mut s, q, balance_reply(provider, 101))
+            assert querying_balances(s) && balance_snapshots(s).is_empty()
+            control_rpc_received(mut s, current, balance_reply(provider, 202))
+            assert balance_entry(s, provider) is .Some(e) && e.snapshot.available_micros == 202
+            balance_catalog(mut s, provider, "second", false)
+            assert balance_rows(s).is_empty() && balance_snapshots(s).is_empty()
+        }
+    }
+}
+
+test "a pending catalog skips automatic reads and an old extension override cannot use a native provider" {
+    let s = chat_demo()
+    s.controls.provider_catalog_pending = true
+    act(mut s, control(.ToggleContextMonitor))
+    assert !querying_balances(s) && s.controls.pending_rpc.is_empty()
+    s.controls.provider_catalog_pending = false
+    s.controls.provider_catalog = [providers.ProviderContract {
+        info: providers.ProviderInfo { id: "deepseek", overridden_by: "extension:legacy" }
+        usage: providers.provider_usage_spec("deepseek")
+    }]
+    act(mut s, control(.RefreshContext))
+    assert !querying_balances(s) && s.controls.pending_rpc.is_empty()
+}
+
+test "a delayed extension balance stays hidden after the active account changes" {
+    let s = chat_demo()
+    balance_catalog(mut s, "deepseek", "demo", true)
+    act(mut s, control(.ToggleContextMonitor))
+    act(mut s, control(.RefreshContext))
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    balance_dispatched(mut s, req)
+    act(mut s, control(.ClosePopovers))
+    s.model_picker.account_key = "new"
+    chat_received(mut s, req, s.revision, balance_reply("deepseek", 123), 1)
+    assert !querying_balances(s) && s.context_monitor.quota.entries.is_empty()
+    act(mut s, control(.ToggleContextMonitor))
+    assert s.controls.pending_rpc.is_empty()
+    act(mut s, control(.RefreshContext))
+    assert next_control_rpc(s) is .Some(q) && q.text == "demo" && q.expected != req.expected
+    s.model_picker.account_key = "newer"
+    cancel_hidden_balances(mut s)
+    assert next_control_rpc(s).is_none() && s.context_monitor.quota.entries.is_empty()
+}
+
+test "an authorization withdrawal removes the cached extension balance, unlike a transient rate limit" {
+    for code in ["unconfigured", "unsupported"] {
+        let s = chat_demo()
+        balance_catalog(mut s, "deepseek", "demo", true)
+        act(mut s, control(.ToggleContextMonitor))
+        act(mut s, control(.RefreshContext))
+        let .Some(q) = next_control_rpc(s) else { assert false; return }
+        chat_received(mut s, q, s.revision, balance_reply("deepseek", 42000000), 1)
+        assert context_ring_hint(s).contains("42.00")
+        act(mut s, control(.RefreshContext))
+        let .Some(next) = next_control_rpc(s) else { assert false; return }
+        let snap = providers.BalanceSnapshot { provider: "deepseek", error: code.clone() }
+        chat_received(mut s, next, s.revision, agent.Reply { status: "ok", content: std.json.encode(snap) }, 2)
+        assert !context_ring_hint(s).contains("42.00") && balance_snapshots(s).is_empty()
+    }
+}

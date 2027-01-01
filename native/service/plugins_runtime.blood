@@ -762,10 +762,19 @@ priv fn collect_trusted_project_native_plugins(
     move out
 }
 
+priv fn grants_balance_auth(pm: PluginManager, plugin_id: str, provider: str) -> bool {
+    let grants = pm.sup.get_granted_capabilities(plugins.service_key(plugin_id))
+    for id in providers.provider_lookup_ids(provider) {
+        if plugins.has_capability(grants, "secrets:provider/$id") { return true }
+    }
+    false
+}
+
 priv fn register_service_provider_descriptor(mut pm: PluginManager, plugin_id: str, desc: plugins.ProviderDescriptor) {
     if desc.id.trim().is_empty() { return }
     let entry = descriptor_to_extension_provider(plugin_id, desc)
     let canon = providers.canonical_provider_id(desc.id)
+    entry.has_usage = entry.has_usage && grants_balance_auth(pm, plugin_id, canon)
     let replaced = for i in 0..pm.service_providers.len() {
         if providers.canonical_provider_id(pm.service_providers[i].id) == canon {
             pm.service_providers[i] = entry.clone()

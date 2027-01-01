@@ -1,0 +1,120 @@
+namespace desktop
+
+test "a provider disabled by a preferences reply is no longer visible to settings, hints or plugins" {
+    let s = chat_demo()
+    s.plugin_ui.broadcast_armed = true
+    s.controls.provider_configured.insert("openrouter", true)
+    request_balance(mut s, "openrouter", .Settings)
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    control_rpc_received(mut s, req, balance_reply("openrouter", 123456))
+    let topic = "usage.balance"
+    assert build_state_topic_json(s,topic).contains("123456") && balance_rows(s).len() == 1
+    let prefs = providers.ModelPrefs { providers: [providers.ProviderConfig { id: "openrouter", enabled: false }] }
+    control_rpc_received(mut s, agent.Request { op: "prefs" }, agent.Reply { status: "ok", content: std.json.encode(prefs) })
+    assert balance_entry(s,"openrouter").is_none() && balance_rows(s).is_empty()
+    assert !build_state_topic_json(s,topic).contains("123456")
+    assert s.plugin_ui.last_pushed_topics.lookup(topic) == .Some("{\"balances\":[]}")
+    for pending in s.plugin_ui.pending_state_pushes { assert !pending.text.contains("123456") }
+    control_rpc_received(mut s, agent.Request { op: "prefs" }, agent.Reply { status: "ok", content: "{}" })
+    assert balance_snapshots(s).is_empty()
+}
+
+test "an unconfigured or different account cannot appear in the shared read-only snapshot" {
+    let s = chat_demo()
+    request_balance(mut s, "deepseek", .Settings)
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    control_rpc_received(mut s, req, balance_reply("deepseek", 7654321))
+    assert balance_rows(s).len() == 1
+    s.conversation.configured = false
+    assert balance_rows(s).is_empty() && balance_entry(s,"deepseek").is_none()
+    assert balance_snapshots(s).is_empty()
+    s.conversation.configured = true
+    s.model_picker.account_key = "different"
+    assert balance_rows(s).is_empty() && balance_entry(s,"deepseek").is_none()
+    assert balance_snapshots(s).is_empty()
+}
+
+test "closing a panel drops an undispatched balance read and preserves the local ledger read" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "done" })
+    s.controls.pending_rpc.clear()
+    act(mut s, control(.ToggleContextMonitor))
+    assert s.controls.pending_rpc.len() == 2 && s.controls.pending_rpc[1].op == "fetch_balance"
+    let old = s.controls.pending_rpc[1].clone()
+    act(mut s, control(.ClosePopovers))
+    assert !querying_balances(s) && s.controls.pending_rpc.len() == 1
+    assert s.controls.pending_rpc[0].op == "usage_detail"
+    chat_received(mut s, old, 0, agent.Reply { status: "offline" }, 1)
+    assert s.online && !querying_balances(s)
+    act(mut s, control(.ToggleContextMonitor))
+    assert s.controls.pending_rpc.len() == 2 && s.controls.pending_rpc[1] != old
+}
+
+test "an already dispatched read survives Escape and reopening shares it until the reply" {
+    let s = chat_demo()
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let ring = ui.key("root").child("body").child("composer").child("commands").child("ctx-ring")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, ring)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    assert req.op == "fetch_balance" && s.context_monitor.queued_balances.len() == 1
+    balance_dispatched(mut s, req)
+    s.busy = true
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert !s.context_monitor.open && querying_balances(s) && s.context_monitor.queued_balances.is_empty()
+    click(mut scene, mut s, ring)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.context_monitor.open && s.controls.pending_rpc == [req.clone()]
+    chat_received(mut s, req, 0, balance_reply("deepseek", 7654321), 1)
+    assert !querying_balances(s) && balance_entry(s, "deepseek") is .Some(entry) && entry.snapshot.available_micros == 7654321
+    scene.input(mut s, .Key { key: .Escape })
+    for i in 1..=4u64 { act(mut s, .Tick) }
+    assert s.controls.pending_rpc.is_empty()
+}
+
+test "settings own their queued balances while open and only dispatched reads can outlive the page" {
+    let s = chat_demo()
+    s.controls.provider_configured.insert("openrouter", true)
+    act(mut s, control(.OpenUsageSettings))
+    assert s.context_monitor.queued_balances.len() == 2 && s.controls.pending_rpc.len() == 2
+    act(mut s, control(.ClosePopovers))
+    assert s.context_monitor.queued_balances.len() == 2
+    let sent = s.controls.pending_rpc[0].clone()
+    let abandoned = s.controls.pending_rpc[1].clone()
+    balance_dispatched(mut s, sent)
+    act(mut s, control(.SelectSettingsTab { tab: "general" }))
+    assert s.context_monitor.queued_balances.is_empty() && s.controls.pending_rpc == [sent.clone()]
+    chat_received(mut s, abandoned, 0, balance_reply(abandoned.model, 123456), 1)
+    assert balance_entry(s, abandoned.model).is_none()
+    chat_received(mut s, sent, 0, balance_reply(sent.model, 123456), 2)
+    assert !querying_balances(s) && balance_entry(s,sent.model) is .Some(good) && good.snapshot.ok
+}
+
+test "credential status and route changes discard an in-flight reply without losing an unrelated account" {
+    for route in [true,false] {
+        let s = chat_demo()
+        s.controls.provider_configured.insert("openrouter", true)
+        request_balance(mut s, "openrouter", .Settings)
+        let .Some(first) = next_control_rpc(s) else { assert false; return }
+        control_rpc_received(mut s, first, balance_reply("openrouter", 111))
+        request_balance(mut s, "deepseek", .Settings)
+        let .Some(late) = next_control_rpc(s) else { assert false; return }
+        balance_dispatched(mut s, late)
+        if route {
+            let prefs = providers.ModelPrefs { providers: [providers.ProviderConfig { id: "deepseek", base_url: "https://changed.invalid" }] }
+            control_rpc_received(mut s, agent.Request { op: "prefs" }, agent.Reply { status: "ok", content: std.json.encode(prefs) })
+        } else {
+            let data = ProvidersStatusPayload { providers: [ProviderStatusEntry { id: "deepseek", configured: false }] }
+            control_rpc_received(mut s, agent.Request { op: "providers_status", model: "deepseek" }, agent.Reply {
+                status: "ok", content: std.json.encode(data)
+            })
+        }
+        chat_received(mut s, late, s.revision, agent.Reply { status: "offline" }, 1)
+        assert s.online && balance_snapshots(s).len() == 1 && balance_snapshots(s)[0].provider == "openrouter"
+        assert !querying_balances(s) && s.controls.pending_rpc.is_empty()
+    }
+}

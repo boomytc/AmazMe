@@ -13,6 +13,7 @@ priv struct ContextMonitorState {
     turn_cost: agent.UsageCost = agent.UsageCost {}
     metrics: providers.ContextMetrics = providers.ContextMetrics {}
     quota: providers.QuotaTracker = providers.QuotaTracker {}
+    queued_balances: Vec<QueuedBalance> = []
     global_tokens: u64 = 0
 }
 
@@ -23,6 +24,7 @@ priv fn clear_usage_detail(mut mon: ContextMonitorState, window: u64) {
     mon.turn_known = false
     mon.session_rate_output = 0
     mon.session_rate_duration_ms = 0
+    mon.global_tokens = 0
     mon.session_cost = agent.UsageCost {}
     mon.turn_cost = agent.UsageCost {}
     mon.metrics = providers.ContextMetrics { context_window: window }
@@ -35,14 +37,16 @@ priv fn toggle_context_monitor(mut mon: ContextMonitorState) {
 }
 
 @derive(Copy, Eq)
-priv enum ContextTarget { Selected, Compact, Refresh, Close }
+priv enum ContextTarget { Selected, Global, Compact, Refresh, Close }
 
-priv fn focus_context(mon: ContextMonitorState, target: ContextTarget, mut cmds: ui.Cmds<Msg>) {
+priv fn focus_context(s: State, target: ContextTarget, mut cmds: ui.Cmds<Msg>) {
+    let mon = s.context_monitor
     if !mon.open { return }
     let panel = ui.key("root").child("popover-host").child("backdrop").child("anchor").child("context-monitor")
     let head = panel.child("ring-bar")
     let item = match target {
-        .Selected => panel.child("scopes").child("sc:${mon.scope}")
+        .Selected => if s.book.session.is_empty() { head.child("global") } else { panel.child("scopes").child("sc:${mon.scope}") }
+        .Global => head.child("global")
         .Compact => head.child("compact")
         .Refresh => head.child("refresh")
         .Close => head.child("close")
@@ -113,20 +117,24 @@ priv fn format_usd_cost(micros: u64, known: bool) -> str {
     format_usd_micros(micros)
 }
 
+priv fn balance_unit(currency: str) -> str {
+    match currency {
+        "USD" => "$"
+        "CNY" => "¥"
+        "EUR" => "€"
+        _ => "$currency "
+    }
+}
+
 priv fn format_currency_micros(currency: str, micros: u64) -> str {
-    let cents = (micros + 5_000) / 10_000
+    if !providers.valid_balance_currency(currency) { return "—" }
+    let unit = balance_unit(currency)
+    if micros > 0 && micros < 10_000 { return "<${unit}0.01" }
+    let cents = micros / 10_000 + (if micros % 10_000 >= 5_000 { 1u64 } else { 0u64 })
     let whole = cents / 100
     let rem = cents % 100
     let pad = if rem < 10 { "0$rem" } else { "$rem" }
-    match currency {
-        "USD" => {
-            let p = "$"
-            "$p${whole}.$pad"
-        }
-        "CNY" => "¥${whole}.$pad"
-        "EUR" => "€${whole}.$pad"
-        _ => "$currency ${whole}.$pad"
-    }
+    "$unit${whole}.$pad"
 }
 
 priv fn balance_source_badge(quality: str) -> str {
@@ -147,8 +155,29 @@ priv fn context_tooltip(mon: ContextMonitorState) -> str {
     "$source · 已用 $used_pct（剩余 $left） · $used / $total"
 }
 
+priv fn context_ring_id() -> ui.Id {
+    ui.key("root").child("body").child("composer").child("commands").child("ctx-ring")
+}
+
+// A hover can outlive a credential change or an in-flight read. Resolve the
+// current visible balance when drawing and never save it in the hover event.
+priv fn context_ring_hint(s: State) -> str {
+    let mon = s.context_monitor
+    let title = if s.book.session.is_empty() { "上下文窗口 · ${token_number(mon.metrics.context_window)} Token" }
+        else { context_tooltip(mon) }
+    let .Some(e) = balance_entry(s, s.model_picker.selected_provider) else { return title }
+    if !e.snapshot.ok { return title }
+    let previous = previous_balance(s, e)
+    let label = if previous { "上次余额" } else { "余额" }
+    let note = if e.snapshot.available == .Some(false) { if previous { " · 当时不可用" } else { " · 当前不可用" } }
+        else if e.in_flight { " · 更新中" }
+        else if e.snapshot.source_quality == "estimated" { " · 估算" } else { "" }
+    "$title\n${provider_display_name(e.provider)} $label ${balance_value(e.snapshot)}$note"
+}
+
 /// Quiet 18x18 circular progress ring trigger inside the composer footer (no noisy `0%` text).
-priv fn context_ring_trigger(mon: ContextMonitorState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn context_ring_trigger(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let mon = s.context_monitor
     let fill_bps = std.num.min(mon.metrics.fill_bps, 10_000)
     let frac = fill_bps.to_f32() / 10_000.0
     let ring_color = bloodlineui.color(context_ring_ink(mon, t))
@@ -178,7 +207,7 @@ priv fn context_ring_trigger(mon: ContextMonitorState, mut v: ui.View<Msg>, t: b
     }
     v.on_click(control(.ToggleContextMonitor))
     v.describe_label("上下文用量 ${context_ring_label(mon)}")
-    v.describe(ui.SELECTABLE | (if mon.open { ui.SELECTED } else { 0u8 }), context_tooltip(mon))
+    v.describe(ui.SELECTABLE | (if mon.open { ui.SELECTED } else { 0u8 }), context_ring_hint(s))
     hint_for(mut v, context_tooltip(mon), t, "ctx-ring")
 }
 
@@ -238,7 +267,7 @@ priv fn scope_tile(mut v: ui.View<Msg>, key: str, label: str, total: u64, active
     }
     v.on_key(.Left, ui.Mods {}, control(.SelectContextScope { scope: prev }))
     v.on_key(.Right, ui.Mods {}, control(.SelectContextScope { scope: next }))
-    context_tabs(mut v, .Close, .Compact)
+    context_tabs(mut v, .Close, .Global)
     let exact = if known { "$label $digits tokens$note" } else { "$label 暂无数据" }
     v.describe_label(exact)
     v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), exact)
@@ -280,7 +309,7 @@ priv fn context_rate_label(mon: ContextMonitorState) -> str {
         return "会话均值 ${speed_label(rate)}"
     }
     let recent = mon.metrics.recent_tps_tenths
-    if recent.is_empty() { return "全局 ${format_tokens_compact(mon.global_tokens)}" }
+    if recent.is_empty() { return "" }
     let sum = 0u64
     for sample in recent { sum = sum.saturating_add(sample) }
     "近期均值 ${speed_label(sum / recent.len())}"
@@ -288,12 +317,15 @@ priv fn context_rate_label(mon: ContextMonitorState) -> str {
 
 priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let mon = s.context_monitor
-    let spec = active_model_spec(s.model_picker)
+    let provider = s.model_picker.selected_provider
+    let fresh = s.book.session.is_empty()
+    let refresh = !fresh || (s.online && balance_allowed(s, provider))
     let m = mon.metrics
     let warn = m.warning
     let left = context_shares(mon).1
     let hit_pct = m.cache_hit_bps / 100
     let card_w = context_monitor_card_width(v.width())
+    let room = command_popover_room(s, v.width(), v.height())
     let surface = popover_surface(t)
     let bar_w = card_w - 28.0
     let fill_w = if m.fill_bps == 0 && m.context_tokens == 0 { 0.0f32 }
@@ -306,83 +338,117 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
     let inner_st = v.style(glass_inner_card_style(s, t, true))
 
     v.scroll("context-monitor", ui.Box {
-        max_h: command_popover_room(s, v.width(), v.height())
+        max_h: room
         w: .Fixed { pt: card_w }, gap: 7.0, pad: ui.Insets.xy(14.0, 10.0)
         style: v.style(solid_popover_style(s, t))
     }) { mut v =>
         v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
-        // 1. Header: 上下文 + % badge + one-click 压缩 (auto_compact) + refresh + close
         v.row("ring-bar", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            v.text_box("title", "上下文", .Hug, .Hug, v.style(ui.Style {
+            v.text_box("title", if fresh { "上下文窗口" } else { "上下文" }, .Hug, .Hug, v.style(ui.Style {
                 overlay: true, font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD }
                 color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
             }))
-            v.row("badge", ui.Box {
-                w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center, pad: ui.Insets.xy(7.0, 0.0)
-                style: v.style(ui.Style {
-                    overlay: true, radius: 11.0
-                    bg: .Some(bloodlineui.color(if warn { t.raised } else { t.accent_soft }))
-                })
-            }) { mut v =>
-                let label = if warn { "${context_ring_label(mon)} · 偏高" } else { context_ring_label(mon) }
-                v.text_box("ring", label, .Hug, .Hug, v.style(ui.Style {
-                    overlay: true, font: tabular_font(11.5, true)
-                    color: .Some(bloodlineui.color(if warn { t.warning } else { t.accent })), text_trim: .Cap
+            if fresh {
+                v.text_box("window", "${token_number(m.context_window)} Token", .Hug, .Hug, v.style(ui.Style {
+                    overlay: true, font: tabular_font(12.0, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                 }))
+            } else {
+                v.row("badge", ui.Box {
+                    w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center, pad: ui.Insets.xy(7.0, 0.0)
+                    style: v.style(ui.Style {
+                        overlay: true, radius: 11.0
+                        bg: .Some(bloodlineui.color(if warn { t.raised } else { t.accent_soft }))
+                    })
+                }) { mut v =>
+                    let label = if warn { "${context_ring_label(mon)} · 偏高" } else { context_ring_label(mon) }
+                    v.text_box("ring", label, .Hug, .Hug, v.style(ui.Style {
+                        overlay: true, font: tabular_font(11.5, true)
+                        color: .Some(bloodlineui.color(if warn { t.warning } else { t.accent })), text_trim: .Cap
+                    }))
+                }
             }
             v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-            icon_button(mut v, "compact", .Compress, "一键压缩上下文", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.CompactContext),
-                "保留最近轮次与改动文件")
-            context_tabs(mut v, .Selected, .Refresh)
-            icon_button(mut v, "refresh", .Refresh, "刷新用量", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RefreshContext))
-            context_tabs(mut v, .Compact, .Close)
+            v.row("global", ui.Box {
+                w: .Hug, h: .Fixed { pt: 26.0 }, gap: 3.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0)
+                style: v.style(ui.Style {
+                    overlay: true, radius: 7.0, focus_for: v.scope_id().child("global")
+                    hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_accent_fill(t))
+                })
+            }) { mut v =>
+                v.text_box("label", "全局用量", .Hug, .Hug, v.style(ui.Style {
+                    overlay: true, font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+                    color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                }))
+                icons.icon(mut v, "go", .ChevronRight, 11.0, t.muted)
+                v.decorative()
+            }
+            v.on_click(control(.OpenGlobalUsage))
+            let summary = if mon.sampled && mon.global_tokens > 0 {
+                "全部会话累计 ${token_number(mon.global_tokens)} Token"
+            } else { "查看全部会话累计 Token" }
+            v.describe_label(summary)
+            hint_for(mut v, summary, t, "global")
+            context_tabs(mut v, if fresh { .Close } else { .Selected },
+                if !fresh { .Compact } else if refresh { .Refresh } else { .Close })
+            if !fresh {
+                icon_button(mut v, "compact", .Compress, "一键压缩上下文", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.CompactContext),
+                    "保留最近轮次与改动文件")
+                context_tabs(mut v, .Global, .Refresh)
+            }
+            if refresh {
+                let label = if fresh { "刷新余额" } else if balance_allowed(s, provider) { "刷新用量与余额" } else { "刷新用量" }
+                icon_button(mut v, "refresh", .Refresh, label, t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RefreshContext))
+                context_tabs(mut v, if fresh { .Global } else { .Compact }, .Close)
+            }
             icon_button(mut v, "close", .Close, "关闭", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
-            context_tabs(mut v, .Refresh, .Selected)
+            context_tabs(mut v, if refresh { .Refresh } else { .Global }, .Selected)
         }
-        // 2. Quarter-notched context occupancy bar (25% / 50% / 75% notch marks)
-        v.col("meter-wrap", ui.Box { gap: 5.0 }) { mut v =>
-            v.stack("track-stack", ui.Box { w: .Fixed { pt: bar_w }, h: .Fixed { pt: 8.0 } }) { mut v =>
-                v.row("track", ui.Box {
-                    w: .Fixed { pt: bar_w }, h: .Fixed { pt: 8.0 }
-                    style: v.style(ui.Style { overlay: true, radius: 4.0, bg: .Some(bloodlineui.color(t.raised)) })
-                }) { mut v =>
-                    if fill_w > 0.0 {
-                        v.row("fill", ui.Box {
-                            w: .Fixed { pt: fill_w }, h: .Fixed { pt: 8.0 }
-                            style: v.style(ui.Style { overlay: true, radius: 4.0, bg: .Some(bloodlineui.color(fill_ink)) })
-                        }) { mut _v => {} }
-                    }
-                }
-                v.row("notches", ui.Box { w: .Fixed { pt: bar_w }, h: .Fixed { pt: 8.0 } }) { mut v =>
-                    for q in 0..4u64 {
-                        v.spacer("q:$q", .Fill, .Fixed { pt: 8.0 })
-                        if q < 3 {
-                            v.row("n:$q", ui.Box {
-                                w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 8.0 }
-                                style: v.style(ui.Style { overlay: true, bg: .Some(bloodlineui.color(surface)) })
+        if !fresh {
+            // Quarter-notched context occupancy bar (25% / 50% / 75% notch marks)
+            v.col("meter-wrap", ui.Box { gap: 5.0 }) { mut v =>
+                v.stack("track-stack", ui.Box { w: .Fixed { pt: bar_w }, h: .Fixed { pt: 8.0 } }) { mut v =>
+                    v.row("track", ui.Box {
+                        w: .Fixed { pt: bar_w }, h: .Fixed { pt: 8.0 }
+                        style: v.style(ui.Style { overlay: true, radius: 4.0, bg: .Some(bloodlineui.color(t.raised)) })
+                    }) { mut v =>
+                        if fill_w > 0.0 {
+                            v.row("fill", ui.Box {
+                                w: .Fixed { pt: fill_w }, h: .Fixed { pt: 8.0 }
+                                style: v.style(ui.Style { overlay: true, radius: 4.0, bg: .Some(bloodlineui.color(fill_ink)) })
                             }) { mut _v => {} }
                         }
                     }
+                    v.row("notches", ui.Box { w: .Fixed { pt: bar_w }, h: .Fixed { pt: 8.0 } }) { mut v =>
+                        for q in 0..4u64 {
+                            v.spacer("q:$q", .Fill, .Fixed { pt: 8.0 })
+                            if q < 3 {
+                                v.row("n:$q", ui.Box {
+                                    w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 8.0 }
+                                    style: v.style(ui.Style { overlay: true, bg: .Some(bloodlineui.color(surface)) })
+                                }) { mut _v => {} }
+                            }
+                        }
+                    }
                 }
-            }
-            v.row("meta", ui.Box { align: .Center }) { mut v =>
-                let source = if mon.context_sampled { "已用" } else { "估算" }
-                let used = if mon.context_known { "$source ${token_number(m.context_tokens)}" } else { "暂无数据" }
-                v.text_box("ctx", "$used / ${token_number(m.context_window)}",
-                    .Fill, .Hug, v.style(ui.Style {
+                v.row("meta", ui.Box { align: .Center }) { mut v =>
+                    let source = if mon.context_sampled { "已用" } else { "估算" }
+                    let used = if mon.context_known { "$source ${token_number(m.context_tokens)}" } else { "暂无数据" }
+                    v.text_box("ctx", "$used / ${token_number(m.context_window)}",
+                        .Fill, .Hug, v.style(ui.Style {
+                            overlay: true, font: tabular_font(11.5, false)
+                            color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                        }))
+                    v.text_box("left", "剩余 $left", .Hug, .Hug, v.style(ui.Style {
                         overlay: true, font: tabular_font(11.5, false)
                         color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                     }))
-                v.text_box("left", "剩余 $left", .Hug, .Hug, v.style(ui.Style {
-                    overlay: true, font: tabular_font(11.5, false)
-                    color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-                }))
+                }
             }
         }
-        if mon.open {
+        if mon.open && !fresh {
             let sw = std.f32.max(80.0, (bar_w - 8.0) / 2.0 - 20.0)
             let cached = m.session_cache_read.saturating_add(m.session_cache_write)
             let sess_uncached = m.session_input.saturating_sub(cached)
@@ -428,7 +494,7 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                     ], t)
                 }
             }
-            // 4. Interactive 3-scope segmented switcher with tabular digits
+            // Interactive 3-scope segmented switcher with tabular digits
             let scope = mon.scope
             let turn_total = m.turn_input.saturating_add(m.turn_output)
             let sess_total = m.session_input.saturating_add(m.session_output)
@@ -503,7 +569,7 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                     }
                 }
             }
-            // 6. 7-bar generation speed sparkline + global summary
+            // Seven recent calls and their generation speed.
             let count = m.recent_tps_tenths.len()
             let last = if count > 0 { m.recent_tps_tenths[count - 1] } else { 0u64 }
             let max_tps = 900u64
@@ -553,28 +619,41 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                     let exact = "会话及子智能体 · 输出 ${token_number(mon.session_rate_output)} tokens / ${token_number(mon.session_rate_duration_ms)} ms"
                     v.describe_label("$right_meta · $exact")
                     hint_for(mut v, exact, t, "avg")
-                } else if count == 0 {
-                    let exact = "全部会话累计 ${token_number(mon.global_tokens)} tokens"
-                    v.describe_label(exact)
-                    hint_for(mut v, exact, t)
                 }
             }
-            if balance_entry(s, spec.provider) is .Some(e) {
+        }
+        if mon.open {
+            if balance_entry(s, provider) is .Some(e) {
                 v.col("quota-section", ui.Box { gap: 6.0 }) { mut v =>
                     let snap = e.snapshot
-                    let stale = (e.failures > 0 || !s.online) && snap.ok
-                    let status_ink = if e.in_flight { t.accent }
-                        else if snap.ok && !stale { t.success }
-                        else { t.warning }
-                    let src_badge = if stale { "上次查询" } else if !snap.ok { "" } else { balance_source_badge(snap.source_quality) }
+                    let stale = previous_balance(s, e) && snap.ok
+                    let status_ink = if e.in_flight { t.accent } else if !positive_balance(snap) { t.warning }
+                        else if stale { t.muted } else { t.success }
+                    let src_badge = if !snap.ok { "" } else if snap.available == .Some(false) { unavailable_balance_label(stale) }
+                        else if e.in_flight { "更新中" }
+                        else if stale { "上次查询" } else { balance_source_badge(snap.source_quality) }
                     let total_micros = snap.available_micros.saturating_add(snap.used_micros)
                     let qbar_w = std.f32.max(120.0, bar_w - 20.0)
+                    let meter = snap.ok && snap.used_micros > 0 && snap.funds.len() <= 1 &&
+                        snap.available != .Some(false) && (snap.funds.is_empty() || snap.funds[0].amount_nanos >= 0)
+                    // The full session breakdown leaves room for one balance line on a short display.
+                    let inline = room < (if fresh { 120.0f32 } else { 448.0f32 })
+                    let amount = if snap.ok { balance_value(snap) } else if e.in_flight { "查询中…" }
+                        else if inline && !snap.error.is_empty() { balance_error(snap.error) } else { "暂不可用" }
+                    let used = if meter { "已用 ${format_currency_micros(snap.currency, snap.used_micros)}" } else { "" }
                     v.col("quota:${e.provider}", ui.Box {
-                        gap: 5.0, pad: ui.Insets.xy(10.0, 8.0), style: inner_st
+                        gap: if inline && meter { 3.0 } else { 5.0 }
+                        pad: ui.Insets.xy(10.0, if inline && meter { 5.0 } else { 8.0 }), style: inner_st
                     }) { mut v =>
                         v.row("head", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                             dot(mut v, status_ink)
                             line(mut v, "name", "${provider_display_name(e.provider)} 账户余额", t.text, 12.0, true)
+                            if inline && meter {
+                                v.text_box("used", used, .Hug, .Hug, v.style(ui.Style {
+                                    overlay: true, font: tabular_font(11.5, false)
+                                    color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                                }))
+                            }
                             if !src_badge.is_empty() {
                                 v.row("source", ui.Box {
                                     w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets.xy(5.0, 0.0)
@@ -589,17 +668,14 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                                     }))
                                 }
                             }
-                            let bal_text = if e.in_flight { "查询中…" }
-                                else if snap.ok { format_currency_micros(snap.currency, snap.available_micros) }
-                                else { "暂不可用" }
-                            v.text_box("bal", bal_text, .Hug, .Hug, v.style(ui.Style {
+                            v.text_box("bal", amount, .Hug, .Hug, v.style(ui.Style {
                                 overlay: true, font: tabular_font(12.5, true)
                                 color: .Some(bloodlineui.color(status_ink)), text_trim: .Cap
                             }))
                         }
-                        if snap.ok && snap.used_micros > 0 && total_micros > 0 {
+                        if meter {
                             let used_w = std.f32.max(3.0, qbar_w * (snap.used_micros.to_f32() / total_micros.to_f32()))
-                            let avail_w = std.f32.max(0.0, qbar_w - used_w)
+                            let avail_w = std.f32.max(0.0, qbar_w - used_w - 1.0)
                             v.row("usage-bar", ui.Box {
                                 w: .Fixed { pt: qbar_w }, h: .Fixed { pt: 4.0 }, gap: 1.0
                                 style: v.style(ui.Style { overlay: true, radius: 2.0, bg: .Some(bloodlineui.color(t.raised)) })
@@ -615,37 +691,39 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                                     }) { mut _v => {} }
                                 }
                             }
+                        }
+                        if meter && !inline {
                             v.row("sub", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                                v.text_box("used-lbl", "已用 ${format_currency_micros(snap.currency, snap.used_micros)}",
+                                v.text_box("used-lbl", used,
                                     .Fill, .Hug, v.style(ui.Style {
                                         overlay: true, font: tabular_font(11.0, false)
                                         color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                                     }))
-                                v.text_box("avail-lbl", "可用 ${format_currency_micros(snap.currency, snap.available_micros)}",
+                                v.text_box("avail-lbl", "可用 $amount",
                                     .Hug, .Hug, v.style(ui.Style {
                                         overlay: true, font: tabular_font(11.0, false)
                                         color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                                     }))
                             }
-                        } else if !e.in_flight && !snap.ok && !snap.error.is_empty() {
+                        } else if !inline && !e.in_flight && !snap.ok && !snap.error.is_empty() {
                             line(mut v, "err", balance_error(snap.error), t.muted, 11.0, false)
                         }
                     }
                 }
-            } else if providers.balance_endpoint(spec.provider).is_some() || registry_balance(s, spec.provider) {
+            } else if balance_allowed(s, provider) {
                 v.row("quota-empty", ui.Box {
                     h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: inner_st
                 }) { mut v =>
                     dot(mut v, t.muted)
-                    let hint = if provider_is_configured(s, spec.provider) { "待刷新余额" } else { "未配置凭据" }
-                    line(mut v, "hint", "${provider_display_name(spec.provider)} · $hint", t.muted, 11.5, false)
+                    let hint = if s.online { "待刷新余额" } else { "服务离线" }
+                    line(mut v, "hint", "${provider_display_name(provider)} · $hint", t.muted, 11.5, false)
                 }
-            } else if providers.is_local_provider(spec.provider) {
+            } else if providers.is_local_provider(provider) {
                 v.row("quota-local", ui.Box {
                     h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: inner_st
                 }) { mut v =>
                     dot(mut v, t.success)
-                    line(mut v, "hint", "${provider_display_name(spec.provider)} · 本机推理", t.muted, 11.5, false)
+                    line(mut v, "hint", "${provider_display_name(provider)} · 本机推理", t.muted, 11.5, false)
                 }
             }
         }

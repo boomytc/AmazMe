@@ -456,6 +456,9 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         else if switching { switcher_view(s, mut v, t, entrance) }
         else if terminal { plugin_terminal_overlay(s, mut v, t, entrance) }
         else if s.feedback is .Some(item) { feedback_overlay(item, mut v, t, s.host_reduced_transparency) }
+        else if !s.hint.text.is_empty() && s.hint.owner == context_ring_id() {
+            hint_overlay(HintState { text: context_ring_hint(s), ..s.hint.clone() }, mut v, t)
+        }
         else { hint_overlay(s.hint, mut v, t) }
         if s.buffer is .Some(b) { file_page(s, b, mut v, t); return }
         if show_side {

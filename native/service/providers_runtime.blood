@@ -207,6 +207,7 @@ priv fn descriptor_to_extension_provider(plugin_id: str, desc: plugins.ProviderD
         headers: move headers
         has_auth_header: true
         auth_header: desc.authHeader
+        has_usage: desc.hasUsage
         oauth_flow: move oauth_flow
         models: move models
         enabled: true
