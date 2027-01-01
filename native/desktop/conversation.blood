@@ -30,7 +30,8 @@ priv enum ChatCmd {
     Review { session: str, run: str, call: str, seal: str }
     ToggleGoalMode, Archive, ArchivedPage { offset: u64 }, Search, SearchDone, SearchFocus, SearchBlur
     Find { value: str }
-    PreviewPage { index: u64 }
+    PreviewPage { owner: ui.Id, index: u64 }
+    ReviewVersions { seal: str }
     History { older: bool }
     Budget { tokens: u64 }
     Rounds { turns: u64 }
@@ -78,6 +79,7 @@ priv struct Conversation {
     search_focused: bool = false
     focus_search: bool = false
     preview_page: u64 = 0
+    review_versions: bool = false
     submitted_generation: u64 = 0
     panel: str = ""
     work_open: str = ""
@@ -86,6 +88,7 @@ priv struct Conversation {
     tool_page: u64 = 0
     reviewing: str = ""
     reviewed_run: str = ""
+    reviewed_branch: str = ""
     reviewed_call: str = ""
     plan: Option<agent.Request> = .None
     mark: Option<ReadingMark> = .None
@@ -193,7 +196,8 @@ priv fn set_intent(mut s: State, name: str, at: u64) {
 }
 
 priv fn current_review(s: State, c: agent.Session, call: agent.Call) -> bool {
-    c.id == s.book.session && c.run == s.conversation.reviewed_run && call.id == s.conversation.reviewed_call &&
+    c.id == s.book.session && c.branch == s.book.branch && c.branch == s.conversation.reviewed_branch &&
+        c.run == s.conversation.reviewed_run && call.id == s.conversation.reviewed_call &&
         !call.seal.is_empty() && call.seal == s.conversation.reviewing
 }
 
@@ -376,7 +380,18 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         .Parallel { n } => if s.book.intent == "plan" && !blocked(s) && n > 0 && n <= 4 {
             s.conversation.board.parallel = n
         }
-        .PreviewPage { index } => s.conversation.preview_page = index
+        .PreviewPage { owner, index } => {
+            if s.conversation.panel == "review" && s.conversation.view is .Some(c) && c.pending is .Some(p) &&
+                current_review(s, c, p) && owner == review_owner(p, s.conversation.preview_page) && index < review_pages(p) {
+                s.conversation.preview_page = index
+            }
+        }
+        .ReviewVersions { seal } => {
+            if s.conversation.panel == "review" && s.conversation.preview_page == 0 &&
+                s.conversation.view is .Some(c) && c.pending is .Some(p) && p.seal == seal && current_review(s, c, p) {
+                s.conversation.review_versions = !s.conversation.review_versions
+            }
+        }
         .Panel { name } => {
             if name == "queue" && (blocked(s) || composing(s.note) || s.book.intent != "send") { return }
             if showing_inbox(s) || name == "queue" { reset_inbox(mut s) }
@@ -447,7 +462,9 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
                 (c.phase == "approval" || c.phase == "unknown") && c.pending is .Some(p) && p.id == call && p.seal == seal && !seal.is_empty() {
                 s.conversation.reviewing = seal.clone()
                 s.conversation.preview_page = 0
+                s.conversation.review_versions = false
                 s.conversation.reviewed_run = run.clone()
+                s.conversation.reviewed_branch = c.branch.clone()
                 s.conversation.reviewed_call = call.clone()
                 s.conversation.panel = "review"
             }

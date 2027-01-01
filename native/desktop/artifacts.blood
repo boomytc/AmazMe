@@ -14,10 +14,11 @@ priv struct Deliveries {
 
 priv enum DeliveryAction {
     Show { id: u64 }
+    Focus { id: u64 }
     Versions { id: u64 }
     Page { offset: u64 }
     Verify { id: u64 }
-    Remove { id: u64, version: str }
+    Remove { id: u64, version: str, confirmed: bool = false }
     Keep
 }
 
@@ -36,10 +37,25 @@ priv fn ask_delivery(mut s: State, op: str, id: u64, offset: u64) {
     s.revision += 1
 }
 
-priv fn delivery_request(mut s: State, action: DeliveryAction) {
-    if s.inspector.tab != "artifacts" || blocked(s) || s.inspector.pending.is_some() { return }
+priv fn focus_delivery(mut s: State, id: u64, mut cmds: ui.Cmds<Msg>) {
+    let i = s.inspector
+    if i.tab != "artifacts" || viewing(i) || i.pending.is_some() || !i.failure.is_empty() { return }
+    for c in i.outputs.records {
+        if c.id != id || c.session != s.book.session { continue }
+        let viewport = ui.key("root").child("body").child("artifacts:${i.outputs.versions}:${i.outputs.offset}")
+        let target = viewport.child("file:$id")
+        cmds.focus(target)
+        s.pending_reveal = .Some(ScrollTarget { viewport, target, focus: true })
+        return
+    }
+}
+
+priv fn delivery_request(mut s: State, action: DeliveryAction, mut cmds: ui.Cmds<Msg>) {
+    if s.inspector.tab != "artifacts" || (!(action is .Keep) && (blocked(s) || s.inspector.pending.is_some())) { return }
     match action {
+        .Focus { id } => focus_delivery(mut s, id, mut cmds)
         .Show { id } => {
+            if viewing(s.inspector) || !s.inspector.failure.is_empty() { return }
             let c = for r in s.inspector.outputs.records {
                 if r.id == id && r.session == s.book.session { break r.clone() }
             } else { return }
@@ -65,18 +81,29 @@ priv fn delivery_request(mut s: State, action: DeliveryAction) {
             s.inspector.outputs.current = ""
             ask_delivery(mut s, "verify_artifact", id, 0)
         }
-        .Remove { id, version } => {
+        .Remove { id, version, confirmed } => {
             let .Some(c) = s.inspector.outputs.selected else { return }
             if s.inspector.outputs.versions != 0 || s.inspector.preview.op != "artifact" || !s.inspector.failure.is_empty() ||
                 !s.online || id == 0 || c.id != id || s.book.session != c.session || c.version != version ||
                 !(s.conversation.view is .Some(v) && !v.readonly && !v.archived && v.id == c.session) { return }
-            if s.inspector.outputs.confirm != id { s.inspector.outputs.confirm = id; return }
+            if !confirmed {
+                s.inspector.outputs.confirm = id
+                cmds.focus(ui.key("root").child("body").child("confirm-unlist").child("keep"))
+                return
+            }
+            if s.inspector.outputs.confirm != id { return }
             s.conversation.plan = .Some(agent.Request {
                 op: "unregister", session: c.session.clone(), change: id, branch: c.branch.clone()
             })
             s.inspector.outputs.confirm = 0
         }
-        .Keep => s.inspector.outputs.confirm = 0
+        .Keep => {
+            if s.inspector.outputs.confirm == 0 { return }
+            s.inspector.outputs.confirm = 0
+            let body = ui.key("root").child("body")
+            if s.online && !blocked(s) { cmds.focus(body.child("artifact-actions").child("unlist")) }
+            else { cmds.focus(body.child("file-title").child("back")) }
+        }
     }
 }
 
@@ -129,10 +156,17 @@ priv fn delivery_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let p = s.inspector.preview
     let disabled = s.inspector.pending.is_some() || blocked(s) || !s.online
     let confirmed = out.confirm == c.id
-    let remove = delivery(.Remove { id: c.id, version: c.version.clone() })
+    let remove = delivery(.Remove { id: c.id, version: c.version.clone(), confirmed })
     if confirmed {
+        let name = visible_name(c.path)
+        let shown = nav_label(mut v, name, content_width_for(s, v.width()) - 112.0, ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD })
+        v.row("confirm-path", ui.Box { align: .Center, h: .Fixed { pt: 30.0 } }) { mut v =>
+            line(mut v, "target", "解除登记「$shown」？", t.text, 13.0, true)
+            v.describe_label("解除登记「$name」？")
+            if shown != name { hint_for(mut v, name, t, "target") }
+        }
         v.row("confirm-unlist", ui.Box { align: .Center, gap: 8.0, h: .Fixed { pt: 30.0 } }) { mut v =>
-            line(mut v, "question", "${confirm_title("unregister", c.path)} 原文件和历史保留。", t.warning, 13.0, true)
+            line(mut v, "question", "原文件和历史记录会保留。", t.muted, 13.0, false)
             bloodlineui.action(mut v, "keep", "保留", t, bloodlineui.Action { height: 30.0 }, delivery(.Keep))
             bloodlineui.action(mut v, "confirm", "确认解除", t, bloodlineui.Action { height: 30.0, disabled }, move remove)
         }
@@ -152,11 +186,17 @@ priv fn delivery_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         }
     }
     v.row("artifact-meta", ui.Box { gap: 8.0, align: .Center, h: .Fixed { pt: 30.0 } }) { mut v =>
-        let version = short(c.version, 12)
-        line(mut v, "version", "${c.branch}  ·  #${c.id}  ·  $version  ·  ${p.first + p.raw.len()} / ${c.after_size} 字节", t.muted, 13.0, false)
+        let pages = !p.history.is_empty() || p.next != 0
+        let suffix = "  ·  #${c.id}  ·  ${short(c.version, 12)}  ·  ${p.first + p.raw.len()} / ${c.after_size} 字节"
+        let font = ui.Font { size_pt: 13.0 }
+        let room = content_width_for(s, v.width()) - v.measure_text(suffix, font) - (if pages { 80.0 } else { 4.0 })
+        let branch = visible_name(c.branch)
+        let shown = nav_label(mut v, branch, room, font)
+        line(mut v, "version", "$shown$suffix", t.muted, 13.0, false)
         v.on_click(Msg.Copy { value: c.version.clone() })
         v.describe(ui.SELECTABLE, "复制登记版本  ${c.version}")
-        if !p.history.is_empty() || p.next != 0 {
+        hint_for(mut v, "复制登记版本\n$branch  ·  #${c.id}\n${c.version}", t, "version")
+        if pages {
             icon_button(mut v, "prev", .ChevronLeft, "上一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: disabled || p.history.is_empty() },
                 browse(.Turn { forward: false }))
             icon_button(mut v, "next", .ChevronRight, "下一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: disabled || p.next == 0 },
@@ -184,21 +224,51 @@ priv fn deliveries(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         inspection_note(s, mut v, t, "这个会话还没有登记的文件。")
         return
     }
-    v.scroll("artifacts:${out.versions}:${out.offset}", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
-        for c in out.records {
+    v.scroll("artifacts:${out.versions}:${out.offset}", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets.all(3.0) }) { mut v =>
+        let last = out.records.len() - 1
+        let width = content_width_for(s, v.width())
+        let font = ui.Font { size_pt: 12.0 }
+        let small = v.style(ui.Style { font, color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap })
+        for n in 0..out.records.len() {
+            let c = out.records[n]
             let key = "file:${c.id}"
+            let path = visible_name(c.path)
+            let parent = visible_name(std.path.parent(c.path) ?? "")
+            let branch = visible_name(c.branch)
+            let info = "#${c.id}  ·  ${visible_name(c.tool)}  ·  ${size_text(c.after_size)}"
+            let date = stamp(c.at, true)
+            let room = width - 60.0 - std.f32.max(v.measure_text(info, font), v.measure_text(date, font))
+            let name = nav_label(mut v, visible_name(project(c.path)), room, ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD })
+            let nested = !parent.is_empty() && parent != "."
+            let ref = nav_label(mut v, branch, if nested { room * 0.38 } else { room }, font)
+            let detail = if nested {
+                let prefix = "$ref  ·  "
+                let folder = nav_label(mut v, parent, room - v.measure_text(prefix, font), font)
+                "$prefix$folder"
+            } else { ref.clone() }
             let style = v.style(ui.Style { hover_bg: .Some(bloodlineui.color(t.page)), pressed_bg: .Some(bloodlineui.color(t.raised)),
                 radius: 8.0, focus_for: v.scope_id().child(key) })
-            v.row(key, ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 10.0), style }) { mut v =>
+            v.row(key, ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 8.0), style }) { mut v =>
                 v.col("file", ui.Box { gap: 5.0 }) { mut v =>
-                    line(mut v, "path", c.path, t.text, 14.0, true)
-                    line(mut v, "source", "${c.branch}   ·   #${c.id}   ·   ${c.tool}   ·   ${stamp(c.at, true)}", t.muted, 13.0, false)
+                    line(mut v, "path", name, t.text, 14.0, true)
+                    line(mut v, "source", detail, t.muted, 12.0, false)
                 }
-                bloodlineui.text(mut v, "size", size_text(c.after_size), t, bloodlineui.Text { muted: true, mono: true, size: 13.0 })
+                v.col("meta", ui.Box { w: .Hug, align: .End, gap: 5.0 }) { mut v =>
+                    v.text_box("record", info, .Hug, .Hug, small)
+                    v.text_box("date", date, .Hug, .Hug, small)
+                }
                 icons.icon(mut v, "arrow", .ChevronRight, 14.0, t.muted)
             }
             v.on_click(delivery(.Show { id: c.id }))
-            v.describe(ui.SELECTABLE, "查看成果  ${c.path}  #${c.id}")
+            v.describe_label("查看成果 · $path")
+            v.describe(ui.SELECTABLE, "$branch · $info · $date")
+            v.describe_click_label("查看交付快照")
+            v.on_key(.Up, ui.Mods {}, delivery(.Focus { id: out.records[n.saturating_sub(1)].id }))
+            v.on_key(.Down, ui.Mods {}, delivery(.Focus { id: out.records[std.num.min(last, n+1)].id }))
+            v.on_key(.Home, ui.Mods {}, delivery(.Focus { id: out.records[0].id }))
+            v.on_key(.End, ui.Mods {}, delivery(.Focus { id: out.records[last].id }))
+            if ref != branch { hint_for(mut v, "$path\n分支 $branch", t, key) }
+            else if path != name { hint_for(mut v, path, t, key) }
         }
     }
 }

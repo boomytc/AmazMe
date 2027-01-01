@@ -86,6 +86,7 @@ priv enum Msg {
     Complete { name: str, generation: u64 }
     Usage { period: str }
     ContextFocus { target: ContextTarget }
+    ReadReview { owner: ui.Id, step: ReviewMove }
     Checkpoint { visit: str, action: CheckpointAction }
     Lookup { action: LookupAction }
     Keychain { action: KeyAction }
@@ -629,7 +630,8 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let context_open = s.context_monitor.open
     let catalog_open = s.model_picker.layer == "catalog"
     let at_turns = showing_turns(s)
-    let returning_panel = s.conversation.panel == "review" || in_settings(s) || inline_turns(s)
+    let reviewing = s.conversation.panel == "review"
+    let returning_panel = reviewing || in_settings(s) || inline_turns(s)
     let was_answer = s.book.intent == "answer"
     if msg is .Edit { .. } | .Position { .. } | .Blur | .CancelMark { s.note.confirmation = .None }
     match msg {
@@ -647,6 +649,9 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
         .Usage { period } => load_usage(mut s, period)
         .ContextFocus { target } => focus_context(s.context_monitor, target, mut cmds)
+        .ReadReview { owner, step } => if review_can_read(s) {
+            s.pending_reveal = .Some(ScrollTarget { viewport: owner, target: ui.Id.none(), review: .Some(step) })
+        }
         .Checkpoint { visit, action } => checkpoint_action(mut s, visit, action, mut cmds)
         .EditFile { target, version } => open_buffer(mut s, target, version, mut cmds)
         .FileAction { .. } => {}
@@ -791,6 +796,10 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     if msg is .Control { action: .ShowProviderForm { show: true } } {
         cmds.focus(ui.key("root").child("body").child("settings").child("add-custom-provider-card").child("r1").child("cp-id"))
+    }
+    if !reviewing && s.conversation.panel == "review" {
+        s.focus_on_open = false
+        cmds.focus(ui.Id.none())
     }
     if s.focus_on_open && s.conversation.panel.is_empty() &&
         (returning_panel || was_answer != (s.book.intent == "answer") ||

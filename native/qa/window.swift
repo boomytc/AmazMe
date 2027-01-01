@@ -149,7 +149,7 @@ private func info() {
 }
 
 @discardableResult
-private func send(_ code: CGKeyCode, _ flags: CGEventFlags = [], text: String = "", interval: TimeInterval = 0.12) -> TimeInterval {
+private func send(_ code: CGKeyCode, _ flags: CGEventFlags = [], text: String = "", interval: TimeInterval = 0.12, repeated: Bool = false) -> TimeInterval {
     guard CGPreflightPostEventAccess(), let source = CGEventSource(stateID: .privateState),
           let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
           let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else {
@@ -161,6 +161,7 @@ private func send(_ code: CGKeyCode, _ flags: CGEventFlags = [], text: String = 
         let utf16 = Array(text.utf16)
         down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
     }
+    if repeated { down.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
     requireFocus()
     let posted = ProcessInfo.processInfo.systemUptime
     down.postToPid(pid)
@@ -233,6 +234,11 @@ case "cmd-shift-o": send(31, [.maskCommand, .maskShift])
 case "cmd-d": send(2, .maskCommand)
 case "ctrl-c": send(8, .maskControl)
 case "tab": send(48)
+case "shift-tab": send(48, .maskShift)
+case "page-down": send(121)
+case "home": send(115)
+case "repeat-return": send(36, repeated: true)
+case "repeat-space": send(49, repeated: true)
 case "opt-tab": send(48, .maskAlternate)
 case "right": send(124)
 case "left": send(123)

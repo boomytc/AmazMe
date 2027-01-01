@@ -1,0 +1,111 @@
+namespace desktop
+
+@derive(Copy)
+priv struct ReviewMove {
+    key: ui.KeyIn
+    back: bool = false
+}
+
+priv fn review_owner(p: agent.Call, index: u64) -> ui.Id {
+    ui.key("root").child("body").child("review:${p.id}:${p.seal}:$index")
+}
+
+priv fn review_can_read(s: State) -> bool {
+    s.conversation.panel == "review" && !s.note.focused && !composing(s.note) &&
+        !s.conversation.search_focused && !s.side_search.focused && !s.context_menu.open &&
+        !s.switcher.open && !has_open_popover(s) && !has_plugin_dialog(s) && s.confirm.is_none()
+}
+
+priv fn review_keys(s: State, mut v: ui.View<Msg>, p: agent.Call, index: u64) {
+    if !review_can_read(s) { return }
+    let owner = review_owner(p, index)
+    for key in [ui.KeyIn.Tab, .PageDown, .PageUp, .Home, .End, .Down, .Up] {
+        v.key(key, ui.Mods {}, Msg.ReadReview { owner, step: ReviewMove { key } })
+    }
+    v.key(.Tab, ui.Mods { shift: true }, Msg.ReadReview { owner, step: ReviewMove { key: .Tab, back: true } })
+    v.key(.Up, ui.Mods { cmd: true }, Msg.ReadReview { owner, step: ReviewMove { key: .Home } })
+    v.key(.Down, ui.Mods { cmd: true }, Msg.ReadReview { owner, step: ReviewMove { key: .End } })
+}
+
+priv fn repeat_decision(key: ui.KeyIn, repeat: bool) -> bool {
+    repeat && (key == .Enter || key == .Space)
+}
+
+priv fn review_no_repeat(mut v: ui.View<Msg>) {
+    v.on_input_masked(ui.InputMask.of(.Key)) { move ev =>
+        if ev.kind is .Key { key, repeat } && repeat_decision(key, repeat) { .Take } else { .Pass }
+    }
+}
+
+priv fn review_disabled(s: State, c: agent.Session) -> bool {
+    !s.online || s.conversation.stale || composing(s.note) || blocked(s) || c.archived || c.readonly ||
+        c.id != s.book.session || c.branch != s.book.branch
+}
+
+// Walk just the controls present on this page. The first key press in
+// either direction lands on Close, never an authorization.
+priv fn review_stops(s: State, scene: ui.Scene<Msg>, c: agent.Session, call: agent.Call, owner: ui.Id) -> Vec<ui.Id> {
+    let body = ui.key("root").child("body")
+    let stops = Vec.new<ui.Id>()
+    stops.push(body.child("panel-title").child("close"))
+    let pages_id = body.child("preview-pages")
+    let page = s.conversation.preview_page
+    let count = review_pages(call)
+    if page > 0 { stops.push(pages_id.child("before")) }
+    if page + 1 < count { stops.push(pages_id.child("after")) }
+    let tools = owner.child("diff-commands")
+    for id in [tools.child("target"), tools.child("versions"), tools.child("copy"),
+        owner.child("preview").child("copy"), owner.child("arguments").child("copy")] {
+        if scene.rect_of(id).is_some() { stops.push(id) }
+    }
+    if !review_disabled(s, c) {
+        let bar = body.child("decision")
+        if c.phase == "unknown" { stops.push(bar.child("resolve")) }
+        else {
+            stops.push(bar.child("deny"))
+            if !call.preview.is_empty() || !call.arguments.is_empty() { stops.push(bar.child("approve")) }
+        }
+    }
+    move stops
+}
+
+// Run against the current scene, so reflow, partial rows, hidden buttons
+// and long arguments all share the exact range used for wheel gestures.
+priv fn move_review(mut scene: ui.Scene<Msg>, mut s: State, owner: ui.Id, step: ReviewMove) -> bool {
+    if !review_can_read(s) { return false }
+    let .Some(c) = s.conversation.view else { return false }
+    let .Some(call) = c.pending else { return false }
+    if !current_review(s, c, call) || owner != review_owner(call, s.conversation.preview_page) { return false }
+    if step.key == .Tab {
+        let stops = review_stops(s, scene, c, call, owner)
+        let current = scene.focused()
+        let next = 0u64
+        for i in 0..stops.len() {
+            if stops[i] == current {
+                next = if step.back { (i + stops.len() - 1) % stops.len() } else { (i + 1) % stops.len() }
+                break
+            }
+        }
+        let id = stops[next]
+        let request = ScrollTarget { viewport: owner, target: id, focus: true }
+        if reveal_scroll_target(mut scene, request) {
+            scene.input(mut s, .Focus { id: ui.Id.none() })
+            s.pending_reveal = .Some(ScrollTarget { revealed_at: .Some(scene.scroll_of(owner)), ..request })
+            return true
+        }
+        scene.input(mut s, .Focus { id })
+        return scene.focused() == id
+    }
+    let .Some(range) = scene.scroll_range_of(owner) else { return false }
+    let page = std.f32.max(CODE_HEIGHT, range.height - CODE_HEIGHT)
+    let dy = match step.key {
+        .Home => -scene.scroll_of(owner)
+        .End => range.most - scene.scroll_of(owner)
+        .PageUp => -page
+        .PageDown => page
+        .Up => -CODE_HEIGHT
+        .Down => CODE_HEIGHT
+        _ => return false
+    }
+    scene.eph.scroll_by(owner, dy, range.most, scene.now_ns)
+}

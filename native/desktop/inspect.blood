@@ -246,7 +246,9 @@ priv fn inspect_action(mut s: State, action: Browse, mut cmds: ui.Cmds<Msg>) {
         .Select { tab } => pick_tab(mut s, tab)
         .Close => close_inspector(mut s)
         .Back => {
-            if !s.inspector.resources.selected.is_empty() {
+            if s.inspector.outputs.confirm != 0 {
+                delivery_request(mut s, .Keep, mut cmds)
+            } else if !s.inspector.resources.selected.is_empty() {
                 s.inspector.resources.selected = ""
                 s.inspector.resources.doc = Document {}
                 s.inspector.resources.feed = Transcript {}
@@ -257,7 +259,11 @@ priv fn inspect_action(mut s: State, action: Browse, mut cmds: ui.Cmds<Msg>) {
                 s.inspector.preview = Preview {}
                 s.inspector.pending = .None
                 s.inspector.failure = ""
-                if prior != 0 { focus_change(mut s, prior, mut cmds) }
+                if s.inspector.tab == "artifacts" && s.inspector.outputs.selected.take() is .Some(c) {
+                    s.inspector.outputs.verified = ""
+                    s.inspector.outputs.current = ""
+                    focus_delivery(mut s, c.id, mut cmds)
+                } else if prior != 0 { focus_change(mut s, prior, mut cmds) }
             } else { close_inspector(mut s) }
         }
         .Refresh => {
@@ -289,7 +295,7 @@ priv fn inspect_action(mut s: State, action: Browse, mut cmds: ui.Cmds<Msg>) {
                 row.tone = if row.number == s.inspector.preview.highlight { "target" } else { "" }
             }
         }
-        .Delivery { choice } => delivery_request(mut s, choice)
+        .Delivery { choice } => delivery_request(mut s, choice, mut cmds)
         .Resource { name } => show_resource(mut s, name)
         .UseResource { name } => insert_resource(mut s, name)
         .ResourceFilter { query } => catalog_query(mut s, query)

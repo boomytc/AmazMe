@@ -1,0 +1,74 @@
+namespace desktop
+
+priv fn review_example(manual: bool = false) -> agent.Call {
+    let relative = "Sources/Commands/Workspace/组件/Toolbar/Inspectors/文件与导航/ReviewerPanel.swift"
+    let old = std.text.repeat("let flag = false\n", 32)
+    let new = std.text.repeat("let flag = true\n", 16)
+    let snap = agent.Snapshot { path: relative, previous: std.text.repeat("1", 64), before: move old, after: move new }
+    let version = std.text.repeat("2", 64)
+    let patch = if manual { agent.revision_preview("main", snap, version) } else { agent.diff(snap, version) }
+    agent.Call { id: "edit", name: if manual { "revise" } else { "edit" }, arguments: "{\"path\":\"ignore-me\"}",
+        preview: move patch, seal: "ticket" }
+}
+
+test "the first approval screen shows the change, original versions remain inspectable, and both copies are exact" {
+    for width in [600.0f32, 824.0, 1120.0] {
+        let p = review_example()
+        let c = agent.Session { id: "review", folder: "/demo/workspaces/Client", seq: 3, phase: "approval", run: "r", pending: .Some(p.clone()) }
+        let s = seeded_chat(c.clone())
+        let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let body = ui.key("root").child("body")
+        let view = body.child("review:edit:ticket:0")
+        let head = view.child("diff-commands")
+        let .Some(meta) = review_header(p, "main") else { assert false; return }
+        assert review_change(meta) == "544 → 256 字节"
+        act(mut s, inspect_call(c, p))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let frame = box(scene, view)
+        let first = box(scene, view.child("diff").child("line:2"))
+        assert first.y + first.h <= frame.y + frame.h && box(scene, head.child("copy")).x < frame.x + frame.w
+        click(mut scene, mut s, head.child("target"))
+        assert s.copy == std.path.join(c.folder, meta.path) && !s.copy.contains("ignore-me")
+        click(mut scene, mut s, head.child("copy"))
+        assert s.copy == p.preview && s.conversation.plan.is_none()
+        act(mut s, chat(.ReviewVersions { seal: "old" }))
+        assert !s.conversation.review_versions
+        click(mut scene, mut s, head.child("versions"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.conversation.review_versions && scene.rect_of(view.child("root")).is_some()
+        click(mut scene, mut s, head.child("copy"))
+        assert s.copy == p.preview && s.conversation.plan.is_none()
+        click(mut scene, mut s, body.child("panel-title").child("close"))
+        act(mut s, inspect_call(c, p))
+        assert !s.conversation.review_versions && s.conversation.plan.is_none()
+    }
+}
+
+test "manual file previews keep the branch notice and unrecognized data stays verbatim" {
+    let p = review_example(true)
+    assert review_header(p, "main").is_some() && review_header(p, "other").is_none()
+    let c = agent.Session { id: "m", folder: "/demo", phase: "approval", run: "r", pending: .Some(p.clone()) }
+    let s = seeded_chat(c.clone())
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    act(mut s, inspect_call(c, p))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let view = ui.key("root").child("body").child("review:edit:ticket:0")
+    assert scene.rect_of(view.child("notice")).is_some()
+    let other = agent.Call { preview: "Unsupported format\n", seal: "fresh", ..p.clone() }
+    let next = agent.Session { seq: 1, pending: .Some(other.clone()), ..c.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(next.clone()) })
+    act(mut s, inspect_call(next, other))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let raw = ui.key("root").child("body").child("review:edit:fresh:0")
+    assert scene.rect_of(raw.child("diff-commands").child("versions")).is_none()
+    assert scene.rect_of(raw.child("diff").child("line:0")).is_some()
+    click(mut scene, mut s, raw.child("diff-commands").child("copy"))
+    assert s.copy == other.preview && s.conversation.plan.is_none()
+}

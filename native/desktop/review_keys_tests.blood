@@ -1,0 +1,127 @@
+namespace desktop
+
+priv fn review_repaint(mut s: State, mut scene: ui.Scene<Msg>) {
+    let sh = ui.FakeShell {}
+    for _ in 0..4 {
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let .Some(reveal) = s.pending_reveal.take() else { return }
+        if apply_reveal(mut scene, mut s, reveal) { scene.invalidate() }
+    }
+    assert s.pending_reveal.is_none()
+}
+
+priv fn review_key(mut s: State, mut scene: ui.Scene<Msg>, key: ui.KeyIn, shift: bool = false) {
+    scene.input(mut s, .Key { key, mods: ui.Mods { shift } })
+    review_repaint(mut s, mut scene)
+}
+
+test "reading a long approval moves just the review and tabs through enabled controls without granting" {
+    for width in [600.0f32, 1120.0] {
+        let p = agent.Call { arguments: std.text.repeat("a", 5100), ..review_example() }
+        let c = agent.Session { id: "pending", folder: "/demo", phase: "approval", run: "r", pending: .Some(p.clone()), seq: 3 }
+        let s = seeded_chat(c.clone())
+        let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let body = ui.key("root").child("body")
+        let panel = review_owner(p, 0)
+        let editor = body.child("composer").child("note")
+        let bar = body.child("decision")
+        let tools = panel.child("diff-commands")
+        review_repaint(mut s, mut scene)
+        click(mut scene, mut s, editor)
+        scene.input(mut s, .Commit { text: "草稿", composed: false })
+        review_key(mut s, mut scene, .Left)
+        click(mut scene, mut s, body.child("status").child(request_control(s, "review")))
+        review_repaint(mut s, mut scene)
+        assert s.conversation.panel == "review" && !s.note.focused
+        review_key(mut s, mut scene, .Enter)
+        assert s.conversation.plan.is_none() && s.copy.is_empty() && s.conversation.panel == "review"
+        review_key(mut s, mut scene, .PageDown)
+        let y = scene.scroll_of(panel)
+        assert y > CODE_HEIGHT
+        review_key(mut s, mut scene, .Down)
+        assert scene.scroll_of(panel) > y
+        review_key(mut s, mut scene, .Up)
+        assert aligned(scene.scroll_of(panel), y)
+        review_key(mut s, mut scene, .Home)
+        assert scene.scroll_of(panel) == 0.0
+        review_key(mut s, mut scene, .End)
+        assert scene.scroll_of(panel) > y
+        review_key(mut s, mut scene, .PageUp)
+        for id in [body.child("panel-title").child("close"), body.child("preview-pages").child("after"),
+            tools.child("target"), tools.child("versions"), tools.child("copy"), panel.child("arguments").child("copy"),
+            bar.child("deny"), bar.child("approve")] {
+            review_key(mut s, mut scene, .Tab)
+            assert scene.focused() == id
+            let rect = box(scene, id)
+            assert rect.y >= 0.0 && rect.y + rect.h <= 520.5
+        }
+        for key in [ui.KeyIn.Enter, .Space] {
+            assert repeat_decision(key, true) && !repeat_decision(key, false)
+            assert s.conversation.plan.is_none()
+        }
+        review_key(mut s, mut scene, .Tab, true)
+        assert scene.focused() == bar.child("deny")
+        review_key(mut s, mut scene, .Escape)
+        assert s.conversation.panel.is_empty() && scene.focused() == editor
+        scene.input(mut s, .Commit { text: "原", composed: false })
+        assert s.note.doc.text() == "草原稿" && s.conversation.plan.is_none()
+    }
+}
+
+test "a new seal discards old scroll, focus and keyboard decisions" {
+    let p = review_example()
+    let c = agent.Session { id: "pending", folder: "/demo", phase: "approval", run: "r", pending: .Some(p.clone()), seq: 3 }
+    let s = seeded_chat(c.clone())
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let body = ui.key("root").child("body")
+    review_repaint(mut s, mut scene)
+    click(mut scene, mut s, body.child("status").child(request_control(s, "review")))
+    review_repaint(mut s, mut scene)
+    review_key(mut s, mut scene, .Tab, true)
+    assert scene.focused() == body.child("panel-title").child("close")
+    scene.input(mut s, .Key { key: .End })
+    let .Some(old) = s.pending_reveal.take() else { assert false; return }
+    let fresh = agent.Call { seal: "v2", ..p.clone() }
+    let now = agent.Session { pending: .Some(fresh.clone()), seq: 5, ..c.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(now.clone()) })
+    scene.invalidate()
+    review_repaint(mut s, mut scene)
+    assert s.conversation.panel.is_empty()
+    click(mut scene, mut s, body.child("status").child(request_control(s, "review")))
+    review_repaint(mut s, mut scene)
+    assert !apply_reveal(mut scene, mut s, old) && scene.scroll_of(review_owner(fresh, 0)) == 0.0
+    act(mut s, decision(c, p, "approve"))
+    assert s.conversation.plan.is_none()
+    s.online = false
+    scene.invalidate()
+    review_repaint(mut s, mut scene)
+    let stops = review_stops(s, scene, now, fresh, review_owner(fresh, 0))
+    assert !stops.contains(body.child("decision").child("approve")) && !stops.contains(body.child("decision").child("deny"))
+}
+
+test "only the reviewed decision returns to the insertion point and a late reply cannot close another page" {
+    let call = review_example()
+    let c = agent.Session { id: "pending", folder: "/demo", phase: "approval", run: "r", pending: .Some(call.clone()), seq: 3 }
+    for op in ["approve", "deny"] {
+        let s = seeded_chat(c.clone())
+        s.focus_on_open = false
+        let req = agent.Request { op: op.clone(), id: "decision", expected: "r", session: c.id.clone(), call: call.id.clone(), seal: call.seal.clone() }
+        act(mut s, inspect_call(c, call))
+        s.book.outgoing = .Some(Outgoing { request: req.clone(), key: "", generation: 0 })
+        acknowledge_chat(mut s, req, agent.Reply { status: "ok" })
+        assert s.focus_on_open && s.conversation.panel.is_empty() && s.book.outgoing.is_none()
+        act(mut s, .Tick)
+        assert s.note.focused && !s.focus_on_open
+        let other = seeded_chat(c.clone())
+        act(mut other, inspect_call(c, call))
+        other.book.outgoing = .Some(Outgoing { request: req.clone(), key: "", generation: 0 })
+        other.conversation.panel = "settings"
+        other.focus_on_open = false
+        acknowledge_chat(mut other, req, agent.Reply { status: "ok" })
+        assert other.conversation.panel == "settings" && !other.focus_on_open && other.book.outgoing.is_none()
+    }
+}

@@ -223,6 +223,11 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
         }
         return
     }
+    if req.op == "approve" || req.op == "deny" {
+        if s.conversation.panel != "review" || s.conversation.reviewing != req.seal ||
+            s.conversation.reviewed_call != req.call || s.conversation.reviewed_run != req.expected { return }
+        if review_can_read(s) { s.focus_on_open = true }
+    }
     if req.op == "handoff" { set_intent(mut s, "send", 0) }
     if req.op == "switch" || req.op == "fork" || req.op == "handoff" { remember_place(mut s) }
     s.conversation.panel = if req.op == "cancel_task" { "graph" } else { "" }
@@ -360,7 +365,10 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
     remember_folder(mut s, current.folder, current.root)
     if !(current.pending is .Some(call) && current_review(s, current, call)) {
         s.conversation.reviewing = ""
-        if s.conversation.panel == "review" { s.conversation.panel = "" }
+        if s.conversation.panel == "review" {
+            if review_can_read(s) { s.focus_on_open = true }
+            s.conversation.panel = ""
+        }
     }
     s.conversation.waiting_on = std.mem.take(mut reply.sessions)
     if watch || held {

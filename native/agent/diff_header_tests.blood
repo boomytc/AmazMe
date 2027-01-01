@@ -1,0 +1,30 @@
+namespace agent
+
+test "a sealed diff header must name the exact same relative file and two canonical versions" {
+    let prior = std.text.repeat("1", 64)
+    let next = std.text.repeat("a", 64)
+    let path = "设置/a \"quote\"  (12 字节).swift"
+    let snapshot = Snapshot { path: path.clone(), previous: prior.clone(), before: "旧\n", after: "new\n" }
+    let patch = diff(snapshot, next)
+    let label = std.json.encode(path)
+    let head = "--- $label  $prior  (4 字节)\n+++ $label  $next  (4 字节)\n"
+    assert patch.starts_with(head)
+    let .Some(meta) = diff_header(patch) else { assert false; return }
+    assert meta.path == path && meta.previous == prior && meta.version == next
+    assert meta.before_size == 4 && meta.after_size == 4 && meta.body == head.len()
+    let manual = revision_preview("feature", snapshot, next)
+    let marker = revision_notice("feature").len() + 1
+    let .Some(other) = diff_header(manual, marker) else { assert false; return }
+    assert manual[other.body..manual.len()] == patch[meta.body..patch.len()]
+    assert diff_header(manual).is_none() && diff_header(manual, 1).is_none()
+    for invalid in [head, "+++\n", "  $patch", patch.replace("+++ $label", "+++ \"other\""),
+        patch.replace("+++ $label", "+++ \"中文中文中文中文中文中文中文中文中文中文\""),
+        patch.replace("(4 字节)", "(04 字节)"), patch.replace("(4 字节)", "(18446744073709551616 字节)"),
+        patch.replace(prior, "new"), patch.replace(next, "new"), patch.replace(next, "a"),
+        patch.replace(next, std.text.repeat("G", 64)), patch.replace("  $next", " $next"),
+        patch.replace(label, "\"a/../file\""), patch.replace(label, "\"a\\nb\"")] {
+        assert diff_header(invalid).is_none()
+    }
+    let fresh = diff(Snapshot { path: "README.md", previous: "new", before: "", after: "" }, next)
+    assert diff_header(fresh) is .Some(info) && info.previous == "new" && info.before_size == 0
+}

@@ -18,6 +18,7 @@ priv struct CodeLine {
     number: u64
     tone: str
     continuation: bool
+    marker: u64
     at: u64
 }
 
@@ -165,6 +166,24 @@ priv fn source_cut(mut advances: SourceAdvances, text: str, start: u64, end: u64
     end
 }
 
+// Sealed excerpts already carry source positions, even after omission
+// markers. Use only their explicit decimal labels, never inferred offsets.
+priv fn excerpt_marker(bytes: [u8], start: u64, end: u64) -> u64 {
+    if end - start < 8 || bytes[start + 1] != ' ' ||
+        (bytes[start] != ' ' && bytes[start] != '+' && bytes[start] != '-') { return 0 }
+    let at = start + 2
+    if bytes[at] < '1' || bytes[at] > '9' { return 0 }
+    while at < end && bytes[at] >= '0' && bytes[at] <= '9' {
+        if at - start >= 9 { return 0 }
+        at += 1
+    }
+    for b in std.bytes.of_str(" │ ") {
+        if at == end || bytes[at] != b { return 0 }
+        at += 1
+    }
+    at - start
+}
+
 /// Split a unified diff into visual rows without changing the bytes used by Copy.
 /// A removed line uses the old line number. An inserted line uses the new one.
 priv fn layout_preview(mut p: Preview, column_width: f32, fit: SourceColumns = SourceColumns {}) {
@@ -229,11 +248,14 @@ priv fn layout_preview(mut p: Preview, column_width: f32, fit: SourceColumns = S
             new_line = new_line.saturating_add(1)
         } else if !in_hunk { tone = "path" }
 
+        let marker = if p.op == "preview" { excerpt_marker(data, base, stop) }
+            else if p.op == "git_diff" && number != 0 { 1u64 } else { 0u64 }
         let at = base
         loop {
-            let next = source_cut(mut p.advances, p.display, at, stop, cols)
+            let content = if at == base { at + marker } else { at }
+            let next = source_cut(mut p.advances, p.display, content, stop, cols)
             if p.anchor is .Some(anchor) && at <= anchor { p.offset = p.rows.len().to_f32() * CODE_HEIGHT + inset }
-            p.rows.push(CodeLine { end: next, number, tone: tone.clone(), continuation: at != base, at })
+            p.rows.push(CodeLine { end: next, number, tone: tone.clone(), continuation: at != base, marker, at })
             if next >= stop { break }
             at = next
         }
@@ -261,11 +283,20 @@ priv fn receive_preview(mut p: Preview, move reply: agent.Reply, column_width: f
     layout_preview(mut p, column_width)
 }
 
+priv fn source_number(p: Preview, row: CodeLine) -> str {
+    if row.continuation { return "" }
+    if row.marker > 1 { return p.display[row.at + 2..row.at + row.marker - " │ ".len()].clone() }
+    if row.number == 0 { "" } else { "${row.number}" }
+}
+
 priv fn source_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, p: Preview, index: u64, select: bool, gutter: bool,
     fit: SourceColumns = SourceColumns {}) {
     let row = p.rows[index]
-    let content = p.display[row.at..row.end]
-    let ink = match row.tone {
+    let start = if row.continuation { row.at } else { row.at + row.marker }
+    let content = p.display[start..row.end]
+    let changed = row.tone == "add" || row.tone == "remove"
+    let signed = changed && row.marker > 0 && !row.continuation
+    let color = match row.tone {
         "add" => t.success
         "remove" => t.danger
         "hunk" | "target" => t.accent
@@ -273,15 +304,39 @@ priv fn source_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, p: Preview, index:
         "notice" => t.warning
         _ => t.text
     }
-    let background = if row.tone == "target" { t.accent_soft } else if row.tone == "hunk" { t.raised } else { t.page }
-    v.row("line:$index", ui.Box { h: .Fixed { pt: CODE_HEIGHT }, gap: fit.gap, pad: ui.Insets.xy(fit.margin, 0.0),
-        align: .Center, style: v.style(ui.Style { bg: .Some(bloodlineui.color(background)) }) }) { mut v =>
-        let number = if row.continuation || row.number == 0 { "" } else { "${row.number}" }
-        if gutter { bloodlineui.number(mut v, "number", number, fit.digits, t.muted, .Fixed { pt: fit.gutter }) }
+    let accent = bloodlineui.color(color)
+    let text = bloodlineui.color(t.text)
+    let background = if changed { bloodlineui.color(t.page).mix_srgb(accent, if t.dark { 0.13 } else { 0.08 }) }
+        else if row.tone == "target" { bloodlineui.color(t.accent_soft) }
+        else if row.tone == "hunk" { bloodlineui.color(t.raised) } else { bloodlineui.color(t.page) }
+    let ink = if changed { text } else if row.tone == "hunk" || row.tone == "notice" { accent.mix_srgb(text, 0.30) } else { accent }
+    v.row("line:$index", ui.Box { h: .Fixed { pt: CODE_HEIGHT }, gap: if row.marker > 0 { 0.0 } else { fit.gap },
+        pad: ui.Insets.xy(fit.margin, 0.0), align: .Center, style: v.style(ui.Style { bg: .Some(background) }) }) { mut v =>
+        let number = source_number(p, row)
+        if row.marker > 0 {
+            let sign = if !signed { "" } else if row.tone == "add" { "+" } else { "−" }
+            let width = fit.gutter + fit.gap
+            let mark = if width >= 60.0 { 24.0f32 } else { 16.0f32 }
+            let size = std.f32.min(fit.digits, (width - mark) / (std.num.max(1u64, number.len()).to_f32() * 0.65))
+            let number_ink = if changed { accent.mix_srgb(text, if t.dark { 0.38 } else { 0.45 }) }
+                else { bloodlineui.color(t.muted).mix_srgb(text, 0.22) }
+            v.text_box("number", number, .Fixed { pt: width - mark }, .Hug, v.style(ui.Style {
+                font: tabular_font(size, false), text_align: .Some(.Right), color: .Some(number_ink), text_trim: .Cap
+            }))
+            if signed && row.marker > 1 { v.decorative() }
+            v.text_box("sign", sign, .Fixed { pt: mark }, .Hug, v.style(ui.Style {
+                font: tabular_font(fit.font, true), text_align: .Some(.Center), color: .Some(number_ink), text_trim: .Cap
+            }))
+            if signed { v.decorative() }
+        } else if gutter { bloodlineui.number(mut v, "number", number, fit.digits, t.muted, .Fixed { pt: fit.gutter }) }
         v.text_box("source", content, .Fill, .Hug, v.style(ui.Style { font: ui.Font { size_pt: fit.font, face: ui.FACE_MONO },
-            color: .Some(bloodlineui.color(ink)), text_trim: .Cap }))
+            color: .Some(ink), text_trim: .Cap }))
+        if signed { v.decorative() }
     }
-    if select && row.number > 0 {
+    if signed {
+        // Keep the original diff marker with its text for assistive clients.
+        v.describe(0, p.display[row.at..row.end])
+    } else if select && row.number > 0 {
         v.on_click(browse(.Highlight { line: row.number }))
         v.describe(ui.SELECTABLE | (if row.tone == "target" { ui.SELECTED } else { 0u8 }), "第 ${row.number} 行  ${content}")
     }
@@ -384,19 +439,4 @@ priv fn patch_tone(line: str) -> str {
     if line.starts_with("+ ") { return "add" }
     if line.starts_with("…") || line.starts_with("\\ ") { return "notice" }
     ""
-}
-
-/// Format the service's bounded, sealed diff verbatim. The UI never infers
-/// a proposed change from tool arguments or a second read of the local file.
-priv fn authoritative_diff(s: State, mut v: ui.View<Msg>, value: str, t: bloodlineui.Theme) {
-    let patch = Preview { op: "preview", raw: value.clone() }
-    layout_preview(mut patch, content_width_for(s, v.width()))
-    v.row("diff-commands", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-        line(mut v, "title", "变更预览", t.text, 14.0, true)
-        icon_button(mut v, "copy", .Copy, "复制差异", t, bloodlineui.Action { height: 28.0, kind: .Ghost },
-            Msg.Copy { value: value.clone() })
-    }
-    v.col("diff", ui.Box { style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)), radius: 6.0 }) }) { mut v =>
-        for index in 0..patch.rows.len() { source_row(mut v, t, patch, index, false, false) }
-    }
 }

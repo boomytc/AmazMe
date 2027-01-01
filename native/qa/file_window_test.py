@@ -74,6 +74,24 @@ def check(bindir):
             assert target.read_bytes() == initial and drafts() == [final]
             ui.act("press", "查看请求")
             ui.visible("允许一次", "拒绝")
+            ui.act("return")
+            ui.act("tab")
+            until(lambda: ui.info().get("focused", {}).get("title") == "返回对话", "neutral first review step")
+            for _ in range(9):
+                ui.act("tab")
+                if ui.info().get("focused", {}).get("title") == "允许一次":
+                    break
+            else:
+                raise AssertionError("approval control not reachable by Tab")
+            for key in ("repeat-return", "repeat-space"):
+                ui.act(key)
+                assert verify()["seq"] == gate["seq"] and target.read_bytes() == initial
+            ui.act("shift-tab")
+            until(lambda: ui.info().get("focused", {}).get("title") == "拒绝", "backwards review step")
+            ui.act("escape")
+            until(lambda: ui.note() == chat, "review returned to the unchanged draft")
+            ui.act("press", "查看请求")
+            ui.visible("允许一次", "拒绝")
             ui.act("press", "允许一次")
             until(lambda: target.read_bytes() == final and not drafts(), "approved local edit")
             assert verify()["phase"] == "done"
@@ -89,6 +107,7 @@ def check(bindir):
             ui.visible("拒绝")
             ui.act("press", "拒绝")
             until(lambda: verify()["phase"] == "stopped", "denial")
+            until(lambda: ui.note() == chat, "decision returned focus to the independent draft")
             assert target.read_bytes() == final and drafts() == ["未批准的草稿".encode()]
         target.write_bytes(b"external\n")
         with ui.open("--session", sid, isolated=True):

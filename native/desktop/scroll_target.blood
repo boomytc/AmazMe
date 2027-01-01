@@ -6,6 +6,7 @@ priv struct ScrollTarget {
     target: ui.Id
     start: bool = false
     focus: bool = false
+    review: Option<ReviewMove> = .None
     revealed_at: Option<f32> = .None
 }
 
@@ -39,6 +40,7 @@ priv fn reveal_scroll_target(mut scene: ui.Scene<Msg>, request: ScrollTarget) ->
 // A fully clipped button can lose pending focus before it is presented.
 // Retry once after the scroll frame, never after another focus or wheel move.
 priv fn apply_reveal(mut scene: ui.Scene<Msg>, mut s: State, request: ScrollTarget) -> bool {
+    if request.review is .Some(step) { return move_review(mut scene, mut s, request.viewport, step) }
     if request.focus && !scene.focused().is_none() && scene.focused() != request.target { return false }
     if request.revealed_at is .Some(offset) {
         if !request.focus || !scene.focused().is_none() || scene.scroll_of(request.viewport) != offset { return false }

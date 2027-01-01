@@ -79,6 +79,10 @@ pub fn proposed_revision(w: Work) -> Option<Revision> {
     .Some(move target)
 }
 
+pub fn revision_notice(branch: str) -> str {
+    "手动修改 · 会话分支 $branch · 仅覆盖下列文件，可从变更记录申请撤销。"
+}
+
 pub fn revision_preview(branch: str, snapshot: Snapshot, version: str) -> str {
-    "手动修改 · 会话分支 $branch · 仅覆盖下列文件，可从变更记录申请撤销。\n${diff(snapshot, version)}"
+    "${revision_notice(branch)}\n${diff(snapshot, version)}"
 }

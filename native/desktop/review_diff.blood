@@ -1,0 +1,61 @@
+namespace desktop
+
+priv fn review_header(call: agent.Call, branch: str) -> Option<agent.DiffHeader> {
+    if call.name != "revise" { return agent.diff_header(call.preview) }
+    let notice = "${agent.revision_notice(branch)}\n"
+    if !call.preview.starts_with(notice) { return .None }
+    agent.diff_header(call.preview, notice.len())
+}
+
+priv fn review_change(meta: agent.DiffHeader) -> str {
+    let after = token_number(meta.after_size)
+    if meta.previous == "new" { return "新建 · $after 字节" }
+    "${token_number(meta.before_size)} → $after 字节"
+}
+
+priv fn review_summary(s: State, mut v: ui.View<Msg>, c: agent.Session, p: agent.Call,
+    meta: agent.DiffHeader, t: bloodlineui.Theme) {
+    let sizes = review_change(meta)
+    let font = tabular_font(12.0, false)
+    let room = std.f32.max(60.0, content_width_for(s, v.width()) - v.measure_text(sizes, font) - 110.0)
+    let target = std.path.join(c.folder, meta.path)
+    let folder = visible_name(std.path.parent(target) ?? c.folder.clone())
+    let file = nav_label(mut v, visible_name(project(meta.path)), room, ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD })
+    let full = visible_name(target)
+    let path = nav_label(mut v, folder, room, ui.Font { size_pt: 12.0 })
+    icons.icon(mut v, "kind", .FileDiff, 17.0, t.muted)
+    v.col("target", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+        line(mut v, "file", file, t.text, 14.0, true)
+        line(mut v, "path", path, t.muted, 12.0, false)
+    }
+    v.on_click(Msg.Copy { value: target.clone() })
+    v.describe_label("复制文件路径  $full")
+    hint_for(mut v, "复制文件路径\n$full", t, "target")
+    v.text_box("bytes", sizes, .Hug, .Hug, v.style(ui.Style { font, text_trim: .Cap, color: .Some(bloodlineui.color(t.muted)) }))
+    let expanded = s.conversation.review_versions
+    icon_button(mut v, "versions", if expanded { .ChevronDown } else { .ChevronRight },
+        if expanded { "收起路径与版本" } else { "查看路径与版本" }, t,
+        bloodlineui.Action { kind: .Ghost, height: 28.0, selected: expanded }, chat(.ReviewVersions { seal: p.seal.clone() }))
+}
+
+/// Never infer a proposal from arguments or read live files. A noncanonical
+/// header stays fully visible and Copy always returns the entire sealed diff.
+priv fn authoritative_diff(s: State, mut v: ui.View<Msg>, c: agent.Session, p: agent.Call,
+    header: Option<agent.DiffHeader>, t: bloodlineui.Theme) {
+    let patch = Preview { op: "preview", raw: p.preview.clone() }
+    if header is .Some(meta) && !s.conversation.review_versions { patch.skip = meta.body }
+    layout_preview(mut patch, content_width_for(s, v.width()))
+    v.row("diff-commands", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        if header is .Some(meta) { review_summary(s, mut v, c, p, meta, t) }
+        else { line(mut v, "title", "变更预览", t.text, 14.0, true) }
+        icon_button(mut v, "copy", .Copy, "复制差异", t, bloodlineui.Action { height: 28.0, kind: .Ghost },
+            Msg.Copy { value: p.preview.clone() })
+    }
+    if header.is_some() {
+        if s.conversation.review_versions { body_text(mut v, "root", visible_name(c.folder), t) }
+        else if p.name == "revise" { body_text(mut v, "notice", agent.revision_notice(c.branch), t) }
+    }
+    v.col("diff", ui.Box { style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)), radius: 6.0 }) }) { mut v =>
+        for index in 0..patch.rows.len() { source_row(mut v, t, patch, index, false, false) }
+    }
+}

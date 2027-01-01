@@ -1,0 +1,92 @@
+namespace desktop
+
+test "a diff row exposes its original sign and contents as one accessible line" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo" })
+    act(mut s, browse(.Open { tab: "git_status" }))
+    inspected_reply(mut s, agent.Reply { status: "ok", entries: [agent.Inspection { path: "file", status: " M", kind: "status" }] })
+    act(mut s, browse(.Diff { path: "file" }))
+    let patch = "@@ -1 +1 @@\n--旧值\n++新值\n"
+    inspected_reply(mut s, agent.Reply { status: "ok", message: patch.clone() })
+    let scene = ui.Scene.open<Msg>(4096, 824.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let list = ui.key("root").child("body").child("source")
+    for i in 1..3 {
+        let id = list.child("line:$i")
+        let .Some(node) = scene.a11y.node(id) else { assert false; return }
+        let at = node.value_at.to_u64()
+        let expected = if i == 1 { "--旧值" } else { "++新值" }
+        assert scene.a11y.curr.name_bytes()[at..at + node.value_len.to_u64()] == std.bytes.of_str(expected)
+        assert scene.a11y.node(id.child("sign")).is_none() && scene.a11y.node(id.child("source")).is_none()
+    }
+    act(mut s, browse(.CopyContents))
+    assert s.copy == patch
+}
+
+test "only explicit line markers move into the gutter and continuation rows preserve their starting column" {
+    let value = "@@ -30,2 +80,2 @@\n- 30 │ \tlet key = "
+    value.push(std.text.repeat("x", 400))
+    value.push("\n… [省略 6 行，31–36]\n+ 86 │ 中文 🎨\n  87 │ \n- 01 │ keep this\n+ 1 │\n+    8\n")
+    let p = Preview { op: "preview", raw: value.clone() }
+    layout_preview(mut p, 320.0)
+    assert p.rows[0].marker == 0 && p.rows[1].marker == 9
+    let restored = ""
+    let last = p.rows.len() - 1
+    for i in 0..p.rows.len() {
+        let row = p.rows[i]
+        if !row.continuation && i > 0 { restored.push("\n") }
+        restored.push(p.display[row.at..row.end])
+        if i == 1 { assert source_number(p, row) == "30" }
+        if row.continuation { assert row.marker == 9 && source_number(p, row).is_empty() }
+        if i == last - 5 { assert row.marker == 0 && row.tone == "notice" }
+        if i == last - 4 { assert source_number(p, row) == "86" && row.tone == "add" }
+        if i == last - 3 { assert source_number(p, row) == "87" && row.at + row.marker == row.end }
+        if i > last - 3 { assert row.marker == 0 && source_number(p, row).is_empty() }
+    }
+    restored.push("\n")
+    assert restored == value.replace("\t", "    ") && p.raw == value
+}
+
+test "unified diffs keep lines beginning with plus and minus separate from the display sign" {
+    let raw = "diff --git a/road b/road\n--- a/road\n+++ b/road\n@@ -7,2 +9,2 @@\n--- a/thing\n+++ b/thing\n level\n"
+    let p = checkpoint_preview(raw.clone(), false)
+    assert p.rows.len() == 4 && p.rows[0].tone == "hunk"
+    for i in 1..4 {
+        let row = p.rows[i]
+        assert row.marker == 1 && !row.continuation
+        let code = p.display[row.at + row.marker..row.end]
+        if i == 1 { assert code == "-- a/thing" && source_number(p, row) == "7" && row.tone == "remove" }
+        if i == 2 { assert code == "++ b/thing" && source_number(p, row) == "9" && row.tone == "add" }
+        if i == 3 { assert code == "level" && source_number(p, row) == "10" }
+    }
+    assert p.raw == raw
+}
+
+test "file edits have one aligned source column and expose the original body when copied" {
+    provide { ui.WindowHost } {
+        let win = ui.Window.open(600.0, 520.0, "Patch", .Dark, .Headless { scale: .Scale1x })
+        defer win.close()
+        let token = std.text.repeat("a中", 64)
+        let raw = "@@ -4,1 +4,1 @@\n- 4 │ let $token\n+ 14000 │ let example = x\n  14001 │ \n"
+        let s = opened_history_preview(600.0, raw)
+        let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_host(s, mut win)
+        let root = ui.key("root").child("body").child("source")
+        let x = box(scene, root.child("line:1").child("source")).x
+        let p = s.inspector.preview
+        for i in 1..p.rows.len() {
+            let row = p.rows[i]
+            let id = root.child("line:$i")
+            let rect = box(scene, id.child("source"))
+            assert aligned(rect.x, x) && box(scene, id.child("sign")).x < x
+            let start = if row.continuation { row.at } else { row.at + row.marker }
+            assert win.measure_text(p.display[start..row.end], 13.0, ui.FACE_MONO, "") <= rect.w + 0.5
+        }
+        act(mut s, browse(.CopyContents))
+        assert s.copy == raw
+    }
+}

@@ -8,7 +8,7 @@ priv fn can_reference(s: State) -> bool {
 /// rectangle, so only the visible slice plus one screen of overscan is built.
 priv fn workspace_room(s: State, height: f32, preview: bool) -> f32 {
     let gap = body_gap(height)
-    let extra = if preview && s.inspector.preview.op == "artifact" && s.inspector.outputs.confirm == 0 { 60.0f32 + 2.0 * gap }
+    let extra = if preview && s.inspector.preview.op == "artifact" { 60.0f32 + 2.0 * gap }
         else if preview && s.inspector.preview.op == "preview" { CHANGE_ACTION_HEIGHT + gap }
         else if preview { 30.0f32 + gap } else if searching(s.inspector.tab) || s.inspector.tab == "resources" { 34.0f32 + gap } else { 0.0f32 }
     std.f32.max(60.0, body_room(s, height) - 32.0 - 30.0 - 2.0 * gap - extra)
@@ -91,6 +91,9 @@ priv fn explorer_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 v.on_key(.Down, ui.Mods {}, browse(.FocusChange { id: i.history.records[0].id }))
             }
             mode(mut v, i, t, "artifacts", "成果")
+            if i.tab == "artifacts" && !viewing(i) && !i.outputs.records.is_empty() {
+                v.on_key(.Down, ui.Mods {}, delivery(.Focus { id: i.outputs.records[0].id }))
+            }
             mode(mut v, i, t, "resources", "技能")
         }
         v.spacer("gutter", .Fill, .Hug)

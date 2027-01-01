@@ -50,12 +50,58 @@ priv fn render_block(mut out: str, mark: str, first: u64, text: str, count: u64)
     }
 }
 
+pub struct DiffHeader {
+    pub path: str
+    pub previous: str
+    pub version: str
+    pub before_size: u64
+    pub after_size: u64
+    pub body: u64
+}
+
+priv fn diff_line(mark: str, title: str, version: str, size: u64) -> str {
+    "$mark $title  $version  ($size 字节)\n"
+}
+
+priv fn diff_side(line: str, mark: str, title: str) -> Option<(str, u64)> {
+    let at = title.len() + 6
+    if at >= line.len() || !line.starts_with("$mark $title  ") { return .None }
+    let pos = std.text.find_from(line, "  (", at) catch { std.NotFound {} => return .None }
+    let value = line[at..pos]
+    if !(value.len() == 64 && std.enc.is_lower_hex(value)) && !(mark == "---" && value == "new") { return .None }
+    let stop = std.text.find_from(line, " ", pos + 3) catch { std.NotFound {} => return .None }
+    let size = std.num.parse_u64(line[pos + 3..stop]) catch { std.Malformed { .. } | std.Overflow {} => return .None }
+    if value == "new" && size != 0 { return .None }
+    if line != diff_line(mark, title, value, size) { return .None }
+    .Some((value.clone(), size))
+}
+
+/// Collapse only the exact pair of lines emitted by diff. The caller must
+/// retain the original sealed bytes for inspection and clipboard access.
+pub fn diff_header(text: str, at: u64 = 0) -> Option<DiffHeader> {
+    if at >= text.len() || text.floor_char_boundary(at) != at { return .None }
+    let end = line_at(text, at)
+    if end == text.len() || end <= at + 6 || !text[at..end].starts_with("--- \"") { return .None }
+    let quote = end
+    while quote > at + 5 && text.byte(quote - 1) != '"' { quote -= 1 }
+    if quote <= at + 5 { return .None }
+    let title = text[at + 4..quote].clone()
+    let .Ok(path) = try std.json.Cursor.new(title).as_str() else { return .None }
+    if !revision_path(path) || std.json.encode(path) != title { return .None }
+    let last = line_at(text, end + 1)
+    if last >= text.len() || last + 1 == text.len() { return .None }
+    let .Some((previous, before_size)) = diff_side(text[at..end + 1].clone(), "---", title) else { return .None }
+    let .Some((version, after_size)) = diff_side(text[end + 1..last + 1].clone(), "+++", title) else { return .None }
+    .Some(DiffHeader { path, previous: previous.clone(), version: version.clone(), before_size, after_size, body: last + 1 })
+}
+
 pub fn diff(snapshot: Snapshot, version: str) -> str {
     let Snapshot { path, previous, before, after } = snapshot
     let old = std.bytes.of_str(before)
     let fresh = std.bytes.of_str(after)
     let title = std.json.encode(path)
-    let out = "--- $title  $previous  (${before.len()} 字节)\n+++ $title  $version  (${after.len()} 字节)\n"
+    let out = diff_line("---", title, previous, before.len())
+    out.push(diff_line("+++", title, version, after.len()))
     if before == after {
         out.push(if previous == "new" { "新建空文件\n" } else { "内容相同\n" })
         return move out

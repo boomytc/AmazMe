@@ -462,6 +462,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
             s.voice.pending_cmd = .None
         }
         if move responses.try_recv() is .Ok(message) {
+            let previous_review = s.conversation.panel == "review"
             let previous_terminal = visible_terminal_ticket(s)
             let previous_dialog = s.plugin_ui.dialog.ticket
             match move message {
@@ -490,7 +491,8 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
                     if has_plugin_dialog(s) && !owner.is_none() { s.plugin_ui.dialog.origin = owner }
                 }
             }
-            if previous_terminal != visible_terminal_ticket(s) || previous_dialog != s.plugin_ui.dialog.ticket {
+            if previous_terminal != visible_terminal_ticket(s) || previous_dialog != s.plugin_ui.dialog.ticket ||
+                (previous_review && s.conversation.panel.is_empty() && s.focus_on_open) {
                 let _ = runner.send(mut s, ui.app.MAIN, Msg.Tick, update)
             }
             runner.invalidate_all()

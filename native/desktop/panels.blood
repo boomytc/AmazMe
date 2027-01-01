@@ -1755,48 +1755,61 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
 
 priv fn decision(c: agent.Session, p: agent.Call, op: str) -> Msg {
     chat(.Command { request: agent.Request { op: op.clone(), session: c.id.clone(), expected: c.run.clone(),
-        call: p.id.clone(), seal: p.seal.clone() } })
+        branch: c.branch.clone(), call: p.id.clone(), seal: p.seal.clone() } })
 }
 
 priv fn inspect_call(c: agent.Session, p: agent.Call) -> Msg {
     chat(.Review { session: c.id.clone(), run: c.run.clone(), call: p.id.clone(), seal: p.seal.clone() })
 }
 
+priv fn reviewing_patch(p: agent.Call) -> bool {
+    p.name == "revise" || p.name == "edit" || p.name == "write" || p.name == "undo" || p.name == "integrate"
+}
+
+priv fn review_pages(p: agent.Call) -> u64 {
+    if reviewing_patch(p) { pages(p.arguments) } else { std.num.max(pages(p.preview), pages(p.arguments)) }
+}
+
 priv fn review(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session, p: agent.Call) {
     let unknown = c.phase == "unknown"
-    let disabled = !s.online || composing(s.note) || blocked(s)
-    panel_title(mut v, t, if unknown { "需要核实执行结果" } else { "核对工具请求" })
-    let file = p.name == "revise" || p.name == "edit" || p.name == "write" || p.name == "undo" || p.name == "integrate"
-    let pages_total = if file { pages(p.arguments) } else { std.num.max(pages(p.preview), pages(p.arguments)) }
+    let disabled = review_disabled(s, c)
+    let file = reviewing_patch(p)
+    let pages_total = review_pages(p)
     let index = std.num.min(pages_total - 1, s.conversation.preview_page)
+    review_keys(s, mut v, p, index)
+    let header: Option<agent.DiffHeader> = if file && index == 0 { review_header(p, c.branch) } else { .None }
+    let tool = match p.name {
+        "edit" => "修改文件"
+        "revise" => "手动编辑文件 · 仅在本机写入"
+        "write" => "写入文件"
+        "bash" => "执行 Bash 命令"
+        "undo" => "恢复文件 · 核对本次逆向差异"
+        "isolate" => "创建独立 Git 工作树"
+        "integrate" => "整合作者文件 · 核对单文件差异"
+        _ => p.name.clone()
+    }
+    let title = if unknown { "需要核实执行结果" } else if header.is_some() { tool.clone() } else { "核对工具请求" }
+    panel_title(mut v, t, title)
     if pages_total > 1 {
         v.row("preview-pages", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            let title = if file && !p.preview.is_empty() && index > 0 { "原始参数（差异见首段）" } else if file { "原始参数" } else { "操作预览" }
+            let title = if file && !p.preview.is_empty() {
+                if index == 0 { "差异与原始参数" } else { "原始参数（差异见首段）" }
+            } else if file { "原始参数" } else { "操作预览" }
             line(mut v, "part", "$title   第 ${index + 1} / $pages_total 段", t.muted, 13.0, false)
             icon_button(mut v, "before", .ChevronLeft, "上一段", t, bloodlineui.Action { height: 28.0, disabled: index == 0 },
-                chat(.PreviewPage { index: index.saturating_sub(1) }))
+                chat(.PreviewPage { owner: review_owner(p, index), index: index.saturating_sub(1) }))
             icon_button(mut v, "after", .ChevronRight, "下一段", t, bloodlineui.Action { height: 28.0, disabled: index + 1 >= pages_total },
-                chat(.PreviewPage { index: index + 1 }))
+                chat(.PreviewPage { owner: review_owner(p, index), index: index + 1 }))
         }
     }
     v.scroll("review:${p.id}:${p.seal}:$index", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
-        let tool = match p.name {
-            "edit" => "修改文件"
-            "revise" => "手动编辑文件 · 仅在本机写入"
-            "write" => "写入文件"
-            "bash" => "执行 Bash 命令"
-            "undo" => "恢复文件 · 核对本次逆向差异"
-            "isolate" => "创建独立 Git 工作树"
-            "integrate" => "整合作者文件 · 核对单文件差异"
-            _ => p.name.clone()
-        }
-        section(mut v, "tool", tool, t)
-        body_text(mut v, "folder", c.folder, t)
+        if header.is_none() || unknown { section(mut v, "tool", tool, t) }
+        if header.is_none() { body_text(mut v, "folder", c.folder, t) }
         if unknown { body_text(mut v, "reason", "本次操作的结果尚未确认。请先核对实际文件，再记录结论。", t) }
         // File paging advances only the raw arguments. A new scroll pane
         // should not repeat the entire diff above each subsequent page.
         if file {
-            if index == 0 && !p.preview.is_empty() { authoritative_diff(s, mut v, p.preview, t) }
+            if index == 0 && !p.preview.is_empty() { authoritative_diff(s, mut v, c, p, header, t) }
         } else if !p.preview.is_empty() && index < pages(p.preview) {
             section(mut v, "preview-title", "操作预览", t)
             sample(mut v, "preview", page_text(p.preview, index), t)
@@ -1810,11 +1823,14 @@ priv fn review(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Ses
         if unknown {
             line(mut v, "hint", "记录结果后才能继续。", t.warning, 13.0, true)
             bloodlineui.action(mut v, "resolve", "填写核实结果", t, bloodlineui.Action { disabled }, chat(.Intent { name: "resolve" }))
+            review_no_repeat(mut v)
         } else {
             line(mut v, "hint", "仅对本次请求有效", t.muted, 13.0, false)
             bloodlineui.action(mut v, "deny", "拒绝", t, bloodlineui.Action { disabled }, decision(c, p, "deny"))
+            review_no_repeat(mut v)
             bloodlineui.action(mut v, "approve", "允许一次", t,
                 bloodlineui.Action { disabled: disabled || (p.preview.is_empty() && p.arguments.is_empty()) }, decision(c, p, "approve"))
+            review_no_repeat(mut v)
         }
     }
 }

@@ -1,0 +1,53 @@
+namespace desktop
+
+priv fn opened_delivery() -> State {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", seq: 12, phase: "done" })
+    s.conversation.viewport = 600.0
+    s.conversation.viewport_h = 520.0
+    let c = agent.Change {
+        path: "packages/workspace/client/features/settings/权限与来源/平台一/ReviewInstructions.md", ..output_fixture()
+    }
+    act(mut s, browse(.Open { tab: "artifacts" }))
+    inspected_reply(mut s, agent.Reply { status: "ok", changes: [c.clone()], seq: 12 })
+    act(mut s, delivery(.Show { id: c.id }))
+    inspected_reply(mut s, agent.Reply { status: "ok", changes: [c.clone()], content: "content", next: 7 })
+    move s
+}
+
+test "unregister prompts keep the snapshot stable and only a separate explicit confirmation removes its registration" {
+    let s = opened_delivery()
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let body = ui.key("root").child("body")
+    let unlist = body.child("artifact-actions").child("unlist")
+    let prompt = body.child("confirm-unlist")
+    let source = box(scene, body.child("source"))
+    let start = box(scene, unlist)
+    let c = output_fixture()
+    for key in [ui.KeyIn.Escape, .Enter] {
+        click(mut scene, mut s, unlist)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert box(scene, body.child("source")) == source
+        assert box(scene, prompt.child("confirm")).y >= start.y + start.h
+        assert history_line(scene, body.child("confirm-path").child("target")).contains("ReviewInstructions.md")
+        assert history_line(scene, prompt.child("question")).contains("原文件")
+        assert scene.focused() == prompt.child("keep")
+        act(mut s, delivery(.Remove { id: c.id, version: c.version.clone() }))
+        assert s.inspector.outputs.confirm == c.id && s.conversation.plan.is_none()
+        scene.input(mut s, .Key { key })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.inspector.outputs.confirm == 0 && scene.focused() == unlist
+        assert s.inspector.preview.raw == "content" && s.conversation.plan.is_none()
+    }
+    click(mut scene, mut s, unlist)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Tab })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == prompt.child("confirm")
+    scene.input(mut s, .Key { key: .Enter })
+    assert s.conversation.plan is .Some(req) && req.op == "unregister" && req.change == c.id && req.session == "s"
+    assert s.inspector.preview.raw == "content" && s.book.outgoing.is_none()
+}
