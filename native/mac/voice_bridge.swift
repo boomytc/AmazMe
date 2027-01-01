@@ -4,6 +4,7 @@
 import Foundation
 import AVFoundation
 import Speech
+import Darwin
 
 struct ProbeResult: Encodable {
     let ok: Bool
@@ -154,16 +155,42 @@ func transcribeFile(wavPath: String, localeId: String) -> TranscribeResult {
     return runAppleOfflineASR(wavPath: wavPath, localeId: localeId)
 }
 
-func runRecord(maxSeconds: Int, localeId: String) -> Int32 {
+// The desktop owns a private directory for the lifetime of its helper.
+// Exclusive creation also protects standalone callers from overwriting a file.
+func reserveRecording(in directory: String?) -> (URL, Int32)? {
+    let base: URL
+    let name: String
+    if let directory {
+        base = URL(fileURLWithPath: directory, isDirectory: true)
+        guard directory.hasPrefix("/"), base.lastPathComponent.hasPrefix("amazme-voice-") else { return nil }
+        name = "recording.wav"
+    } else {
+        base = FileManager.default.temporaryDirectory
+        name = "amazme-voice-\(UUID().uuidString).wav"
+    }
+    let dir = Darwin.open(base.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+    guard dir >= 0 else { return nil }
+    let fd = Darwin.openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { Darwin.close(dir); return nil }
+    Darwin.close(fd)
+    return (base.appendingPathComponent(name), dir)
+}
+
+func runRecord(maxSeconds: Int, localeId: String, directory: String?) -> Int32 {
     let clampedMax = max(1, min(maxSeconds, 300))
     let status = AVCaptureDevice.authorizationStatus(for: .audio)
     if status == .denied || status == .restricted {
         emitJSON(FinalFrame(kind: "final", ok: false, engine: "none", text: "", error: "麦克风权限被拒绝，请在系统设置中授权 AmazMe。"))
         return 1
     }
-    let tmpDir = NSTemporaryDirectory()
-    let wavURL = URL(fileURLWithPath: tmpDir).appendingPathComponent("amazme-voice-\(ProcessInfo.processInfo.processIdentifier)-\(Int(Date().timeIntervalSince1970)).wav")
-    defer { try? FileManager.default.removeItem(at: wavURL) }
+    guard let (wavURL, folder) = reserveRecording(in: directory) else {
+        emitJSON(FinalFrame(kind: "final", ok: false, engine: "none", text: "", error: "无法创建录音临时文件。"))
+        return 1
+    }
+    defer {
+        _ = Darwin.unlinkat(folder, wavURL.lastPathComponent, 0)
+        Darwin.close(folder)
+    }
 
     let engine = AVAudioEngine()
     let inputNode = engine.inputNode
@@ -292,7 +319,12 @@ case "record":
     if let idx = args.firstIndex(of: "--max-seconds"), idx + 1 < args.count, let v = Int(args[idx + 1]) {
         maxSec = v
     }
-    exit(runRecord(maxSeconds: maxSec, localeId: localeId))
+    var directory: String?
+    if let idx = args.firstIndex(of: "--capture-dir") {
+        guard idx + 1 < args.count else { exit(2) }
+        directory = args[idx + 1]
+    }
+    exit(runRecord(maxSeconds: maxSec, localeId: localeId, directory: directory))
 default:
     emitJSON(TranscribeResult(ok: false, engine: "none", text: "", error: "unknown command: \(cmd)"))
     exit(2)

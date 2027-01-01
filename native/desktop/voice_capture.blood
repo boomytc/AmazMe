@@ -1,0 +1,30 @@
+namespace desktop
+
+// The helper can be terminated immediately after its final frame, on Escape
+// or on quit. Keep a handle to this capture until the child has been reaped.
+priv fn open_voice_capture(base: str) -> (str, std.os.DirFd, std.os.DirFd)
+    needs { std.sys.Random, std.os.Libc } fails { std.os.Errno } {
+    if !base.starts_with("/") { fail std.os.Errno { code: std.os.EINVAL } }
+    let nonce = std.sys.Random.bytes(16)?
+    let name = "amazme-voice-${std.enc.hex_str(nonce.view_of())}"
+    let parent = std.os.DirFd.open_dir(base)?
+    errdefer std.os.DirFd.close_quiet(move parent)
+    parent.mkdir_at_bytes(name, 0o700)?
+    let dir = parent.open_dir_at_nofollow(name)?
+    (move name, move parent, move dir)
+}
+
+priv fn close_voice_capture(name: str, move parent: std.os.DirFd, move dir: std.os.DirFd)
+    needs { std.os.Libc } {
+    defer std.os.DirFd.close_quiet(move parent)
+    defer std.os.DirFd.close_quiet(move dir)
+    // Unlink one known file through the held directory. Never enumerate the
+    // temporary root or recursively remove unrelated entries.
+    dir.unlink_at("recording.wav", 0) catch { std.os.Errno { code } => if code != std.os.ENOENT { return } }
+    let held = dir.borrow().fstat() catch { std.os.Errno { .. } => return }
+    let found = parent.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => return }
+    let id = std.sys.stat_meta(held).file_id()
+    if id.is_some() && id == std.sys.stat_meta(found).file_id() {
+        parent.unlink_at(name, std.os.AT_REMOVEDIR) catch { std.os.Errno { .. } => return }
+    }
+}

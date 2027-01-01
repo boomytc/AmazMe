@@ -16,6 +16,7 @@ priv fn export_texts(book: Book, path: str) -> bool needs { std.sys.Fs } {
     for d in book.drafts {
         entries.push(RescuedText { name: d.key.clone(), text: d.note.clone(), images: draft_image_metadata(d) })
     }
+    for d in book.voice_drafts { entries.push(RescuedText { name: "${d.key} · 语音稿", text: d.text.clone() }) }
     for d in book.edits {
         entries.push(RescuedText { name: "${d.target.session}/${d.target.branch}/${d.target.path}", text: d.text.clone() })
     }
@@ -50,7 +51,7 @@ priv fn rescue_drafts(mut s: State) -> bool needs { ui.desktop.Host, std.sys.Fs 
 
 priv fn settings_only(s: State) -> bool {
     s.safety.closing && !waiting_for_receipt(s.book) && s.book.drafts.is_empty() && s.book.edits.is_empty() &&
-        s.note.doc.len() == 0 && !composing(s.note) && s.buffer.is_none()
+        s.book.voice_drafts.is_empty() && s.note.doc.len() == 0 && !composing(s.note) && s.buffer.is_none()
 }
 
 priv fn draft_action(mut s: State, action: DraftAction) {
@@ -76,7 +77,7 @@ priv fn draft_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let shade = v.style(ui.Style { overlay: true, blocks_input: true, transition: .Snap,
         bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.52 } else { 0.22 })) })
     let panel = v.style(glass_dialog_style(s, t))
-    let files = !s.book.drafts.is_empty() || !s.book.edits.is_empty()
+    let files = !s.book.drafts.is_empty() || !s.book.edits.is_empty() || !s.book.voice_drafts.is_empty()
     let can_export = files && !waiting_for_receipt(s.book)
     v.col("save-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
         v.col("save", ui.Box { w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>

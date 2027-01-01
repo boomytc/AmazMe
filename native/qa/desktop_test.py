@@ -1184,6 +1184,10 @@ def voice_controls(bindir):
         bridge = lab.bin / "amazme-voice"
         bridge.unlink(missing_ok=True)
         bridge.write_text("""#!/bin/sh
+test "$4" = --capture-dir || exit 2
+case "$5" in "$TMPDIR"/amazme-voice-*) ;; *) exit 2 ;; esac
+echo placeholder > "$5/recording.wav" || exit 2
+echo "$5" > "$HOME/voice-path"
 echo '{"kind":"level","elapsed_s":4,"rms":0.2}'
 read -r action || exit 0
 test "$action" = stop || exit 1
@@ -1191,25 +1195,39 @@ while ! test -e "$HOME/finish-voice" ; do /bin/sleep 0.05 ; done
 echo '{"kind":"final","ok":true,"engine":"test","text":"口述草稿"}'
 """)
         bridge.chmod(0o700)
+
+        def active_capture():
+            slot = Path((lab.root / "voice-path").read_text().strip())
+            assert slot.parent == lab.root and (slot / "recording.wav").is_file()
+            return slot
+
         ui = Workbench(lab)
         with ui.open("--folder", lab.folder, "--width", "1120", isolated=True):
             ui.visible("离线语音输入")
             ui.act("press", "离线语音输入")
             ui.visible("0:04", "完成录音", "取消录音")
+            first = active_capture()
             labels = ui.labels()
             assert "停止录音" not in labels and "离线语音输入" not in labels
             ui.act("escape")
             ui.visible("离线语音输入")
+            until(lambda: not first.exists(), "cancelled capture cleaned")
             assert not ui.drafts()
             ui.act("press", "离线语音输入")
             ui.visible("0:04")
+            second = active_capture()
             ui.act("press", "完成录音")
             ui.visible("正在离线识别…", "取消识别")
             assert "离线语音输入" not in ui.labels()
             (lab.root / "finish-voice").touch()
             until(lambda: ui.drafts() == ["口述草稿"], "voice result inserted once")
             ui.visible("离线语音输入")
-    print("ok • synthetic audio bridge, single finish, Escape and transcribed draft")
+            until(lambda: not second.exists(), "completed capture cleaned")
+            ui.act("press", "离线语音输入")
+            ui.visible("0:04")
+            last = active_capture()
+        assert not last.exists(), "closing the window left its recording behind"
+    print("ok • synthetic voice, single finish, Escape, transcribed draft and private capture cleanup")
 
 
 def task_controls(bindir):

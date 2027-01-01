@@ -109,6 +109,9 @@ priv fn session_has_draft(s: State, session_id: str) -> bool {
         return true
     }
     let chat_prefix = "chat:$session_id:"
+    if s.book.chat {
+        for item in s.book.voice_drafts { if item.session == session_id { return true } }
+    }
     let int_prefix = "integrate:$session_id:"
     let handoff_prefix = "handoff-branch:$session_id:"
     for d in s.book.drafts {

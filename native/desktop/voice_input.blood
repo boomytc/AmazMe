@@ -14,6 +14,11 @@ priv enum VoiceEvent {
     Final { generation: u64, ok: bool, engine: str, text: str, error: str }
 }
 
+// Uninserted final text belongs to the local book only. It is separate from
+// Draft.note, which can feed composer.draft subscriptions and send requests.
+@derive(std.Json)
+priv struct VoiceDraft { key: str, session: str, root: str, text: str }
+
 /// Offline local voice input state (16kHz PCM + controlled external ASR child + pure Blood ITN).
 /// Strictly uses AmazMe-owned config/env, never reads Pi paths.
 /// Pressing Escape cancels ONLY recording and never aborts an active session run.
@@ -21,11 +26,13 @@ priv struct VoiceInputState {
     phase: VoicePhase = .Idle
     generation: u64 = 0
     draft: str = ""
+    root: str = ""
     elapsed_s: u64 = 0
     proofread_enabled: bool = false
     asr_available: bool = true
     engine: str = ""
     start_rev: u64 = 0
+    start_selection: ui.doc.Selection = ui.doc.Selection {}
     levels: Vec<u64> = []
     pending_cmd: Option<VoiceCmd> = .None
     pending_candidate: str = ""
@@ -42,6 +49,11 @@ priv fn toggle_voice_recording(mut voice: VoiceInputState) -> bool {
         voice.pending_candidate = ""
         voice.manual_edit_conflict = false
         voice.pending_cmd = .Some(.Start { generation: voice.generation })
+    } else if voice.pending_cmd is .Some(.Start { .. }) {
+        // Both toggles arrived before the worker took the first command.
+        // Withdraw the start, since a lone Stop cannot produce a transcript.
+        voice.pending_cmd = .None
+        voice.phase = .Idle
     } else {
         voice.phase = .Recognizing
         voice.pending_cmd = .Some(.Stop)
@@ -104,13 +116,71 @@ priv fn voice_available(s: State) -> bool {
         can_complete(s) && !completing(s) && !composing(s.note)
 }
 
+priv fn voice_holds_draft(voice: VoiceInputState) -> bool {
+    voice.phase != .Idle || voice.manual_edit_conflict
+}
+
+// A session already owns its branch. A first draft also needs the identity
+// of the selected project, since a directory can be replaced at the same path.
+priv fn voice_root(book: Book) -> str {
+    if book.session.is_empty() && book.folder == book.selection.folder { book.selection.root.clone() } else { "" }
+}
+
+priv fn voice_destination_matches(s: State) -> bool {
+    s.voice.draft == draft_key(s.book) && s.voice.root == voice_root(s.book)
+}
+
+priv fn forget_voice_candidate(mut s: State) {
+    if s.voice.manual_edit_conflict {
+        let key = s.voice.draft.clone()
+        let root = s.voice.root.clone()
+        s.book.voice_drafts.retain(|d: VoiceDraft| -> bool { d.key != key || d.root != root })
+        s.dirty = true
+    }
+    s.voice.pending_candidate = ""
+    s.voice.manual_edit_conflict = false
+}
+
+priv fn voice_can_insert(s: State) -> bool {
+    voice_destination_matches(s) && can_complete(s) && !composing(s.note) && !completing(s) &&
+        !s.note.drag && !s.side_search.focused && !has_open_popover(s) && !s.context_menu.open &&
+        !s.safety.closing && !connection_alert(s) && s.confirm.is_none() && s.creation.is_none() &&
+        !s.bg_terminals.reader.open && !showing_plugin_terminal(s) && !has_plugin_dialog(s)
+}
+
+priv fn insert_voice_candidate(mut s: State) {
+    if s.voice.pending_candidate.is_empty() || !voice_can_insert(s) { return }
+    // Explicit insertion uses the live caret and never removes selected prose.
+    let selected = s.note.selected
+    let rev = s.note.doc.rev()
+    let text = s.voice.pending_candidate.clone()
+    s.note.selected = cursor(selected.caret)
+    add_text(mut s, text)
+    if s.note.doc.rev() == rev {
+        s.note.selected = selected
+        s.voice.manual_edit_conflict = true
+        return
+    }
+    remember(mut s)
+    forget_voice_candidate(mut s)
+}
+
 // Switching destinations must not allow a late recognizer result into a different draft.
 priv fn sync_voice_destination(mut s: State) {
-    if s.voice.phase == .Idle && !s.voice.manual_edit_conflict { return }
-    if s.voice.draft != draft_key(s.book) {
+    if !voice_holds_draft(s.voice) && s.book.voice_drafts.is_empty() { return }
+    if !voice_destination_matches(s) {
         let _ = cancel_voice_on_escape(mut s.voice)
+        s.voice.draft = draft_key(s.book)
+        s.voice.root = voice_root(s.book)
         s.voice.pending_candidate = ""
         s.voice.manual_edit_conflict = false
+        for draft in s.book.voice_drafts {
+            if draft.session != s.book.session || draft.key != s.voice.draft ||
+                draft.root != s.voice.root || draft.text.trim().is_empty() { continue }
+            s.voice.pending_candidate = draft.text.clone()
+            s.voice.manual_edit_conflict = true
+            break
+        }
     } else if !s.conversation.panel.is_empty() || s.buffer.is_some() || s.nav {
         let _ = cancel_voice_on_escape(mut s.voice)
     }
@@ -132,12 +202,17 @@ priv fn voice_event(mut s: State, move event: VoiceEvent) {
                     else if ok { "未识别到语音，请重试。" } else { "离线语音识别失败。" }
                 return
             }
-            let edited = s.note.doc.rev() != s.voice.start_rev || composing(s.note) || !can_complete(s)
-            if finalize_voice_text(mut s.voice, text, edited) == "ready" && !s.voice.pending_candidate.is_empty() {
-                let clean = s.voice.pending_candidate.clone()
-                add_text(mut s, clean)
-                remember(mut s)
-                s.voice.pending_candidate = ""
+            let changed = !s.note.focused || s.note.doc.rev() != s.voice.start_rev ||
+                s.note.selected != s.voice.start_selection || s.note.selected.anchor != s.note.selected.caret ||
+                !voice_can_insert(s)
+            if finalize_voice_text(mut s.voice, text, changed) == "ready" { insert_voice_candidate(mut s) }
+            if s.voice.manual_edit_conflict {
+                // A pending candidate prevents another capture for its owner.
+                s.book.voice_drafts.push(VoiceDraft {
+                    key: s.voice.draft.clone(), session: s.book.session.clone()
+                    root: s.voice.root.clone(), text: s.voice.pending_candidate.clone()
+                })
+                s.dirty = true
             }
         }
     }
@@ -194,8 +269,11 @@ priv fn voice_bar_view(s: State, voice: VoiceInputState, mut v: ui.View<Msg>, t:
             gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 5.0)
             style: v.style(glass_inner_card_style(s, t, false))
         }) { mut v =>
-            line(mut v, "text", "语音稿：${short(voice.pending_candidate, 48)}", t.text, 12.0, false)
-            icon_button(mut v, "insert", .Plus, "插入草稿", t, bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.VoiceInsert))
+            line(mut v, "text", "发送前请插入或丢弃语音稿 · ${short(voice.pending_candidate, 60)}", t.text, 12.0, false)
+            v.describe_live_polite()
+            hint_for(mut v, voice.pending_candidate, t)
+            bloodlineui.action(mut v, "insert", "插入光标处", t,
+                bloodlineui.Action { height: 24.0, disabled: !voice_can_insert(s) }, control(.VoiceInsert))
             icon_button(mut v, "copy", .Copy, "复制识别稿", t, bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.VoiceCopy))
             icon_button(mut v, "discard", .Trash, "丢弃识别稿", bloodlineui.Theme { text: t.danger, ..t }, bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.VoiceDiscard))
         }

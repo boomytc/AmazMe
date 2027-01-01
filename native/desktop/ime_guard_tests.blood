@@ -1,0 +1,106 @@
+namespace desktop
+
+priv fn ime_text(mut s: State, value: str, stamp: u64) {
+    let .Send(msg) = note_input(ui.InputEvent { kind: .Text { text: value.clone() }, x: 0.0, y: 0.0,
+        rect: ui.Rect.new(0.0, 0.0, 1.0, 1.0), mods: ui.Mods {}, time_ns: stamp }) else { assert false; return }
+    act(mut s, msg)
+}
+
+priv fn ime_candidate(mut s: State, separate: bool) {
+    act(mut s, .Compose { text: "ni", stamp: 100_000_000 })
+    act(mut s, .Return { mods: ui.Mods {}, stamp: 155_000_000 })
+    assert composing(s.note) && !blocked(s)
+    if separate { act(mut s, .Compose { text: "", stamp: 200_000_000 }) }
+    ime_text(mut s, "你", 200_000_000)
+    assert !composing(s.note) && s.note.doc.text() == "你"
+}
+
+test "both IME commit orders protect only the first trailing plain Return through 40 ms" {
+    for separate in [true, false] {
+        for age in [0u64, 5_000_000, 40_000_000, 40_000_001] {
+            let s = chat_demo()
+            ime_candidate(mut s, separate)
+            act(mut s, .Return { mods: ui.Mods {}, stamp: 200_000_000 + age })
+            if age <= 40_000_000 {
+                assert !blocked(s) && s.note.doc.text() == "你"
+                act(mut s, .Return { mods: ui.Mods {}, stamp: 200_000_001 + age })
+            }
+            assert s.conversation.plan is .Some(req) && req.op == "send" && req.text == "你"
+        }
+    }
+}
+
+test "new text, navigation and explicit modified Return release the IME guard immediately" {
+    for next in ["text", "move", "shift", "cmd", "blur"] {
+        let s = chat_demo()
+        ime_candidate(mut s, true)
+        if next == "text" { ime_text(mut s, "！", 203_000_000) }
+        if next == "move" { act(mut s, .Edit { key: .Left, mods: ui.Mods {} }) }
+        if next == "blur" { act(mut s, .Blur); act(mut s, .Focus) }
+        let mods = ui.Mods { shift: next == "shift", cmd: next == "cmd" }
+        act(mut s, .Return { mods, stamp: 205_000_000 })
+        if next == "shift" {
+            assert !blocked(s) && s.note.doc.text() == "你\n"
+        } else {
+            assert s.conversation.plan is .Some(req) && req.text == (if next == "text" { "你！" } else { "你" })
+        }
+    }
+}
+
+test "an atomic composed commit cannot send the draft or pick a completion in the same keystroke" {
+    for slash in [false, true] {
+        let s = slash_state()
+        let scene = ui.Scene.open<Msg>(4096, 1120.0, 760.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let note = ui.key("root").child("body").child("composer").child("note")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, note)
+        if slash { act(mut s, .Typed { value: "/" }); slash_resource(mut s) }
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Preedit { text: "fu", cursor_end: 2 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert composing(s.note)
+        scene.input(mut s, .Commit { text: "复核", composed: true })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Key { key: .Enter })
+        assert !blocked(s) && s.note.doc.text() == (if slash { "/复核" } else { "复核" })
+        assert completing(s) == slash
+    }
+}
+
+priv fn ime_key_up(mut s: State) {
+    let .Send(msg) = note_input(ui.InputEvent { kind: .KeyUp { key: .Enter }, x: 0.0, y: 0.0,
+        rect: ui.Rect.new(0.0, 0.0, 1.0, 1.0), mods: ui.Mods {}, time_ns: 10 }) else { assert false; return }
+    act(mut s, msg)
+}
+
+test "a released confirmation key cannot consume the next Enter, even if key up preceded the commit" {
+    for order in ["before", "cleared", "after"] {
+        let s = chat_demo()
+        act(mut s, .Compose { text: "hao", stamp: 1 })
+        if order == "before" { ime_key_up(mut s) }
+        act(mut s, .Compose { text: "", stamp: 10 })
+        if order == "cleared" { ime_key_up(mut s) }
+        ime_text(mut s, "好", 10)
+        if order == "after" { ime_key_up(mut s) }
+        act(mut s, .Return { mods: ui.Mods {}, stamp: 11 })
+        assert s.conversation.plan is .Some(req) && req.text == "好"
+    }
+}
+
+test "the file editor shares IME protection without adding a stray line or dropping a deliberate newline" {
+    let s = read_buffer("source")
+    let token = begin_edit(mut s)
+    act(mut s, file_action(token, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }))
+    act(mut s, file_action(token, .Mark { text: "pin", stamp: 1 }))
+    act(mut s, file_action(token, .Type { text: "拼", stamp: 5 }))
+    act(mut s, file_action(token, .Newline { stamp: 6 }))
+    assert s.book.edits[0].text == "拼"
+    act(mut s, file_action(token, .Mark { text: "yin", stamp: 7 }))
+    act(mut s, file_action(token, .Mark { text: "", stamp: 8 }))
+    act(mut s, file_action(token, .Type { text: "音", stamp: 8 }))
+    act(mut s, file_action(token, .Newline { stamp: 9, mods: ui.Mods { shift: true } }))
+    assert s.book.edits[0].text == "拼音\n" && s.conversation.plan.is_none()
+}

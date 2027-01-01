@@ -307,7 +307,7 @@ priv fn voice_binary() -> Option<str> needs { std.sys.Process, std.sys.Fs } {
 }
 
 priv fn voice_worker(cmds: std.sync.Channel<VoiceCmd>, events: std.sync.Channel<VoiceEvent>)
-    needs { std.sys.Process, std.sys.Fs } {
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.os.Libc } {
     loop {
         let cmd = cmds.recv() catch { std.sync.ChannelClosed {} => return }
         let generation = match cmd { .Start { generation } => generation, _ => continue }
@@ -315,8 +315,16 @@ priv fn voice_worker(cmds: std.sync.Channel<VoiceCmd>, events: std.sync.Channel<
             let _ = events.send(.Final { generation, ok: false, engine: "none", text: "", error: "未找到 amazme-voice 原生采音桥。" })
             continue
         }
+        let base = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+        let (name, parent, dir) = open_voice_capture(base) catch {
+            std.os.Errno { .. } => {
+                let _ = events.send(.Final { generation, ok: false, engine: "none", text: "", error: "无法创建录音临时目录。" })
+                continue
+            }
+        }
+        defer close_voice_capture(name, move parent, move dir)
         let spec = std.sys.command(exe)
-        spec.args = ["record", "--max-seconds", "300"]
+        spec.args = ["record", "--max-seconds", "300", "--capture-dir", std.path.join(base, name)]
         let opts = std.sys.SpawnOptions.piped()
         opts.stderr = .Null
         opts.own_group = true

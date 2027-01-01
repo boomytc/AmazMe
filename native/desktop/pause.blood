@@ -8,7 +8,7 @@ priv fn continue_run(mut s: State, session: str, run: str, ticket: str, note: bo
         session != c.id || c.run != run || c.pause_id != ticket { return }
     let req = agent.Request { op: "resume", session: c.id.clone(), expected: c.run.clone(), call: c.pause_id.clone() }
     if note {
-        if generation != s.book.generation || std.text.trim(s.note.doc.text()).is_empty() ||
+        if voice_holds_draft(s.voice) || generation != s.book.generation || std.text.trim(s.note.doc.text()).is_empty() ||
             s.note.doc.len() > PROMPT_BYTES { return }
         if has_draft_images(s.media_preview) { s.notice = "图片仅支持普通消息，直接继续会保留草稿。"; return }
         if !s.note.references.is_empty() { s.notice = "会话引用仅支持普通消息，直接继续会保留草稿。"; return }
@@ -38,7 +38,7 @@ priv fn pause_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: a
     if composing(s.note) {
         icon_button(mut v, "cancel", .Close, "取消拼写", t, bloodlineui.Action { kind: .Ghost }, Msg.CancelMark)
     } else {
-        if typed && !images && !references {
+        if typed && !images && !references && !voice_holds_draft(s.voice) {
             let signal = run_control(s, "signal", true)
             bloodlineui.action(mut v, signal, "发送并继续", t,
                 bloodlineui.Action { disabled: disabled || s.note.doc.len() > PROMPT_BYTES },

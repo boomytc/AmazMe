@@ -103,6 +103,7 @@ priv fn apply_sidebar_ack(mut s: State, req: agent.Request, reply: agent.Reply) 
     let sid = req.session
     match req.op {
         "delete" => {
+            if !sid.is_empty() { s.book.voice_drafts.retain(|draft: VoiceDraft| -> bool { draft.session != sid }) }
             s.book.right_tabs.retain(|tabs: RightTabs| -> bool { tabs.session != sid })
             s.places.retain(|place: ReadingPlace| -> bool { place.session != sid })
             s.conversation.sessions.retain(|row: agent.Session| -> bool { row.id != sid })
@@ -336,6 +337,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
         if composing(s.note) { s.cancel_ime = true }
         s.book.branch = current.branch.clone()
         restore_draft(mut s)
+        sync_voice_destination(mut s)
         s.conversation.prompt_cursor = .None
         s.focus_on_open = true
         s.conversation.tail = true

@@ -253,7 +253,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
     let context = ordinary && !local_command && !in_ime && ext_enabled(s, "amazme.context-monitor")
     let refs = ordinary && !in_ime && !s.note.references.is_empty()
     let detach = ordinary && !in_ime && !active && attached(s) > 0
-    let followup = ordinary && !in_ime && !pending && active && !has_draft_images(s.media_preview) &&
+    let followup = ordinary && !in_ime && !pending && active && !voice_holds_draft(s.voice) && !has_draft_images(s.media_preview) &&
         s.note.references.is_empty() && !s.note.doc.text().trim().is_empty() &&
         choice.is_none() && s.conversation.view is .Some(c) && c.pause_id.is_empty() && c.run != c.plan && c.budget > 0
     let hint = if pending { "等待确认" } else if in_ime { "正在输入" } else { "" }
@@ -368,6 +368,8 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
                 bloodlineui.Action { kind: .Primary, disabled }, move action, "$shortcut · 运行扩展命令")
         } else if active || ordinary {
             let shortcut = if active { "⌘." }
+                else if s.voice.phase != .Idle { "请等待语音识别完成或取消录音" }
+                else if s.voice.manual_edit_conflict { "请先插入或丢弃语音稿" }
                 else if refs && !reference_send_error(s).is_empty() { reference_send_error(s) }
                 else if s.book.command_enter { "⌘回车" } else { "回车发送，⇧回车换行" }
             let key = if active { run_control(s, "stop") } else { run_control(s, "send", true) }

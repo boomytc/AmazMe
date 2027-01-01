@@ -176,6 +176,7 @@ test "the send shortcut preference persists without changing composition or loca
     scene.input(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
     assert s.note.doc.len() == 0 && s.conversation.plan.is_none()
     scene.input(mut s, .Commit { text: "测试", composed: true })
+    ime_key_up(mut s)
     scene.input(mut s, .Key { key: .Enter })
     scene.input(mut s, .Commit { text: "第二行" })
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})

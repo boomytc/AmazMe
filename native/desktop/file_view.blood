@@ -53,12 +53,13 @@ priv fn buffer_field(b: FileBuffer, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         let mods = event.mods
         let stamp = event.time_ns
         let action: FileAction = match event.kind {
-            .Text { text } => .Type { text: text.clone() }
+            .Text { text } => .Type { text: text.clone(), stamp }
             .Composing { text, .. } => .Mark { text: text.clone(), stamp }
             .Key { key: .Escape, .. } if composing_text => .Cancel
             .Key { key: .Space, .. } if composing_text => return .Take
-            .Key { key: .Space, .. } if !mods.cmd && !mods.ctrl => .Type { text: " " }
-            .Key { key: .Enter, .. } => .Newline { stamp }
+            .Key { key: .Space, .. } if !mods.cmd && !mods.ctrl => .Type { text: " ", stamp }
+            .Key { key: .Enter, .. } => .Newline { stamp, mods }
+            .KeyUp { key: .Enter } if composing_text || !(b.field.confirmation is .None) => .EnterReleased
             .Key { key, .. } if key is .Tab | .Up | .Down || !(ui.edit_key(key, mods) is .Pass) => .Key { key, mods }
             .Down { button: .Left, .. } if !composing_text => .Point {
                 at: buffer_hit(text, rows.view_of(), first, event.x, event.y), extend: mods.shift

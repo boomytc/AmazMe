@@ -1,0 +1,176 @@
+namespace desktop
+
+// Exercise only the desktop queue. No capture helper or service is started.
+priv fn begin_dictation(mut s: State) {
+    act(mut s, .Focus)
+    act(mut s, control(.ToggleVoice))
+    assert s.voice.phase == .Recording && s.voice.pending_cmd is .Some(.Start { .. })
+    s.voice.pending_cmd = .None
+}
+
+priv fn end_dictation(mut s: State) {
+    let generation = s.voice.generation
+    voice_event(mut s, .Final { generation, ok: true, engine: "synthetic", text: "识别稿", error: "" })
+}
+
+test "only an unchanged focused caret receives a transcript without an explicit insert" {
+    for change in ["none", "blur", "select", "move", "selected", "ime", "picker"] {
+        let s = chat_demo()
+        act(mut s, .Typed { value: "原稿" })
+        if change == "selected" { act(mut s, .Position { at: 0, extend: true }); act(mut s, .Release) }
+        begin_dictation(mut s)
+        if change == "blur" { act(mut s, .Blur) }
+        if change == "select" || change == "move" {
+            act(mut s, .Position { at: 0, extend: change == "select" })
+            act(mut s, .Release)
+        }
+        if change == "ime" { act(mut s, .Compose { text: "ni", stamp: 10 }) }
+        if change == "picker" { act(mut s, control(.ToggleModelPicker)) }
+        let at = s.note.selected
+        end_dictation(mut s)
+        assert s.voice.phase == .Idle && s.conversation.plan.is_none()
+        if change == "none" {
+            assert s.note.doc.text() == "原稿识别稿" && s.voice.pending_candidate.is_empty()
+            assert draft_for(s.book) == "原稿识别稿"
+        } else {
+            assert s.note.doc.text() == "原稿" && s.note.selected == at
+            assert s.voice.manual_edit_conflict && s.voice.pending_candidate == "识别稿"
+            assert !can_post(s)
+            act(mut s, .Start)
+            assert s.conversation.plan.is_none()
+            if change == "ime" || change == "picker" {
+                act(mut s, control(.VoiceInsert))
+                assert s.note.doc.text() == "原稿" && s.voice.pending_candidate == "识别稿"
+                if change == "ime" { assert s.note.marked == "ni" }
+            }
+        }
+    }
+}
+
+test "over-limit automatic and explicit insertion keep the entire candidate available" {
+    let s = chat_demo()
+    act(mut s, .Typed { value: std.text.repeat("x", PROMPT_BYTES - 1) })
+    begin_dictation(mut s)
+    let generation = s.book.generation
+    end_dictation(mut s)
+    assert !s.notice.is_empty() && s.voice.manual_edit_conflict && s.voice.pending_candidate == "识别稿"
+    act(mut s, control(.VoiceInsert))
+    act(mut s, control(.VoiceCopy))
+    assert s.copy == "识别稿" && s.voice.pending_candidate == s.copy
+    assert s.note.doc.len() == PROMPT_BYTES - 1 && s.book.generation == generation
+    act(mut s, control(.VoiceDiscard))
+    assert s.voice.pending_candidate.is_empty() && voice_available(s)
+}
+
+test "dictation prevents submitting a partial draft and an unissued start can be withdrawn" {
+    let s = chat_demo()
+    act(mut s, .Typed { value: "原稿" })
+    act(mut s, control(.ToggleVoice))
+    act(mut s, control(.ToggleVoice))
+    assert s.voice.pending_cmd.is_none() && s.voice.phase == .Idle
+    begin_dictation(mut s)
+    for finish in [false, true] {
+        if finish { act(mut s, control(.ToggleVoice)); assert s.voice.phase == .Recognizing }
+        assert !can_post(s)
+        act(mut s, .Return { mods: ui.Mods {}, stamp: 1 })
+        act(mut s, .Return { mods: ui.Mods { cmd: true }, stamp: 2 })
+        act(mut s, .Start)
+        assert s.conversation.plan.is_none() && s.note.doc.text() == "原稿"
+    }
+    act(mut s, .Edit { key: .Escape, mods: ui.Mods {} })
+    end_dictation(mut s)
+    assert s.voice.phase == .Idle && s.note.doc.text() == "原稿" && can_post(s)
+}
+
+test "the microphone and recoverable transcript return focus to the composer without replacing selected prose" {
+    for size in [600.0f32, 1120.0] {
+        let s = chat_demo()
+        s.conversation.viewport = size
+        let scene = ui.Scene.open<Msg>(4096, size, if size == 600.0 { 520.0 } else { 760.0 })
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let body = ui.key("root").child("body")
+        let note = body.child("composer").child("note")
+        let mic = body.child("composer").child("commands").child("voice-btn")
+        let row = body.child("voice-conflict")
+        act(mut s, .Typed { value: "原稿" })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, mic)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == note && s.note.focused && s.voice.phase == .Recording
+        s.voice.pending_cmd = .None
+        act(mut s, .Position { at: 0, extend: true })
+        act(mut s, .Release)
+        end_dictation(mut s)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert box(scene, row.child("discard")).x + box(scene, row.child("discard")).w <= size
+        click(mut scene, mut s, row.child("insert"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == note && s.note.doc.text() == "识别稿原稿" && draft_for(s.book) == "识别稿原稿"
+        assert s.voice.pending_candidate.is_empty() && s.conversation.plan.is_none()
+    }
+}
+
+test "the voice shortcut works in the editor and leaves an open model picker alone" {
+    let s = chat_demo()
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let mods = ui.Mods { opt: true, shift: true }
+    let note = ui.key("root").child("body").child("composer").child("note")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, note)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Char { ch: 'v' }, mods })
+    assert s.voice.phase == .Recording
+    act(mut s, control(.CancelVoice))
+    s.voice.pending_cmd = .None
+    act(mut s, control(.ToggleModelPicker))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Char { ch: 'v' }, mods })
+    assert s.model_picker.open && s.voice.phase == .Idle && s.voice.pending_cmd.is_none()
+}
+
+test "finishing and cancelling remain available after the composer loses focus" {
+    let s = chat_demo()
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let bar = body.child("voice-bar")
+    begin_dictation(mut s)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    act(mut s, .Blur)
+    click(mut scene, mut s, bar.child("finish"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.voice.phase == .Recognizing && s.voice.pending_cmd is .Some(.Stop)
+    act(mut s, .Blur)
+    click(mut scene, mut s, bar.child("cancel"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.voice.phase == .Idle && s.voice.pending_cmd is .Some(.Cancel)
+    assert scene.focused() == body.child("composer").child("note")
+    end_dictation(mut s)
+    assert s.note.doc.len() == 0 && s.voice.pending_candidate.is_empty()
+}
+
+test "a concurrent run cannot consume the voice draft via queue, steer or resume with text" {
+    let s = seeded_chat(agent.Session { id: "dictation", folder: "/demo", phase: "done" })
+    act(mut s, .Typed { value: "未完成" })
+    begin_dictation(mut s)
+    s.conversation.view = .Some(agent.Session { id: "dictation", folder: "/demo", phase: "generating", run: "r" })
+    for steer in [false, true] { act(mut s, chat(.Queue { run: "r", steer })) }
+    assert s.conversation.plan.is_none()
+    let paused = agent.Session { id: "dictation", folder: "/demo", phase: "paused", run: "r", pause_id: "p" }
+    s.conversation.view = .Some(paused.clone())
+    end_dictation(mut s)
+    assert s.voice.manual_edit_conflict
+    act(mut s, resume_button(paused, s.book.generation, true))
+    assert s.conversation.plan.is_none()
+    act(mut s, resume_button(paused, s.book.generation, false))
+    assert s.conversation.plan is .Some(req) && req.op == "resume" && req.text.is_empty()
+}

@@ -1,0 +1,98 @@
+namespace desktop
+
+priv fn keep_recognized_draft(mut s: State) {
+    begin_dictation(mut s)
+    act(mut s, .Blur)
+    end_dictation(mut s)
+    assert s.voice.manual_edit_conflict && s.voice.pending_candidate == "识别稿"
+}
+
+test "a finished transcript survives closing without becoming plugin or model input" {
+    provide { std.sys.MemFs } {
+        let s = mention_demo()
+        act(mut s, .Typed { value: "原文" })
+        save_book("/book.json", mut s, 1)
+        let original = build_state_topic_json(s, "composer.draft")
+        keep_recognized_draft(mut s)
+        assert s.dirty && build_state_topic_json(s, "composer.draft") == original
+        save_book("/book.json", mut s, 2)
+        assert ready_to_close(mut s, true, 3)
+        let .Some(saved) = load_book("/book.json") else { assert false; return }
+        let restored = new_state(move saved)
+        assert restored.voice.pending_candidate == "识别稿" && restored.voice.manual_edit_conflict
+        assert restored.note.doc.text() == "原文" && build_state_topic_json(restored, "composer.draft") == original
+        assert restored.voice.pending_cmd.is_none() && restored.voice.phase == .Idle && restored.voice.engine.is_empty()
+        act(mut restored, .Start)
+        assert restored.conversation.plan.is_none() && restored.book.outgoing.is_none()
+        act(mut restored, control(.VoiceInsert))
+        assert restored.note.doc.text() == "原文识别稿" && restored.dirty
+        save_book("/book.json", mut restored, 4)
+        let .Some(clean) = load_book("/book.json") else { assert false; return }
+        assert new_state(move clean).voice.pending_candidate.is_empty()
+    }
+}
+
+test "returning to a session restores only that branch's candidate with its original draft" {
+    let s = seeded_chat(agent.Session { id: "a", folder: "/demo", phase: "done", seq: 1 })
+    keep_recognized_draft(mut s)
+    navigate(mut s, "b", "/demo")
+    assert s.voice.pending_candidate.is_empty() && session_has_draft(s, "a") && !session_has_draft(s, "b")
+    install_chat(mut s, agent.Reply { view: .Some(agent.Session { id: "b", folder: "/demo", phase: "done" }) })
+    begin_dictation(mut s)
+    act(mut s, .Typed { value: "另一份原文" })
+    let generation = s.voice.generation
+    voice_event(mut s, .Final { generation, ok: true, engine: "synthetic", text: "第二份", error: "" })
+    navigate(mut s, "a", "/demo")
+    assert s.voice.pending_candidate == "识别稿" && s.note.doc.len() == 0
+    install_chat(mut s, agent.Reply { view: .Some(agent.Session { id: "a", folder: "/demo", branch: "side", seq: 2 }) })
+    assert s.voice.pending_candidate.is_empty()
+    install_chat(mut s, agent.Reply { view: .Some(agent.Session { id: "a", folder: "/demo", branch: "main", seq: 3 }) })
+    assert s.voice.pending_candidate == "识别稿"
+    act(mut s, control(.VoiceDiscard))
+    assert !session_has_draft(s, "a")
+    navigate(mut s, "b", "/demo")
+    assert s.voice.pending_candidate == "第二份" && s.note.doc.text() == "另一份原文"
+}
+
+test "a replacement project at the same path gets neither a candidate nor a late result" {
+    let s = mention_demo()
+    keep_recognized_draft(mut s)
+    remember_folder(mut s, "/demo", "1:99")
+    assert s.voice.pending_candidate.is_empty() && voice_available(s)
+    begin_dictation(mut s)
+    remember_folder(mut s, "/demo", "1:42")
+    assert s.voice.pending_cmd is .Some(.Cancel)
+    end_dictation(mut s)
+    assert s.voice.pending_candidate == "识别稿" && s.note.doc.len() == 0
+    act(mut s, control(.VoiceDiscard))
+    assert !std.json.encode(s.book).contains("识别稿")
+}
+
+test "a voice-only local recovery is protected by the save barrier and plain text rescue" {
+    provide { std.sys.MemFs } {
+        let s = mention_demo()
+        let empty = std.json.encode(s.book)
+        keep_recognized_draft(mut s)
+        assert s.book.drafts.is_empty() && s.note.doc.len() == 0
+        save_book("/missing/book.json", mut s, 1)
+        assert !ready_to_close(mut s, true, 2) && !settings_only(s)
+        assert export_texts(s.book, "/drafts.json")
+        let raw = std.sys.Fs.read("/drafts.json")?.to_str()?
+        assert raw.contains("识别稿") && !raw.contains("synthetic") && !raw.contains("1:42")
+        draft_action(mut s, .Stay)
+        act(mut s, control(.VoiceDiscard))
+        assert std.json.encode(s.book) == empty
+    }
+}
+
+test "archiving preserves the transcript and an acknowledged deletion only forgets its own session" {
+    let s = seeded_chat(agent.Session { id: "a", folder: "/demo", phase: "done" })
+    keep_recognized_draft(mut s)
+    navigate(mut s, "b", "/demo")
+    install_chat(mut s, agent.Reply { view: .Some(agent.Session { id: "b", folder: "/demo", phase: "done" }) })
+    keep_recognized_draft(mut s)
+    apply_sidebar_ack(mut s, agent.Request { op: "archive", session: "a" }, agent.Reply { status: "ok" })
+    assert session_has_draft(s, "a")
+    apply_sidebar_ack(mut s, agent.Request { op: "delete", session: "a" }, agent.Reply { status: "ok" })
+    assert !session_has_draft(s, "a") && session_has_draft(s, "b") && s.voice.pending_candidate == "识别稿"
+}

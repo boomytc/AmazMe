@@ -1,5 +1,12 @@
 namespace desktop
 
+// AppKit may clear marked text just before committing it, or deliver the
+// commit alone. Only the first plain Return can belong to that confirmation.
+priv const IME_CONFIRM_NS: u64 = 40_000_000
+
+@derive(Copy)
+priv enum ImeConfirmation { None, Released, Cleared { at: u64 }, Committed { at: u64 } }
+
 /// A composition is provisional. No draft, submission, or undo history includes it.
 priv struct Editor {
     doc: ui.doc.Document
@@ -7,7 +14,7 @@ priv struct Editor {
     references: Vec<agent.SessionMention> = []
     selected: ui.doc.Selection
     marked: str = ""
-    preedit_end: u64 = 0
+    confirmation: ImeConfirmation = .None
     focused: bool = false
     drag: bool = false
     clip: Option<ClipEdit> = .None
@@ -25,6 +32,35 @@ priv fn editor(value: str) -> Editor {
 }
 
 priv fn composing(e: Editor) -> bool { !e.marked.is_empty() }
+
+priv fn mark_preedit(mut e: Editor, text: str, stamp: u64) {
+    if !text.is_empty() { e.confirmation = .None }
+    else if composing(e) && !(e.confirmation is .Released) { e.confirmation = .Cleared { at: stamp } }
+    e.marked = text.clone()
+}
+
+priv fn release_enter(mut e: Editor) {
+    e.confirmation = if composing(e) { .Released } else { .None }
+}
+
+priv fn note_commit(mut e: Editor, stamp: u64) {
+    e.confirmation = if e.confirmation is .Released { .None }
+        else if composing(e) { .Committed { at: stamp } }
+        else if e.confirmation is .Cleared { at } && stamp.saturating_sub(at) <= IME_CONFIRM_NS {
+            .Committed { at: std.num.max(stamp, at) }
+        } else { .None }
+}
+
+priv fn confirming_ime(mut e: Editor, mods: ui.Mods, stamp: u64) -> bool {
+    if composing(e) { return true }
+    let last = e.confirmation
+    e.confirmation = .None
+    if mods.cmd || mods.shift || mods.opt || mods.ctrl { return false }
+    match last {
+        .Cleared { at } | .Committed { at } => stamp.saturating_sub(at) <= IME_CONFIRM_NS
+        .None | .Released => false
+    }
+}
 
 priv fn apply_edit(mut e: Editor, move change: ui.doc.Edit) {
     let base = e.doc.rev()
@@ -122,13 +158,14 @@ priv fn note_input(move event: ui.InputEvent) -> ui.Reply<Msg> {
     let mods = event.mods
     let stamp = event.time_ns
     match event.kind {
-        .Text { text } => .Send(.Typed { value: text.clone() })
+        .Text { text } => .Send(.Typed { value: text.clone(), stamp })
         .Composing { text, .. } => .Send(.Compose { text: text.clone(), stamp })
         .Focus => .Send(.Focus)
         .Blur => .Send(.Blur)
         .Key { key: .Tab, .. } => .Pass
-        .Key { key: .Space, .. } if !mods.cmd && !mods.ctrl => .Send(.Typed { value: " " })
+        .Key { key: .Space, .. } if !mods.cmd && !mods.ctrl => .Send(.Typed { value: " ", stamp })
         .Key { key: .Enter, repeat } => if repeat { .Take } else { .Send(.Return { mods, stamp }) }
+        .KeyUp { key: .Enter } => .Send(.EnterReleased)
         .Key { key, .. } => {
             if key is .Up | .Down || !(ui.edit_key(key, mods) is .Pass) { .Send(.Edit { key, mods }) }
             else { .Pass }
@@ -289,6 +326,7 @@ priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f
                 !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.opt =>
                 if repeat { .Take } else { .Send(.Edit { key, mods: ev.mods }) }
             .Key { key: .Space, .. } if editing => .Take
+            .KeyUp { key: .Enter } if !editing && e.confirmation is .None => .Pass
             _ => note_input(move ev)
         }
     }

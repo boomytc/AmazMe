@@ -1,0 +1,39 @@
+namespace desktop
+
+priv fn simulate_capture(base: str, scenario: str) -> str
+    needs { std.sys.Fs, std.sys.Random, std.os.Libc } fails { std.os.Errno, std.sys.IoError } {
+    let (name, parent, dir) = open_voice_capture(base)?
+    defer close_voice_capture(name, move parent, move dir)
+    let path = "$base/$name"
+    let meta = std.sys.Fs.lstat(path)?
+    assert meta.kind is .Dir && meta.mode & 0o077 == 0
+    if scenario == "empty" { return move path }
+    if scenario == "extra" {
+        std.sys.Fs.write("$path/other", [3u8])?
+        std.sys.Fs.symlink("$base/sibling.wav", "$path/recording.wav")?
+    } else {
+        std.sys.Fs.write("$path/recording.wav", [1u8])?
+        if scenario == "replaced" {
+            std.sys.Fs.rename(path, "$base/moved")?
+            std.sys.Fs.create_dir_mode(path, 0o700)?
+            std.sys.Fs.write("$path/recording.wav", [2u8])?
+        }
+    }
+    move path
+}
+
+test "capture cleanup follows the held directory and never scans siblings or removes replacement paths" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.os.Libc } {
+        std.test.with_temp_dir("voice") { base =>
+            std.sys.Fs.write("$base/sibling.wav", [1u8])?
+            for scenario in ["empty", "finished"] {
+                let path = simulate_capture(base, scenario)?
+                assert !std.sys.Fs.exists(path)?
+            }
+            let replacement = simulate_capture(base, "replaced")?
+            assert !std.sys.Fs.exists("$base/moved/recording.wav")? && std.sys.Fs.exists("$replacement/recording.wav")?
+            let extra = simulate_capture(base, "extra")?
+            assert std.sys.Fs.exists("$extra/other")? && std.sys.Fs.exists("$base/sibling.wav")?
+        }?
+    }
+}

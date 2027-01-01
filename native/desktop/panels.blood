@@ -689,7 +689,8 @@ priv fn settings_general_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
                 color: .Some(bloodlineui.color(if s.voice.asr_available { t.muted } else { t.warning })), text_trim: .Cap
             }))
         }
-        hint_for(mut v, if s.voice.asr_available { "在对话中按 ⌥⇧V 开始或完成录音" } else { "未检测到 amazme-voice 离线语音桥" }, t, "voice-status")
+        let status = if s.voice.asr_available { "在对话中按 ⌥⇧V 开始或完成录音" } else { "未检测到 amazme-voice 离线语音桥" }
+        hint_for(mut v, "$status\n未插入的语音稿只在本机保存文字，回到原草稿可插入或丢弃。", t, "voice-status")
         settings_row_divider(mut v, "div-v", t)
         v.row("voice-proofread", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
             line(mut v, "label", "规范中文数字和符号", t.text, 13.5, true)

@@ -20,6 +20,8 @@ priv fn insert_file(mut b: FileBuffer, value: str) {
 }
 
 priv fn edit_buffer(mut b: FileBuffer, action: FileAction, width: f32) {
+    if action is .Key { .. } | .Point { .. } | .Blur | .Cancel { b.field.confirmation = .None }
+    if action is .EnterReleased { release_enter(mut b.field); return }
     if action is .Focus { b.field.focused = true; return }
     if action is .Blur | .Cancel {
         b.field.marked = ""
@@ -33,12 +35,9 @@ priv fn edit_buffer(mut b: FileBuffer, action: FileAction, width: f32) {
     b.warning = ""
     if !(action is .Point { .. }) { b.first = .None }
     match action {
-        .Type { text } => insert_file(mut b, text)
-        .Mark { text, stamp } => {
-            if composing(b.field) && text.is_empty() { b.field.preedit_end = stamp }
-            b.field.marked = text.clone()
-        }
-        .Newline { stamp } => if !composing(b.field) && (b.field.preedit_end == 0 || stamp > b.field.preedit_end + 90_000_000) {
+        .Type { text, stamp } => { note_commit(mut b.field, stamp); insert_file(mut b, text) }
+        .Mark { text, stamp } => mark_preedit(mut b.field, text, stamp)
+        .Newline { stamp, mods } => if !confirming_ime(mut b.field, mods, stamp) {
             insert_file(mut b, "\n")
         }
         .Point { at, extend } => if !composing(b.field) {

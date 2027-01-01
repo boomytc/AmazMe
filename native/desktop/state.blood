@@ -56,6 +56,7 @@ priv struct Book {
     reduced_motion: bool = false
     bookmarks: Vec<TurnBookmark> = []
     drafts: Vec<Draft> = []
+    @std.Json(omit_empty) voice_drafts: Vec<VoiceDraft> = []
     applied_editor_actions: Vec<u64> = []
     pending: Option<Pending> = .None
     generation: u64 = 0
@@ -95,7 +96,8 @@ priv enum Msg {
     Edit { key: ui.KeyIn, mods: ui.Mods }
     Compose { text: str, stamp: u64 }
     Return { mods: ui.Mods, stamp: u64 }
-    Typed { value: str }
+    EnterReleased
+    Typed { value: str, stamp: u64 = 0 }
     Position { at: u64, extend: bool }
 }
 
@@ -250,6 +252,7 @@ priv fn new_state(move book: Book) -> State {
     let note = draft_editor(book)
     let s = State { note: move note, book: move book }
     restore_draft_images(mut s)
+    sync_voice_destination(mut s)
     move s
 }
 
@@ -604,10 +607,18 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let catalog_open = s.model_picker.layer == "catalog"
     let returning_panel = s.conversation.panel == "review" || in_settings(s)
     let was_answer = s.book.intent == "answer"
+    if msg is .Edit { .. } | .Position { .. } | .Blur | .CancelMark { s.note.confirmation = .None }
     match msg {
         .CreateProject { .. } | .Draft { .. } | .Confirm { .. } | .PluginUi { .. } | .Connection { .. } | .PickText { .. } | .ContextMenu { .. } => {}
         .Hint { .. } | .Excerpt { .. } | .QuickSwitch { .. } | .PluginTerminal { .. } | .JobLog { .. } | .Picture { .. } => {}
-        .Control { action } => control_action(mut s, action)
+        .Control { action } => {
+            let capture = s.voice.phase
+            control_action(mut s, action)
+            if (action is .ToggleVoice | .CancelVoice && capture != s.voice.phase) ||
+                (action is .VoiceInsert | .VoiceDiscard && !s.voice.manual_edit_conflict) {
+                cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+            }
+        }
         .ExtensionNavigation { action } => navigate_extensions(mut s, action, mut cmds)
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
         .Usage { period } => load_usage(mut s, period)
@@ -709,18 +720,17 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Filter => { s.exceptions = !s.exceptions; s.selected = "" }
         .Inspect { path } => s.selected = if s.selected == path { "" } else { path.clone() }
         .Copy { value } => s.copy = value.clone()
-        .Typed { value } => {
+        .Typed { value, stamp } => {
             s.conversation.prompt_cursor = .None
+            note_commit(mut s.note, stamp)
             add_text(mut s, value)
         }
-        .Compose { text, stamp } => {
-            if composing(s.note) && text.is_empty() { s.note.preedit_end = stamp }
-            s.note.marked = text.clone()
-        }
+        .Compose { text, stamp } => mark_preedit(mut s.note, text, stamp)
+        .EnterReleased => release_enter(mut s.note)
         .Position { at, extend } => { move_to(mut s.note, at, extend); s.note.drag = true; s.note.focused = true }
         .Release => s.note.drag = false
         .Return { mods, stamp } => {
-            if composing(s.note) || (s.note.preedit_end > 0 && stamp < s.note.preedit_end + 90_000_000) { return }
+            if confirming_ime(mut s.note, mods, stamp) { return }
             if slash_key(mut s, .Enter, mods, mut cmds) { return }
             s.conversation.prompt_cursor = .None
             let multiline = s.book.command_enter || s.book.intent == "handoff" || s.book.intent == "answer" ||

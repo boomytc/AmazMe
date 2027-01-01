@@ -203,6 +203,7 @@ priv fn writable(s: State) -> bool {
 }
 
 priv fn can_post(s: State) -> bool {
+    if voice_holds_draft(s.voice) { return false }
     if s.nav && s.conversation.viewport < BREAKPOINT { return false }
     if finding_text(s) || completing(s) || !s.plugin_ui.focused_ansi_key.is_empty() ||
         compact_panels_shown(s, s.conversation.viewport) { return false }
@@ -441,7 +442,7 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         }
         .Queue { run, steer } => {
             if draft_command(s).is_some() { return }
-            if !writable(s) || s.book.intent != "send" || std.text.trim(s.note.doc.text()).is_empty() { return }
+            if !writable(s) || voice_holds_draft(s.voice) || s.book.intent != "send" || std.text.trim(s.note.doc.text()).is_empty() { return }
             if has_draft_images(s.media_preview) {
                 s.notice = "图片仅支持普通消息，请在当前任务结束后发送。"
                 return

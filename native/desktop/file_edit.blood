@@ -33,9 +33,10 @@ priv enum FileAction {
     Wheel { top: u64 }
     Point { at: u64, extend: bool }
     Key { key: ui.KeyIn, mods: ui.Mods }
-    Type { text: str }
+    Type { text: str, stamp: u64 = 0 }
     Mark { text: str, stamp: u64 }
-    Newline { stamp: u64 }
+    Newline { stamp: u64, mods: ui.Mods = ui.Mods {} }
+    EnterReleased
 }
 
 priv fn file_action(epoch: u64, move action: FileAction) -> Msg { .FileAction { epoch, action: move action } }
