@@ -552,6 +552,7 @@ priv fn register_installed_packages_into(mut a: Assistant, mut reg: providers.Pl
     needs { std.sys.Fs } fails { bsqlite.Error }
 {
     let installed = agentdb.list_installed_packages(mut a.db)?
+    remember_mcp_owners(mut a.plugins, "", installed.view_of())
     for pkg in installed {
         let src = if pkg.kind == "pi_package" { "pi_package" } else { "plugin" }
         if !pkg.manifest_json.trim().is_empty() {
@@ -693,6 +694,7 @@ priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Re
     if !req.session.is_empty() {
         if agentdb.project(mut a.db, req.session)? is .Some(binding) {
             let proj_native = collect_trusted_project_native_plugins(mut a, binding.0, providers.ExtensionPrefs {})?
+            remember_mcp_owners(mut a.plugins, req.session, proj_native.view_of())
             for ppkg in proj_native {
                 let parsed = providers.parse_amazme_plugin_manifest(ppkg.manifest_json, ppkg.install_path, reg.host_version)
                 if parsed.ok {
@@ -726,7 +728,7 @@ priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Re
     }
     if mcp_exists && servers.is_empty() {
         extra.push(providers.ExtensionManifest {
-            id: "mcp.config", name: "mcp.json", source: "mcp", category: "tools"
+            id: "mcp:configuration", name: "mcp.json", source: "mcp", category: "tools"
             summary: "mcp.json 权限非 0600、格式无效或未配置服务器", extension_points: ["mcp"]
             toggleable: false, enabled: false, healthy: false, error: "配置无效或权限不安全"
             origin_path: mcp_path.clone()
@@ -734,7 +736,14 @@ priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Re
     }
     for name in servers {
         let mid = "mcp.$name"
-        if seen.insert(mid.clone()) {
+        if !seen.insert(mid.clone()) || mcp_owned(a, req.session, mid) {
+            extra.push(providers.ExtensionManifest {
+                id: "mcp:alias:$name", name: name.clone(), source: "mcp", category: "tools"
+                summary: "本机服务与扩展 $mid 共用同一标识，请为服务选择其他别名。"
+                extension_points: ["mcp"], toggleable: false, enabled: false, healthy: false
+                error: mcp_id_error(mid), origin_path: mcp_path.clone()
+            })
+        } else {
             extra.push(providers.ExtensionManifest {
                 id: move mid, name: name.clone(), source: "mcp", category: "tools"
                 summary: "本地 MCP 服务器 · mcp.json", extension_points: ["tools", "mcp"]
@@ -1087,6 +1096,7 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
             }
             let _ = a.plugins.session_plugins.remove(effective_req.session)
             let _ = a.plugins.session_pi_exts_fp.remove(effective_req.session)
+            let _ = a.plugins.mcp_owners.remove(effective_req.session)
             let _ = a.plugins.session_active_tools.remove(effective_req.session)
         } else if effective_req.op == "set_prefs" && effective_req.expected == "extensions" {
             revoke_unsent_mcp(mut a)?

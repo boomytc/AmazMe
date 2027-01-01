@@ -115,6 +115,7 @@ priv struct PluginManager {
     provider_extension_paths: Map<str, str> = Map.new<str, str>()
     provider_custom_stream: Map<str, str> = Map.new<str, str>()
     project_native_plugin_ids: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
+    mcp_owners: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
     session_continuations: Map<str, u64> = Map.new<str, u64>()
     session_plugins: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
     session_tools: Map<str, Vec<PluginToolBinding>> = Map.new<str, Vec<PluginToolBinding>>()
@@ -897,6 +898,7 @@ priv fn ensure_enabled_service_plugins(mut a: Assistant)
     let raw_ext = agentdb.load_prefs_json(mut a.db, "extensions")?
     let ext_prefs = std.json.decode<providers.ExtensionPrefs>(raw_ext) catch { std.json.Bad { .. } => providers.ExtensionPrefs {} }
     let pkgs = agentdb.list_installed_packages(mut a.db)?
+    remember_mcp_owners(mut a.plugins, "", pkgs.view_of())
     for pkg in pkgs {
         if pkg.kind != "plugin" || !pkg.enabled || !pkg.trusted { continue }
         if !providers.is_extension_enabled(ext_prefs, pkg.id) { continue }
@@ -967,6 +969,7 @@ priv fn ensure_session_plugins(mut a: Assistant, sid: str, cwd: str)
     let raw_ext = agentdb.load_prefs_json(mut a.db, "extensions")?
     let ext_prefs = std.json.decode<providers.ExtensionPrefs>(raw_ext) catch { std.json.Bad { .. } => providers.ExtensionPrefs {} }
     let pkgs = agentdb.list_installed_packages(mut a.db)?
+    remember_mcp_owners(mut a.plugins, "", pkgs.view_of())
     let pi_exts = collect_enabled_pi_extensions(mut a, cwd)?
 
     // Check if any plugin needs session initialization (zero work when none enabled!).
@@ -982,6 +985,7 @@ priv fn ensure_session_plugins(mut a: Assistant, sid: str, cwd: str)
     }
     // Also discover and load trusted project-local native plugins under `<project>/.amazme/plugins/`
     let proj_native = collect_trusted_project_native_plugins(mut a, cwd, ext_prefs)?
+    remember_mcp_owners(mut a.plugins, sid, proj_native.view_of())
     let norm_cwd = if cwd.trim().is_empty() { "" } else { std.path.normalize(cwd) }
     for ppkg in proj_native {
         if !norm_cwd.is_empty() {

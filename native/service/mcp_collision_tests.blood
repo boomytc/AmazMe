@@ -1,0 +1,106 @@
+namespace service
+
+test "MCP alias collision freezes only the local server and leaves the external switch available" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, command.RewindMetadata } {
+        std.test.with_temp_dir("mcp-clash") { base =>
+            let a = mcp_demo(base)?
+            defer close_assistant(move a)
+            let record = agentdb.InstalledPackageRecord {
+                id: "mcp.docs", kind: "plugin", title: "外部模块", enabled: true, trusted: true
+            }
+            assert agentdb.upsert_installed_package(mut a.db, record, wall())?
+            let query = agent.Request { op: "extensions_list", session: "s" }
+            let snap = std.json.decode<providers.ExtensionRegistrySnapshot>(command(mut a, query)?.content)?
+            let plugin = false
+            let conflict = false
+            for e in snap.entries {
+                if e.id == record.id { plugin = e.source == "plugin" && e.enabled && e.toggleable }
+                if e.source == "mcp" && e.name == "docs" {
+                    conflict = e.id != record.id && !e.enabled && !e.toggleable && e.error.contains("冲突")
+                }
+            }
+            assert plugin && conflict
+            let w = agent.Work { session: "s", root: "project", folder: "$base/project" }
+            let body = mcp_model_body(mut a, w)?
+            assert !body.contains("\"docs\"") && body.contains("[\"Docs\"]")
+            mcp_queue(mut a, "mcp_list")?
+            dispatch(mut a)?
+            assert a.steps.is_empty() && !std.sys.Fs.exists("${a.home}/received")?
+            let show = agentdb.request(mut a.db, agent.Request { op: "show", session: "s" }, wall())?
+            assert show.messages[2].text.contains("冲突")
+            mcp_disable_docs(mut a)?
+            let off = std.json.decode<providers.ExtensionRegistrySnapshot>(command(mut a, query)?.content)?
+            for e in off.entries {
+                if e.id == record.id { assert e.source == "plugin" && !e.enabled && e.toggleable }
+            }
+            assert agentdb.remove_installed_package(mut a.db, record.id)?
+            let restored = std.json.decode<providers.ExtensionRegistrySnapshot>(command(mut a, query)?.content)?
+            let available = for e in restored.entries {
+                if e.id == record.id { break e.source == "mcp" && e.toggleable && !e.enabled && e.error.is_empty() }
+            } else { false }
+            assert available
+        }?
+    }
+}
+
+test "MCP alias collision freezes a manifest ID that differs from the installation record" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc } {
+        std.test.with_temp_dir("mcp-manifest") { base =>
+            let a = mcp_demo(base)?
+            defer close_assistant(move a)
+            let package = agentdb.InstalledPackageRecord {
+                id: "wrapper", kind: "plugin", enabled: true, trusted: true
+                manifest_json: """
+                    {"id":"mcp.docs","title":"Local module","version":"1.0.0","engines":{"amazme":">=0.1.0"}}
+                    """
+            }
+            assert agentdb.upsert_installed_package(mut a.db, package, wall())?
+            let result = handle_extensions_list(mut a, agent.Request { op: "extensions_list", session: "s" })?
+            assert result.content.contains("mcp:alias:docs")
+            let body = mcp_model_body(mut a, agent.Work { session: "s", root: "project" })?
+            assert !body.contains("\"docs\"") && body.contains("[\"Docs\"]")
+        }?
+    }
+}
+
+test "MCP alias collision is checked at first dispatch even if the manager was never opened" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc } {
+        std.test.with_temp_dir("mcp-early") { base =>
+            let a = mcp_demo(base)?
+            defer close_assistant(move a)
+            let installed = agentdb.InstalledPackageRecord {
+                id: "mcp.docs", kind: "plugin", title: "外部模块", enabled: true, trusted: true
+            }
+            assert agentdb.upsert_installed_package(mut a.db, installed, wall())?
+            mcp_queue(mut a, "mcp_call")?
+            dispatch(mut a)?
+            assert a.steps.is_empty() && !std.sys.Fs.exists("${a.home}/received")?
+            let show = agentdb.request(mut a.db, agent.Request { op: "show", session: "s" }, wall())?
+            assert show.messages[2].text.contains("冲突")
+        }?
+    }
+}
+
+test "MCP alias collision is scoped to the trusted project and clears on rediscovery" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc } {
+        std.test.with_temp_dir("mcp-scope") { base =>
+            let a = mcp_demo(base)?
+            defer close_assistant(move a)
+            let folder = "$base/project"
+            let dir = "$folder/.amazme/plugins/sample"
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/amazme-plugin.json", """
+                {"id":"mcp.docs","title":"Local package","version":"1.0.0","engines":{"amazme":">=0.1.0"}}
+                """)?
+            let current = agent.Work { session: "s", root: "project", folder: folder.clone() }
+            let other = agent.Work { session: "other", root: "project2", folder: "$base/other" }
+            for trusted in [false, true, false] {
+                plugins.set_project_trust(a.home, folder, trusted, wall())?
+                ensure_session_plugins(mut a, "s", folder)?
+                assert mcp_model_body(mut a, current)?.contains("\"docs\"") != trusted
+                assert mcp_model_body(mut a, other)?.contains("\"docs\"")
+                assert a.steps.is_empty() && a.plugins.sup.active_process_count() == 0
+            }
+        }?
+    }
+}

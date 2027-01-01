@@ -4,6 +4,34 @@ priv const MCP_PREFS_ERROR: str = "无法读取扩展设置，请在「扩展与
 
 priv fn local_mcp(name: str) -> bool { name == "mcp_list" || name == "mcp_call" }
 
+// Plugin IDs and historical MCP switches share the same preference key.
+// Reuse the installed list and the trusted session discovery already in hand.
+// An empty scope denotes installed packages, other scopes are session IDs.
+priv fn remember_mcp_owners(mut pm: PluginManager, scope: str, packages: [agentdb.InstalledPackageRecord]) {
+    let ids = Vec.new<str>()
+    for pkg in packages {
+        if pkg.id.starts_with("mcp.") { ids.push(pkg.id.clone()) }
+        // Older installation records may use the package name for lookup
+        // while the registry displays the ID declared in its manifest.
+        if !pkg.manifest_json.is_empty() {
+            let declared = arg_str(pkg.manifest_json, "id")
+            if declared != pkg.id && declared.starts_with("mcp.") { ids.push(move declared) }
+        }
+    }
+    if ids.is_empty() { let _ = pm.mcp_owners.remove(scope) }
+    else { pm.mcp_owners.insert(scope.clone(), move ids) }
+}
+
+priv fn mcp_owned(a: Assistant, session: str, id: str) -> bool {
+    if a.plugins.mcp_owners.is_empty() { return false }
+    (a.plugins.mcp_owners.lookup("") ?? []).contains(id) ||
+        (a.plugins.mcp_owners.lookup(session) ?? []).contains(id)
+}
+
+priv fn mcp_id_error(id: str) -> str {
+    "标识冲突，已暂停。请在 mcp.json 中改名并刷新。（$id）"
+}
+
 priv fn mcp_collision(a: Assistant, session: str, name: str) -> str {
     if find_plugin_tool_owner(a, session, name) is .Some(owner) {
         return "本机 MCP 工具 $name 与扩展 ${owner.plugin_id} 同名。请停用冲突扩展后重试。"
@@ -26,7 +54,8 @@ priv fn model_tools(mut a: Assistant, w: agent.Work) -> Vec<providers.ToolSpec>
         let aliases = mcp.names(a.home)
         if !aliases.is_empty() && saved_extension_prefs(mut a)? is .Some(prefs) {
             for alias in aliases {
-                if providers.is_extension_enabled(prefs, "mcp.$alias") { names.push(alias.clone()) }
+                let id = "mcp.$alias"
+                if !mcp_owned(a, w.session, id) && providers.is_extension_enabled(prefs, id) { names.push(alias.clone()) }
             }
         }
     }
@@ -42,7 +71,7 @@ priv fn mcp_refusal(mut a: Assistant, w: agent.Work, original: agent.Call, eval:
     needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error } {
     let conflict = mcp_collision(a, w.session, original.name)
     if !conflict.is_empty() { return move conflict }
-    if checked && !eval.rewritten { return "" }
+    if checked && !eval.rewritten && a.plugins.mcp_owners.is_empty() { return "" }
     if w.readonly || w.review || w.root == agent.CHAT_ONLY { return "当前会话不能调用本机 MCP 服务。" }
     let .Some(server) = mcp.requested_server(original) else { return "MCP 请求参数无效。" }
     let target = if eval.rewritten {
@@ -50,6 +79,9 @@ priv fn mcp_refusal(mut a: Assistant, w: agent.Work, original: agent.Call, eval:
         let .Some(name) = mcp.requested_server(updated) else { return "改写后的 MCP 请求参数无效。" }
         name.clone()
     } else { server.clone() }
+    if mcp_owned(a, w.session, "mcp.$server") { return mcp_id_error("mcp.$server") }
+    if mcp_owned(a, w.session, "mcp.$target") { return mcp_id_error("mcp.$target") }
+    if checked && !eval.rewritten { return "" }
     let .Some(prefs) = saved_extension_prefs(mut a)? else { return MCP_PREFS_ERROR }
     for alias in [server.clone(), target.clone()] {
         if !providers.is_extension_enabled(prefs, "mcp.$alias") {
