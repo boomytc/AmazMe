@@ -1,0 +1,92 @@
+namespace desktop
+
+priv fn installed_example() -> State {
+    let s = extension_example()
+    s.ext_manager.page = .Install
+    s.ext_manager.install_source = "npm:draft"
+    move s
+}
+
+priv fn import_preview(mut s: State, total: u64) {
+    act(mut s, control(.PreviewPiImport))
+    let .Some(scan) = next_control_rpc(s) else { assert false; return }
+    let p = plugins.PiImportPreview { settings_exists: true, credentials_excluded: true }
+    for i in 0..total {
+        p.candidates.push(plugins.PiImportCandidate { source: "npm:demo-$i", already_installed: i == 0 })
+    }
+    control_rpc_received(mut s, scan, agent.Reply { status: "ok", content: std.json.encode(p) })
+    assert s.ext_manager.picker.preview.is_some()
+}
+
+test "a Pi import confirms the selected rows across pages once, skipping installed and hidden rows" {
+    let s = installed_example()
+    import_preview(mut s, IMPORT_PAGE + 2)
+    act(mut s, import_msg(s.ext_manager.picker, .Pick { index: 0 }))
+    act(mut s, import_msg(s.ext_manager.picker, .Apply))
+    assert s.controls.pending_rpc.is_empty() && s.ext_manager.picker.selected.len() == 0
+    act(mut s, import_msg(s.ext_manager.picker, .Pick { index: 1 }))
+    let before = import_msg(s.ext_manager.picker, .Apply)
+    act(mut s, import_msg(s.ext_manager.picker, .Page { forward: true }))
+    act(mut s, import_msg(s.ext_manager.picker, .Pick { index: 1 }))
+    act(mut s, import_msg(s.ext_manager.picker, .TogglePage))
+    act(mut s, before)
+    assert s.controls.pending_rpc.is_empty() && s.ext_manager.picker.selected.len() == 3
+    act(mut s, import_msg(s.ext_manager.picker, .TogglePage))
+    assert s.ext_manager.picker.selected.len() == 1
+    act(mut s, import_msg(s.ext_manager.picker, .Pick { index: IMPORT_PAGE }))
+    let confirm = import_msg(s.ext_manager.picker, .Apply)
+    act(mut s, confirm)
+    act(mut s, confirm)
+    let .Some(apply) = next_control_rpc(s) else { assert false; return }
+    assert apply.op == "packages_import_pi_apply" && !apply.id.is_empty() && s.controls.pending_rpc.len() == 1
+    let request = std.json.decode<plugins.PiImportSelection>(apply.text)?
+    assert request.confirmed && request.sources == ["npm:demo-1", "npm:demo-$IMPORT_PAGE"]
+    assert s.ext_manager.picker.ticket.is_empty() && !apply.text.contains("settings_path")
+    let result = PiImportApplyPayload { skipped: ["npm:demo-1"], errors: ["error"] }
+    control_rpc_received(mut s, apply, agent.Reply { status: "ok", content: std.json.encode(result) })
+    assert s.controls.status_line == "已导入 0 个扩展包，跳过 1 个，1 个失败"
+    assert !package_pending(s.controls) && s.ext_manager.install_source == "npm:draft"
+}
+
+test "a scan must explicitly exclude credentials, with no late prompt on another tab or visit" {
+    for change in ["tab", "session", "cancel", "missing", "duplicates", "closed"] {
+        let s = installed_example()
+        act(mut s, control(.PreviewPiImport))
+        let .Some(scan) = next_control_rpc(s) else { assert false; return }
+        let entry = plugins.PiImportCandidate { source: "npm:demo" }
+        let view = plugins.PiImportPreview { settings_exists: true, credentials_excluded: true, candidates: [entry.clone()] }
+        if change == "session" { reset_controls_for_session(mut s) }
+        if change == "tab" { act(mut s, control(.SelectSettingsTab { tab: "general" })) }
+        if change == "cancel" { act(mut s, extension_nav(.EndImport { ticket: scan.call.clone(), target: ui.key("scan") })) }
+        if change == "closed" { act(mut s, chat(.Panel { name: "" })) }
+        if change == "duplicates" { view.candidates.push(entry.clone()) }
+        let raw = if change == "missing" { "{\"settings_exists\":true,\"candidates\":[{\"source\":\"npm:demo\"}]}" }
+            else { std.json.encode(view) }
+        control_rpc_received(mut s, scan, agent.Reply { status: "ok", content: move raw })
+        assert !package_pending(s.controls) && s.ext_manager.picker.ticket.is_empty()
+        assert s.ext_manager.install_source == "npm:draft"
+    }
+}
+
+test "a rejected import keeps the selection, a lost acknowledgement never repeats the install" {
+    let s = installed_example()
+    import_preview(mut s, 3)
+    act(mut s, import_msg(s.ext_manager.picker, .TogglePage))
+    for i in 0..CONTROL_QUEUE_LIMIT { enqueue_control_rpc(mut s, agent.Request { op: "test_provider", model: "provider-$i" }) }
+    act(mut s, import_msg(s.ext_manager.picker, .Apply))
+    assert s.ext_manager.picker.selected.len() == 2 && !package_pending(s.controls)
+    s.controls.pending_rpc.clear()
+    let confirm = import_msg(s.ext_manager.picker, .Apply)
+    act(mut s, confirm)
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    chat_received(mut s, req, s.revision, agent.Reply { status: "offline" }, 10)
+    assert !s.online && !package_pending(s.controls) && s.controls.status_line.contains("无法核对")
+    act(mut s, control(.PreviewPiImport))
+    assert !package_pending(s.controls)
+    chat_received(mut s, agent.Request { op: "config" }, s.revision, agent.Reply { status: "ok" }, 11)
+    assert s.online && !connection_alert(s)
+    import_preview(mut s, 3)
+    act(mut s, import_msg(s.ext_manager.picker, .TogglePage))
+    act(mut s, confirm)
+    assert !package_pending(s.controls) && s.ext_manager.picker.selected.len() == 2
+}

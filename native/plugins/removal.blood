@@ -1,0 +1,22 @@
+namespace plugins
+
+// A desktop confirmation belongs to one installed copy. Older clients can
+// still address a package explicitly by ID. A reviewed request has no bare
+// ID, so hosts that cannot check the target will also refuse to remove it.
+@derive(std.Json, Eq)
+pub struct InstalledTarget {
+    pub id: str
+    pub kind: str
+    pub title: str
+    pub source: str
+    pub version: str
+    pub path: str
+    pub installed_at: u64
+    pub updated_at: u64
+}
+
+@derive(std.Json, Eq)
+pub struct RemovalRequest {
+    pub id: str = ""
+    pub target: Option<InstalledTarget> = .None
+}

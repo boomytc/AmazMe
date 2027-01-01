@@ -1,0 +1,97 @@
+namespace desktop
+
+priv fn import_row(p: ImportPicker, candidate: plugins.PiImportCandidate, index: u64, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let installed = candidate.already_installed
+    let checked = p.selected.contains(index)
+    let key = "source:$index"
+    let owner = v.scope_id().child(key)
+    let color = if checked { t.accent } else { t.muted }
+    v.row(key, ui.Box {
+        gap: 9.0, align: .Center, pad: ui.Insets.xy(10.0, 10.0)
+        style: v.style(ui.Style {
+            radius: 8.0, squircle: true, corners: .Squircle
+            bg: if checked { .Some(glass_accent_fill(t)) } else { .None }
+            hover_bg: if installed { .None } else { .Some(glass_hover_bg(t)) }
+            pressed_bg: if installed { .None } else { .Some(glass_pressed_bg(t)) }
+            focus_for: if installed { ui.Id.none() } else { owner }
+        })
+    }) { mut v =>
+        icons.icon(mut v, "mark", if installed { .Box } else if checked { .CheckCircle } else { .Circle }, 15.0, color)
+        extension_value(mut v, "source", candidate.source, if installed { t.muted } else { t.text },
+            if installed { 138.0 } else { 88.0 })
+        if installed {
+            v.text_box("installed", "已安装", .Hug, .Hug, v.style(ui.Style {
+                font: ui.Font { size_pt: 11.5 }, text_trim: .Cap, color: .Some(bloodlineui.color(t.muted))
+            }))
+        }
+    }
+    if installed { v.describe(ui.DISABLED, "已安装") }
+    else {
+        v.on_click(import_msg(p, .Pick { index }))
+        v.describe(ui.SELECTABLE | (if checked { ui.SELECTED } else { 0u8 }), if checked { "已选择" } else { "未选择" })
+        v.describe_click_label(if checked { "取消选择" } else { "选择导入" })
+    }
+    v.describe_label(candidate.source)
+}
+
+priv fn import_picker_view(s: State, p: ImportPicker, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    v.col("import-picker", ui.Box {
+        gap: 10.0, pad: ui.Insets.all(14.0), style: v.style(glass_inner_card_style(s, t, false))
+    }) { mut v =>
+        let .Some(view) = p.preview else {
+            line(mut v, "loading", "正在读取包来源…", t.muted, 12.5, false)
+            return
+        }
+        let total = view.candidates.len()
+        if total == 0 {
+            let label = if view.settings_exists { "清单里没有可导入的包。" } else { "未找到 Pi 包清单。" }
+            line(mut v, "empty", label, t.text, 13.0, true)
+            extension_value(mut v, "file", view.settings_path, t.muted, 36.0)
+            return
+        }
+        let stop = std.num.min(p.start + IMPORT_PAGE, total)
+        let (available, marked) = import_page_counts(p)
+        v.row("header", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            line(mut v, "head", "选择要导入的包", t.text, 13.5, true)
+            if total > IMPORT_PAGE {
+                icon_button(mut v, "previous", .ChevronLeft, "上一页包来源", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: p.start == 0 },
+                    import_msg(p, .Page { forward: false }))
+                v.text_box("range", "${p.start + 1}–$stop / $total", .Hug, .Hug, v.style(ui.Style {
+                    font: ui.Font { size_pt: 12.0 }, text_trim: .Cap, color: .Some(bloodlineui.color(t.muted))
+                }))
+                icon_button(mut v, "next", .ChevronRight, "下一页包来源", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: stop == total },
+                    import_msg(p, .Page { forward: true }))
+            }
+            if total > 1 {
+                let label = if available > 0 && marked == available { "清空本页" } else { "全选本页" }
+                bloodlineui.action(mut v, "all", label, t,
+                    bloodlineui.Action { kind: .Secondary, height: 26.0, disabled: available == 0 },
+                    import_msg(p, .TogglePage))
+            }
+        }
+        line(mut v, "trust", "请只选择可信来源。扩展包可在当前实例中运行。", t.muted, 11.5, false)
+        v.col("rows", ui.Box { gap: 2.0 }) { mut v =>
+            for i in p.start..stop { import_row(p, view.candidates[i], i, mut v, t) }
+        }
+        bloodlineui.divider(mut v, "edge", t, false)
+        v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let count = p.selected.len()
+            let done = total <= IMPORT_PAGE && available == 0
+            let note = if done { "这些包均已安装。" }
+                else if !s.online { "重连后可以继续导入。" }
+                else if count == 0 { "尚未选择扩展包" }
+                else if count > marked { "本页已选 $marked 项，其他页已选 ${count - marked} 项" }
+                else { "已选 $count 项" }
+            line(mut v, "note", note, t.muted, 11.5, false)
+            if !done {
+                let label = if count == 0 { "导入所选" } else { "导入 $count 项" }
+                bloodlineui.action(mut v, "apply", label, t,
+                    bloodlineui.Action { kind: .Primary, height: 28.0, disabled: !s.online || count == 0 || package_pending(s.controls) },
+                    import_msg(p, .Apply))
+                guarded_hint(mut v, v.scope_id().child("apply"), "安装已选扩展包到当前实例")
+            }
+        }
+    }
+}

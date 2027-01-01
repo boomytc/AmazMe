@@ -655,16 +655,18 @@ test "package manager (preview/confirm/import/trust/node) and 50-provider UI wit
     s.controls.pending_rpc.clear()
 
     // 2. Explicit user-confirmed Pi import preview -> apply
+    s.ext_manager.page = .Install
     act(mut s, control(.PreviewPiImport))
     assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].op == "packages_import_pi_preview"
     control_rpc_received(mut s, s.controls.pending_rpc[0].clone(), agent.Reply {
-        status: "ok", content: std.json.encode(PiImportPreviewPayload {
+        status: "ok", content: std.json.encode(plugins.PiImportPreview {
             settings_path: "~/.pi/agent/settings.json", settings_exists: true, credentials_excluded: true
-            candidates: [PiImportCandidate { source: "npm:pi-demo", resolved_name: "pi-demo", version_or_ref: "latest" }]
+            candidates: [plugins.PiImportCandidate { source: "npm:pi-demo", resolved_name: "pi-demo", version_or_ref: "latest" }]
         })
     })
-    assert s.ext_manager.pi_import_preview.is_some()
-    act(mut s, control(.ConfirmPiImport))
+    assert s.ext_manager.picker.preview.is_some()
+    act(mut s, import_msg(s.ext_manager.picker, .Pick { index: 0 }))
+    act(mut s, import_msg(s.ext_manager.picker, .Apply))
     assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].op == "packages_import_pi_apply" && s.controls.pending_rpc[0].text.contains("\"confirmed\":true")
     s.controls.pending_rpc.clear()
 

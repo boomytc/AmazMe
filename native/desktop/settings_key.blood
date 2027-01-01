@@ -50,6 +50,7 @@ priv fn reset_consent(mut s: State) {
 }
 
 priv fn enter_settings(mut s: State) {
+    s.ext_manager.picker = ImportPicker {}
     let period = s.usage.period.clone()
     load_usage(mut s, period)
     if s.conversation.searching { chat_action(mut s, .SearchDone) }

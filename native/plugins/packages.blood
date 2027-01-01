@@ -78,7 +78,7 @@ pub struct InstallPreview {
     pub requires_trust_confirmation: bool = true
 }
 
-@derive(Eq)
+@derive(std.Json, Eq)
 pub struct PiImportCandidate {
     pub source: str = ""
     pub kind: str = ""
@@ -87,12 +87,12 @@ pub struct PiImportCandidate {
     pub already_installed: bool = false
 }
 
-@derive(Eq)
+@derive(std.Json, Eq)
 pub struct PiImportPreview {
     pub settings_path: str = ""
     pub settings_exists: bool = false
     pub candidates: Vec<PiImportCandidate> = []
-    pub credentials_excluded: bool = true
+    pub credentials_excluded: bool = false
 }
 
 @derive(std.Json, Eq)
@@ -925,6 +925,12 @@ pub fn parse_pi_settings_package_sources(settings_json: str) -> Vec<str> fails {
     move out
 }
 
+priv fn installed_sources(instance_home: str) -> Set<str> needs { std.sys.Fs } {
+    let found = Set.new<str>()
+    for pkg in load_package_registry(instance_home) { let _ = found.insert(pkg.source.clone()) }
+    move found
+}
+
 pub fn preview_import_from_pi(instance_home: str, pi_settings_path: str) -> PiImportPreview
     needs { std.sys.Env, std.sys.Fs } fails { PackageError }
 {
@@ -941,16 +947,14 @@ pub fn preview_import_from_pi(instance_home: str, pi_settings_path: str) -> PiIm
         std.sys.IoError { .. } | std.Malformed { .. } => fail .IoError
     }
     let sources = parse_pi_settings_package_sources(raw)?
-    let installed = load_package_registry(instance_home)
+    let installed = installed_sources(instance_home)
+    let seen = Set.new<str>()
     let home = std.sys.Env.var_non_empty("HOME") ?? ""
     let candidates = Vec.new<PiImportCandidate>()
     for src in sources {
         let .Ok(parsed) = try parse_package_source(src, home) else { continue }
-        let already = for inst in installed {
-            if inst.source == parsed.raw { break true }
-        } else {
-            false
-        }
+        if !seen.insert(parsed.raw.clone()) { continue }
+        let already = installed.contains(parsed.raw)
         candidates.push(PiImportCandidate {
             source: parsed.raw
             kind: source_kind_str(parsed.kind)
@@ -967,21 +971,53 @@ pub fn preview_import_from_pi(instance_home: str, pi_settings_path: str) -> PiIm
     }
 }
 
+// A confirmation contains the reviewed sources, never an instruction to
+// enumerate a directory again. A blank selection cannot mean "all".
+@derive(std.Json, Eq)
+pub struct PiImportSelection {
+    pub confirmed: bool = false
+    pub sources: Vec<str> = []
+}
+
+pub struct PiImportPlan {
+    pub sources: Vec<str> = []
+    pub skipped: Vec<str> = []
+}
+
+pub fn plan_pi_import(instance_home: str, selection: PiImportSelection) -> PiImportPlan
+    needs { std.sys.Env, std.sys.Fs } fails { PackageError }
+{
+    if !selection.confirmed { fail .ImportNotConfirmed }
+    if selection.sources.is_empty() { fail .InvalidSource }
+    let installed = installed_sources(instance_home)
+    let seen = Set.new<str>()
+    let plan = PiImportPlan {}
+    for source in selection.sources {
+        let parsed = parse_package_source_env(source)?
+        if parsed.raw != source { fail .InvalidSource }
+        if !seen.insert(source.clone()) { continue }
+        if installed.contains(source) {
+            plan.skipped.push(source.clone())
+        } else { plan.sources.push(source.clone()) }
+    }
+    move plan
+}
+
 pub fn confirm_import_from_pi(
     instance_home: str,
-    pi_settings_path: str,
+    preview: PiImportPreview,
     user_confirmed: bool,
     now_ms: u64,
     node_path_hint: str = "",
 ) -> Vec<InstalledPackage> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { PackageError } {
-    if !user_confirmed { fail .ImportNotConfirmed }
-    let preview = preview_import_from_pi(instance_home, pi_settings_path)?
-    let imported = Vec.new<InstalledPackage>()
+    if !user_confirmed || !preview.settings_exists || !preview.credentials_excluded { fail .ImportNotConfirmed }
+    let selection = PiImportSelection { confirmed: true }
     for cand in preview.candidates {
-        if cand.already_installed { continue }
-        let pkg = install_package(instance_home, cand.source, now_ms, node_path_hint)?
-        imported.push(move pkg)
+        if !cand.already_installed { selection.sources.push(cand.source.clone()) }
     }
+    let plan = plan_pi_import(instance_home, selection)?
+    let imported = Vec.new<InstalledPackage>()
+    for source in plan.sources { imported.push(install_package(instance_home, source, now_ms, node_path_hint)?) }
     move imported
 }
 

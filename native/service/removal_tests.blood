@@ -1,0 +1,43 @@
+namespace service
+
+test "reviewed removal rejects a different install even when the name and version match" {
+    provide { std.sys.SystemEnv, std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let a = Assistant {
+            db: agentdb.open("/test.db")?, plugins: new_plugin_manager("/demo")
+            home: "/demo", bin: "", steps: Vec.new<Attempt>()
+        }
+        defer close_assistant(move a)
+        let source = "/fixture"
+        let path = "/demo/pi-packages/ink"
+        std.sys.Fs.make_dir_all(path)?
+        std.sys.Fs.make_dir_all(source)?
+        let item = agentdb.InstalledPackageRecord {
+            id: "ink", kind: "plugin", title: "Ink", source_spec: source.clone(), version: "1", install_path: path.clone(), installed_at: 5
+        }
+        let installed = plugins.InstalledTarget {
+            id: "ink", kind: "plugin", title: "Ink", source: source.clone(), version: "1", path: path.clone(), installed_at: 5, updated_at: 8
+        }
+        let remove = plugins.RemovalRequest { target: .Some(installed.clone()) }
+        let req = agent.Request { op: "packages_remove", text: std.json.encode(remove) }
+        assert handle_packages_remove(mut a, req)?.status == "conflict"
+        assert agentdb.upsert_installed_package(mut a.db, item, 8)?
+        for stale in [
+            plugins.InstalledTarget { source: "/other", ..installed.clone() },
+            plugins.InstalledTarget { path: "/other", ..installed.clone() },
+            plugins.InstalledTarget { version: "2", ..installed.clone() },
+            plugins.InstalledTarget { updated_at: 7, ..installed.clone() },
+            plugins.InstalledTarget { installed_at: 4, ..installed.clone() }
+        ] {
+            let body = std.json.encode(plugins.RemovalRequest { target: .Some(stale.clone()) })
+            assert handle_packages_remove(mut a, agent.Request { text: body, ..req.clone() })?.status == "conflict"
+        }
+        let mixed = std.json.encode(plugins.RemovalRequest { id: "ink", ..remove.clone() })
+        assert handle_packages_remove(mut a, agent.Request { text: mixed })?.status == "invalid"
+        assert agentdb.list_installed_packages(mut a.db)?.len() == 1 && a.notices.is_empty()
+        assert std.sys.Fs.exists(path)? && std.sys.Fs.exists(source)?
+        let result = handle_packages_remove(mut a, req)?
+        assert result.status == "ok" && std.json.decode<PackageRemoveResp>(result.content)?.removed
+        assert agentdb.list_installed_packages(mut a.db)?.is_empty() && std.sys.Fs.exists(source)?
+        assert !std.sys.Fs.exists(path)? && handle_packages_remove(mut a, req)?.status == "conflict"
+    }
+}

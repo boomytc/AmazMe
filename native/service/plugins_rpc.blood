@@ -27,11 +27,6 @@ priv struct PackageInstallResp {
 }
 
 @derive(std.Json, Eq)
-priv struct PackageRemoveReq {
-    id: str = ""
-}
-
-@derive(std.Json, Eq)
 priv struct PackageRemoveResp {
     id: str = ""
     removed: bool = false
@@ -50,30 +45,6 @@ priv struct PackageUpdateResp {
 
 @derive(std.Json, Eq)
 priv struct ImportPiPreviewReq {
-    settings_path: str = ""
-}
-
-@derive(std.Json, Eq)
-priv struct ImportPiCandidateWire {
-    source: str = ""
-    kind: str = ""
-    resolved_name: str = ""
-    version_or_ref: str = ""
-    already_installed: bool = false
-}
-
-@derive(std.Json, Eq)
-priv struct ImportPiPreviewResp {
-    settings_path: str = ""
-    settings_exists: bool = false
-    credentials_excluded: bool = true
-    candidates: Vec<ImportPiCandidateWire> = []
-}
-
-@derive(std.Json, Eq)
-priv struct ImportPiApplyReq {
-    confirmed: bool = false
-    sources: Vec<str> = []
     settings_path: str = ""
 }
 
@@ -331,12 +302,19 @@ priv fn handle_packages_remove(mut a: Assistant, req: agent.Request) -> agent.Re
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
 {
     let id = ""
+    let expected = Option.None<plugins.InstalledTarget>
     let trimmed = req.text.trim()
     if trimmed.starts_with("{") {
-        let p = std.json.decode<PackageRemoveReq>(trimmed) catch {
+        let p = std.json.decode<plugins.RemovalRequest>(trimmed) catch {
             std.json.Bad { .. } => return agent.Reply { status: "invalid", message: "无效的 packages_remove 参数。" }
         }
-        id = p.id.trim()
+        if p.target is .Some(target) {
+            if !p.id.is_empty() || target.id.trim() != target.id {
+                return agent.Reply { status: "invalid", message: "请重新选择要移除的扩展包。" }
+            }
+            id = target.id.clone()
+            expected = move p.target
+        } else { id = p.id.trim() }
     } else {
         id = trimmed
     }
@@ -349,10 +327,22 @@ priv fn handle_packages_remove(mut a: Assistant, req: agent.Request) -> agent.Re
     let old_is_pi = true
     for item in agentdb.list_installed_packages(mut a.db)? {
         if item.id == id {
+            if expected is .Some(target) {
+                let current = plugins.InstalledTarget {
+                    id: item.id.clone(), kind: item.kind.clone(), title: item.title.clone()
+                    source: item.source_spec.clone(), version: item.version.clone(), path: item.install_path.clone()
+                    installed_at: item.installed_at, updated_at: item.updated_at
+                }
+                if current != target { break }
+                expected = .None
+            }
             old_install_path = item.install_path.clone()
             old_is_pi = item.kind == "pi_package"
             break
         }
+    }
+    if expected.is_some() {
+        return agent.Reply { status: "conflict", message: "扩展包已变化，请核对后重新移除。" }
     }
     let db_rm = agentdb.remove_installed_package(mut a.db, id)?
     let fs_rm = (try plugins.remove_package(a.home, id, old_install_path)).ok() ?? false
@@ -422,88 +412,55 @@ priv fn handle_packages_import_pi_preview(mut a: Assistant, req: agent.Request) 
     let .Ok(prev) = try plugins.preview_import_from_pi(a.home, spath) else {
         return agent.Reply { status: "error", message: "读取 Pi 包列表失败。" }
     }
-    let cands = Vec.new<ImportPiCandidateWire>()
-    for c in prev.candidates {
-        cands.push(ImportPiCandidateWire {
-            source: c.source.clone(), kind: c.kind.clone(), resolved_name: c.resolved_name.clone()
-            version_or_ref: c.version_or_ref.clone(), already_installed: c.already_installed
-        })
-    }
-    agent.Reply {
-        status: "ok"
-        content: std.json.encode(ImportPiPreviewResp {
-            settings_path: prev.settings_path, settings_exists: prev.settings_exists
-            credentials_excluded: true, candidates: move cands
-        })
-    }
+    agent.Reply { status: "ok", content: std.json.encode(prev) }
 }
 
 priv fn handle_packages_import_pi_apply(mut a: Assistant, req: agent.Request) -> agent.Reply
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
 {
-    let p = std.json.decode<ImportPiApplyReq>(req.text) catch {
+    let p = std.json.decode<plugins.PiImportSelection>(req.text) catch {
         std.json.Bad { .. } => return agent.Reply { status: "invalid", message: "无效的导入参数。" }
     }
-    if !p.confirmed {
-        return agent.Reply { status: "denied", message: "从 Pi 导入包列表前必须经过用户明确确认。" }
+    let plan = plugins.plan_pi_import(a.home, p) catch {
+        plugins.PackageError.ImportNotConfirmed => return agent.Reply { status: "denied", message: "请先确认本次要导入的包。" }
+        plugins.PackageError.UnsafeUrl | plugins.PackageError.UnsafePath | plugins.PackageError.PathEscape =>
+            return agent.Reply { status: "denied", message: "包来源包含不安全的地址或路径，请核对后重试。" }
+        plugins.PackageError.InvalidSource | plugins.PackageError.IoError | plugins.PackageError.JsonError |
+        plugins.PackageError.NotFound | plugins.PackageError.AlreadyInstalled | plugins.PackageError.UntrustedProject |
+        plugins.PackageError.InstallFailed =>
+            return agent.Reply { status: "invalid", message: "请在预览中选择有效的包来源。" }
     }
     let now = wall()
     let node_hint = load_picompat_node_path(mut a)?
     let imported = Vec.new<agentdb.InstalledPackageRecord>()
-    let skipped = Vec.new<str>()
     let errors = Vec.new<str>()
     let reload_pi = false
-
-    if !p.sources.is_empty() {
-        for src in p.sources {
-            let .Ok(inst) = try plugins.install_package(a.home, src, now, node_hint) else {
-                errors.push("$src: 安装失败")
-                continue
-            }
-            let rec = installed_pkg_to_db_record(inst, "", now)
-            if !agentdb.upsert_installed_package(mut a.db, rec, now)? {
-                let _rm_reg = (try plugins.remove_package(a.home, inst.id, inst.install_dir)).is_ok()
-                errors.push("$src: 元数据入库失败")
-                continue
-            }
-            if rec.kind == "pi_package" { reload_pi = true }
-            else { reload_plugin_facets(mut a, rec.id, false)? }
-            imported.push(move rec)
+    for src in plan.sources {
+        let .Ok(inst) = try plugins.install_package(a.home, src, now, node_hint) else {
+            errors.push("$src: 安装失败")
+            continue
         }
-    } else {
-        let spath = if p.settings_path.trim().is_empty() { default_pi_settings_path() } else { p.settings_path.trim() }
-        let .Ok(prev) = try plugins.preview_import_from_pi(a.home, spath) else {
-            return agent.Reply { status: "error", message: "读取 Pi 包列表失败。" }
+        let rec = installed_pkg_to_db_record(inst, "", now)
+        if !agentdb.upsert_installed_package(mut a.db, rec, now)? {
+            let _rm_reg = (try plugins.remove_package(a.home, inst.id, inst.install_dir)).is_ok()
+            errors.push("$src: 元数据入库失败")
+            continue
         }
-        for c in prev.candidates {
-            if c.already_installed {
-                skipped.push(c.source.clone())
-                continue
-            }
-            let .Ok(inst) = try plugins.install_package(a.home, c.source, now, node_hint) else {
-                errors.push("${c.source}: 安装失败")
-                continue
-            }
-            let rec = installed_pkg_to_db_record(inst, "", now)
-            if !agentdb.upsert_installed_package(mut a.db, rec, now)? {
-                let _rm_reg = (try plugins.remove_package(a.home, inst.id, inst.install_dir)).is_ok()
-                errors.push("${c.source}: 元数据入库失败")
-                continue
-            }
-            if rec.kind == "pi_package" { reload_pi = true }
-            else { reload_plugin_facets(mut a, rec.id, false)? }
-            imported.push(move rec)
-        }
+        if rec.kind == "pi_package" { reload_pi = true }
+        else { reload_plugin_facets(mut a, rec.id, false)? }
+        imported.push(move rec)
     }
     if reload_pi {
         reload_plugin_facets(mut a, "", true)?
     }
-    ensure_enabled_service_plugins(mut a)?
-    a.notices.push(wire.Notice { kind: "agent", list: true })
+    if !imported.is_empty() {
+        ensure_enabled_service_plugins(mut a)?
+        a.notices.push(wire.Notice { kind: "agent", list: true })
+    }
     agent.Reply {
         status: "ok"
         content: std.json.encode(ImportPiApplyResp {
-            imported: move imported, skipped: move skipped, errors: move errors
+            imported: move imported, skipped: move plan.skipped, errors: move errors
         })
     }
 }

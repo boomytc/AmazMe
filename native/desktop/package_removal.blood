@@ -1,0 +1,85 @@
+namespace desktop
+
+priv fn installed_target(item: InstalledPackageItem) -> plugins.InstalledTarget {
+    plugins.InstalledTarget {
+        id: item.id.clone(), title: item.title.clone(), version: item.version.clone()
+        kind: item.kind.clone(), source: item.source_spec.clone(), path: item.install_path.clone()
+        installed_at: item.installed_at, updated_at: item.updated_at
+    }
+}
+
+priv fn installed_name(item: InstalledPackageItem) -> str {
+    visible_name(if item.title.trim().is_empty() { item.id.clone() } else { item.title.trim() })
+}
+
+priv fn installed_label(item: InstalledPackageItem) -> str {
+    let name = installed_name(item)
+    if name == item.id { name } else { "$name（${visible_name(item.id)}）" }
+}
+
+priv fn ready_to_remove(s: State, target: plugins.InstalledTarget) -> bool {
+    if !in_installer(s) || !s.online || package_pending(s.controls) || !s.ext_manager.picker.ticket.is_empty() ||
+        target.id.trim().is_empty() || blocked(s) || composing(s.note) { return false }
+    for item in s.ext_manager.installed_packages {
+        if item.id == target.id { return installed_target(item) == target }
+    }
+    false
+}
+
+priv fn review_removal(mut s: State, item: plugins.InstalledTarget, origin: ui.Id, mut cmds: ui.Cmds<Msg>) {
+    if s.confirm.is_some() || !ready_to_remove(s, item) { return }
+    let name = if item.title.trim().is_empty() { item.id.clone() } else { item.title.trim() }
+    let req = agent.Request {
+        op: "packages_remove", id: next_control_id(mut s, "pkgrm")
+        text: std.json.encode(plugins.RemovalRequest { target: .Some(item.clone()) })
+    }
+    s.confirm = .Some(ConfirmTarget {
+        kind: "package", name, request: .Some(move req), cancel_focus: origin, confirm_label: "移除扩展包"
+        detail: "将移除当前实例中的安装副本，并停用相关扩展。"
+    })
+    s.hint = HintState {}
+    cmds.focus(ui.key("root").child("confirm-host").child("confirm").child("card").child("actions").child("cancel"))
+}
+
+priv fn accept_removal(mut s: State, ticket: str) {
+    let .Some(target) = s.confirm else { return }
+    let .Some(req) = target.request.clone() else { return }
+    if ticket.is_empty() || target.kind != "package" || req.op != "packages_remove" || req.id != ticket { return }
+    s.confirm = .None
+    let .Some(body) = decode_opt<plugins.RemovalRequest>(req.text) else { return }
+    let .Some(item) = body.target else { return }
+    if !body.id.is_empty() || !ready_to_remove(s, item) {
+        s.controls.status_line = "未移除扩展包，请核对安装记录后重试。"
+        return
+    }
+    if queue_package(mut s, move req) { s.controls.status_line = "正在移除扩展包…" }
+}
+
+priv fn removed_package(mut s: State, req: agent.Request, reply: agent.Reply) {
+    if reply.status == "ok" && decode_opt<PackagesRemovePayload>(reply.content) is .Some(rm) && rm.removed &&
+        decode_opt<plugins.RemovalRequest>(req.text) is .Some(body) && body.target is .Some(item) && item.id == rm.id {
+        s.ext_manager.installed_packages.retain(|p: InstalledPackageItem| -> bool { installed_target(p) != item })
+        s.controls.status_line = "已移除扩展包 ${visible_name(short(item.id, 48))}"
+    } else {
+        s.controls.status_line = if reply.status == "conflict" { "安装记录已变化，请核对后重新移除。" }
+            else { "无法确认移除结果，请核对已安装的扩展包。" }
+    }
+    if reply.status == "offline" || reply.status == "version" { return }
+    enqueue_control_rpc(mut s, agent.Request { op: "packages_list" })
+    enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+    enqueue_provider_catalog_refresh(mut s)
+}
+
+priv fn removal_caption(target: ConfirmTarget, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let .Some(req) = target.request else { return }
+    let .Some(body) = decode_opt<plugins.RemovalRequest>(req.text) else { return }
+    let .Some(item) = body.target else { return }
+    let id = visible_name(item.id)
+    let version = visible_name(item.version.trim())
+    let text = if version.is_empty() { id.clone() }
+        else if item.id == target.name { "当前版本  $version" }
+        else { "$id  ·  v$version" }
+    let label = nav_label(mut v, text, 396.0, ui.Font { size_pt: 13.0 })
+    line(mut v, "package-version", label, t.text, 13.0, false)
+    v.describe_label(text)
+}

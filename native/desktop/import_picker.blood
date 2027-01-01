@@ -1,0 +1,136 @@
+namespace desktop
+
+// The picker owns a single immutable scan. Even a late click from another
+// page must never select or install a different source at the same index.
+priv const IMPORT_PAGE: u64 = 5
+
+priv struct ImportPicker {
+    ticket: str = ""
+    preview: Option<plugins.PiImportPreview> = .None
+    selected: Set<u64> = Set.new<u64>()
+    start: u64 = 0
+    revision: u64 = 0
+}
+
+@derive(Copy)
+priv enum ImportAction {
+    Pick { index: u64 }
+    TogglePage
+    Page { forward: bool }
+    Apply
+}
+
+priv fn import_msg(p: ImportPicker, action: ImportAction) -> Msg {
+    control(.PiImport { ticket: p.ticket.clone(), revision: p.revision, action })
+}
+
+priv fn in_installer(s: State) -> bool {
+    in_settings(s) && s.controls.settings_tab == "extensions" && s.ext_manager.page == .Install && !s.nav
+}
+
+priv fn scan_import(mut s: State) {
+    if !in_installer(s) || !s.ext_manager.picker.ticket.is_empty() { return }
+    let ticket = next_control_id(mut s, "import")
+    if !queue_package(mut s, agent.Request { op: "packages_import_pi_preview", call: ticket.clone(), text: "{}" }) { return }
+    cancel_install(mut s.ext_manager)
+    s.ext_manager.picker = ImportPicker { ticket }
+    s.controls.status_line = ""
+}
+
+priv fn valid_import(preview: plugins.PiImportPreview) -> bool {
+    if !preview.credentials_excluded || (!preview.settings_exists && !preview.candidates.is_empty()) { return false }
+    let seen = Set.new<str>()
+    for candidate in preview.candidates {
+        let source = candidate.source
+        if source.trim() != source || source.is_empty() || source.len() > 2048 ||
+            source.contains("\n") || source.contains("\r") || source.contains("\0") || !seen.insert(source.clone()) { return false }
+    }
+    true
+}
+
+priv fn receive_import(mut s: State, req: agent.Request, reply: agent.Reply) {
+    if req.call.is_empty() || s.ext_manager.picker.ticket != req.call { return }
+    if !in_settings(s) || s.controls.settings_tab != "extensions" || s.ext_manager.page != .Install {
+        s.ext_manager.picker = ImportPicker {}
+        return
+    }
+    if reply.status == "ok" && decode_opt<plugins.PiImportPreview>(reply.content) is .Some(preview) && valid_import(preview) {
+        s.ext_manager.picker.preview = .Some(move preview)
+        return
+    }
+    s.ext_manager.picker = ImportPicker {}
+    s.controls.status_line = if reply.status == "offline" || reply.status == "version" { "连接中断，请重新扫描。" }
+        else { "无法核对 Pi 包来源，请检查清单后重新扫描。" }
+}
+
+priv fn import_page_counts(p: ImportPicker) -> (u64, u64) {
+    let .Some(view) = p.preview else { return (0, 0) }
+    let available = 0u64
+    let marked = 0u64
+    for i in p.start..std.num.min(view.candidates.len(), p.start + IMPORT_PAGE) {
+        if view.candidates[i].already_installed { continue }
+        available += 1
+        if p.selected.contains(i) { marked += 1 }
+    }
+    (available, marked)
+}
+
+priv fn import_action(mut s: State, ticket: str, revision: u64, action: ImportAction) {
+    let p = s.ext_manager.picker
+    if ticket.is_empty() || p.ticket != ticket || p.revision != revision || !in_installer(s) { return }
+    let .Some(view) = p.preview else { return }
+    let rows = view.candidates
+    let end = std.num.min(rows.len(), p.start + IMPORT_PAGE)
+    match action {
+        .Pick { index } => {
+            if index < p.start || index >= end || rows[index].already_installed { return }
+            if !s.ext_manager.picker.selected.insert(index) { let _ = s.ext_manager.picker.selected.remove(index) }
+        }
+        .Page { forward } => {
+            if (forward && end == rows.len()) || (!forward && p.start == 0) { return }
+            s.ext_manager.picker.start = if forward { end } else { p.start.saturating_sub(IMPORT_PAGE) }
+        }
+        .TogglePage => {
+            let (available, marked) = import_page_counts(p)
+            if available == 0 { return }
+            let enabled = Vec.new<u64>()
+            for i in p.start..end {
+                if !rows[i].already_installed { enabled.push(i) }
+            }
+            for i in enabled {
+                if marked == available { let _ = s.ext_manager.picker.selected.remove(i) }
+                else { let _ = s.ext_manager.picker.selected.insert(i) }
+            }
+        }
+        .Apply => {
+            let selection = plugins.PiImportSelection { confirmed: true }
+            for i in 0..rows.len() {
+                if !rows[i].already_installed && p.selected.contains(i) { selection.sources.push(rows[i].source.clone()) }
+            }
+            if selection.sources.is_empty() { return }
+            let id = next_control_id(mut s, "piimp")
+            if queue_package(mut s, agent.Request { op: "packages_import_pi_apply", id, text: std.json.encode(selection) }) {
+                s.ext_manager.picker = ImportPicker {}
+                s.controls.status_line = "正在导入 ${selection.sources.len()} 个扩展包…"
+            }
+            return
+        }
+    }
+    s.ext_manager.picker.revision += 1
+}
+
+priv fn import_applied(mut s: State, req: agent.Request, reply: agent.Reply) {
+    s.controls.status_line = "无法核对导入结果，请先刷新已安装的扩展包。"
+    if reply.status == "ok" && decode_opt<PiImportApplyPayload>(reply.content) is .Some(res) &&
+        decode_opt<plugins.PiImportSelection>(req.text) is .Some(asked) &&
+        res.imported.len() + res.skipped.len() + res.errors.len() == asked.sources.len() {
+        let summary = "已导入 ${res.imported.len()} 个扩展包"
+        if !res.skipped.is_empty() { summary.push("，跳过 ${res.skipped.len()} 个") }
+        if !res.errors.is_empty() { summary.push("，${res.errors.len()} 个失败") }
+        s.controls.status_line = move summary
+    }
+    if reply.status == "offline" || reply.status == "version" { return }
+    enqueue_control_rpc(mut s, agent.Request { op: "packages_list" })
+    enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+    enqueue_provider_catalog_refresh(mut s)
+}

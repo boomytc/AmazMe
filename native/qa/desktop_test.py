@@ -1594,6 +1594,96 @@ def interactive_controls(bindir):
     print("ok • message-scoped file restore, foreground service controls and gateway lifecycle")
 
 
+def package_selection(bindir):
+    """All sources and settings belong to this Lab, including the service's HOME."""
+    with Lab(bindir) as lab:
+        assert lab.env["HOME"] == str(lab.root) and lab.root.name.startswith("am-qa-")
+        parent = lab.root / ".pi"
+        assert not parent.exists() and not parent.is_symlink()
+        settings = parent / "agent" / "settings.json"
+        settings.parent.mkdir(mode=0o700, parents=True)
+        sources = []
+        for name in ("ink", "grove", "paper", "book", "dash", "header", "table", "late"):
+            src = lab.root / name
+            src.mkdir(mode=0o700)
+            (src / "package.json").write_text(json.dumps(dict(name=name, version="1.2.3")))
+            (src / "README.md").write_text(name)
+            sources.append(str(src))
+        original = json.dumps(dict(packages=sources[:7] + [sources[1]]))
+        settings.write_text(original)
+        ui = Workbench(lab)
+
+        def press(label):
+            ui.visible(label)
+            ui.act("press", label)
+
+        def installed():
+            reply = lab.ask("agent", flow=dict(op="packages_list"))["flow"]
+            assert reply["status"] == "ok"
+            return {row["source_spec"] for row in json.loads(reply["content"])}
+
+        with ui.open("--folder", lab.folder, "--width", "600", "--height", "520", isolated=True):
+            ui.act("type", "保留草稿")
+            ui.act("cmd-comma")
+            press("设置分类")
+            press("扩展与技能")
+            press("安装")
+            press("扫描清单")
+            press(sources[1])
+            ui.act("escape")
+            ui.visible("扫描清单")
+            assert not installed() and settings.read_text() == original
+            press("扫描清单")
+            ui.visible("尚未选择扩展包", "1–5 / 7")
+            press(sources[1])
+            press("下一页包来源")
+            press("全选本页")
+            ui.visible("导入 3 项", "本页已选 2 项，其他页已选 1 项")
+            ui.evidence("import-pages")
+            changed = json.dumps(dict(packages=[sources[-1]]))
+            settings.write_text(changed)
+            press("导入 3 项")
+            ui.visible("已导入 3 个扩展包", "已安装扩展包 (3)")
+            assert settings.read_text() == changed and installed() == {sources[1], sources[5], sources[6]}
+            for i, path in enumerate(sources):
+                dest = lab.home / "pi-packages" / Path(path).name
+                assert dest.exists() == (i in (1, 5, 6))
+                if dest.exists():
+                    assert (dest / "README.md").read_text() == dest.name
+            settings.write_text(original)
+            press("扫描清单")
+            ui.visible("已安装")
+            press("全选本页")
+            ui.visible("导入 4 项")
+            ui.evidence("import-skip-installed")
+            press("返回安装")
+            press("移除 grove")
+            until(lambda: ui.info().get("focused", {}).get("title") == "取消", "removal defaults to cancel")
+            ui.visible("移除「grove」？", "当前版本  1.2.3", "移除扩展包")
+            ui.evidence("remove-review")
+            ui.act("escape")
+            until(lambda: ui.info().get("focused", {}).get("title") == "移除 grove", "return to the same package")
+            ui.act("return")
+            until(lambda: ui.info().get("focused", {}).get("title") == "取消", "reopened removal")
+            ui.act("tab")
+            until(lambda: ui.info().get("focused", {}).get("title") == "移除扩展包", "explicit removal intent")
+            ui.act("repeat-space")
+            ui.act("repeat-return")
+            ui.visible("移除扩展包")
+            assert installed() == {sources[1], sources[5], sources[6]}
+            ui.act("return")
+            ui.visible("已移除扩展包 grove", "已安装扩展包 (2)")
+            assert installed() == {sources[5], sources[6]}
+            assert not (lab.home / "pi-packages" / "grove").exists()
+            assert (Path(sources[1]) / "README.md").read_text() == "grove"
+            assert settings.read_text() == original
+            ui.evidence("remove-approved")
+            ui.act("cmd-comma")
+            until(lambda: ui.note() == "保留草稿", "draft after reviewing packages")
+        assert not lab.agent("list")["sessions"]
+    print("ok • selected packages across pages, changed source list, held keys and confirmed local removal")
+
+
 def extension_management(bindir):
     with Lab(bindir) as lab:
         ui = Workbench(lab)
@@ -1745,6 +1835,7 @@ if __name__ == "__main__":
     plugin_controls(Path(sys.argv[1]))
     plugin_terminal(Path(sys.argv[1]))
     extension_management(Path(sys.argv[1]))
+    package_selection(Path(sys.argv[1]))
     palette_persistence(Path(sys.argv[1]))
     icon_appearance(Path(sys.argv[1]))
     main(Path(sys.argv[1]))

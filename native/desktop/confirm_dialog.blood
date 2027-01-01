@@ -1,6 +1,8 @@
 namespace desktop
 
 priv enum ConfirmAction {
+    ReviewRemoval { item: plugins.InstalledTarget, origin: ui.Id }
+    Remove { ticket: str }
     RestoreFiles { ticket: str }
     StopSwarm { ticket: str }
     Open { target: ConfirmTarget }
@@ -24,6 +26,7 @@ priv fn confirm_title(kind: str, raw_name: str) -> str {
     let clean = if trimmed.is_empty() { "" } else { visible_name(short(trimmed, 64)) }
     if !clean.is_empty() {
         return match kind {
+            "package" => "移除「$clean」？"
             "swarm_cancel" => "停止整个协作组？"
             "rewind" => "恢复${clean}的文件？"
             "archive" => "归档会话「$clean」？"
@@ -48,6 +51,8 @@ priv fn confirm_open(target: ConfirmTarget) -> Msg {
 
 priv fn handle_confirm(mut s: State, action: ConfirmAction, mut cmds: ui.Cmds<Msg>) {
     match action {
+        .ReviewRemoval { item, origin } => review_removal(mut s, item, origin, mut cmds)
+        .Remove { ticket } => accept_removal(mut s, ticket)
         .StopSwarm { ticket } => accept_swarm_stop(mut s, ticket)
         .RestoreFiles { ticket } => {
             let .Some(target) = s.confirm else { return }
@@ -57,10 +62,11 @@ priv fn handle_confirm(mut s: State, action: ConfirmAction, mut cmds: ui.Cmds<Ms
             req.id = ""
             accept_restore(mut s, req)
         }
-        .Accept if s.confirm is .Some(target) && (target.kind == "swarm_cancel" || target.kind == "rewind") => {}
+        .Accept if s.confirm is .Some(target) && (target.kind == "swarm_cancel" || target.kind == "rewind" || target.kind == "package") => {}
         .Open { target } => {
             // Only review_restore can issue a file-restore prompt for this preview.
-            if target.kind == "rewind" || (target.request is .Some(req) && req.op == "rewind") { return }
+            if s.confirm.is_some() || target.kind == "rewind" || target.kind == "package" ||
+                (target.request is .Some(req) && (req.op == "rewind" || req.op == "packages_remove")) { return }
             if blocked(s) || composing(s.note) { return }
             s.confirm = .Some(target.clone())
             if !target.cancel_focus.is_none() {
@@ -88,8 +94,11 @@ priv fn handle_confirm(mut s: State, action: ConfirmAction, mut cmds: ui.Cmds<Ms
 
 priv fn confirm_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let .Some(target) = s.confirm else { return }
-    let title = confirm_title(target.kind, target.name)
-    let is_delete = target.kind == "delete" || (target.clear is .Some(draft) && draft.irreversible)
+    let full_title = confirm_title(target.kind, target.name)
+    let title = if target.kind == "package" {
+        nav_label(mut v, full_title, 365.0, ui.Font { size_pt: 16.0, face: ui.FACE_SEMIBOLD })
+    } else { full_title.clone() }
+    let is_delete = target.kind == "delete" || target.kind == "package" || (target.clear is .Some(draft) && draft.irreversible)
     let host = v.style(ui.Style { overlay: true, transition: .Snap })
     let shade = v.style(ui.Style { overlay: true, blocks_input: true, transition: .Snap,
         bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.52 } else { 0.22 })) })
@@ -103,9 +112,11 @@ priv fn confirm_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     icons.icon(mut v, "warning", if is_delete { .Trash } else { .AlertTriangle }, 20.0,
                         if is_delete { t.danger } else { t.warning })
                     line(mut v, "title", title, t.text, 16.0, true)
+                    if title != full_title { v.describe_label(full_title) }
                     v.describe_heading()
                     v.describe_live_polite()
                 }
+                if target.kind == "package" { removal_caption(target, mut v, t) }
                 if !target.detail.is_empty() { body_text(mut v, "detail", target.detail, t) }
                 if target.kind == "rewind" {
                     body_text(mut v, "scope", "保留对话、提交和暂存区。已执行的命令不会撤销。", t)
@@ -114,6 +125,12 @@ priv fn confirm_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     v.spacer("space", .Fill, .Hug)
                     bloodlineui.action(mut v, "cancel", "取消", t, bloodlineui.Action { kind: .Ghost }, .Confirm { action: .Cancel })
                     if !target.cancel_focus.is_none() { ignore_activation_repeat(mut v) }
+                    if target.kind == "package" && target.request is .Some(req) {
+                        bloodlineui.action(mut v, "accept", target.confirm_label, t, bloodlineui.Action { kind: .Danger },
+                            .Confirm { action: .Remove { ticket: req.id.clone() } })
+                        ignore_activation_repeat(mut v)
+                        return
+                    }
                     if target.kind == "rewind" && target.request is .Some(req) {
                         bloodlineui.action(mut v, "accept", target.confirm_label, t, bloodlineui.Action { kind: .Primary },
                             .Confirm { action: .RestoreFiles { ticket: req.id.clone() } })

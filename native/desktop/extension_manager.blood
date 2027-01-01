@@ -59,23 +59,6 @@ priv struct PackageInstallPreview {
 }
 
 @derive(std.Json, Eq)
-priv struct PiImportCandidate {
-    source: str = ""
-    kind: str = "pi_package"
-    resolved_name: str = ""
-    version_or_ref: str = ""
-    already_installed: bool = false
-}
-
-@derive(std.Json, Eq)
-priv struct PiImportPreviewPayload {
-    settings_path: str = ""
-    settings_exists: bool = false
-    credentials_excluded: bool = true
-    candidates: Vec<PiImportCandidate> = []
-}
-
-@derive(std.Json, Eq)
 priv struct ProjectTrustRecord {
     project_root: str = ""
     package_path: str = "*"
@@ -134,7 +117,7 @@ priv struct ExtensionManagerState {
     install_source: str = ""
     install_preview: Option<PackageInstallPreview> = .None
     installed_packages: Vec<InstalledPackageItem> = []
-    pi_import_preview: Option<PiImportPreviewPayload> = .None
+    picker: ImportPicker = ImportPicker {}
     install_ticket: str = ""
     // Project Trust (.pi/ & .amazme/)
     trust_ticket: u64 = 0
@@ -159,6 +142,7 @@ priv fn open_extension_manager(mut mgr: ExtensionManagerState, current_draft: st
 }
 
 priv fn close_extension_manager(mut mgr: ExtensionManagerState) -> (str, f32) {
+    mgr.picker = ImportPicker {}
     mgr.open = false
     (mgr.saved_draft.clone(), mgr.saved_scroll)
 }
@@ -307,6 +291,7 @@ priv fn filter_extensions(mgr: ExtensionManagerState) -> Vec<ExtensionEntry> {
 priv enum ExtensionNavigation {
     Focus { target: ui.Id }
     Page { page: ExtensionPage, target: ui.Id }
+    EndImport { ticket: str, target: ui.Id }
     Clear { target: ui.Id }
     Show { id: str, target: ui.Id }
     Toggle { id: str }
@@ -320,8 +305,14 @@ priv fn navigate_extensions(mut s: State, action: ExtensionNavigation, mut cmds:
     let target = match action {
         .Focus { target } => target
         .Page { page, target } => {
+            s.ext_manager.picker = ImportPicker {}
             s.ext_manager.page = page
             if page == .Manage { query_node(mut s) }
+            target
+        }
+        .EndImport { ticket, target } => {
+            if !in_installer(s) || ticket.is_empty() || s.ext_manager.picker.ticket != ticket { return }
+            s.ext_manager.picker = ImportPicker {}
             target
         }
         .Clear { target } => {
@@ -342,7 +333,7 @@ priv fn navigate_extensions(mut s: State, action: ExtensionNavigation, mut cmds:
         }
     }
     s.pending_reveal = .Some(ScrollTarget {
-        viewport: ui.key("root").child("body").child("settings"), target, start: action is .Page { .. }
+        viewport: ui.key("root").child("body").child("settings"), target, start: action is .Page { .. } | .EndImport { .. }
     })
     cmds.focus(target)
 }
@@ -423,48 +414,11 @@ priv fn pi_package_installer_card(s: State, mgr: ExtensionManagerState, mut v: u
         v.row("pi-import-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             v.col("info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
                 line(mut v, "title", "从 Pi 导入包列表", t.text, 13.0, true)
-                line(mut v, "desc", "仅读取 ~/.pi/agent/settings.json 的包来源清单，不读取凭据、不改动 ~/.pi", t.muted, 11.5, false)
+                line(mut v, "desc", "从 Pi 设置中读取包来源，凭据和会话不会导入。", t.muted, 11.5, false)
             }
             bloodlineui.action(mut v, "scan-pi", "扫描清单", t,
                 bloodlineui.Action { kind: .Secondary, height: 28.0, disabled: busy || !s.online },
                 control(.PreviewPiImport))
-        }
-        if mgr.pi_import_preview is .Some(imp) {
-            v.col("pi-import-confirm", ui.Box {
-                gap: 6.0, pad: ui.Insets.all(10.0)
-                style: v.style(ui.Style {
-                    radius: row_radius(s), squircle: true, corners: .Squircle
-                    bg: .Some(bloodlineui.color(t.page))
-                    border_w: 0.75, border: .Some(glass_hairline(t))
-                })
-            }) { mut v =>
-                let heading = if !imp.settings_exists { "未检测到 ~/.pi/agent/settings.json" }
-                    else if imp.candidates.is_empty() { "清单中未发现可导入的 Pi 包" }
-                    else { "发现 ${imp.candidates.len()} 个 Pi 包来源（已排除凭据）" }
-                line(mut v, "head", heading, t.text, 12.5, true)
-                for ci in 0..imp.candidates.len() {
-                    let cand = imp.candidates[ci]
-                    let status = if cand.already_installed { "已安装" } else { "待导入" }
-                    let ink = if cand.already_installed { t.muted } else { t.accent }
-                    v.row("cand:$ci", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                        extension_value(mut v, "src", "${cand.resolved_name} (${cand.source})", t.text, 96.0)
-                        v.text_box("st", status, .Hug, .Hug, v.style(ui.Style {
-                            font: theme_font(s, 11.0, false), color: .Some(bloodlineui.color(ink)), text_trim: .Cap
-                        }))
-                    }
-                }
-                v.row("ops", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-                    bloodlineui.action(mut v, "cancel-import", "取消", t,
-                        bloodlineui.Action { kind: .Ghost, height: 26.0 },
-                        control(.CancelPiImport))
-                    if !imp.candidates.is_empty() {
-                        bloodlineui.action(mut v, "apply-import", "确认导入", t,
-                            bloodlineui.Action { kind: .Primary, height: 26.0, disabled: busy || !s.online },
-                            control(.ConfirmPiImport))
-                    }
-                }
-            }
         }
         // Installed Packages Management List
         if !mgr.installed_packages.is_empty() {
@@ -472,18 +426,20 @@ priv fn pi_package_installer_card(s: State, mgr: ExtensionManagerState, mut v: u
             line(mut v, "inst-head", "已安装扩展包 (${mgr.installed_packages.len()})", t.muted, 12.0, true)
             for i in 0..mgr.installed_packages.len() {
                 let pkg = mgr.installed_packages[i]
-                v.row("pkg:$i", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let name = installed_name(pkg)
+                v.row("pkg:${pkg.id}", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     v.col("meta", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                        let name = if pkg.title.is_empty() { pkg.id.clone() } else { pkg.title.clone() }
                         line(mut v, "name", "$name ${if pkg.version.is_empty() { "" } else { "v${pkg.version}" }}", t.text, 12.5, true)
                         extension_value(mut v, "src", pkg.source_spec, t.muted, 100.0)
                     }
-                    icon_button(mut v, "upd", .Refresh, "更新此包", t,
+                    let label = installed_label(pkg)
+                    guarded_icon_button(mut v, "upd", .Refresh, "更新 $label", t,
                         bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: busy || !s.online },
                         control(.UpdatePackage { id: pkg.id.clone() }))
-                    icon_button(mut v, "rm", .Trash, "移除此包", bloodlineui.Theme { text: t.danger, ..t },
+                    let origin = v.scope_id().child("rm")
+                    guarded_icon_button(mut v, "rm", .Trash, "移除 $label", t,
                         bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: busy || !s.online },
-                        control(.RemovePackage { id: pkg.id.clone() }))
+                        .Confirm { action: .ReviewRemoval { item: installed_target(pkg), origin } })
                 }
             }
         }
@@ -808,16 +764,19 @@ priv fn extension_row(s: State, e: ExtensionEntry, expanded: bool, i: u64, count
 priv fn extension_page_header(mgr: ExtensionManagerState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let install = mgr.page == .Install
     let origin = v.scope_id().child("search-bar").child(if install { "install" } else { "manage" })
-    let back = extension_nav(.Page { page: .Catalog, target: origin })
+    let picking = install && !mgr.picker.ticket.is_empty()
+    let scan = v.scope_id().child("pkg-installer").child("pi-import-row").child("scan-pi")
+    let back = if picking { extension_nav(.EndImport { ticket: mgr.picker.ticket.clone(), target: scan }) }
+        else { extension_nav(.Page { page: .Catalog, target: origin }) }
     v.key(.Escape, ui.Mods {}, back.clone())
     v.row("section", ui.Box { h: .Fixed { pt: 34.0 }, gap: 6.0, align: .Center, pad: ui.Insets { left: 4.0 } }) { mut v =>
-        icon_pill(mut v, "back", .ChevronLeft, "返回列表", t,
+        icon_pill(mut v, "back", .ChevronLeft, if picking { "返回安装" } else { "返回列表" }, t,
             bloodlineui.Action { kind: .Ghost, height: 28.0 }, move back)
         v.row("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 15.0 },
             style: v.style(ui.Style { bg: .Some(glass_hairline(t)) })
         }) { mut _v => }
         v.spacer("gap", .Fixed { pt: 1.0 }, .Hug)
-        line(mut v, "heading", if install { "安装与更新" } else { "扩展管理" }, t.text, 14.0, true)
+        line(mut v, "heading", if picking { "从 Pi 导入" } else if install { "安装与更新" } else { "扩展管理" }, t.text, 14.0, true)
     }
 }
 
@@ -828,7 +787,8 @@ priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.V
         v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, extension_nav(.Page { page: .Catalog, target: query }))
         if mgr.page != .Catalog {
             extension_page_header(mgr, mut v, t)
-            if mgr.page == .Install { pi_package_installer_card(s, mgr, mut v, t) }
+            if mgr.page == .Install && !mgr.picker.ticket.is_empty() { import_picker_view(s, mgr.picker, mut v, t) }
+            else if mgr.page == .Install { pi_package_installer_card(s, mgr, mut v, t) }
             else { extension_management(s, mgr, mut v, t) }
             return
         }

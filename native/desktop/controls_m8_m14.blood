@@ -69,11 +69,9 @@ priv enum ControlAction {
     PreviewPackageInstall
     ConfirmPackageInstall { ticket: str }
     CancelPackageInstall
-    RemovePackage { id: str }
     UpdatePackage { id: str }
     PreviewPiImport
-    ConfirmPiImport
-    CancelPiImport
+    PiImport { ticket: str, revision: u64, action: ImportAction }
     SetProjectTrust { project_root: str, trusted: bool, ticket: u64 }
     ReadProjectTrust
     RefreshPiCompatConfig
@@ -709,6 +707,7 @@ priv struct BgReadPayload {
 }
 
 priv fn reset_controls_for_session(mut s: State) {
+    s.ext_manager.picker = ImportPicker {}
     reset_trust(mut s.ext_manager)
     s.controls.policy_open = false
     s.controls.running_tasks_open = false
@@ -732,7 +731,7 @@ priv fn reset_controls_for_session(mut s: State) {
     close_composer_popovers(mut s)
     resolve_draft_model(mut s)
     clear_usage_detail(mut s.context_monitor, active_model_spec(s.model_picker).context_window)
-    if s.confirm is .Some(target) && (target.kind == "rewind" || target.kind == "swarm_cancel") { s.confirm = .None }
+    if s.confirm is .Some(target) && (target.kind == "rewind" || target.kind == "swarm_cancel" || target.kind == "package") { s.confirm = .None }
     if s.bg_terminals.reader.open { discard_log_read(mut s) }
     s.bg_terminals = BgTerminalPanel {}
     s.swarm_panel = SwarmPanelState {}
@@ -784,6 +783,9 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
     }
     if title_write(req) && !s.controls.pending_rpc.contains(req) { return }
     pop_matching_rpc(mut s, req)
+    if req.op == "packages_remove" { removed_package(mut s, req, reply); return }
+    if req.op == "packages_import_pi_preview" { receive_import(mut s, req, reply); return }
+    if req.op == "packages_import_pi_apply" { import_applied(mut s, req, reply); return }
     if title_write(req) {
         if reply.status == "ok" { return }
         s.controls.status_line = "会话标题设置未保存，请重试。"
@@ -810,7 +812,6 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
     if reply.status != "ok" {
         if package_request(req) && (reply.status == "offline" || reply.status == "version") {
             if req.op == "packages_install" && s.ext_manager.install_ticket == req.call { cancel_install(mut s.ext_manager) }
-            if req.op == "packages_import_pi_apply" { s.ext_manager.pi_import_preview = .None }
             s.controls.status_line = if req.id.is_empty() { "连接中断，请重新预览。" }
                 else { "操作结果未确认，重连后请先核对已安装的扩展包。" }
             return
@@ -1150,14 +1151,6 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             }
         }
         "packages_install" => receive_install(mut s, req, reply.content)
-        "packages_remove" => {
-            if decode_opt<PackagesRemovePayload>(reply.content) is .Some(rm) && rm.removed {
-                s.ext_manager.installed_packages.retain(|p: InstalledPackageItem| -> bool { p.id != rm.id })
-                s.controls.status_line = "已移除扩展包 ${rm.id}"
-                enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
-                enqueue_provider_catalog_refresh(mut s)
-            }
-        }
         "packages_update" => {
             if decode_opt<PackagesUpdatePayload>(reply.content) is .Some(upd) {
                 s.controls.status_line = if upd.errors.is_empty() {
@@ -1165,20 +1158,6 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 } else {
                     "更新完成 ${upd.updated.len()} 个，${upd.errors.len()} 个失败"
                 }
-                enqueue_control_rpc(mut s, agent.Request { op: "packages_list" })
-                enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
-                enqueue_provider_catalog_refresh(mut s)
-            }
-        }
-        "packages_import_pi_preview" => {
-            if decode_opt<PiImportPreviewPayload>(reply.content) is .Some(pv) {
-                s.ext_manager.pi_import_preview = .Some(move pv)
-            }
-        }
-        "packages_import_pi_apply" => {
-            s.ext_manager.pi_import_preview = .None
-            if decode_opt<PiImportApplyPayload>(reply.content) is .Some(res) {
-                s.controls.status_line = "已导入 ${res.imported.len()} 个 Pi 包（跳过 ${res.skipped.len()} 个）"
                 enqueue_control_rpc(mut s, agent.Request { op: "packages_list" })
                 enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
                 enqueue_provider_catalog_refresh(mut s)
@@ -1408,6 +1387,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .SelectSettingsTab { tab } => {
             s.icon_editor.editing = false
             let normalized = normalize_settings_tab(tab)
+            s.ext_manager.picker = ImportPicker {}
             s.controls.settings_tab = normalized.clone()
             s.controls.status_line = ""
             s.nav = false
@@ -1865,33 +1845,13 @@ priv fn control_action(mut s: State, action: ControlAction) {
             }
         }
         .CancelPackageInstall => cancel_install(mut s.ext_manager)
-        .RemovePackage { id: pkg_id } => {
-            if pkg_id.is_empty() { return }
-            let rid = next_control_id(mut s, "pkgrm")
-            let body = "{\"id\":${std.json.encode(pkg_id)}}"
-            let _ = queue_package(mut s, agent.Request { op: "packages_remove", id: rid, text: move body })
-        }
         .UpdatePackage { id: pkg_id } => {
             let rid = next_control_id(mut s, "pkgupd")
             let body = if pkg_id.is_empty() { "{}" } else { "{\"id\":${std.json.encode(pkg_id)}}" }
             let _ = queue_package(mut s, agent.Request { op: "packages_update", id: rid, text: move body })
         }
-        .PreviewPiImport => {
-            let _ = queue_package(mut s, agent.Request { op: "packages_import_pi_preview", text: "{}" })
-        }
-        .ConfirmPiImport => {
-            let .Some(imp) = s.ext_manager.pi_import_preview.clone() else { return }
-            let sources = Vec.new<str>()
-            for c in imp.candidates {
-                if !c.already_installed { sources.push(c.source.clone()) }
-            }
-            let rid = next_control_id(mut s, "piimp")
-            let body = "{\"confirmed\":true,\"sources\":${std.json.encode(sources)},\"settings_path\":${std.json.encode(imp.settings_path)}}"
-            let _ = queue_package(mut s, agent.Request { op: "packages_import_pi_apply", id: rid, text: move body })
-        }
-        .CancelPiImport => {
-            s.ext_manager.pi_import_preview = .None
-        }
+        .PreviewPiImport => scan_import(mut s)
+        .PiImport { ticket, revision, action: event } => import_action(mut s, ticket, revision, event)
         .SetProjectTrust { project_root, trusted, ticket } => set_project_trust(mut s, project_root, trusted, ticket)
         .ReadProjectTrust => read_project_trust(mut s)
         .RefreshPiCompatConfig => query_node(mut s)

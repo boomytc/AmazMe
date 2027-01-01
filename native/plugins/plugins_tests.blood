@@ -317,7 +317,7 @@ test "package manager installs into instance pi-packages, imports Pi package lis
             // Mock Pi ~/.pi/agent/settings.json + auth.json (credentials must NEVER be read or copied!)
             let settings_path = "$mock_pi_dir/settings.json"
             std.sys.write_text(settings_path, """
-                {"packages":["$src_pkg_pi",{"source":"$src_pkg_conv"}],"apiKey":"SECRET_DO_NOT_COPY"}
+                {"packages":["$src_pkg_pi",{"source":"$src_pkg_conv"},"$src_pkg_pi"],"apiKey":"SECRET_DO_NOT_COPY"}
             """)?
             std.sys.write_text("$mock_pi_dir/auth.json", "{\"openai\":\"sk-SUPER-SECRET\"}")?
 
@@ -327,12 +327,21 @@ test "package manager installs into instance pi-packages, imports Pi package lis
             assert preview.candidates.len() == 2
 
             // Unconfirmed import MUST fail
-            let denied: Option<Vec<InstalledPackage>> = try confirm_import_from_pi(instance_home, settings_path, false, 1000)
+            let denied: Option<Vec<InstalledPackage>> = try confirm_import_from_pi(instance_home, preview, false, 1000)
             assert denied.is_none()
 
+            // The preview remains the only source even if the settings change.
+            let newer = "$base/later-package"
+            std.sys.Fs.make_dir_all(newer)?
+            std.sys.write_text("$newer/index.ts", "export default function() {}")?
+            std.sys.write_text(settings_path, "{\"packages\":[\"$newer\"]}")?
             // Confirmed import installs into <instance>/pi-packages/, never writes ~/.pi, never copies secrets
-            let imported = confirm_import_from_pi(instance_home, settings_path, true, 1000)?
+            let imported = confirm_import_from_pi(instance_home, preview, true, 1000)?
             assert imported.len() == 2
+            assert imported[0].source == src_pkg_pi && imported[1].source == src_pkg_conv
+            assert !std.sys.Fs.exists(std.path.join(pi_packages_root(instance_home), "later-package"))?
+            let retry = confirm_import_from_pi(instance_home, preview, true, 1001)?
+            assert retry.is_empty()
             assert imported[0].install_dir.starts_with(pi_packages_root(instance_home))
             assert imported[0].extensions.len() == 1
             assert imported[1].extensions.len() == 2
