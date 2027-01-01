@@ -887,7 +887,8 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
     let local = p.auth_kind == "none_local" || providers.is_local_provider(pid) || providers.is_loopback_http_url(active_url)
     let configured = local || provider_is_configured(s, pid)
     let host_badge = host_from_url(active_url)
-    let status_lbl = if local { "本机免密钥" } else if configured { "已配置" } else { "未配置" }
+    let status_lbl = if local { "本机免密钥" } else if configured { "已配置" }
+        else if s.setup.unverified.contains(providers.canonical_provider_id(pid)) { "待核对" } else { "未配置" }
     let status_ink = if local { t.accent } else if configured { t.success } else { t.muted }
 
     v.col("prov:$pid", ui.Box {

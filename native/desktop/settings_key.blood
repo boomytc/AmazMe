@@ -37,6 +37,7 @@ priv struct KeySetup {
     provider: str = "deepseek"
     ticket: u64 = 0
     recheck: bool = false
+    unverified: Vec<str> = []
     deleting: bool = false
     delete_pending: str = ""
 }
@@ -125,7 +126,7 @@ priv fn key_action(mut s: State, action: KeyAction) {
         }
         .CheckAll => {
             s.controls.providers_status_loaded = false
-            enqueue_control_rpc(mut s, agent.Request { op: "providers_status" })
+            enqueue_control_rpc(mut s, provider_status_request(s))
         }
     }
 }
@@ -160,7 +161,10 @@ priv fn key_outcome_result(mut s: State, outcome: KeyOutcome) {
     let prov = key_provider_slug(outcome.provider)
     s.setup.deleting = false
     s.setup.delete_pending = ""
-    if outcome.ok { forget_balance(mut s, prov) }
+    if outcome.ok {
+        forget_balance(mut s, prov)
+        if !s.setup.unverified.contains(prov) { s.setup.unverified.push(prov.clone()) }
+    }
     if outcome.delete {
         s.setup.stage = if outcome.ok { .Deleted } else { .Failed }
         if outcome.ok {
@@ -189,6 +193,12 @@ priv fn key_recheck(mut s: State) {
         s.conversation.due_config = 0
         s.controls.providers_status_loaded = false
     }
+}
+
+// A local Keychain change cannot invalidate the service's cached status.
+// Keep using the existing check, but require a fresh result for those providers.
+priv fn provider_status_request(s: State) -> agent.Request {
+    agent.Request { op: "providers_status", expected: if s.setup.unverified.is_empty() { "" } else { "refresh" } }
 }
 
 priv fn provider_is_configured(s: State, provider: str) -> bool {
@@ -227,7 +237,7 @@ priv fn provider_credential_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
             .Saved => "$pname 密钥已保存，连接未验证。请清理剪贴板。"
             .Deleted => "已从 macOS 钥匙串清除 $pname 密钥。"
             .Invalid => "未保存。请复制单行 $pname API Key。"
-            .Failed => "操作未确认，请检查 macOS 钥匙串权限。"
+            .Failed => "未确认钥匙串操作，请检查本机密钥及访问权限。"
             .Idle => ""
         }
     }
@@ -249,19 +259,21 @@ priv fn provider_credential_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
             v.key(.Escape, ui.Mods {}, Msg.Keychain { action: .Cancel { ticket } })
         } else {
             icons.icon(mut v, "key", .Key, 15.0, if configured { t.success } else { t.muted })
-            let status_desc = if configured { "已存入 macOS 钥匙串" }
+            let status_desc = if configured && active_setup && s.setup.stage is .Deleted { "仍检测到凭据" }
+                else if configured { "凭据已配置" }
+                else if s.setup.unverified.contains(slug) { "其他凭据待核对" }
                 else if !env_hint.is_empty() { "未配置 · 环境变量 $env_hint" }
                 else { "未配置 API Key" }
             line(mut v, "hint", status_desc, if configured { t.text } else { t.muted }, 12.5, configured)
             let label = if saving && active_setup {
                 if s.setup.deleting { "清除中…" } else { "保存中…" }
-            } else if configured { "更换密钥" } else { "设置密钥" }
+            } else { "设置密钥" }
             icon_pill(mut v, "begin", .Key, label, t,
                 bloodlineui.Action { height: 28.0, disabled: saving },
                 Msg.Keychain { action: .Begin { provider: slug.clone() } },
                 "确认后从剪贴板写入 macOS 钥匙串，不回显密钥且不改动剪贴板")
             if configured {
-                icon_button(mut v, "delete", .Trash, "清除密钥", bloodlineui.Theme { text: t.danger, ..t },
+                icon_button(mut v, "delete", .Trash, "清除钥匙串中的 $pname 密钥", bloodlineui.Theme { text: t.danger, ..t },
                     bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: saving },
                     Msg.Keychain { action: .Delete { provider: slug.clone() } })
             }

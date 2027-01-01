@@ -73,7 +73,7 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     }
     if (s.controls.providers_status_pending || (in_settings(s) && settings_tab(s) == "providers")) &&
         !s.controls.providers_status_loaded && s.online {
-        return .Some(agent.Request { op: "providers_status" })
+        return .Some(provider_status_request(s))
     }
     if (s.controls.provider_catalog_pending || (in_settings(s) && settings_tab(s) == "providers")) &&
         !s.controls.provider_catalog_loaded && s.online {

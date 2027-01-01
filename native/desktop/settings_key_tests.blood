@@ -7,6 +7,95 @@ priv fn start_setup(mut s: State) -> Msg {
     .Keychain { action: .Commit { ticket: s.setup.ticket } }
 }
 
+test "a configured provider does not assert a Keychain entry and local deletion rechecks other credentials" {
+    let s = chat_demo()
+    act(mut s, chat(.Panel { name: "settings" }))
+    act(mut s, control(.SelectSettingsTab { tab: "providers" }))
+    s.controls.pending_rpc.clear()
+    s.controls.ui_prefs_loaded = true
+    s.controls.model_prefs_loaded = true
+    s.controls.ext_prefs_loaded = true
+    s.controls.provider_catalog_loaded = true
+    s.usage.pending = false
+    s.due_list = 90
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let status = agent.Request { op: "providers_status" }
+    for auth in ["env", "command", "literal", "oauth"] {
+        let entry = ProviderStatusEntry { id: "deepseek", configured: true, auth_kind: auth.clone() }
+        control_rpc_received(mut s, status, agent.Reply {
+            status: "ok", content: std.json.encode(ProvidersStatusPayload { providers: [entry] })
+        })
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let ax = scene.a11y.curr.name_bytes()
+        assert std.bytes.find(ax, 0, ax.len(), std.bytes.of_str("凭据已配置")) < ax.len()
+        assert std.bytes.find(ax, 0, ax.len(), std.bytes.of_str("已存入 macOS 钥匙串")) == ax.len()
+    }
+    // A missing local key is not evidence that the other credentials disappeared.
+    s.setup.stage = .Saving
+    key_outcome_result(mut s, KeyOutcome { provider: "deepseek", delete: true, ok: false })
+    assert s.setup.stage is .Failed && provider_is_configured(s, "deepseek")
+    s.setup.stage = .Saving
+    key_outcome_result(mut s, KeyOutcome { provider: "deepseek", delete: true, ok: true })
+    assert !balance_allowed(s, "deepseek")
+    let external = agent.Reply { status: "ok", content: std.json.encode(ProvidersStatusPayload {
+        providers: [ProviderStatusEntry { id: "deepseek", configured: true, auth_kind: "env" }]
+    }) }
+    control_rpc_received(mut s, status, external.clone())
+    assert !provider_is_configured(s, "deepseek")
+    key_recheck(mut s)
+    let .Some(config) = chat_request(s, 0) else { assert false; return }
+    assert config.op == "config"
+    chat_received(mut s, config, s.revision, agent.Reply { status: "ok", configured: true }, 0)
+    let .Some(refresh) = chat_request(s, 1) else { assert false; return }
+    assert refresh.op == "providers_status" && refresh.expected == "refresh"
+    control_rpc_received(mut s, refresh, agent.Reply { status: "error" })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let pending = scene.a11y.curr.name_bytes()
+    assert std.bytes.find(pending, 0, pending.len(), std.bytes.of_str("其他凭据待核对")) < pending.len()
+    assert !provider_is_configured(s, "deepseek")
+    act(mut s, .Keychain { action: .CheckAll })
+    assert next_control_rpc(s) == .Some(refresh.clone())
+    control_rpc_received(mut s, refresh, move external)
+    assert provider_is_configured(s, "deepseek")
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let current = scene.a11y.curr.name_bytes()
+    assert std.bytes.find(current, 0, current.len(), std.bytes.of_str("仍检测到凭据")) < current.len()
+    assert std.bytes.find(current, 0, current.len(), std.bytes.of_str("其他凭据待核对")) == current.len()
+    assert s.controls.pending_rpc.is_empty()
+}
+
+test "a forced scan started before a local change cannot undo that change" {
+    let s = chat_demo()
+    let scan = agent.Request { op: "providers_status", expected: "refresh" }
+    let old = ProvidersStatusPayload { providers: [
+        ProviderStatusEntry { id: "deepseek", configured: true }
+        ProviderStatusEntry { id: "openai", configured: false }
+    ] }
+    s.busy = true
+    for provider in ["deepseek", "openai"] {
+        s.setup.stage = .Saving
+        key_outcome_result(mut s, KeyOutcome { provider: provider.clone(), delete: provider == "deepseek", ok: true })
+    }
+    key_recheck(mut s)
+    chat_received(mut s, scan, s.revision, agent.Reply { status: "ok", content: std.json.encode(old) }, 0)
+    assert !provider_is_configured(s, "deepseek") && provider_is_configured(s, "openai")
+    key_recheck(mut s)
+    assert provider_status_request(s) == scan
+    for provider in ["deepseek", "openai"] {
+        let entry = ProviderStatusEntry { id: provider.clone(), configured: provider == "openai" }
+        control_rpc_received(mut s, scan, agent.Reply {
+            status: "ok", content: std.json.encode(ProvidersStatusPayload { providers: [entry] })
+        })
+        assert provider_status_request(s).expected.is_empty() == (provider == "openai")
+    }
+}
+
 test "settings remove the composer and disarm stale text, IME, paste and send events" {
     let s = seeded_chat(agent.Session { id: "unit", folder: "/demo" })
     act(mut s, .Typed { value: "保留任务" })

@@ -783,6 +783,10 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
     }
     if title_write(req) && !s.controls.pending_rpc.contains(req) { return }
     pop_matching_rpc(mut s, req)
+    // The single service worker may still be returning a scan from before
+    // the Keychain worker finished. The post-write check starts once idle.
+    if req.op == "providers_status" && !s.setup.unverified.is_empty() &&
+        (s.setup.recheck || req.expected != "refresh") { return }
     if req.op == "packages_remove" { removed_package(mut s, req, reply); return }
     if req.op == "packages_import_pi_preview" { receive_import(mut s, req, reply); return }
     if req.op == "packages_import_pi_apply" { import_applied(mut s, req, reply); return }
@@ -910,6 +914,9 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             s.controls.providers_status_pending = false
             if decode_opt<ProvidersStatusPayload>(reply.content) is .Some(payload) {
                 for entry in payload.providers {
+                    if !s.setup.unverified.is_empty() {
+                        s.setup.unverified.retain(|id: str| -> bool { !providers.same_provider(id, entry.id) })
+                    }
                     if !entry.configured && provider_is_configured(s, entry.id) { forget_balance(mut s, entry.id) }
                     s.controls.provider_configured.insert(entry.id.clone(), entry.configured)
                     if entry.id == "deepseek" {
@@ -1400,7 +1407,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             match normalized {
                 "providers" => {
                     enqueue_control_rpc(mut s, agent.Request { op: "prefs" })
-                    enqueue_control_rpc(mut s, agent.Request { op: "providers_status" })
+                    enqueue_control_rpc(mut s, provider_status_request(s))
                     enqueue_control_rpc(mut s, agent.Request { op: "provider_models_json", text: "{\"action\":\"catalog\"}" })
                     enqueue_control_rpc(mut s, agent.Request { op: "provider_models_json", text: "{\"action\":\"get\"}" })
                 }
@@ -1434,7 +1441,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             s.nav = false
             enter_settings(mut s)
             enqueue_control_rpc(mut s, agent.Request { op: "prefs" })
-            enqueue_control_rpc(mut s, agent.Request { op: "providers_status" })
+            enqueue_control_rpc(mut s, provider_status_request(s))
             enqueue_control_rpc(mut s, agent.Request { op: "provider_models_json", text: "{\"action\":\"catalog\"}" })
             enqueue_control_rpc(mut s, agent.Request { op: "provider_models_json", text: "{\"action\":\"get\"}" })
         }
@@ -1920,7 +1927,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             if opening {
                 enqueue_control_rpc(mut s, agent.Request { op: "prefs" })
                 if !s.controls.providers_status_loaded {
-                    enqueue_control_rpc(mut s, agent.Request { op: "providers_status" })
+                    enqueue_control_rpc(mut s, provider_status_request(s))
                 }
                 if !s.controls.provider_catalog_loaded {
                     s.controls.provider_catalog_pending = true
@@ -1940,7 +1947,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 }
             }
             if !s.controls.providers_status_loaded {
-                enqueue_control_rpc(mut s, agent.Request { op: "providers_status" })
+                enqueue_control_rpc(mut s, provider_status_request(s))
             }
             if !s.controls.provider_catalog_loaded {
                 s.controls.provider_catalog_pending = true
