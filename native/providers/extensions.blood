@@ -915,7 +915,7 @@ pub fn builtin_provider_extensions() -> Vec<ExtensionManifest> {
             extension_points: ["provider"]
             capabilities: move caps
             default_enabled: true
-            toggleable: true
+            toggleable: false
             enabled: true
             healthy: true
             trusted: true

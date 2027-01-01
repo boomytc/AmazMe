@@ -724,6 +724,13 @@ priv fn find_provider_config(providers: [ProviderConfig], id: str) -> Option<Pro
     .None
 }
 
+pub fn provider_enabled(prefs: ModelPrefs, id: str) -> bool {
+    for cfg in prefs.providers {
+        if same_provider(cfg.id, id) { return cfg.enabled }
+    }
+    true
+}
+
 priv fn model_enabled_for_cfg(model_id: str, cfg: ProviderConfig) -> bool {
     if !cfg.enabled { return false }
     if cfg.disabled_models.contains(model_id) { return false }

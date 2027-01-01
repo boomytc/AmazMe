@@ -1,0 +1,67 @@
+namespace desktop
+
+priv fn provider_entry(e: ExtensionEntry) -> bool {
+    e.source == "provider" && e.id.starts_with("provider.") && e.id.len() > 9 && !extension_issue(e)
+}
+
+// The catalog can be refreshed while the provider drawer is open. Resolve
+// the current filtered position by identity rather than reusing a row index.
+priv fn extension_provider_origin(mgr: ExtensionManagerState, id: str) -> Option<ui.Id> {
+    let rows = extension_results(mgr).rows
+    for i in 0..rows.len() {
+        let e = mgr.entries[rows[i]]
+        if e.id == id && provider_entry(e) {
+            let root = ui.key("root").child("body").child("settings").child("ext-manager")
+            return .Some(root.child("entries-card").child("ext:$i").child("configure:$id"))
+        }
+    }
+    .None
+}
+
+priv fn provider_choices_ready(s: State) -> bool {
+    s.controls.model_prefs_loaded && !s.controls.model_prefs_pending && !s.controls.model_prefs_read_failed
+}
+
+priv fn open_extension_provider(mut s: State, id: str) {
+    s.ext_manager.provider_entry = id.clone()
+    s.ext_manager.page = .Provider
+    if s.online && !provider_choices_ready(s) {
+        s.controls.model_prefs_loaded = false
+        s.controls.model_prefs_pending = true
+        s.controls.model_prefs_read_failed = false
+    }
+}
+
+priv fn extension_provider_link(s: State, e: ExtensionEntry, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let enabled = provider_is_enabled(s.model_picker.prefs, e.id[9..e.id.len()])
+    let status = if !provider_choices_ready(s) { "模型设置" } else if enabled { "已启用" } else { "已停用" }
+    let label = "打开 ${e.name} 的模型设置"
+    let key = "configure:${e.id}"
+    icon_pill(mut v, key, .Sliders, status, bloodlineui.Theme { text: if enabled { t.text } else { t.muted }, ..t },
+        bloodlineui.Action { kind: .Ghost, height: 28.0 }, extension_nav(.Provider { id: e.id.clone() }))
+    v.describe_label("${e.name}，$status")
+    v.describe_click_label(label)
+    guarded_hint(mut v, v.scope_id().child(key), label)
+}
+
+priv fn extension_provider_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let id = s.ext_manager.provider_entry
+    if !s.ext_manager.entries.any(|e: ExtensionEntry| -> bool { e.id == id && provider_entry(e) }) {
+        body_text(mut v, "removed", "此供应商已不可用，请返回列表。", t)
+        return
+    }
+    if !provider_choices_ready(s) {
+        let msg = if !s.online { "连接服务后可读取模型设置" }
+            else if s.controls.model_prefs_read_failed { "无法读取模型设置，请返回后重试。" }
+            else { "正在读取模型设置…" }
+        body_text(mut v, "loading", msg, t)
+        v.describe_live_polite()
+        return
+    }
+    let .Some(preset) = providers.provider_preset(id[9..id.len()]) else {
+        body_text(mut v, "unknown", "当前版本无法配置此供应商。", t)
+        return
+    }
+    let p = if live_contract_for(s, preset.id) is .Some(c) { contract_to_provider_preset(c) } else { move preset }
+    provider_accordion_card(s, mut v, t, p, false, true)
+}

@@ -41,9 +41,14 @@ priv fn extension_status(mut s: State, message: str) {
     if !in_settings(s) { s.notice = message.clone() }
 }
 
+// Older services still advertise built-in providers as extension toggles.
+priv fn extension_can_toggle(e: ExtensionEntry) -> bool {
+    e.source != "provider" && e.toggleable && !extension_issue(e)
+}
+
 priv fn apply_extension_choices(mut s: State, move prefs: providers.ExtensionPrefs) {
     for e in mut s.ext_manager.entries {
-        if e.toggleable && !extension_issue(e) {
+        if extension_can_toggle(e) {
             e.enabled = providers.is_extension_enabled_with_default(prefs, extension_entry_id(e), e.default_enabled)
         }
     }
@@ -55,7 +60,7 @@ priv fn apply_extension_choices(mut s: State, move prefs: providers.ExtensionPre
 priv fn extension_default(s: State, id: str) -> Option<bool> {
     for e in s.ext_manager.entries {
         if extension_entry_id(e) == id {
-            if !e.toggleable || extension_issue(e) { return .None }
+            if !extension_can_toggle(e) { return .None }
             return .Some(e.default_enabled)
         }
     }

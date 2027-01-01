@@ -877,9 +877,10 @@ priv fn provider_meta_line(p: providers.ProviderPreset, host_badge: str) -> str 
     move meta
 }
 
-priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, p: providers.ProviderPreset, is_custom: bool) {
+priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, p: providers.ProviderPreset,
+    is_custom: bool, embedded: bool = false) {
     let pid = p.id
-    let expanded = s.controls.expanded_provider == pid
+    let expanded = embedded || s.controls.expanded_provider == pid
     let enabled = provider_is_enabled(s.model_picker.prefs, pid)
     let cfg_opt = provider_config_for(s.model_picker.prefs, pid)
     let active_url = if cfg_opt is .Some(cfg) && !cfg.base_url.is_empty() { cfg.base_url } else { p.default_base_url.clone() }
@@ -900,11 +901,13 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                 w: .Fill, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets { left: 14.0, right: 6.0 }
                 style: v.style(ui.Style {
                     radius: inner_card_radius(s), squircle: true, corners: .Squircle
-                    bg: .Some(ui.Color.clear()), hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t))
-                    focus_for: v.scope_id().child("disclosure")
+                    bg: .Some(ui.Color.clear())
+                    hover_bg: if embedded { .None } else { .Some(glass_hover_bg(t)) }
+                    pressed_bg: if embedded { .None } else { .Some(glass_pressed_bg(t)) }
+                    focus_for: if embedded { ui.Id.none() } else { v.scope_id().child("disclosure") }
                 })
             }) { mut v =>
-                icons.icon(mut v, "chevron", if expanded { .ChevronDown } else { .ChevronRight }, 14.0, t.muted)
+                if !embedded { icons.icon(mut v, "chevron", if expanded { .ChevronDown } else { .ChevronRight }, 14.0, t.muted) }
                 v.col("title-col", ui.Box { w: .Fill, gap: 4.0, justify: .Center }) { mut v =>
                     v.text_box("name", p.name, .Fill, .Hug, v.style(ui.Style {
                         font: theme_font(s, 14.0, true), color: .Some(bloodlineui.color(if enabled { t.text } else { t.muted })), text_trim: .Cap
@@ -919,12 +922,14 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                         color: .Some(bloodlineui.color(status_ink)), text_trim: .Cap
                     }))
                 }
-                v.decorative()
+                if !embedded { v.decorative() }
             }
-            v.on_click(control(.ExpandProvider { provider: pid.clone() }))
-            v.describe_label(if expanded { "收起 ${p.name}" } else { "展开 ${p.name}" })
-            v.describe(if expanded { ui.EXPANDED } else { 0u8 }, status_lbl)
-            v.on_key(if expanded { .Left } else { .Right }, ui.Mods {}, control(.ExpandProvider { provider: pid.clone() }))
+            if !embedded {
+                v.on_click(control(.ExpandProvider { provider: pid.clone() }))
+                v.describe_label(if expanded { "收起 ${p.name}" } else { "展开 ${p.name}" })
+                v.describe(if expanded { ui.EXPANDED } else { 0u8 }, status_lbl)
+                v.on_key(if expanded { .Left } else { .Right }, ui.Mods {}, control(.ExpandProvider { provider: pid.clone() }))
+            }
             toggle_switch(s, mut v, "enable", enabled, p.name, t, control(.ToggleProviderEnabled { provider: pid.clone() }))
         }
         // Expanded Detail Drawer (shares parent card's Liquid Glass surface so no square tinted corners bleed past the squircle border).

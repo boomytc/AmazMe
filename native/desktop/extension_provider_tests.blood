@@ -1,0 +1,143 @@
+namespace desktop
+
+test "an older provider entry never writes extension flags and opens the real model settings" {
+    let s = extension_example()
+    s.controls.model_prefs_loaded = true
+    s.controls.providers_status_loaded = true
+    s.controls.provider_configured.insert("deepseek", true)
+    s.controls.expanded_provider = "openai"
+    s.ext_manager.prefs = providers.ExtensionPrefs { disabled_ids: ["provider.deepseek"] }
+    let legacy = ExtensionsListPayload { entries: [
+        ExtensionEntry { id: "provider.deepseek", source: "provider", name: "DeepSeek", toggleable: true }
+    ] }
+    control_rpc_received(mut s, agent.Request { op: "extensions_list" }, agent.Reply { status: "ok", content: std.json.encode(legacy) })
+    act(mut s, control(.FilterExtSource { source: "provider" }))
+    act(mut s, control(.SearchExtensions { query: "Deep" }))
+    act(mut s, control(.ToggleExtension { id: "provider.deepseek" }))
+    assert !extension_save_pending(s) && s.ext_manager.prefs.disabled_ids.contains("provider.deepseek")
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let root = ui.key("root").child("body").child("settings").child("ext-manager")
+    let row = root.child("entries-card").child("ext:0")
+    let link = row.child("configure:provider.deepseek")
+    let card = root.child("prov:deepseek")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(row.child("toggle:provider.deepseek")).is_none()
+    assert sidebar_button(scene, link, "DeepSeek，已启用")
+    assert box(scene, link).h >= 28.0
+    click(mut scene, mut s, link)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == root.child("section").child("back")
+    assert s.controls.pending_rpc.is_empty() && balance_allowed(s, "deepseek")
+    assert s.controls.expanded_provider == "openai"
+    click(mut scene, mut s, card.child("drawer").child("credential").child("begin"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.setup.stage is .Confirm && !claim_key_read(mut s)
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.setup.stage is .Idle && !claim_key_read(mut s)
+    click(mut scene, mut s, card.child("head").child("enable"))
+    assert !provider_is_enabled(s.model_picker.prefs, "deepseek") && !balance_allowed(s, "deepseek")
+    assert s.controls.pending_rpc.len() == 1
+    let req = s.controls.pending_rpc[0]
+    assert req.op == "set_prefs" && req.expected.is_empty()
+    assert !provider_is_enabled(std.json.decode<providers.ModelPrefs>(req.text)?, "deepseek")
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.ext_manager.page == .Catalog && scene.focused() == link
+    assert sidebar_button(scene, link, "DeepSeek，已停用")
+    assert s.ext_manager.source_filter == "provider" && s.ext_manager.query == "Deep"
+    assert s.ext_manager.prefs.disabled_ids.contains("provider.deepseek") && s.controls.expanded_provider == "openai"
+    assert s.note.doc.text() == "保留工作区草稿"
+}
+
+test "a provider detail returns to its identity after a long list reorders and falls back to search when removed" {
+    let s = chat_demo()
+    s.controls.settings_tab = "appearance"
+    s.controls.provider_query = "本地"
+    s.controls.provider_only_configured = true
+    s.controls.model_prefs_loaded = true
+    act(mut s, control(.ToggleExtManager))
+    s.controls.pending_rpc.clear()
+    let entry = ExtensionEntry { id: "provider.ant-ling", source: "provider", name: "Ant Ling", toggleable: false }
+    s.ext_manager.entries = [entry.clone()]
+    s.ext_manager.source_filter = "provider"
+    s.ext_manager.expanded = entry.id.clone()
+    let scene = ui.Scene.open<Msg>(8192, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let view = ui.key("root").child("body").child("settings")
+    let root = view.child("ext-manager")
+    let first = root.child("entries-card").child("ext:0")
+    let link = first.child("configure:provider.ant-ling")
+    let back = root.child("section").child("back")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Focus { id: first.child("info") })
+    scene.input(mut s, .Key { key: .Tab })
+    assert scene.focused() == link
+    provide { ui.WindowHost } {
+        let win = ui.Window.open(600.0, 520.0, "Provider", .Light, .Headless { scale: .Scale1x })
+        defer win.close()
+        let held = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: ui.engine.MOD_REPEAT,
+            a: ui.engine.HOST_KEY_ENTER, b: 0, t_ns: 1 }
+        let _ = win.route_event(held, mut scene, mut s)
+    }
+    assert s.ext_manager.page == .Catalog
+    scene.input(mut s, .Key { key: .Enter })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == back && scene.rect_of(root.child("prov:ant-ling").child("drawer")).is_some()
+    s.ext_manager.entries.clear()
+    for p in providers.all_builtin_providers() {
+        if p.id != "ant-ling" {
+            s.ext_manager.entries.push(ExtensionEntry { id: "provider.${p.id}", name: p.name.clone(), source: "provider" })
+        }
+    }
+    let last = s.ext_manager.entries.len()
+    s.ext_manager.entries.push(entry.clone())
+    let target = root.child("entries-card").child("ext:$last").child("configure:provider.ant-ling")
+    click(mut scene, mut s, back)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    for _ in 0..2 {
+        let .Some(request) = s.pending_reveal.take() else { break }
+        if apply_reveal(mut scene, mut s, request) { scene.invalidate() }
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    }
+    assert scene.focused() == target && scene.scroll_of(view) > 0.0
+    let shown = box(scene, target)
+    let bounds = box(scene, view)
+    assert shown.y >= bounds.y && shown.y + shown.h <= bounds.y + bounds.h
+    assert s.ext_manager.expanded == entry.id && s.controls.provider_query == "本地" && s.controls.provider_only_configured
+    click(mut scene, mut s, target)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    s.ext_manager.entries = [ExtensionEntry { id: entry.id.clone(), source: "plugin", name: "替换" }]
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(root.child("removed")).is_some()
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == root.child("search-bar").child("search").child("query")
+    act(mut s, extension_nav(.Provider { id: entry.id.clone() }))
+    assert s.ext_manager.page == .Catalog && s.controls.pending_rpc.is_empty()
+    assert extension_home(s) && s.controls.settings_tab == "appearance" && extension_default(s, entry.id).is_some()
+}
+
+test "provider shortcuts wait for a usable model snapshot before enabling edits" {
+    let s = extension_example()
+    s.ext_manager.entries = [ExtensionEntry { id: "provider.google", source: "provider", name: "Google Gemini" }]
+    let q = agent.Request { op: "prefs" }
+    for reply in [agent.Reply { status: "error" }, agent.Reply { status: "ok", content: "broken" }] {
+        act(mut s, extension_nav(.Provider { id: "provider.google" }))
+        assert s.controls.model_prefs_pending && !provider_choices_ready(s)
+        control_rpc_received(mut s, q, reply.clone())
+        assert !provider_choices_ready(s) && s.controls.model_prefs_read_failed
+        act(mut s, extension_nav(.ProviderBack { id: "provider.google" }))
+    }
+    act(mut s, extension_nav(.Provider { id: "provider.google" }))
+    let prefs = providers.ModelPrefs { providers: [providers.ProviderConfig { id: "gemini", enabled: false }] }
+    control_rpc_received(mut s, q, agent.Reply { status: "ok", content: std.json.encode(prefs) })
+    assert provider_choices_ready(s) && !provider_is_enabled(s.model_picker.prefs, "google")
+    assert s.controls.pending_rpc.is_empty()
+}

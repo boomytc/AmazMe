@@ -708,7 +708,8 @@ priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Re
         }
     }
     enrich_registry_runtime_contributes(a, req.session, mut reg)
-    providers.apply_registry_prefs(mut reg, ext_prefs)
+    let models = load_model_prefs(mut a)?
+    providers.apply_registry_prefs(mut reg, ext_prefs, models)
     let entries = providers.snapshot_registry_entries(reg)
     let seen = Set.new<str>()
     for e in entries { let _ = seen.insert(providers.extension_key(e)) }

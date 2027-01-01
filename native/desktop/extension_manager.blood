@@ -91,12 +91,13 @@ priv struct PiCompatConfigPayload {
 }
 
 @derive(Copy, Eq)
-priv enum ExtensionPage { Catalog, Install, Manage }
+priv enum ExtensionPage { Catalog, Install, Manage, Provider }
 
 /// Unified Plugin Platform Manager (built-in modules, providers, native external plugins, Pi packages, MCP & skills)
 /// with round-trip draft & scroll preservation, Pi package installer, Pi import preview, project trust & Node config.
 priv struct ExtensionManagerState {
     page: ExtensionPage = .Catalog
+    provider_entry: str = ""
     source_filter: str = "all"
     only_errors: bool = false
     query: str = ""
@@ -134,6 +135,7 @@ priv fn extension_entry_id(e: ExtensionEntry) -> str {
 
 priv fn read_extension_catalog(mut s: State) {
     s.ext_manager.page = .Catalog
+    s.ext_manager.provider_entry = ""
     enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
     enqueue_control_rpc(mut s, agent.Request { op: "packages_list" })
     read_project_trust(mut s)
@@ -299,6 +301,8 @@ priv fn filter_extensions(mgr: ExtensionManagerState) -> Vec<ExtensionEntry> {
 priv enum ExtensionNavigation {
     Focus { target: ui.Id }
     Page { page: ExtensionPage, target: ui.Id }
+    Provider { id: str }
+    ProviderBack { id: str }
     EndImport { ticket: str, target: ui.Id }
     Clear { target: ui.Id }
     Show { id: str, target: ui.Id }
@@ -314,9 +318,22 @@ priv fn navigate_extensions(mut s: State, action: ExtensionNavigation, mut cmds:
         .Focus { target } => target
         .Page { page, target } => {
             s.ext_manager.picker = ImportPicker {}
+            s.ext_manager.provider_entry = ""
             s.ext_manager.page = page
             if page == .Manage { query_node(mut s) }
             target
+        }
+        .Provider { id } => {
+            if s.ext_manager.page != .Catalog || extension_provider_origin(s.ext_manager, id).is_none() { return }
+            open_extension_provider(mut s, id)
+            ui.key("root").child("body").child("settings").child("ext-manager").child("section").child("back")
+        }
+        .ProviderBack { id } => {
+            if s.ext_manager.page != .Provider || s.ext_manager.provider_entry != id { return }
+            s.ext_manager.provider_entry = ""
+            s.ext_manager.page = .Catalog
+            extension_provider_origin(s.ext_manager, id) ??
+                ui.key("root").child("body").child("settings").child("ext-manager").child("search-bar").child("search").child("query")
         }
         .EndImport { ticket, target } => {
             if !in_installer(s) || ticket.is_empty() || s.ext_manager.picker.ticket != ticket { return }
@@ -341,7 +358,9 @@ priv fn navigate_extensions(mut s: State, action: ExtensionNavigation, mut cmds:
         }
     }
     s.pending_reveal = .Some(ScrollTarget {
-        viewport: ui.key("root").child("body").child("settings"), target, start: action is .Page { .. } | .EndImport { .. }
+        viewport: ui.key("root").child("body").child("settings"), target
+        start: action is .Page { .. } | .EndImport { .. } | .Provider { .. }
+        focus: action is .Provider { .. } | .ProviderBack { .. }
     })
     cmds.focus(target)
 }
@@ -794,7 +813,9 @@ priv fn extension_row(s: State, e: ExtensionEntry, expanded: bool, i: u64, count
         else { v.on_key(.Right, ui.Mods {}, extension_nav(.Show { id: eid.clone(), target: info })) }
         v.describe_label(if has_caps || permissions.is_empty() { "$name，$meta" } else { "$name，$meta，$permissions" })
         v.describe_click_label(if expanded { "收起详情" } else { "展开详情" })
-        if !extension_issue(e) && e.toggleable {
+        if provider_entry(e) {
+            extension_provider_link(s, e, mut v, t)
+        } else if extension_can_toggle(e) {
             toggle_switch(s, mut v, "toggle:$eid", e.enabled, name, t, control(.ToggleExtension { id: eid.clone() }))
         } else {
             v.row("state", ui.Box { w: .Fixed { pt: 38.0 }, align: .Center, justify: .Center }) { mut v =>
@@ -812,22 +833,28 @@ priv fn extension_row(s: State, e: ExtensionEntry, expanded: bool, i: u64, count
     if expanded { extension_details(e, mut v, t) }
 }
 
-priv fn extension_page_header(mgr: ExtensionManagerState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn extension_page_header(s: State, mgr: ExtensionManagerState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let install = mgr.page == .Install
     let origin = v.scope_id().child("search-bar").child(if install { "install" } else { "manage" })
     let picking = install && !mgr.picker.ticket.is_empty()
     let scan = v.scope_id().child("pkg-installer").child("pi-import-row").child("scan-pi")
     let back = if picking { extension_nav(.EndImport { ticket: mgr.picker.ticket.clone(), target: scan }) }
+        else if mgr.page == .Provider { extension_nav(.ProviderBack { id: mgr.provider_entry.clone() }) }
         else { extension_nav(.Page { page: .Catalog, target: origin }) }
-    v.key(.Escape, ui.Mods {}, back.clone())
+    if mgr.page == .Provider && s.setup.stage is .Confirm {
+        v.key(.Escape, ui.Mods {}, Msg.Keychain { action: .Cancel { ticket: s.setup.ticket } })
+    } else { v.key(.Escape, ui.Mods {}, back.clone()) }
     v.row("section", ui.Box { h: .Fixed { pt: 34.0 }, gap: 6.0, align: .Center, pad: ui.Insets { left: 4.0 } }) { mut v =>
         icon_pill(mut v, "back", .ChevronLeft, if picking { "返回安装" } else { "返回列表" }, t,
             bloodlineui.Action { kind: .Ghost, height: 28.0 }, move back)
+        if mgr.page == .Provider { guarded_hint(mut v, v.scope_id().child("back"), "返回扩展列表", "Esc") }
         v.row("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 15.0 },
             style: v.style(ui.Style { bg: .Some(glass_hairline(t)) })
         }) { mut _v => }
         v.spacer("gap", .Fixed { pt: 1.0 }, .Hug)
-        line(mut v, "heading", if picking { "从 Pi 导入" } else if install { "安装与更新" } else { "扩展管理" }, t.text, 14.0, true)
+        let heading = if picking { "从 Pi 导入" } else if install { "安装与更新" }
+            else if mgr.page == .Provider { "供应商与模型" } else { "扩展管理" }
+        line(mut v, "heading", heading, t.text, 14.0, true)
     }
 }
 
@@ -836,9 +863,10 @@ priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.V
         let query = v.scope_id().child("search-bar").child("search").child("query")
         v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, extension_nav(.Page { page: .Catalog, target: query }))
         if mgr.page != .Catalog {
-            extension_page_header(mgr, mut v, t)
+            extension_page_header(s, mgr, mut v, t)
             if mgr.page == .Install && !mgr.picker.ticket.is_empty() { import_picker_view(s, mgr.picker, mut v, t) }
             else if mgr.page == .Install { pi_package_installer_card(s, mgr, mut v, t) }
+            else if mgr.page == .Provider { extension_provider_view(s, mut v, t) }
             else { extension_management(s, mgr, mut v, t) }
             return
         }

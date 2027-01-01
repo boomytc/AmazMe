@@ -1,0 +1,43 @@
+namespace service
+
+test "provider entries follow model preferences without migrating legacy extension flags" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc } {
+        for enabled in [true, false] {
+            let tmp = std.r#test.TempDir.with_prefix("provider-list")?
+            defer tmp.close_quiet()
+            let a = Assistant {
+                db: agentdb.open(tmp.join("db")?)?, plugins: new_plugin_manager(tmp.path())
+                home: tmp.path(), bin: "", steps: Vec.new<Attempt>()
+            }
+            defer close_assistant(move a)
+            let ext = providers.ExtensionPrefs { disabled_ids: ["amazme.theme-studio"] }
+            if enabled { ext.disabled_ids.push("provider.deepseek") }
+            let models = providers.ModelPrefs { providers: [
+                providers.ProviderConfig { id: "deepseek", enabled }
+                providers.ProviderConfig { id: "gemini", enabled: false }
+            ] }
+            assert agentdb.request(mut a.db, agent.Request {
+                op: "set_prefs", id: "ext", expected: "extensions", text: std.json.encode(ext)
+            }, 1)?.status == "ok"
+            assert agentdb.request(mut a.db, agent.Request {
+                op: "set_prefs", id: "models", text: std.json.encode(models)
+            }, 2)?.status == "ok"
+            let reply = handle_extensions_list(mut a, agent.Request { op: "extensions_list" })?
+            let list = std.json.decode<providers.ExtensionRegistrySnapshot>(reply.content)?
+            let count = 0u64
+            for e in list.entries {
+                if e.source != "provider" { continue }
+                let expected = e.id != "provider.google" && (e.id != "provider.deepseek" || enabled)
+                assert !e.toggleable && e.enabled == expected
+                count += 1
+            }
+            assert count == providers.all_builtin_providers().len()
+            assert list.entries.any(|e: providers.ExtensionManifest| -> bool { e.id == "amazme.theme-studio" && !e.enabled })
+            let (reg, _) = build_provider_registry(mut a)?
+            assert providers.effective_registry_catalog(reg).any(|m: providers.ModelSpec| -> bool { m.provider == "deepseek" }) == enabled
+            assert providers.balance_contract(reg, "deepseek").is_some() == enabled
+            assert agentdb.load_prefs_json(mut a.db, "extensions")? == std.json.encode(ext)
+            assert agentdb.load_prefs_json(mut a.db)? == std.json.encode(models)
+        }
+    }
+}

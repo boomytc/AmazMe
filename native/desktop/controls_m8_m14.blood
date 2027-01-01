@@ -295,6 +295,7 @@ priv struct ControlState {
     ui_save_failed: bool = false
     model_prefs_loaded: bool = false
     model_prefs_pending: bool = false
+    model_prefs_read_failed: bool = false
     ext_prefs_loaded: bool = false
     ext_prefs_pending: bool = false
     ext_read_failed: bool = false
@@ -616,8 +617,7 @@ priv fn provider_config_for(prefs: providers.ModelPrefs, provider: str) -> Optio
 }
 
 priv fn provider_is_enabled(prefs: providers.ModelPrefs, provider: str) -> bool {
-    if provider_config_for(prefs, provider) is .Some(cfg) { return cfg.enabled }
-    true
+    providers.provider_enabled(prefs, provider)
 }
 
 priv fn model_is_disabled(prefs: providers.ModelPrefs, provider: str, model_id: str) -> bool {
@@ -845,7 +845,11 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         if req.op == "plugin_views_list" { s.plugin_ui.views_dirty = false }
         if req.op == "plugin_dialog_pending" { s.plugin_ui.dialogs_dirty = false }
         if req.op == "prefs" && req.text == "ui_prefs" { s.controls.ui_prefs_loaded = true; s.controls.ui_prefs_pending = false }
-        if req.op == "prefs" && req.text.is_empty() { s.controls.model_prefs_loaded = true; s.controls.model_prefs_pending = false }
+        if req.op == "prefs" && req.text.is_empty() {
+            s.controls.model_prefs_loaded = true
+            s.controls.model_prefs_pending = false
+            s.controls.model_prefs_read_failed = true
+        }
         if req.op == "providers_status" { s.controls.providers_status_loaded = true; s.controls.providers_status_pending = false }
         if req.op == "provider_models_json" {
             let act = (try std.json.Cursor.new(req.text).str_or("action", "get")).ok() ?? "get"
@@ -885,7 +889,9 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 for pending in s.controls.pending_rpc {
                     if pending.op == "set_prefs" && pending.expected.is_empty() { return }
                 }
-                if decode_opt<providers.ModelPrefs>(reply.content) is .Some(p) {
+                let prefs = decode_opt<providers.ModelPrefs>(reply.content)
+                s.controls.model_prefs_read_failed = prefs.is_none()
+                if move prefs is .Some(p) {
                     if s.controls.pending_rpc.any(title_write) { p.title_model = s.model_picker.prefs.title_model.clone() }
                     forget_changed_balance_routes(mut s, p)
                     s.model_picker.catalog = providers.effective_catalog(p)
@@ -965,7 +971,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 // The registry is scoped to this project. Keep choices for
                 // packages that are absent, untrusted or currently unavailable.
                 for e in payload.entries {
-                    if !e.toggleable || extension_issue(e) { continue }
+                    if !extension_can_toggle(e) { continue }
                     let id = extension_entry_id(e)
                     if providers.is_extension_enabled_with_default(s.ext_manager.prefs, id, e.default_enabled) != e.enabled {
                         let _ = providers.toggle_extension_enabled_with_default(mut s.ext_manager.prefs, id, e.default_enabled)

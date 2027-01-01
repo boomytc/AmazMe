@@ -91,7 +91,7 @@ pub fn builtin_plugin_registry(host_version: str = AMAZME_ENGINE_VERSION) -> Plu
         }
         let _ = register_plugin_entry(mut reg, RegisteredPlugin {
             manifest: move m, source: "provider", category: p.group.clone()
-            toggleable: true, enabled: true, healthy: true, trusted: true
+            toggleable: false, enabled: true, healthy: true, trusted: true
         })
     }
     move reg
@@ -295,12 +295,15 @@ pub fn overrides_owned_by_plugin(reg: PluginRegistry, plugin_id: str) -> Vec<Ove
     move out
 }
 
-/// Applies `ExtensionPrefs` to every toggleable plugin in `reg` and rebuilds active override stacks.
-pub fn apply_registry_prefs(mut reg: PluginRegistry, prefs: ExtensionPrefs) {
+/// Built-in provider entries mirror model settings. Legacy extension flags for
+/// these entries never controlled model selection and must not be migrated.
+pub fn apply_registry_prefs(mut reg: PluginRegistry, prefs: ExtensionPrefs, models: ModelPrefs = ModelPrefs {}) {
     for i in 0..reg.plugins.len() {
         let p = reg.plugins[i]
         if !p.healthy || !p.trusted {
             reg.plugins[i].enabled = false
+        } else if p.source == "provider" && !p.manifest.contributes.providers.is_empty() {
+            reg.plugins[i].enabled = provider_enabled(models, p.manifest.contributes.providers[0])
         } else if p.toggleable {
             reg.plugins[i].enabled = is_extension_enabled_with_default(prefs, p.manifest.id, p.manifest.default_enabled)
         } else {
