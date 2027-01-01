@@ -1,0 +1,110 @@
+namespace desktop
+
+priv fn settings_switch() -> ui.Id {
+    ui.key("root").child("body").child("settings").child("behavior-card").child("task-tracker").child("show")
+}
+
+priv fn motion_settings() -> State {
+    let s = chat_demo()
+    s.conversation.viewport = 960.0
+    s.book.task_tracker = false
+    act(mut s, chat(.Panel { name: "settings" }))
+    s
+}
+
+test "switch keyboard presses retain focus and update selection immediately" {
+    let s = motion_settings()
+    let scene = ui.Scene.open<Msg>(4096, 960.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let id = settings_switch()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Focus { id })
+    for key in [ui.KeyIn.Space, .Enter] {
+        scene.input(mut s, .Key { key })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.book.task_tracker && scene.focused() == id
+        assert scene.a11y.node(id) is .Some(n) && n.flags & ui.SELECTED != 0u8
+        scene.input(mut s, .Key { key })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert !s.book.task_tracker && scene.focused() == id
+    }
+}
+
+test "the switch thumb traverses sixteen points without moving its hit target or animating on mount" {
+    for flags in [0u32, 1, 2, 8, 9] {
+        let s = motion_settings()
+        let _ = apply_display_options(mut s, flags)
+        let scene = ui.Scene.open<Msg>(4096, 960.0, 720.0)
+        defer scene.close()
+        scene.prefer(window_spec(s).motion)
+        let sh = ui.FakeShell {}
+        let id = settings_switch()
+        let knob = id.child("knob")
+        let start = 1_000_000_000u64
+        scene.input(mut s, .Tick { now_ns: start })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let track = box(scene, id)
+        assert track.w == 38.0 && track.h == 22.0
+        assert box(scene, knob).x == track.x + 2.0
+        click(mut scene, mut s, knob)
+        assert s.book.task_tracker
+        let prior = 0.0f32
+        let moving = 0u64
+        for i in 0..20u64 {
+            scene.input(mut s, .Tick { now_ns: start + i * 16_666_667 })
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            let area = box(scene, knob)
+            assert box(scene, id) == track && area.w == 18.0 && area.h == 18.0 && area.y == track.y + 2.0
+            let x = area.x - (track.x + 2.0)
+            assert x >= prior && x <= 16.0
+            if reduced_motion(s) { assert x == 16.0 }
+            if x > prior && x < 16.0 { moving += 1 }
+            prior = x
+        }
+        assert prior == 16.0 && !scene.wants_frame()
+        if !reduced_motion(s) { assert moving >= 3 }
+    }
+}
+
+test "reversing a switch during motion keeps it within the track and increased contrast never loses the thumb" {
+    let sh = ui.FakeShell {}
+    let id = settings_switch()
+    let knob = id.child("knob")
+    for dark in [false, true] {
+        let s = motion_settings()
+        s.book.dark = dark
+        let _ = apply_display_options(mut s, 8)
+        let t = theme_for(s)
+        let scene = ui.Scene.open<Msg>(4096, 960.0, 720.0)
+        defer scene.close()
+        scene.prefer(.Full)
+        let at = 2_000_000_000u64
+        scene.input(mut s, .Tick { now_ns: at })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let row = box(scene, id)
+        click(mut scene, mut s, id)
+        for step in 0..24u64 {
+            if step == 3 { click(mut scene, mut s, id) }
+            scene.input(mut s, .Tick { now_ns: at + 16_666_667 * step })
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            assert s.book.task_tracker == (step < 3)
+            let rect = box(scene, knob)
+            let offset = rect.x - row.x
+            assert row == box(scene, id) && offset >= 2.0 && offset <= 18.0
+            if step == 2 { assert offset > 4.0 && offset < 16.0 }
+            if step == 3 { assert offset >= 3.0 && offset < 18.0 }
+            let track = caption_style(scene, id)
+            let .Some(dot) = caption_style(scene, knob).bg else { assert false; return }
+            assert dot.a == 1.0
+            let ink = over_luminance(dot, 0.0)
+            for layer in [track.bg, track.hover_bg, track.pressed_bg] {
+                let .Some(fill) = layer else { assert false; return }
+                let bg = over_luminance(fill, icon_luminance(t.page))
+                assert (std.f64.max(ink,bg) + 0.05) / (std.f64.min(ink,bg) + 0.05) >= 4.5
+            }
+        }
+        assert !scene.wants_frame() && box(scene, knob).x == row.x + 2.0
+    }
+}

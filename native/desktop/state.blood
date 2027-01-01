@@ -189,6 +189,7 @@ priv struct State {
     confirm: Option<ConfirmTarget> = .None
     host_reduced_motion: bool = false
     host_reduced_transparency: bool = false
+    host_increased_contrast: bool = false
     host_dark: bool = false
     launch_dark: bool = false
     safety: DraftSafety = DraftSafety {}

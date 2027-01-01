@@ -12,7 +12,8 @@ static void readDisplayOptions(void) {
         @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
     flags = (workspace.accessibilityDisplayShouldReduceMotion ? 1u : 0u)
           | (workspace.accessibilityDisplayShouldReduceTransparency ? 2u : 0u)
-          | ([tone isEqualToString:NSAppearanceNameDarkAqua] ? 4u : 0u);
+          | ([tone isEqualToString:NSAppearanceNameDarkAqua] ? 4u : 0u)
+          | (workspace.accessibilityDisplayShouldIncreaseContrast ? 8u : 0u);
 }
 
 @interface AMAppearanceObserver : NSObject

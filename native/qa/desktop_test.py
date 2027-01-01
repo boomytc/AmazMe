@@ -692,6 +692,34 @@ def title_settings(bindir):
     print("ok • local titles change without replacing another client's provider choices, draft or session")
 
 
+def check_setting_switch(ui):
+    def focused():
+        row = ui.info().get("focused", {})
+        return row.get("title") or row.get("value", "")
+
+    def checked(on):
+        name = "任务进度卡片：" + ("已开启" if on else "已关闭")
+        ui.visible(name)
+        row, = [r for r in ui.info()["ax"] if r["role"] == "AXButton" and
+                (r.get("title") or r.get("value")) == name]
+        assert row["selected"] == ("yes" if on else "no") and focused() == name
+        until(lambda: json.loads(ui.book.read_text())["task_tracker"] == on, "saved switch state")
+
+    for _ in range(54):
+        if focused().startswith("任务进度卡片："):
+            break
+        ui.act("tab")
+    else:
+        raise AssertionError("switch missing from tab order")
+    ui.act("space")
+    checked(False)
+    for key in ("repeat-space", "repeat-return"):
+        ui.act(key)
+        checked(False)
+    ui.act("return")
+    checked(True)
+
+
 def navigation(bindir):
     with Lab(bindir) as lab:
         ui = Workbench(lab)
@@ -711,6 +739,7 @@ def navigation(bindir):
             ui.act("press", "返回对话")
             ui.act("press", "设置")
             ui.visible("发送快捷键")
+            check_setting_switch(ui)
             ui.act("press", "供应商与模型")
             ui.visible("添加供应商", "收起 DeepSeek")
             ui.act("press", "收起 DeepSeek")

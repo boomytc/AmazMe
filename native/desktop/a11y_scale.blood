@@ -1,21 +1,7 @@
 namespace desktop
 
-/// Multi-display DPI scaling, high-contrast WCAG verification, and VoiceOver label checks.
-priv fn relative_luminance_approx(rgb: u32) -> u64 {
-    let r = ((rgb >> 16) & 0xff).to_u64()
-    let g = ((rgb >> 8) & 0xff).to_u64()
-    let b = (rgb & 0xff).to_u64()
-    // Weighted Rec.709 integer luminance in [0..255_000].
-    r * 213 + g * 715 + b * 72
-}
-
-/// Returns true when foreground & background colors maintain a clear accessible contrast delta.
 priv fn accessible_contrast(fg: u32, bg: u32, high_contrast: bool) -> bool {
-    let l1 = relative_luminance_approx(fg)
-    let l2 = relative_luminance_approx(bg)
-    let diff = if l1 > l2 { l1 - l2 } else { l2 - l1 }
-    let min_diff = if high_contrast { 140_000u64 } else { 95_000u64 }
-    diff >= min_diff
+    icon_contrast(fg, bg) >= (if high_contrast { 7.0 } else { 4.5 })
 }
 
 priv fn scale_layout_pt(base_pt: f32, display_scale: f32) -> f32 {
@@ -23,16 +9,28 @@ priv fn scale_layout_pt(base_pt: f32, display_scale: f32) -> f32 {
     (base_pt * clamped).round() / clamped
 }
 
-priv fn high_contrast_theme(dark: bool) -> bloodlineui.Theme {
-    let t = bloodlineui.theme(dark)
-    if dark {
-        t.page = 0x000000
-        t.panel = 0x101012
-        t.text = 0xffffff
-    } else {
-        t.page = 0xffffff
-        t.panel = 0xf4f4f6
-        t.text = 0x000000
+// Preserve the selected palette and its light/dark hues. Only rendered
+// colors change, including both swatches shown beside a palette's name.
+priv fn high_contrast_theme(t: bloodlineui.Theme) -> bloodlineui.Theme {
+    if t.dark {
+        return bloodlineui.Theme {
+            panel: 0x000000, page: icon_transform(t.page, 0.64, 0.0)
+            raised: icon_transform(t.raised, 0.82, 0.0), accent_soft: icon_transform(t.accent, 0.12, 0.04)
+            text: 0xffffff, muted: 0xc7c7d0, border: 0x81818a
+            accent: icon_transform(t.accent, 0.64, 0.36), on_accent: 0x000000
+            success: 0x76eca0, warning: 0xffd464, danger: 0xffa4a4, ..t
+        }
     }
-    move t
+    bloodlineui.Theme {
+        panel: 0xffffff, page: icon_transform(t.page, 0.64, 0.36)
+        raised: icon_transform(t.raised, 0.80, 0.20), accent_soft: icon_transform(t.accent, 0.06, 0.94)
+        text: 0x000000, muted: 0x404049, border: 0x7d7d85
+        accent: icon_transform(t.accent, 0.68, 0.0), on_accent: 0xffffff
+        success: 0x0a5127, warning: 0x753700, danger: 0x981a1a, ..t
+    }
+}
+
+priv fn display_palette(s: State, name: str, dark: bool) -> bloodlineui.Theme {
+    let t = theme_variant(s.theme_studio, name, dark)
+    if s.host_increased_contrast { high_contrast_theme(t) } else { t }
 }

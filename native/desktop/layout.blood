@@ -205,15 +205,15 @@ priv fn palette(dark: bool) -> bloodlineui.Theme {
     if !dark {
         return bloodlineui.Theme {
             page: 0xf6f6f8, panel: 0xffffff, raised: 0xefeff4, border: 0xe2e2e8
-            text: 0x18181b, muted: 0x6c6c75, accent: 0x2563eb, accent_soft: 0xeef3ff
-            success: 0x15803d, warning: 0xc2610c, danger: 0xdc2626
+            text: 0x18181b, muted: 0x686871, accent: 0x235fe8, accent_soft: 0xeef3ff
+            success: 0x13753a, warning: 0x9f510c, danger: 0xc52424
             ..base
         }
     }
     bloodlineui.Theme {
         page: 0x1b1b1f, panel: 0x121215, raised: 0x26262c, border: 0x2f2f37
-        text: 0xf2f2f5, muted: 0x9b9ba5, accent: 0x60a5fa, accent_soft: 0x1e2c44
-        success: 0x4ade80, warning: 0xfbbf24, danger: 0xf87171
+        text: 0xf2f2f5, muted: 0xa4a4ae, accent: 0x63a7fc, accent_soft: 0x1e2c44
+        success: 0x4ade80, warning: 0xfbbf24, danger: 0xff7d7d
         ..base
     }
 }
@@ -281,7 +281,8 @@ priv fn glass_hover_bg(t: bloodlineui.Theme) -> ui.Color {
 }
 
 priv fn glass_pressed_bg(t: bloodlineui.Theme) -> ui.Color {
-    ui.Color.from_rgb(t.text, if t.dark { 0.045 } else { 0.09 })
+    // Linear compositing lifts small captions out of contrast sooner in dark mode.
+    ui.Color.from_rgb(t.text, if t.dark { 0.035 } else { 0.09 })
 }
 
 priv fn glass_accent_fill(t: bloodlineui.Theme) -> ui.Color {
@@ -336,7 +337,8 @@ priv fn glass_hairline(t: bloodlineui.Theme) -> ui.Color {
 }
 
 /// Specular outer edge ink calibrated for Liquid Glass surfaces (matches BloodlineUI glass_rim_ink).
-priv fn glass_rim_edge(t: bloodlineui.Theme) -> ui.Color {
+priv fn glass_rim_edge(s: State, t: bloodlineui.Theme) -> ui.Color {
+    if s.host_increased_contrast { return bloodlineui.color(t.border) }
     if t.dark { ui.Color.from_rgb(0xffffff, 0.22) } else { ui.Color.from_rgb(t.text, 0.14) }
 }
 
@@ -359,7 +361,7 @@ priv fn glass_popover_style(s: State, t: bloodlineui.Theme, radius: f32, enter_d
         frost: if t.dark { 0.88 } else { 0.86 }
         glass_rim: .Some(glass_rim_for(t, false, true))
         bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.80 } else { 0.82 }))
-        border_w: 1.0, border: .Some(glass_rim_edge(t))
+        border_w: 1.0, border: .Some(glass_rim_edge(s, t))
         shadow_blur: if t.dark { 30.0 } else { 24.0 }
         shadow_dy: if t.dark { 10.0 } else { 8.0 }
         shadow_alpha: if t.dark { 0.46 } else { 0.16 }
@@ -379,7 +381,7 @@ priv fn glass_menu_style(s: State, t: bloodlineui.Theme) -> ui.Style {
         frost: if t.dark { 0.90 } else { 0.88 }
         glass_rim: .Some(glass_rim_for(t, false, true))
         bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.82 } else { 0.84 }))
-        border_w: 1.0, border: .Some(glass_rim_edge(t))
+        border_w: 1.0, border: .Some(glass_rim_edge(s, t))
         shadow_blur: 24.0, shadow_dy: 8.0
         shadow_alpha: if t.dark { 0.48 } else { 0.16 }
         animate: !calm, fade_enter: !calm
@@ -398,7 +400,7 @@ priv fn glass_dialog_style(s: State, t: bloodlineui.Theme) -> ui.Style {
         frost: if t.dark { 0.90 } else { 0.88 }
         glass_rim: .Some(glass_rim_for(t, false, true))
         bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.84 } else { 0.86 }))
-        border_w: 1.0, border: .Some(glass_rim_edge(t))
+        border_w: 1.0, border: .Some(glass_rim_edge(s, t))
         shadow_blur: 32.0, shadow_dy: 12.0
         shadow_alpha: if t.dark { 0.50 } else { 0.18 }
         animate: !calm, fade_enter: !calm
@@ -426,7 +428,7 @@ priv fn glass_slash_style(s: State, t: bloodlineui.Theme) -> ui.Style {
         glass: .Surface
         glass_rim: .Some(glass_rim_for(t, true, false))
         bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.90 } else { 0.94 }))
-        border_w: 0.75, border: .Some(glass_rim_edge(t))
+        border_w: 0.75, border: .Some(glass_rim_edge(s, t))
     })
 }
 
@@ -458,8 +460,9 @@ priv fn glass_composer_style(s: State, t: bloodlineui.Theme, focused: bool) -> u
     let target = image_drop_hover(s)
     let base_hex = if t.dark { 0x1e1e24 } else { 0xffffff }
     let base = ui.Color.from_rgb(base_hex, if t.dark { 0.86 } else { 0.90 })
-    let edge = bloodlineui.color(base_hex).mix_srgb(bloodlineui.color(if focused { t.accent } else { t.text }),
-        if focused { if t.dark { 0.52 } else { 0.34 } } else if t.dark { 0.15 } else { 0.19 })
+    let edge = if s.host_increased_contrast { bloodlineui.color(if focused { t.accent } else { t.border }) }
+        else { bloodlineui.color(base_hex).mix_srgb(bloodlineui.color(if focused { t.accent } else { t.text }),
+            if focused { if t.dark { 0.52 } else { 0.34 } } else if t.dark { 0.15 } else { 0.19 }) }
     display_surface(s.host_reduced_transparency, ui.Style {
         radius: composer_radius(s), squircle: true, corners: .Squircle
         glass: .Surface
@@ -505,7 +508,7 @@ priv fn glass_inner_card_style(s: State, t: bloodlineui.Theme, overlay: bool = f
 }
 
 priv fn theme_for(s: State) -> bloodlineui.Theme {
-    theme_variant(s.theme_studio, s.theme_studio.palette, dark_appearance(s))
+    display_palette(s, s.theme_studio.palette, dark_appearance(s))
 }
 
 // Previews and the workbench resolve the very same colors, independently of
@@ -597,7 +600,7 @@ priv fn solid_popover_style(s: State, t: bloodlineui.Theme, tint: f32 = 0.0) -> 
     style.animate = false
     style.fade_enter = false
     style.enter_dy = 0.0
-    style.border = .Some(ui.Color.from_rgb(t.text, 0.12))
+    style.border = .Some(if s.host_increased_contrast { bloodlineui.color(t.border) } else { ui.Color.from_rgb(t.text, 0.12) })
     style.bg = .Some(bloodlineui.color(popover_surface(t)).mix_srgb(bloodlineui.color(t.accent), tint))
     style
 }

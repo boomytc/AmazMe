@@ -265,7 +265,7 @@ priv fn gateway_panel_view(s: State, gw: GatewayPanelState, mut v: ui.View<Msg>,
                     bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: gw.busy },
                     control(.RefreshGatewayDevices))
             }
-            toggle_switch(mut v, "toggle", gw.enabled, "本地漫游网关 (127.0.0.1)", t,
+            toggle_switch(s, mut v, "toggle", gw.enabled, "本地漫游网关 (127.0.0.1)", t,
                 control(.ToggleGatewayEnabled), gw.busy)
         }
         if !gw.tailscale_cmd.is_empty() {

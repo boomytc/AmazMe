@@ -12,7 +12,7 @@ priv fn status_tint(t: bloodlineui.Theme, ink: u32) -> u32 {
 
 priv fn status_caption(t: bloodlineui.Theme, ink: u32, filled: bool = false) -> u32 {
     if t.dark { return if filled { t.text } else { ink } }
-    if filled || ink == t.warning { status_tint(t, ink) } else { ink }
+    if filled { status_tint(t, ink) } else { ink }
 }
 
 priv fn live_activity(c: agent.Session) -> bool {

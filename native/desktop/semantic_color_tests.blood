@@ -1,0 +1,55 @@
+namespace desktop
+
+test "semantic text and destructive actions remain legible on all built-in surfaces" {
+    for name in BUILTIN_PALETTES {
+        for dark in [false, true] {
+            let t = theme_variant(ThemeStudioState {}, name, dark)
+            for bg in [t.panel, t.page, t.raised, t.accent_soft, popover_surface(t)] {
+                for ink in [t.success, t.warning, t.danger] { assert icon_contrast(ink, bg) >= 4.5 }
+            }
+            let fg = if dark { t.page } else { 0xffffffu32 }
+            assert icon_contrast(fg, t.danger) >= 4.5
+        }
+    }
+}
+
+test "extension permissions, errors and filter counts keep contrast while hovered and pressed" {
+    let s = extension_example()
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 600.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let root = ui.key("root").child("body").child("settings").child("ext-manager")
+    let list = root.child("entries-card")
+    for name in BUILTIN_PALETTES {
+        s.theme_studio.palette = name.clone()
+        for dark in [false, true] {
+            s.book.dark = dark
+            let t = theme_for(s)
+            let panel = icon_luminance(t.panel)
+            scene.invalidate()
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            let .Some(card) = caption_style(scene, list).bg else { assert false; return }
+            let surface = over_luminance(card, panel)
+            let badge = list.child("ext:2").child("info").child("head").child("untrusted")
+            let .Some(fill) = caption_style(scene, badge).bg else { assert false; return }
+            assert caption_readable(scene, badge.child("t"), over_luminance(fill, surface))
+            let row = list.child("ext:3").child("info")
+            let style = caption_style(scene, row)
+            for layer in [style.bg, style.hover_bg, style.pressed_bg] {
+                let bg = over_luminance(layer ?? ui.Color.clear(), surface)
+                assert caption_readable(scene, row.child("error"), bg)
+                assert caption_readable(scene, row.child("meta"), bg)
+            }
+            for key in ["only-errors", "src:all", "src:plugin"] {
+                let filter = root.child("filters").child(key)
+                let st = caption_style(scene, filter)
+                for layer in [st.bg, st.hover_bg, st.pressed_bg] {
+                    let bg = over_luminance(layer ?? ui.Color.clear(), panel)
+                    assert caption_readable(scene, filter.child("label"), bg)
+                    assert caption_readable(scene, filter.child("count"), bg)
+                }
+            }
+        }
+    }
+}

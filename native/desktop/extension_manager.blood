@@ -515,7 +515,7 @@ priv fn project_trust_card(s: State, mgr: ExtensionManagerState, mut v: ui.View<
                 line(mut v, "desc", desc, if mgr.trust_error.is_empty() { t.muted } else { t.warning }, 11.5, false)
             }
             if loaded {
-                toggle_switch(mut v, "trust:${mgr.trust_ticket}", pt.trusted, "信任当前项目包", t,
+                toggle_switch(s, mut v, "trust:${mgr.trust_ticket}", pt.trusted, "信任当前项目包", t,
                     control(.SetProjectTrust { project_root: folder.clone(), trusted: !pt.trusted, ticket: mgr.trust_ticket }),
                     !s.online || pending)
             } else if !folder.is_empty() && !pending {
@@ -778,7 +778,7 @@ priv fn extension_row(s: State, e: ExtensionEntry, expanded: bool, i: u64, count
         v.describe_label("$name，$meta")
         v.describe_click_label(if expanded { "收起详情" } else { "展开详情" })
         if !extension_issue(e) && e.toggleable {
-            toggle_switch(mut v, "toggle:$eid", e.enabled, name, t, control(.ToggleExtension { id: eid.clone() }))
+            toggle_switch(s, mut v, "toggle:$eid", e.enabled, name, t, control(.ToggleExtension { id: eid.clone() }))
         } else {
             v.row("state", ui.Box { w: .Fixed { pt: 38.0 }, align: .Center, justify: .Center }) { mut v =>
                 if extension_issue(e) {

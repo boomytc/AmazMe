@@ -742,7 +742,7 @@ priv fn render_plugin_node(s: State, entry: PluginSlotEntry, node: plugins.ViewN
                         font: theme_font(s, 12.5, false), color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
                     }))
                 }
-                toggle_switch(mut v, "sw", node.checked, lbl, t,
+                toggle_switch(s, mut v, "sw", node.checked, lbl, t,
                     plugin_ui(.EmitEvent {
                         plugin_id: entry.plugin_id.clone(), slot: entry.slot.clone()
                         view_id: entry.view_id.clone(), node_id: nid

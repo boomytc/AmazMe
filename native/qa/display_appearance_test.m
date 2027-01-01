@@ -11,6 +11,7 @@ int main(void) {
         @try {
             app.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
             uint32_t light = amazme_display_flags();
+            assert(((light & 8u) != 0) == NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast);
             assert((light & 4u) == 0 && amazme_display_flags() == light);
             app.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
             assert(flags == (light | 4u));

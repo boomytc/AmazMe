@@ -3,9 +3,9 @@ namespace desktop
 test "multi-display scaling, high-contrast WCAG accessibility, VoiceOver landmarks and video preview work cleanly" {
     // 1. Standard & high-contrast themes satisfy contrast thresholds in both light & dark modes.
     for dark in [false, true] {
-        let std_t = bloodlineui.theme(dark)
+        let std_t = palette(dark)
         assert accessible_contrast(std_t.text, std_t.page, false)
-        let hc = high_contrast_theme(dark)
+        let hc = high_contrast_theme(std_t)
         assert accessible_contrast(hc.text, hc.page, true)
         assert accessible_contrast(hc.text, hc.panel, true)
     }

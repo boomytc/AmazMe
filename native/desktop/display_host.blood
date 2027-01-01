@@ -46,13 +46,15 @@ priv fn reduced_motion(s: State) -> bool {
 priv fn apply_display_options(mut s: State, flags: u32) -> bool {
     let motion = reduced_motion(s)
     let transparent = s.host_reduced_transparency
+    let contrast = s.host_increased_contrast
     let was_dark = dark_appearance(s)
     s.host_reduced_motion = flags & 1 != 0
-    s.host_reduced_transparency = flags & 2 != 0
+    s.host_increased_contrast = flags & 8 != 0
+    s.host_reduced_transparency = flags & 2 != 0 || s.host_increased_contrast
     s.host_dark = flags & 4 != 0
     if was_dark != dark_appearance(s) {
         sync_plugin_state_broadcasts(mut s)
         return true
     }
-    motion != reduced_motion(s) || transparent != s.host_reduced_transparency
+    motion != reduced_motion(s) || transparent != s.host_reduced_transparency || contrast != s.host_increased_contrast
 }

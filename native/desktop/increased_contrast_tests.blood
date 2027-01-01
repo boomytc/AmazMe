@@ -1,0 +1,62 @@
+namespace desktop
+
+test "increased contrast preserves palette identity while separating copy, actions and edges" {
+    let s = chat_demo()
+    s.book.follow_system = true
+    for name in BUILTIN_PALETTES {
+        s.theme_studio.palette = name.clone()
+        for dark in [false, true] {
+            let flag = if dark { 4u32 } else { 0u32 }
+            let _ = apply_display_options(mut s, flag)
+            let ordinary = theme_for(s)
+            let book = std.json.encode(s.book)
+            let before = ui_prefs_from(s)
+            assert apply_display_options(mut s, flag | 8)
+            assert s.host_increased_contrast && s.host_reduced_transparency && !reduced_motion(s)
+            let t = theme_for(s)
+            assert t.dark == dark && t.accent != ordinary.accent && t.accent == display_palette(s, name, dark).accent
+            for base in [t.panel, t.page, t.raised, t.accent_soft, popover_surface(t)] {
+                for ink in [t.text, t.muted, t.accent, t.success, t.warning, t.danger] {
+                    assert icon_contrast(ink, base) >= 7.0
+                }
+                assert icon_contrast(t.border, base) >= 3.0
+            }
+            assert icon_contrast(t.on_accent, t.accent) >= 7.0
+            assert icon_contrast(if dark { t.page } else { 0xffffffu32 }, t.danger) >= 7.0
+            for style in [glass_popover_style(s, t, 14.0), glass_menu_style(s, t), glass_dialog_style(s, t),
+                glass_composer_style(s, t, false), glass_slash_style(s, t), solid_popover_style(s, t)] {
+                assert style.border == .Some(bloodlineui.color(t.border))
+                assert style.bg is .Some(bg) && bg.a == 1.0 && style.glass == .Flat && style.glass_rim.is_none()
+            }
+            assert glass_composer_style(s, t, true).border == .Some(bloodlineui.color(t.accent))
+            assert !apply_display_options(mut s, flag | 10)
+            assert apply_display_options(mut s, flag | 2)
+            assert !s.host_increased_contrast && s.host_reduced_transparency
+            assert theme_for(s).accent == ordinary.accent && theme_for(s).muted == ordinary.muted
+            assert apply_display_options(mut s, flag) && !s.host_reduced_transparency
+            assert std.json.encode(s.book) == book && ui_prefs_from(s) == before
+        }
+    }
+}
+
+test "increased contrast keeps custom choices and system modes independent" {
+    let s = chat_demo()
+    s.book.dark = true
+    s.book.follow_system = false
+    for color in [0x808080u32, 0x123410u32, 0x73dd73u32, 0xffffffu32, 0u32] {
+        let saved = CustomPalette { name: "我的配色", accent: color, dark_page: 0x2b2b2b, light_page: 0xf0ede8 }
+        s.theme_studio.custom_palettes = [saved.clone()]
+        s.theme_studio.palette = saved.name.clone()
+        assert apply_display_options(mut s, 8)
+        assert dark_appearance(s) && !apply_display_options(mut s, 12)
+        for dark in [false, true] {
+            let t = display_palette(s, saved.name, dark)
+            assert t.dark == dark && readable_theme(t)
+            for bg in [t.page, t.panel, t.raised, t.accent_soft] {
+                assert icon_contrast(t.accent, bg) >= 7.0
+            }
+        }
+        assert apply_display_options(mut s, 1) && reduced_motion(s) && !s.host_increased_contrast
+        assert s.theme_studio.custom_palettes[0] == saved
+    }
+}

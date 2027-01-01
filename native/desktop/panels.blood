@@ -586,7 +586,7 @@ priv fn settings_general_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
         v.row("task-tracker", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
             line(mut v, "label", "任务进度卡片", t.text, 13.5, true)
             hint_for(mut v, "在对话流中内联展示多步执行计划与完成进度", t)
-            toggle_switch(mut v, "show", s.book.task_tracker, "任务进度卡片", t,
+            toggle_switch(s, mut v, "show", s.book.task_tracker, "任务进度卡片", t,
                 navigation(.TaskTrackerPreference { enabled: !s.book.task_tracker }), false,
                 "在对话流中内联展示多步执行计划与完成进度")
         }
@@ -595,7 +595,7 @@ priv fn settings_general_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
         v.row("auto-title-pref", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
             line(mut v, "label", "自动生成会话标题", t.text, 13.5, true)
             hint_for(mut v, AUTO_TITLE_HINT, t)
-            toggle_switch(mut v, "toggle", auto_title_on, "自动生成会话标题", t,
+            toggle_switch(s, mut v, "toggle", auto_title_on, "自动生成会话标题", t,
                 control(.ToggleAutoTitle), false, AUTO_TITLE_HINT)
         }
         settings_row_divider(mut v, "div-4", t)
@@ -646,7 +646,7 @@ priv fn settings_general_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
         v.row("voice-proofread", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
             line(mut v, "label", "规范中文数字和符号", t.text, 13.5, true)
             hint_for(mut v, "将口述数字和百分比转为标准格式，保留文件路径", t)
-            toggle_switch(mut v, "toggle", s.voice.proofread_enabled, "规范中文数字和符号", t,
+            toggle_switch(s, mut v, "toggle", s.voice.proofread_enabled, "规范中文数字和符号", t,
                 control(.ToggleVoiceProofread), false, "将口述数字和百分比转为标准格式")
         }
     }
@@ -925,7 +925,7 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
             v.describe_label(if expanded { "收起 ${p.name}" } else { "展开 ${p.name}" })
             v.describe(if expanded { ui.EXPANDED } else { 0u8 }, status_lbl)
             v.on_key(if expanded { .Left } else { .Right }, ui.Mods {}, control(.ExpandProvider { provider: pid.clone() }))
-            toggle_switch(mut v, "enable", enabled, p.name, t, control(.ToggleProviderEnabled { provider: pid.clone() }))
+            toggle_switch(s, mut v, "enable", enabled, p.name, t, control(.ToggleProviderEnabled { provider: pid.clone() }))
         }
         // Expanded Detail Drawer (shares parent card's Liquid Glass surface so no square tinted corners bleed past the squircle border).
         if expanded {
@@ -1410,7 +1410,7 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
     }) { mut v =>
         line(mut v, "label", "默认零数据留存 (ZDR)", t.text, 13.5, true)
         hint_for(mut v, "为支持 ZDR 的供应商默认附加零留存请求头与隐私策略", t)
-        toggle_switch(mut v, "toggle-zdr", s.model_picker.zdr_required, "默认零数据留存 (ZDR)", t,
+        toggle_switch(s, mut v, "toggle-zdr", s.model_picker.zdr_required, "默认零数据留存 (ZDR)", t,
             control(.ToggleZdr), false, "为支持 ZDR 的供应商默认附加零留存请求头与隐私策略")
     }
     v.col("global-model-prefs", ui.Box {
@@ -1592,14 +1592,14 @@ priv fn settings_workspace_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
         v.row("wt-default", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
             line(mut v, "label", "优先使用独立 Git Worktree", t.text, 13.5, true)
             hint_for(mut v, "多步改动时优先在隔离工作树中执行，避免污染主工作目录", t)
-            toggle_switch(mut v, "toggle", s.controls.ui_prefs.worktree_default, "优先使用独立 Git Worktree", t,
+            toggle_switch(s, mut v, "toggle", s.controls.ui_prefs.worktree_default, "优先使用独立 Git Worktree", t,
                 control(.ToggleWorktreeDefault), false, "多步改动时优先在隔离工作树中执行")
         }
         settings_row_divider(mut v, "div-g2", t)
         v.row("wt-confirm", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
             line(mut v, "label", "清理 Worktree 前确认", t.text, 13.5, true)
             hint_for(mut v, "移除未合并的隔离工作树前弹出确认对话框", t)
-            toggle_switch(mut v, "toggle", s.controls.ui_prefs.worktree_confirm_cleanup, "清理 Worktree 前确认", t,
+            toggle_switch(s, mut v, "toggle", s.controls.ui_prefs.worktree_confirm_cleanup, "清理 Worktree 前确认", t,
                 control(.ToggleWorktreeConfirm), false, "移除未合并的隔离工作树前弹出确认对话框")
         }
         settings_row_divider(mut v, "div-g3", t)

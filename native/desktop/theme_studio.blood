@@ -95,7 +95,7 @@ priv fn theme_mode_preview(s: State, mut v: ui.View<Msg>, mode: AppearanceMode) 
     v.row("preview", ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 30.0 }, gap: 0.0 }) { mut v =>
         for night in [false, true] {
             if !split && night != (mode == .Dark) { continue }
-            let colors = theme_variant(s.theme_studio, s.theme_studio.palette, night)
+            let colors = display_palette(s, s.theme_studio.palette, night)
             let left = if split && night { 0.0 } else { r }
             let right = if split && !night { 0.0 } else { r }
             v.row(if night { "dark" } else { "light" }, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center,
@@ -154,8 +154,8 @@ priv fn theme_swatch(mut v: ui.View<Msg>, colors: bloodlineui.Theme, selected: b
 priv fn theme_pair(s: State, mut v: ui.View<Msg>, name: str, active: bool) {
     let dark = dark_appearance(s)
     v.row("pair", ui.Box { w: .Hug, gap: 0.0, align: .Center }) { mut v =>
-        theme_swatch(mut v, theme_variant(s.theme_studio, name, false), active && !dark)
-        theme_swatch(mut v, theme_variant(s.theme_studio, name, true), active && dark)
+        theme_swatch(mut v, display_palette(s, name, false), active && !dark)
+        theme_swatch(mut v, display_palette(s, name, true), active && dark)
     }
 }
 
@@ -177,7 +177,7 @@ priv fn palette_choice(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, name
     hint_for(mut v, "$label · 左侧为浅色，右侧为深色", t, key)
 }
 
-// Preferences identify a palette by name. Match theme_variant's precedence
+// Preferences identify a palette by name. Match display_palette's precedence
 // without rewriting or dropping colliding custom records.
 priv fn saved_palette_names(ts: ThemeStudioState) -> Vec<str> {
     let names = Vec.new<str>()
