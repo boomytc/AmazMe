@@ -1,0 +1,151 @@
+namespace desktop
+
+priv fn type_clear_prefix(mut s: State, word: str = "/cl") {
+    act(mut s, .Position { at: 0, extend: false })
+    act(mut s, .Release)
+    act(mut s, .Typed { value: word.clone() })
+    let .Some(req) = completion_request(s) else { assert false; return }
+    completion_reply(mut s, req, s.revision, agent.Reply { status: "ok" })
+    assert completing(s) && s.slash.rows[0].name == "/clear" && s.slash.rows[0].source.is_empty()
+}
+
+priv fn clear_actions() -> ui.Id {
+    ui.key("root").child("confirm-host").child("confirm").child("card").child("actions")
+}
+
+test "fuzzy clear removes only the command word and ordinary Return cancels without executing a plugin" {
+    for width in [600.0f32, 1120.0] {
+        let s = command_state()
+        s.plugin_ui.commands.push(plugins.CommandChoice { name: "clear", description: "同名扩展", source: "other" })
+        let body = " /inspect-view 保留这段文字"
+        act(mut s, .Typed { value: body.clone() })
+        type_clear_prefix(mut s)
+        let scene = ui.Scene.open<Msg>(4096, width, if width == 600.0 { 520.0 } else { 760.0 })
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let note = ui.key("root").child("body").child("composer").child("note")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Focus { id: note })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Key { key: .Enter })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.confirm.is_some() && scene.focused() == clear_actions().child("cancel")
+        assert s.note.doc.text() == body && draft_for(s.book) == body && draft_command(s).is_none()
+        scene.input(mut s, .Key { key: if width == 600.0 { .Enter } else { .Escape } })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.confirm.is_none() && scene.focused() == note && s.note.doc.text() == body
+        assert s.controls.pending_rpc.is_empty() && !blocked(s)
+    }
+}
+
+test "confirmed text clear is a single undoable edit and command-only clear needs no confirmation" {
+    for body in ["", " 正文\n第二行"] {
+        let s = slash_state()
+        if !body.is_empty() { act(mut s, .Typed { value: body.clone() }) }
+        type_clear_prefix(mut s, "/clear")
+        act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+        assert s.note.doc.text() == body && s.confirm.is_some() == !body.is_empty()
+        if !body.is_empty() {
+            let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+            defer scene.close()
+            let sh = ui.FakeShell {}
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            click(mut scene, mut s, clear_actions().child("accept"))
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            assert scene.focused() == ui.key("root").child("body").child("composer").child("note")
+        }
+        assert s.confirm.is_none() && s.note.doc.len() == 0 && draft_for(s.book).is_empty() && !blocked(s)
+        act(mut s, .Edit { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+        assert s.note.doc.text() == (if body.is_empty() { "/clear" } else { body.clone() })
+    }
+}
+
+test "cancelled clear preserves reference bindings, image ownership and the original body exactly" {
+    let s = reference_demo()
+    act(mut s, .Typed { value: " 复核 @索引" })
+    act(mut s, .Complete { name: s.slash.rows[0].name.clone(), generation: s.book.generation })
+    assert s.note.references.len() == 1
+    assert add_draft_image(mut s, draft_image_fixture("a"))
+    let body = s.note.doc.to_str()
+    let refs = s.note.references.clone()
+    let images = s.media_preview.items.clone()
+    type_clear_prefix(mut s)
+    act(mut s, .Complete { name: "/clear", generation: s.book.generation })
+    assert s.confirm.is_some() && s.note.doc.text() == body
+    act(mut s, .Confirm { action: .Cancel })
+    let restored = new_state(s.book.clone())
+    assert restored.note.doc.text() == body && restored.note.references == refs && restored.media_preview.items == images
+    assert !blocked(s)
+}
+
+test "a delayed clear cannot erase a later edit or an image that finished importing" {
+    for image in [false, true] {
+        let s = slash_state()
+        act(mut s, .Typed { value: " 原稿" })
+        type_clear_prefix(mut s)
+        act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+        assert s.confirm.is_some()
+        if image { assert add_draft_image(mut s, draft_image_fixture("b")) }
+        else { act(mut s, .Typed { value: "新" }) }
+        let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+        defer scene.close()
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, clear_actions().child("accept"))
+        assert s.confirm.is_none() && !blocked(s)
+        if image { assert s.media_preview.items.len() == 1 && s.note.doc.text() == " 原稿" }
+        else { assert s.note.doc.text() == "新 原稿" }
+    }
+}
+
+test "stale activation cannot accept another clear or remove a different session's draft" {
+    let s = slash_state()
+    act(mut s, .Typed { value: " 原文" })
+    type_clear_prefix(mut s)
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    let old = Msg.Confirm { action: .ClearDraft { generation: s.book.generation } }
+    act(mut s, .Confirm { action: .Cancel })
+    type_clear_prefix(mut s)
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    let latest = Msg.Confirm { action: .ClearDraft { generation: s.book.generation } }
+    act(mut s, old)
+    act(mut s, .Confirm { action: .Accept })
+    assert s.confirm.is_some() && s.note.doc.text() == " 原文"
+    navigate(mut s, "other", "/demo")
+    act(mut s, latest)
+    assert s.confirm.is_none() && !blocked(s)
+    navigate(mut s, "s", "/demo")
+    assert s.note.doc.text() == " 原文"
+}
+
+test "only deliberate acceptance removes image and reference metadata" {
+    let s = reference_demo()
+    act(mut s, .Typed { value: " 复核 @索引" })
+    act(mut s, .Complete { name: s.slash.rows[0].name.clone(), generation: s.book.generation })
+    assert add_draft_image(mut s, draft_image_fixture("a"))
+    type_clear_prefix(mut s)
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.confirm is .Some(dialog) && dialog.detail.contains("引用") && dialog.detail.contains("图片")
+    act(mut s, .Confirm { action: .ClearDraft { generation: s.book.generation } })
+    assert s.note.doc.len() == 0 && s.note.references.is_empty() && s.media_preview.items.is_empty()
+    let restored = new_state(s.book.clone())
+    assert restored.note.references.is_empty() && restored.media_preview.items.is_empty()
+    assert !blocked(s) && s.controls.pending_rpc.is_empty()
+}
+
+test "clear does not follow a replaced project or cancel a pending image import" {
+    let s = mention_demo()
+    act(mut s, .Typed { value: " 原有内容" })
+    type_clear_prefix(mut s)
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.confirm.is_some()
+    let generation = s.book.generation
+    remember_folder(mut s, "/demo", "1:84")
+    act(mut s, .Confirm { action: .ClearDraft { generation } })
+    assert s.note.doc.text() == " 原有内容" && s.confirm.is_none()
+    s.media_preview.work.importing = true
+    type_clear_prefix(mut s)
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.note.doc.text() == " 原有内容" && s.confirm.is_none() && s.media_preview.work.importing
+}

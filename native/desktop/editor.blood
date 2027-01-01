@@ -166,8 +166,8 @@ priv fn note_input(move event: ui.InputEvent) -> ui.Reply<Msg> {
         .Key { key: .Space, .. } if !mods.cmd && !mods.ctrl => .Send(.Typed { value: " ", stamp })
         .Key { key: .Enter, repeat } => if repeat { .Take } else { .Send(.Return { mods, stamp }) }
         .KeyUp { key: .Enter } => .Send(.EnterReleased)
-        .Key { key, .. } => {
-            if key is .Up | .Down || !(ui.edit_key(key, mods) is .Pass) { .Send(.Edit { key, mods }) }
+        .Key { key, repeat } => {
+            if key is .Up | .Down || !(ui.edit_key(key, mods) is .Pass) { .Send(.Edit { key, mods, repeat }) }
             else { .Pass }
         }
         _ => .Pass

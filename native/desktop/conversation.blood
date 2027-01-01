@@ -61,7 +61,7 @@ priv struct Conversation {
     preview: Document = Document {}
     feed: Transcript = Transcript {}
     tracker: TrackerTimer = TrackerTimer {}
-    prompt_cursor: Option<u64> = .None
+    prompt_cursor: Option<PromptCursor> = .None
     viewport: f32 = 1120.0
     viewport_h: f32 = 760.0
     due_config: u64 = 0

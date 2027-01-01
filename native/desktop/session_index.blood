@@ -8,6 +8,15 @@ priv struct TurnBookmark {
     seq: u64
 }
 
+// Equal prompts can occupy the same slot on different pages. Only the
+// original message and the untouched draft we created may be replaced.
+@derive(Copy)
+priv struct PromptCursor {
+    index: u64
+    seq: u64
+    generation: u64
+}
+
 priv fn session_prompts(s: State) -> Vec<u64> {
     let out: Vec<u64> = []
     if !s.book.chat || s.book.session.is_empty() { return move out }
@@ -22,42 +31,47 @@ priv fn session_prompts(s: State) -> Vec<u64> {
 
 priv const REFERENCE_RECALL_NOTICE: str = "历史引用仅恢复为文字，如需检索请重新选择会话。"
 
-/// Empty-composer Up/Down recall for the current session. Never hijacks a
-/// non-empty user draft, IME composition, or an active completion menu.
-priv fn recall_prompt_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) -> bool {
+priv fn recall_prompt_key(mut s: State, key: ui.KeyIn, mods: ui.Mods, repeat: bool) -> bool {
     if !(key is .Up | .Down) || mods.cmd || mods.ctrl || mods.opt || mods.shift { return false }
-    if !s.book.chat || s.book.intent != "send" || composing(s.note) || completing(s) { return false }
-    if importing_images(s.media_preview) || s.media_preview.picking_image { return false }
+    if !s.book.chat || s.book.intent != "send" || s.conversation.stale || blocked(s) ||
+        composing(s.note) || completing(s) || s.note.drag || s.note.clip.is_some() ||
+        s.note.selected != cursor(s.note.doc.len()) || !s.note.references.is_empty() ||
+        voice_holds_draft(s.voice) || importing_images(s.media_preview) || s.media_preview.picking_image { return false }
+    if s.conversation.prompt_cursor.is_none() && (repeat || !(key is .Up) ||
+        s.note.doc.len() != 0 || !s.media_preview.items.is_empty()) { return false }
     let prompts = session_prompts(s)
-    if prompts.is_empty() {
-        s.conversation.prompt_cursor = .None
-        return false
-    }
-    let next = if s.conversation.prompt_cursor is .Some(idx) {
-        if idx >= prompts.len() || s.note.doc.text() != s.conversation.messages[prompts[idx]].text ||
-            s.media_preview.items != s.conversation.messages[prompts[idx]].images {
-            s.conversation.prompt_cursor = .None
-            return false
-        }
-        if key is .Up { idx.saturating_sub(1) } else { idx + 1 }
+    if prompts.is_empty() { return false }
+    let next = if s.conversation.prompt_cursor is .Some(saved) {
+        if saved.index >= prompts.len() || saved.generation != s.book.generation { return false }
+        let previous = s.conversation.messages[prompts[saved.index]]
+        if previous.seq != saved.seq || previous.text != s.note.doc.text() || previous.images != s.media_preview.items { return false }
+        if repeat || (key is .Up && saved.index == 0) { return true }
+        if key is .Up { saved.index - 1 } else { saved.index + 1 }
     } else {
-        if !(key is .Up) || s.note.doc.len() != 0 || !s.media_preview.items.is_empty() { return false }
         prompts.len() - 1
     }
     let focused = s.note.focused
-    clear_draft_images(mut s)
+    let images = Vec.new<agent.ImageAttachment>()
     if s.notice == REFERENCE_RECALL_NOTICE { s.notice = "" }
     if next < prompts.len() {
         let prompt = s.conversation.messages[prompts[next]]
-        s.conversation.prompt_cursor = .Some(next)
         s.note = editor(prompt.text)
-        s.media_preview.items = prompt.images.clone()
+        images = prompt.images.clone()
         if !prompt.references.is_empty() { s.notice = REFERENCE_RECALL_NOTICE }
     } else {
-        s.conversation.prompt_cursor = .None
         s.note = editor("")
+    }
+    if images != s.media_preview.items {
+        s.media_preview.items = move images
+        s.media_preview.first = 0
+        s.media_preview.work.notice = ""
+        s.media_preview.revision += 1
     }
     s.note.focused = focused
     remember(mut s, true)
+    s.conversation.prompt_cursor = if next < prompts.len() {
+        .Some(PromptCursor { index: next, seq: s.conversation.messages[prompts[next]].seq, generation: s.book.generation })
+    } else { .None }
+    sync_plugin_state_broadcasts(mut s)
     true
 }

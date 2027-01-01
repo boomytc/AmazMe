@@ -206,6 +206,8 @@ test "quick slash commands wire model, thinking, settings, new, archive, rewind 
     act(mut s, .Position { at: 0, extend: false })
     act(mut s, .Typed { value: "/clear" })
     act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.confirm.is_some() && s.note.doc.text() == " 待清除草稿"
+    act(mut s, .Confirm { action: .ClearDraft { generation: s.book.generation } })
     assert s.note.doc.text().is_empty()
 
     act(mut s, .Typed { value: "/settings" })

@@ -4,6 +4,7 @@ priv enum ConfirmAction {
     Open { target: ConfirmTarget }
     Cancel
     Accept
+    ClearDraft { generation: u64 }
 }
 
 priv struct ConfirmTarget {
@@ -13,6 +14,7 @@ priv struct ConfirmTarget {
     detail: str = ""
     confirm_label: str = "确认"
     request: Option<agent.Request> = .None
+    clear: Option<DraftClear> = .None
 }
 
 priv fn confirm_title(kind: str, raw_name: str) -> str {
@@ -31,6 +33,7 @@ priv fn confirm_title(kind: str, raw_name: str) -> str {
         "rewind" => "恢复本轮文件？"
         "archive" => "归档此会话？"
         "clear_goal" => "清除当前目标？"
+        "clear_draft" => "清空当前草稿？"
         "unregister" => "解除此成果登记？"
         _ => "确认删除此项目？"
     }
@@ -55,8 +58,10 @@ priv fn handle_confirm(mut s: State, action: ConfirmAction, mut cmds: ui.Cmds<Ms
             if owner.is_none() { s.focus_on_open = true }
             else { restore_menu_trigger(mut s, owner, mut cmds) }
         }
+        .ClearDraft { generation } => accept_draft_clear(mut s, generation, mut cmds)
         .Accept => {
             let .Some(target) = s.confirm.clone() else { return }
+            if target.clear.is_some() { return }
             s.confirm = .None
             if !target.cancel_focus.is_none() { s.focus_on_open = true }
             if target.request is .Some(req) {
@@ -70,16 +75,17 @@ priv fn handle_confirm(mut s: State, action: ConfirmAction, mut cmds: ui.Cmds<Ms
 priv fn confirm_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let .Some(target) = s.confirm else { return }
     let title = confirm_title(target.kind, target.name)
+    let is_delete = target.kind == "delete" || (target.clear is .Some(draft) && draft.irreversible)
     let host = v.style(ui.Style { overlay: true, transition: .Snap })
     let shade = v.style(ui.Style { overlay: true, blocks_input: true, transition: .Snap,
         bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.52 } else { 0.22 })) })
-    let panel = v.style(glass_dialog_style(s, t))
+    let panel = v.style(display_surface(target.clear.is_some(), glass_dialog_style(s, t)))
+    let width = if target.clear.is_some() { 384.0f32 } else { 440.0 }
     v.col("confirm-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
         v.col("confirm", ui.Box { w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
             v.key(.Escape, ui.Mods {}, .Confirm { action: .Cancel })
-            v.col("card", ui.Box { w: .Fixed { pt: std.f32.min(440.0, v.width() - 32.0) }, gap: 14.0, pad: ui.Insets.all(20.0), style: panel }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: std.f32.min(width, v.width() - 32.0) }, gap: 14.0, pad: ui.Insets.all(20.0), style: panel }) { mut v =>
                 v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                    let is_delete = target.kind == "delete"
                     icons.icon(mut v, "warning", if is_delete { .Trash } else { .AlertTriangle }, 20.0,
                         if is_delete { t.danger } else { t.warning })
                     line(mut v, "title", title, t.text, 16.0, true)
@@ -96,8 +102,10 @@ priv fn confirm_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     if !target.cancel_focus.is_none() { ignore_activation_repeat(mut v) }
                     // Reserve Danger red strictly for irreversible deletion; reversible actions use Primary.
                     bloodlineui.action(mut v, "accept", target.confirm_label, t,
-                        bloodlineui.Action { kind: if target.kind == "delete" { .Danger } else { .Primary } },
-                        .Confirm { action: .Accept })
+                        bloodlineui.Action { kind: if is_delete { .Danger } else { .Primary } },
+                        .Confirm { action: if target.clear is .Some(draft) {
+                            .ClearDraft { generation: draft.generation }
+                        } else { .Accept } })
                     if !target.cancel_focus.is_none() { ignore_activation_repeat(mut v) }
                 }
             }

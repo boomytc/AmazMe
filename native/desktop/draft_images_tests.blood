@@ -59,6 +59,8 @@ test "an image-only draft survives disk, navigation, intent and mode changes unt
         assert s.media_preview.items[0] == b
         act(mut s, .Typed { value: "/clear" })
         act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+        assert s.confirm.is_some() && s.media_preview.items[0] == b
+        act(mut s, .Confirm { action: .ClearDraft { generation: s.book.generation } })
         assert s.note.doc.len() == 0 && s.media_preview.items.is_empty()
         assert new_state(s.book.clone()).media_preview.items.is_empty()
     }

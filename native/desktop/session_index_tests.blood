@@ -1,0 +1,117 @@
+namespace desktop
+
+test "focus changes, caret placement, drag selection and cancelled composition leave prompt recall" {
+    provide { ui.WindowHost } {
+        let w = ui.Window.open(600.0, 610.0, "History", .Light, .Headless { scale: .Scale1x })
+        defer w.close()
+        let body = ui.key("root").child("body")
+        let note = body.child("composer").child("note")
+        let text = "查看当前任务\n保留原配置"
+        for gesture in ["click", "drag", "blur", "preedit"] {
+            let s = bubble_chat(600.0, text)
+            s.more = true
+            let scene = ui.Scene.open<Msg>(4096, 600.0, 610.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let _ = scene.step_host(s, mut w)
+            click(mut scene, mut s, note)
+            scene.input(mut s, .Key { key: .Up })
+            let _ = scene.step_host(s, mut w)
+            assert s.note.doc.text() == text && s.conversation.prompt_cursor.is_some()
+            let stored = std.json.encode(s.book)
+            if gesture == "click" {
+                click(mut scene, mut s, note)
+                assert s.note.selected.caret < s.note.doc.len()
+            } else if gesture == "drag" {
+                let frame = box(scene, note)
+                let y = frame.y + 12.0
+                scene.input(mut s, .Down { x: frame.x + 5.0, y })
+                let _ = scene.step_host(s, mut w)
+                scene.input(mut s, .Move { x: frame.x + 54.0, y })
+                scene.input(mut s, .Up { x: frame.x + 54.0, y })
+                assert s.note.selected.start() < s.note.selected.end()
+            } else if gesture == "blur" {
+                scene.input(mut s, .Focus { id: body.child("header").child("older") })
+                assert !s.note.focused
+                scene.input(mut s, .Focus { id: note })
+            } else {
+                scene.input(mut s, .Preedit { text: "xiu", cursor_end: 3 })
+                assert composing(s.note)
+                scene.input(mut s, .Preedit { text: "" })
+            }
+            let _ = scene.step_host(s, mut w)
+            assert s.note.focused && !composing(s.note) && s.conversation.prompt_cursor.is_none()
+            scene.input(mut s, .Key { key: .Down })
+            assert s.note.doc.text() == text && std.json.encode(s.book) == stored
+        }
+    }
+}
+
+test "history keys preserve both queued and in-flight images until their real import completes" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, ui.WindowHost } {
+        std.test.with_temp_dir("am-recall-image") { tmp =>
+            let home = pixel_instance(tmp)?
+            let path = "$tmp/input.png"
+            std.sys.Fs.write(path, image.png_encode(numbered_pixels())?)?
+            let s = bubble_chat(600.0, "上次提问")
+            let w = ui.Window.open(600.0, 520.0, "Image", .Light, .Headless { scale: .Scale1x })
+            defer w.close()
+            queue_image_files(mut s, [path])
+            act(mut s, .Edit { key: .Up, mods: ui.Mods {} })
+            let .Some(job) = take_image_job(mut s) else { assert false; return }
+            act(mut s, .Edit { key: .Up, mods: ui.Mods {} })
+            act(mut s, .Start)
+            assert importing_images(s.media_preview) && s.conversation.plan.is_none() && s.note.doc.len() == 0
+            receive_image(mut s, mut w, perform_image_job(home, move job))
+            assert s.media_preview.items.len() == 1 && !can_post(s) && s.note.doc.len() == 0
+            assert new_state(s.book.clone()).media_preview.items == s.media_preview.items
+        }?
+    }
+}
+
+test "a repeated question at the same page position and an equal manual edit cannot inherit recall" {
+    for edit in ["page", "draft"] {
+        let s = bubble_chat(600.0, "同一句提问")
+        act(mut s, .Edit { key: .Up, mods: ui.Mods {} })
+        if edit == "page" {
+            s.more = true
+            act(mut s, chat(.History { older: true }))
+            assert s.conversation.stale
+            let .Some(c) = s.conversation.view.clone() else { assert false; return }
+            receive_page(mut s, agent.Reply { status: "ok", view: .Some(move c), next: 12, messages: [
+                agent.Message { seq: 7, role: "user", text: "同一句提问" }
+            ] })
+            assert !s.conversation.stale && s.conversation.messages[0].seq == 7
+        } else {
+            s.note = editor("同一句提问")
+            remember(mut s)
+        }
+        act(mut s, .Edit { key: .Down, mods: ui.Mods {} })
+        assert s.note.doc.text() == "同一句提问" && s.conversation.prompt_cursor.is_none()
+    }
+}
+
+test "recording and unresolved speech block recall while plain arrows still return to the empty slot" {
+    let s = bubble_chat(600.0, "上次提问")
+    s.voice.draft = draft_key(s.book)
+    for phase in [VoicePhase.Recording, VoicePhase.Recognizing, VoicePhase.Idle] {
+        s.voice.phase = phase
+        s.voice.manual_edit_conflict = phase == .Idle
+        act(mut s, .Edit { key: .Up, mods: ui.Mods {} })
+        assert s.note.doc.len() == 0 && s.conversation.prompt_cursor.is_none()
+    }
+    s.voice.manual_edit_conflict = false
+    s.plugin_ui.broadcast_armed = true
+    sync_plugin_state_broadcasts(mut s)
+    s.plugin_ui.pending_state_pushes.clear()
+    act(mut s, .Edit { key: .Up, mods: ui.Mods {} })
+    assert s.note.doc.text() == "上次提问" && s.plugin_ui.pending_state_pushes.len() == 1
+    assert s.plugin_ui.pending_state_pushes[0].call == "composer.draft"
+    let generation = s.book.generation
+    act(mut s, .Edit { key: .Down, mods: ui.Mods {}, repeat: true })
+    act(mut s, .Edit { key: .Up, mods: ui.Mods {} })
+    assert s.book.generation == generation && s.note.doc.text() == "上次提问"
+    act(mut s, .Edit { key: .Down, mods: ui.Mods {} })
+    assert s.note.doc.len() == 0 && draft_for(s.book).is_empty() && s.conversation.prompt_cursor.is_none()
+    assert s.plugin_ui.pending_state_pushes.len() == 1 && !s.plugin_ui.pending_state_pushes[0].text.contains("上次提问")
+}

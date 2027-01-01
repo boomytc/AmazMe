@@ -1,5 +1,57 @@
 namespace desktop
 
+priv struct DraftClear {
+    key: str
+    root: str
+    generation: u64
+    revision: u64
+    irreversible: bool
+}
+
+// The normal completion edit has already removed the command word. Nothing
+// else is removed until the user explicitly accepts this version of the draft.
+priv fn offer_draft_clear(mut s: State, field: ui.Id, mut cmds: ui.Cmds<Msg>) {
+    let images = !s.media_preview.items.is_empty()
+    let references = !s.note.references.is_empty()
+    if !images && !references && s.note.doc.text().trim().is_empty() { cmds.focus(field); return }
+    if importing_images(s.media_preview) {
+        s.notice = "图片正在导入，请稍后再清空草稿。"
+        cmds.focus(field)
+        return
+    }
+    let detail = if images && references { "将移除草稿中的文字、会话引用和图片，无法撤销。" }
+        else if references { "将移除草稿中的文字和会话引用，无法撤销。" }
+        else if images && s.note.doc.len() == 0 { "将移除草稿中的图片，无法撤销。" }
+        else if images { "将移除草稿中的文字和图片，无法撤销。" }
+        else { "清空后可按 ⌘Z 恢复文字。" }
+    handle_confirm(mut s, .Open { target: ConfirmTarget {
+        kind: "clear_draft", confirm_label: "清空草稿", detail: move detail, cancel_focus: field
+        clear: .Some(DraftClear { key: draft_key(s.book), root: s.book.selection.root.clone(), generation: s.book.generation,
+            revision: s.revision, irreversible: images || references })
+    } }, mut cmds)
+}
+
+priv fn accept_draft_clear(mut s: State, generation: u64, mut cmds: ui.Cmds<Msg>) {
+    let .Some(target) = s.confirm.clone() else { return }
+    let .Some(draft) = target.clear else { return }
+    if draft.generation != generation { return }
+    s.confirm = .None
+    if draft.key != draft_key(s.book) || draft.revision != s.revision || draft.root != s.book.selection.root { return }
+    cmds.focus(target.cancel_focus)
+    if s.book.generation != generation || !can_complete(s) || composing(s.note) || importing_images(s.media_preview) {
+        s.notice = "草稿已变化，未清空。"
+        return
+    }
+    if draft.irreversible {
+        s.note = editor("")
+        clear_draft_images(mut s)
+    } else {
+        s.note.selected = ui.doc.Selection { caret: s.note.doc.len() }
+        insert(mut s.note, "")
+    }
+    remember(mut s, draft.irreversible)
+}
+
 priv fn slash_pick(mut s: State, generation: u64, name: str, mut cmds: ui.Cmds<Msg>) {
     if !completing(s) || s.book.generation != generation { return }
     if name.is_empty() {
@@ -90,14 +142,7 @@ priv fn slash_pick(mut s: State, generation: u64, name: str, mut cmds: ui.Cmds<M
                 })
             }
         }
-        "/clear" => {
-            let focused = s.note.focused
-            s.note = editor("")
-            s.note.focused = focused
-            clear_draft_images(mut s)
-            remember(mut s, true)
-            cmds.focus(field)
-        }
+        "/clear" => offer_draft_clear(mut s, field, mut cmds)
         "/goal" | "/plan" | "/delegate" | "/compact" => {
             let next = if name == "/delegate" { "child" } else { name[1..name.len()].clone() }
             set_intent(mut s, next, 0)
