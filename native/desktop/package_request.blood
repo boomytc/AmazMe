@@ -1,0 +1,60 @@
+namespace desktop
+
+// The queue owns the busy state. It also drops abandoned requests when the
+// user leaves the session, so a failed enqueue or a reset cannot lock the form.
+priv fn package_request(q: agent.Request) -> bool {
+    q.op == "packages_install" || q.op == "packages_remove" || q.op == "packages_update" ||
+        q.op == "packages_import_pi_preview" || q.op == "packages_import_pi_apply"
+}
+
+priv fn package_pending(c: ControlState) -> bool { c.pending_rpc.any(package_request) }
+
+priv fn queue_package(mut s: State, move req: agent.Request) -> bool {
+    if !s.online || package_pending(s.controls) { return false }
+    if req.call.is_empty() { req.call = next_control_id(mut s, "package") }
+    let call = req.call.clone()
+    enqueue_control_rpc(mut s, move req)
+    if !s.controls.pending_rpc.any(|r: agent.Request| -> bool { r.call == call }) {
+        s.controls.status_line = "请求队列已满，请稍后再试。"
+        return false
+    }
+    true
+}
+
+priv fn cancel_install(mut mgr: ExtensionManagerState) {
+    mgr.install_ticket = ""
+    mgr.install_preview = .None
+}
+
+priv fn receive_install(mut s: State, req: agent.Request, content: str) {
+    let current = !req.call.is_empty() && req.call == s.ext_manager.install_ticket
+    let .Some(result) = decode_opt<PackageInstallPreview>(content) else {
+        if current { cancel_install(mut s.ext_manager) }
+        s.controls.status_line = "无法核对安装结果，请刷新扩展列表。"
+        return
+    }
+    if req.id.is_empty() {
+        if !current { return }
+        if !result.preview || result.source.is_empty() || result.source != s.ext_manager.install_source.trim() {
+            cancel_install(mut s.ext_manager)
+            s.controls.status_line = "来源已变化，请重新预览。"
+            return
+        }
+        s.ext_manager.install_preview = .Some(move result)
+        s.controls.status_line = "请核对扩展包来源与版本后确认安装"
+        return
+    }
+    if result.preview || result.source.is_empty() ||
+        result.source != ((try std.json.Cursor.new(req.text).str_or("source", "")).ok() ?? "") {
+        s.controls.status_line = "无法核对安装结果，请刷新扩展列表。"
+        return
+    }
+    if current {
+        cancel_install(mut s.ext_manager)
+        s.ext_manager.install_source = ""
+    }
+    s.controls.status_line = "已安装扩展包 ${result.resolved_name}"
+    enqueue_control_rpc(mut s, agent.Request { op: "packages_list" })
+    enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+    enqueue_provider_catalog_refresh(mut s)
+}

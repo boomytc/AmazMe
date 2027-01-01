@@ -1565,6 +1565,56 @@ def interactive_controls(bindir):
     print("ok • message-scoped file restore, foreground service controls and gateway lifecycle")
 
 
+def extension_management(bindir):
+    with Lab(bindir) as lab:
+        ui = Workbench(lab)
+        first, second = (lab.root / name / "Editor" for name in ("Garden", "Orbit"))
+        for project in (first, second):
+            (project / ".amazme").mkdir(parents=True, mode=0o700)
+
+        def press(label):
+            ui.visible(label)
+            ui.act("press", label)
+
+        def trusted(project):
+            reply = lab.ask("agent", flow=dict(op="project_trust_list", folder=str(project), call="discover"))["flow"]
+            assert reply["status"] == "ok"
+            scope = json.loads(reply["content"])
+            assert Path(scope["project_dir"]) == project
+            return scope["trusted"]
+
+        off, on = "信任当前项目包：已关闭", "信任当前项目包：已开启"
+        for step, project in enumerate((first, second, first)):
+            width = "1120" if project == second else "824"
+            with ui.open("--folder", project, "--width", width, "--height", "620", isolated=True):
+                ui.act("cmd-comma")
+                press("扩展与技能")
+                press("管理")
+                if project == second:
+                    ui.visible(off)
+                    assert not trusted(second) and trusted(first)
+                    ui.evidence("project-other")
+                elif step == 0:
+                    assert not trusted(first)
+                    ui.visible(off)
+                    ui.evidence("project-isolated")
+                    press(off)
+                    ui.visible(on)
+                    assert trusted(first) and not trusted(second)
+                    ui.evidence("project-local")
+                else:
+                    ui.visible(on)
+                    press(on)
+                    ui.visible(off)
+                    assert not trusted(first) and not trusted(second)
+                ui.act("escape")
+                ui.visible("刷新扩展列表", "管理")
+                ui.act("cmd-f")
+                assert ui.info()["focused"]["description"] == "搜索扩展与技能"
+                assert "信任项目内的扩展包" not in ui.labels()
+    print("ok • isolated project trust scope, two equal names, reopen and revoke")
+
+
 def palette_persistence(bindir):
     with Lab(bindir) as lab:
         ui = Workbench(lab)
@@ -1665,6 +1715,7 @@ if __name__ == "__main__":
     side_panels(Path(sys.argv[1]))
     plugin_controls(Path(sys.argv[1]))
     plugin_terminal(Path(sys.argv[1]))
+    extension_management(Path(sys.argv[1]))
     palette_persistence(Path(sys.argv[1]))
     icon_appearance(Path(sys.argv[1]))
     main(Path(sys.argv[1]))

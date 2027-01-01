@@ -231,6 +231,8 @@ test "the compact extension list reveals distant controls once and accepts manua
 test "extension pages preserve detail, install and path drafts and never activate the trust switch" {
     for width in [600.0f32, 824.0f32, 1120.0f32] {
         let s = extension_example()
+        s.ext_manager.trust_ticket = 1
+        s.ext_manager.project_trust.project_dir = s.book.folder.clone()
         s.ext_manager.project_trust.blocked_reason = "当前项目的本地扩展尚未启用"
         s.ext_manager.query = "REVIEW"
         s.ext_manager.source_filter = "plugin"
@@ -255,7 +257,7 @@ test "extension pages preserve detail, install and path drafts and never activat
         click(mut scene, mut s, bar.child("manage"))
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         assert s.ext_manager.page == .Manage && scene.focused() == nav
-        assert scene.rect_of(root.child("project-trust-card").child("blocked")).is_some()
+        assert scene.rect_of(root.child("project-trust-card").child("scope").child("blocked")).is_some()
         assert scene.rect_of(root.child("entries-card")).is_none() && scene.rect_of(root.child("pkg-installer")).is_none()
         scene.input(mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})

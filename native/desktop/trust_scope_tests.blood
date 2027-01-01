@@ -1,0 +1,99 @@
+namespace desktop
+
+priv fn trust_lab(mut s: State) -> agent.Request {
+    if !in_settings(s) { act(mut s, chat(.Panel { name: "settings" })) }
+    act(mut s, control(.SelectSettingsTab { tab: "extensions" }))
+    s.ext_manager.page = .Manage
+    s.controls.pending_rpc.retain(|q: agent.Request| -> bool { q.op == "project_trust_list" })
+    let .Some(req) = next_control_rpc(s) else { assert false; return agent.Request {} }
+    req
+}
+
+priv fn trust_snapshot(folder: str, trusted: bool) -> agent.Reply {
+    agent.Reply { status: "ok", content: std.json.encode(ProjectTrustDiscoverPayload {
+        project_dir: folder.clone(), trusted, candidate_dirs: ["$folder/.amazme"]
+    }) }
+}
+
+test "project trust cannot cross a workspace change or a return to the same folder" {
+    let s = extension_example()
+    let first = trust_lab(mut s)
+    navigate(mut s, "", "/another")
+    act(mut s, chat(.Panel { name: "settings" }))
+    let other = trust_lab(mut s)
+    control_rpc_received(mut s, other, trust_snapshot("/another", false))
+    control_rpc_received(mut s, first, trust_snapshot("/demo", true))
+    assert s.ext_manager.project_trust.project_dir == "/another" && !s.ext_manager.project_trust.trusted
+    act(mut s, control(.SetProjectTrust { project_root: "/demo", trusted: true, ticket: s.ext_manager.trust_ticket }))
+    assert s.controls.pending_rpc.is_empty()
+    navigate(mut s, "", "/demo")
+    act(mut s, chat(.Panel { name: "settings" }))
+    let latest = trust_lab(mut s)
+    assert latest != first && s.ext_manager.project_trust.project_dir.is_empty()
+    chat_received(mut s, first, 0, agent.Reply { status: "offline" }, 10)
+    assert s.online && next_control_rpc(s) == .Some(latest.clone())
+    control_rpc_received(mut s, latest, trust_snapshot("/another", true))
+    assert s.ext_manager.project_trust.project_dir.is_empty() && s.controls.pending_rpc.is_empty()
+}
+
+test "project trust waits for verified discovery and admits just one decision for the displayed folder" {
+    let s = extension_example()
+    let read = trust_lab(mut s)
+    act(mut s, control(.SetProjectTrust { project_root: "/demo", trusted: true, ticket: s.ext_manager.trust_ticket }))
+    assert s.controls.pending_rpc.len() == 1
+    control_rpc_received(mut s, read, trust_snapshot("/demo", false))
+    for i in 0..2u64 {
+        act(mut s, control(.SetProjectTrust { project_root: "/demo", trusted: true, ticket: s.ext_manager.trust_ticket }))
+    }
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    assert req.op == "project_trust_set" && req.folder == "/demo" && s.controls.pending_rpc.len() == 1
+    chat_received(mut s, req, s.revision, agent.Reply { status: "offline" }, 10)
+    assert !s.online && s.controls.pending_rpc.is_empty() && !s.ext_manager.project_trust.trusted
+}
+
+test "a stale trust response cannot enable the switch or misreport another project" {
+    let s = extension_example()
+    let read = trust_lab(mut s)
+    control_rpc_received(mut s, read, trust_snapshot("/demo", false))
+    act(mut s, control(.SetProjectTrust { project_root: "/demo", trusted: true, ticket: s.ext_manager.trust_ticket }))
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    control_rpc_received(mut s, req, agent.Reply { status: "ok",
+        content: std.json.encode(ProjectTrustRecord { project_root: "/other", trusted: true }) })
+    assert !s.ext_manager.project_trust.trusted && !s.controls.status_line.contains("已信任")
+    for r in s.controls.pending_rpc { assert r.folder != "/other" }
+}
+
+test "failed trust lookup keeps other feedback intact and retry clears only the local warning" {
+    let s = extension_example()
+    let req = trust_lab(mut s)
+    s.controls.status_line = "其他设置已保存"
+    control_rpc_received(mut s, req, agent.Reply { status: "denied" })
+    assert s.controls.status_line == "其他设置已保存" && !s.ext_manager.trust_error.is_empty()
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let card = ui.key("root").child("body").child("settings").child("ext-manager").child("project-trust-card")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(card.child("head").child("retry")).is_some()
+    click(mut scene, mut s, card.child("head").child("retry"))
+    let .Some(retry) = next_control_rpc(s) else { assert false; return }
+    assert retry.after != req.after
+    control_rpc_received(mut s, retry, trust_snapshot("/demo", false))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let toggle = card.child("head").child("trust:${retry.after}")
+    assert scene.rect_of(toggle).is_some() && scene.rect_of(card.child("head").child("retry")).is_none()
+    assert s.controls.status_line == "其他设置已保存" && s.ext_manager.trust_error.is_empty()
+    act(mut s, control(.SetProjectTrust { project_root: "/demo", trusted: true, ticket: req.after }))
+    assert next_control_rpc(s).is_none()
+    click(mut scene, mut s, toggle)
+    let .Some(update) = next_control_rpc(s) else { assert false; return }
+    control_rpc_received(mut s, update, agent.Reply { status: "ok", content: std.json.encode(ProjectTrustRecord {
+        project_root: "/demo", package_path: "*", trusted: true
+    }) })
+    let .Some(check) = next_control_rpc(s) else { assert false; return }
+    assert !s.ext_manager.project_trust.trusted && check.op == "project_trust_list" && check.after != retry.after
+    control_rpc_received(mut s, check, trust_snapshot("/demo", true))
+    assert s.ext_manager.project_trust.trusted && s.controls.status_line == "其他设置已保存"
+}

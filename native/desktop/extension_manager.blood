@@ -135,8 +135,10 @@ priv struct ExtensionManagerState {
     install_preview: Option<PackageInstallPreview> = .None
     installed_packages: Vec<InstalledPackageItem> = []
     pi_import_preview: Option<PiImportPreviewPayload> = .None
-    package_busy: bool = false
+    install_ticket: str = ""
     // Project Trust (.pi/ & .amazme/)
+    trust_ticket: u64 = 0
+    trust_error: str = ""
     project_trust: ProjectTrustDiscoverPayload = ProjectTrustDiscoverPayload {}
     // Pi-Compat Node (>= 22.19) config
     picompat: PiCompatConfigPayload = PiCompatConfigPayload {}
@@ -362,6 +364,7 @@ priv fn extension_badge_pill(s: State, mut v: ui.View<Msg>, key: str, label: str
 }
 
 priv fn pi_package_installer_card(s: State, mgr: ExtensionManagerState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let busy = package_pending(s.controls)
     v.col("pkg-installer", ui.Box {
         gap: 10.0, pad: ui.Insets.all(14.0)
         style: v.style(glass_inner_card_style(s, t, false))
@@ -371,7 +374,7 @@ priv fn pi_package_installer_card(s: State, mgr: ExtensionManagerState, mut v: u
             line(mut v, "title", "安装 Pi 扩展包或原生插件", t.text, 13.5, true)
             if !mgr.installed_packages.is_empty() {
                 icon_button(mut v, "update-all", .Refresh, "更新全部已安装包", t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: mgr.package_busy || !s.online },
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: busy || !s.online },
                     control(.UpdatePackage { id: "" }))
             }
         }
@@ -383,7 +386,7 @@ priv fn pi_package_installer_card(s: State, mgr: ExtensionManagerState, mut v: u
             bloodlineui.action(mut v, "preview-install", "预览安装", t,
                 bloodlineui.Action {
                     kind: .Primary, height: 30.0
-                    disabled: mgr.package_busy || mgr.install_source.trim().is_empty() || !s.online
+                    disabled: busy || mgr.install_source.trim().is_empty() || !s.online
                 },
                 control(.PreviewPackageInstall))
         }
@@ -409,8 +412,9 @@ priv fn pi_package_installer_card(s: State, mgr: ExtensionManagerState, mut v: u
                         bloodlineui.Action { kind: .Ghost, height: 28.0 },
                         control(.CancelPackageInstall))
                     bloodlineui.action(mut v, "confirm", "确认安装", t,
-                        bloodlineui.Action { kind: .Primary, height: 28.0, disabled: mgr.package_busy || !s.online },
-                        control(.ConfirmPackageInstall))
+                        bloodlineui.Action { kind: .Primary, height: 28.0, disabled: busy || !s.online },
+                        control(.ConfirmPackageInstall { ticket: mgr.install_ticket.clone() }))
+                    guarded_hint(mut v, v.scope_id().child("confirm"), "确认来源并安装到当前实例")
                 }
             }
         }
@@ -422,7 +426,7 @@ priv fn pi_package_installer_card(s: State, mgr: ExtensionManagerState, mut v: u
                 line(mut v, "desc", "仅读取 ~/.pi/agent/settings.json 的包来源清单，不读取凭据、不改动 ~/.pi", t.muted, 11.5, false)
             }
             bloodlineui.action(mut v, "scan-pi", "扫描清单", t,
-                bloodlineui.Action { kind: .Secondary, height: 28.0, disabled: mgr.package_busy || !s.online },
+                bloodlineui.Action { kind: .Secondary, height: 28.0, disabled: busy || !s.online },
                 control(.PreviewPiImport))
         }
         if mgr.pi_import_preview is .Some(imp) {
@@ -456,7 +460,7 @@ priv fn pi_package_installer_card(s: State, mgr: ExtensionManagerState, mut v: u
                         control(.CancelPiImport))
                     if !imp.candidates.is_empty() {
                         bloodlineui.action(mut v, "apply-import", "确认导入", t,
-                            bloodlineui.Action { kind: .Primary, height: 26.0, disabled: mgr.package_busy || !s.online },
+                            bloodlineui.Action { kind: .Primary, height: 26.0, disabled: busy || !s.online },
                             control(.ConfirmPiImport))
                     }
                 }
@@ -475,10 +479,10 @@ priv fn pi_package_installer_card(s: State, mgr: ExtensionManagerState, mut v: u
                         extension_value(mut v, "src", pkg.source_spec, t.muted, 100.0)
                     }
                     icon_button(mut v, "upd", .Refresh, "更新此包", t,
-                        bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: mgr.package_busy || !s.online },
+                        bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: busy || !s.online },
                         control(.UpdatePackage { id: pkg.id.clone() }))
                     icon_button(mut v, "rm", .Trash, "移除此包", bloodlineui.Theme { text: t.danger, ..t },
-                        bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: mgr.package_busy || !s.online },
+                        bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: busy || !s.online },
                         control(.RemovePackage { id: pkg.id.clone() }))
                 }
             }
@@ -488,32 +492,48 @@ priv fn pi_package_installer_card(s: State, mgr: ExtensionManagerState, mut v: u
 
 priv fn project_trust_card(s: State, mgr: ExtensionManagerState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let pt = mgr.project_trust
-    let folder = if !pt.project_dir.is_empty() { pt.project_dir.clone() } else { s.book.folder.clone() }
+    let folder = trust_root(s)
+    let pending = s.controls.pending_rpc.any(trust_request)
+    let loaded = mgr.trust_ticket != 0 && !folder.is_empty() && pt.project_dir == folder
+    let blocked = loaded && !pt.trusted && !pt.blocked_reason.is_empty()
+    let ink = if !mgr.trust_error.is_empty() || blocked { t.warning } else if loaded && pt.trusted { t.success } else { t.muted }
     v.col("project-trust-card", ui.Box {
         gap: 8.0, pad: ui.Insets.all(14.0)
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
         v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            icons.icon(mut v, "ic", .Shield, 15.0, if pt.trusted { t.success } else { t.warning })
-            v.col("info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                line(mut v, "title", "项目包信任（.pi/ 与 .amazme/）", t.text, 13.5, true)
-                let desc = if folder.is_empty() { "选择项目目录后可管理项目级扩展包信任" }
-                    else if pt.trusted { "已信任项目 ${visible_name(project(folder))} 的本地扩展包" }
-                    else { "默认隔离：需显式信任后才加载项目内的 .pi/ 或 .amazme/ 包" }
-                line(mut v, "desc", desc, t.muted, 11.5, false)
+            icons.icon(mut v, "ic", .Shield, 15.0, ink)
+            v.col("info", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                line(mut v, "title", "信任项目内的扩展包", t.text, 13.5, true)
+                let desc = if folder.is_empty() { "选择项目目录后可管理本地扩展包" }
+                    else if !s.online { "重连后可核对项目信任设置" }
+                    else if pending { "正在核对项目信任设置…" }
+                    else if !mgr.trust_error.is_empty() { mgr.trust_error.clone() }
+                    else if !loaded { "尚未核对当前项目" }
+                    else if pt.trusted { "允许加载此项目 .pi/ 和 .amazme/ 中的扩展包" }
+                    else { "开启后允许加载此项目 .pi/ 和 .amazme/ 中的扩展包" }
+                line(mut v, "desc", desc, if mgr.trust_error.is_empty() { t.muted } else { t.warning }, 11.5, false)
             }
-            if !folder.is_empty() {
-                toggle_switch(mut v, "trust-toggle", pt.trusted, "信任当前项目包", t,
-                    control(.SetProjectTrust { project_root: folder.clone(), trusted: !pt.trusted }),
-                    !s.online)
+            if loaded {
+                toggle_switch(mut v, "trust:${mgr.trust_ticket}", pt.trusted, "信任当前项目包", t,
+                    control(.SetProjectTrust { project_root: folder.clone(), trusted: !pt.trusted, ticket: mgr.trust_ticket }),
+                    !s.online || pending)
+            } else if !folder.is_empty() && !pending {
+                icon_button(mut v, "retry", .Refresh, "重新读取项目信任设置", t,
+                    bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: !s.online }, control(.ReadProjectTrust))
             }
         }
-        if !pt.trusted && !pt.blocked_reason.is_empty() {
-            extension_value(mut v, "blocked", pt.blocked_reason, t.warning, 32.0)
-        }
-        let total_disc = pt.discovered_extensions.len() + pt.discovered_native_plugins.len()
-        if total_disc > 0 {
-            line(mut v, "disc", "检测到 $total_disc 个项目扩展（Pi: ${pt.discovered_extensions.len()} · 原生: ${pt.discovered_native_plugins.len()}）", t.muted, 11.5, false)
+        if !folder.is_empty() {
+            v.col("scope", ui.Box { gap: 5.0, pad: ui.Insets { left: 23.0 } }) { mut v =>
+                extension_value(mut v, "folder", folder, t.muted, 55.0)
+                if blocked {
+                    extension_value(mut v, "blocked", "检测到本地扩展目录，当前保持隔离。", t.warning, 55.0)
+                }
+                let total = pt.discovered_extensions.len() + pt.discovered_native_plugins.len()
+                if loaded && total > 0 {
+                    line(mut v, "disc", "检测到 $total 个项目扩展 · Pi ${pt.discovered_extensions.len()} · 原生 ${pt.discovered_native_plugins.len()}", t.muted, 11.5, false)
+                }
+            }
         }
     }
 }
@@ -580,7 +600,7 @@ priv fn extension_scope(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, lab
     v.describe_label("$label，$count 项")
 }
 
-priv fn extension_toolbar(mgr: ExtensionManagerState, results: ExtensionResults, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn extension_toolbar(mgr: ExtensionManagerState, results: ExtensionResults, busy: bool, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let root = v.scope_id()
     let query = root.child("search-bar").child("search").child("query")
     let first = root.child("entries-card").child("ext:0").child("info")
@@ -624,11 +644,12 @@ priv fn extension_toolbar(mgr: ExtensionManagerState, results: ExtensionResults,
             bloodlineui.Action { kind: .Ghost, height: 30.0 }, control(.RefreshExtensions))
         let source = root.child("pkg-installer").child("source-row").child("pkg-source")
         let preview = mgr.install_preview.is_some()
-        let label = if preview { "待确认" } else if mgr.package_busy { "处理中…" } else { "安装" }
+        let label = if preview { "待确认" } else if busy { "处理中…" } else { "安装" }
         icon_pill(mut v, "install", if preview { .Download } else { .Plus }, label, t,
             bloodlineui.Action { kind: .Secondary, height: 30.0, selected: preview },
             extension_nav(.Page { page: .Install, target: source }), "安装、导入与更新扩展包")
-        let attention = !mgr.picompat.error.is_empty() || (!mgr.project_trust.trusted && !mgr.project_trust.blocked_reason.is_empty())
+        let attention = !mgr.picompat.error.is_empty() || !mgr.trust_error.is_empty() ||
+            (!mgr.project_trust.trusted && !mgr.project_trust.blocked_reason.is_empty())
         let ink = if attention { t.warning } else { t.text }
         icon_pill(mut v, "manage", if attention { .AlertTriangle } else { .Sliders }, "管理",
             bloodlineui.Theme { text: ink, ..t }, bloodlineui.Action { kind: .Ghost, height: 30.0 },
@@ -802,7 +823,7 @@ priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.V
             return
         }
         let results = extension_results(mgr)
-        extension_toolbar(mgr, results, mut v, t)
+        extension_toolbar(mgr, results, package_pending(s.controls), mut v, t)
         v.col("entries-card", ui.Box {
             gap: 0.0, style: v.style(glass_inner_card_style(s, t, false))
         }) { mut v =>

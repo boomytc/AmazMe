@@ -467,8 +467,9 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
 priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move reply: agent.Reply, now: u64) {
     s.busy = false
     if title_write(req) && !s.controls.pending_rpc.contains(req) { return }
-    if stale_extension_reply(s, req) { return }
+    if stale_extension_reply(s, req) || stale_trust_reply(mut s, req) { return }
     if evidence_op(req.op) { evidence_received(mut s, req, revision, move reply, now); return }
+    if package_request(req) && !s.controls.pending_rpc.contains(req) { return }
     if req.op == "fetch_balance" {
         prune_balance_access(mut s)
         if !s.controls.pending_rpc.contains(req) { return }
@@ -538,7 +539,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         if req.op == "bg_read" && !req.expected.is_empty() { control_rpc_received(mut s, req, reply.clone()) }
         if showing_inbox(s) { reset_inbox(mut s) }
         if names || catalog { s.slash = Slash {} }
-        if req.op == "plugin_commands_load" || req.op == "plugin_command_run" ||
+        if package_request(req) || trust_request(req) || req.op == "plugin_commands_load" || req.op == "plugin_command_run" ||
             (req.op == "swarm_list" && req.id.starts_with("ctl-swarm-")) || (req.op == "swarm_cancel" && req.expected == "running") {
             // Do not replay a one-shot command or reopen a prompt after reconnection.
             control_rpc_received(mut s, req, reply.clone())

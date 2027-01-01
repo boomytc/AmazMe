@@ -1,0 +1,90 @@
+namespace desktop
+
+priv fn preview_reply(source: str, preview: bool = true) -> agent.Reply {
+    agent.Reply { status: "ok", content: std.json.encode(PackageInstallPreview {
+        source: source.clone(), preview, source_kind: "npm", resolved_name: "demo"
+    }) }
+}
+
+test "an install preview cannot follow an edited source or return to a later visit" {
+    for change in ["edit", "roundtrip", "visit", "different"] {
+        let s = extension_example()
+        act(mut s, control(.EditPackageSource { source: "npm:demo" }))
+        act(mut s, control(.PreviewPackageInstall))
+        let .Some(req) = next_control_rpc(s) else { assert false; return }
+        if change == "visit" { reset_controls_for_session(mut s) }
+        if change == "edit" || change == "roundtrip" {
+            act(mut s, control(.EditPackageSource { source: "npm:later" }))
+            if change == "roundtrip" { act(mut s, control(.EditPackageSource { source: "npm:demo" })) }
+        }
+        let source = if change == "different" { "npm:wrong" } else { "npm:demo" }
+        control_rpc_received(mut s, req, preview_reply(source))
+        assert s.ext_manager.install_preview.is_none()
+        act(mut s, control(.ConfirmPackageInstall { ticket: s.ext_manager.install_ticket.clone() }))
+        assert s.controls.pending_rpc.is_empty()
+    }
+}
+
+test "a confirmed install cannot run twice or erase a newer source" {
+    let s = extension_example()
+    act(mut s, control(.EditPackageSource { source: " npm:demo " }))
+    act(mut s, control(.PreviewPackageInstall))
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    control_rpc_received(mut s, req, preview_reply("npm:demo"))
+    assert s.ext_manager.install_preview.is_some()
+    act(mut s, control(.ConfirmPackageInstall { ticket: s.ext_manager.install_ticket.clone() }))
+    act(mut s, control(.ConfirmPackageInstall { ticket: s.ext_manager.install_ticket.clone() }))
+    let .Some(install) = next_control_rpc(s) else { assert false; return }
+    assert !install.id.is_empty() && s.controls.pending_rpc.len() == 1
+    act(mut s, control(.EditPackageSource { source: "npm:later" }))
+    control_rpc_received(mut s, install, preview_reply("npm:demo", false))
+    assert s.ext_manager.install_source == "npm:later" && s.ext_manager.install_preview.is_none()
+    assert s.controls.pending_rpc.any(|r: agent.Request| -> bool { r.op == "packages_list" })
+}
+
+test "a rejected package request leaves the draft and the controls available" {
+    let s = extension_example()
+    for i in 0..CONTROL_QUEUE_LIMIT { enqueue_control_rpc(mut s, agent.Request { op: "test_provider", model: "provider-$i" }) }
+    act(mut s, control(.EditPackageSource { source: "npm:demo" }))
+    act(mut s, control(.PreviewPackageInstall))
+    assert !package_pending(s.controls) && s.ext_manager.install_source == "npm:demo"
+    assert !s.controls.status_line.is_empty() && s.controls.pending_rpc.len() == CONTROL_QUEUE_LIMIT
+}
+
+test "installation confirmation belongs to one preview and cannot replay after lost contact" {
+    let s = extension_example()
+    act(mut s, control(.EditPackageSource { source: "npm:demo" }))
+    act(mut s, control(.PreviewPackageInstall))
+    let .Some(first) = next_control_rpc(s) else { assert false; return }
+    control_rpc_received(mut s, first, preview_reply("npm:demo"))
+    let ticket = s.ext_manager.install_ticket.clone()
+    act(mut s, control(.PreviewPackageInstall))
+    let .Some(second) = next_control_rpc(s) else { assert false; return }
+    assert second != first
+    control_rpc_received(mut s, second, preview_reply("npm:demo"))
+    act(mut s, control(.ConfirmPackageInstall { ticket }))
+    assert s.controls.pending_rpc.is_empty() && s.ext_manager.install_preview.is_some()
+    act(mut s, control(.ConfirmPackageInstall { ticket: s.ext_manager.install_ticket.clone() }))
+    let .Some(install) = next_control_rpc(s) else { assert false; return }
+    assert !install.id.is_empty()
+    chat_received(mut s, install, s.revision, agent.Reply { status: "offline" }, 10)
+    assert !s.online && !package_pending(s.controls) && s.ext_manager.install_preview.is_none()
+    assert s.ext_manager.install_source == "npm:demo"
+    s.online = true
+    control_rpc_received(mut s, install, preview_reply("npm:demo", false))
+    assert s.ext_manager.install_source == "npm:demo" && !package_pending(s.controls)
+}
+
+test "the same installation source can be typed again while the successful result is still in flight" {
+    let s = extension_example()
+    act(mut s, control(.EditPackageSource { source: "npm:demo" }))
+    act(mut s, control(.PreviewPackageInstall))
+    let .Some(first) = next_control_rpc(s) else { assert false; return }
+    control_rpc_received(mut s, first, preview_reply("npm:demo"))
+    act(mut s, control(.ConfirmPackageInstall { ticket: s.ext_manager.install_ticket.clone() }))
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    act(mut s, control(.EditPackageSource { source: "" }))
+    act(mut s, control(.EditPackageSource { source: "npm:demo" }))
+    control_rpc_received(mut s, req, preview_reply("npm:demo", false))
+    assert s.ext_manager.install_source == "npm:demo" && !package_pending(s.controls)
+}

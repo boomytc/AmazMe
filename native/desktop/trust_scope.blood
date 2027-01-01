@@ -1,0 +1,78 @@
+namespace desktop
+
+priv fn trust_root(s: State) -> str {
+    let folder = s.book.folder
+    if !agent.project_root(folder) || folder.trim() != folder { return "" }
+    std.path.normalize(folder)
+}
+
+priv fn trust_request(req: agent.Request) -> bool {
+    req.op == "project_trust_list" || req.op == "project_trust_set"
+}
+
+priv fn reset_trust(mut mgr: ExtensionManagerState) {
+    mgr.trust_ticket = 0
+    mgr.trust_error = ""
+    mgr.project_trust = ProjectTrustDiscoverPayload {}
+}
+
+priv fn read_project_trust(mut s: State) {
+    let folder = trust_root(s)
+    for q in s.controls.pending_rpc {
+        if trust_request(q) && q.folder == folder && q.after == s.ext_manager.trust_ticket { return }
+    }
+    reset_trust(mut s.ext_manager)
+    if folder.is_empty() { return }
+    s.controls.rpc_seq += 1
+    let ticket = s.controls.rpc_seq
+    enqueue_control_rpc(mut s, agent.Request { op: "project_trust_list", folder, call: "discover", after: ticket })
+    if !s.controls.pending_rpc.any(|q: agent.Request| -> bool { q.op == "project_trust_list" && q.after == ticket }) {
+        s.ext_manager.trust_error = "未能读取项目信任设置，请稍后重试。"
+        return
+    }
+    s.ext_manager.trust_ticket = ticket
+}
+
+priv fn set_project_trust(mut s: State, root: str, trusted: bool, ticket: u64) {
+    if !in_settings(s) || s.controls.settings_tab != "extensions" || s.ext_manager.page != .Manage || s.nav ||
+        ticket == 0 || ticket != s.ext_manager.trust_ticket || !s.online ||
+        root.is_empty() || root != trust_root(s) || root != s.ext_manager.project_trust.project_dir ||
+        trusted == s.ext_manager.project_trust.trusted || s.controls.pending_rpc.any(trust_request) { return }
+    s.ext_manager.trust_error = ""
+    let id = next_control_id(mut s, "ptrust")
+    let body = "{\"project_root\":${std.json.encode(root)},\"package_path\":\"*\",\"trusted\":${std.json.encode(trusted)}}"
+    enqueue_control_rpc(mut s, agent.Request { op: "project_trust_set", id, text: move body, folder: root.clone(), after: ticket })
+    if !s.controls.pending_rpc.any(trust_request) { s.ext_manager.trust_error = "项目信任设置未更改，请稍后重试。" }
+}
+
+// Each discovery has a new ticket, even on returning to the same folder.
+// Ignore the previous switch and consume a queued reply only once.
+priv fn stale_trust_reply(mut s: State, req: agent.Request) -> bool {
+    if !trust_request(req) { return false }
+    if !s.controls.pending_rpc.contains(req) { return true }
+    if req.after != 0 && req.after == s.ext_manager.trust_ticket && !req.folder.is_empty() &&
+        req.folder == trust_root(s) { return false }
+    pop_matching_rpc(mut s, req)
+    true
+}
+
+priv fn trust_reply(mut s: State, req: agent.Request, move reply: agent.Reply) {
+    pop_matching_rpc(mut s, req)
+    if reply.status == "ok" {
+        if req.op == "project_trust_list" && decode_opt<ProjectTrustDiscoverPayload>(reply.content) is .Some(state) &&
+            state.project_dir == req.folder {
+            s.ext_manager.project_trust = move state
+            return
+        }
+        if req.op == "project_trust_set" && decode_opt<ProjectTrustRecord>(reply.content) is .Some(record) &&
+            record.project_root == req.folder && record.package_path == "*" &&
+            record.trusted != s.ext_manager.project_trust.trusted {
+            read_project_trust(mut s)
+            enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+            return
+        }
+    }
+    reset_trust(mut s.ext_manager)
+    s.ext_manager.trust_error = if req.op == "project_trust_set" { "项目信任结果未确认，请重新读取。" }
+        else { "无法核对当前项目的信任设置，请重新读取。" }
+}
