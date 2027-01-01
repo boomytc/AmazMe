@@ -4,7 +4,7 @@ priv const MCP_PREFS_ERROR: str = "无法读取扩展设置，请在「扩展与
 
 priv fn local_mcp(name: str) -> bool { name == "mcp_list" || name == "mcp_call" }
 
-// Plugin IDs and historical MCP switches share the same preference key.
+// A matching legacy ID remains ambiguous within its installation scope.
 // Reuse the installed list and the trusted session discovery already in hand.
 // An empty scope denotes installed packages, other scopes are session IDs.
 priv fn remember_mcp_owners(mut pm: PluginManager, scope: str, packages: [agentdb.InstalledPackageRecord]) {
@@ -55,7 +55,7 @@ priv fn model_tools(mut a: Assistant, w: agent.Work) -> Vec<providers.ToolSpec>
         if !aliases.is_empty() && saved_extension_prefs(mut a)? is .Some(prefs) {
             for alias in aliases {
                 let id = "mcp.$alias"
-                if !mcp_owned(a, w.session, id) && providers.is_extension_enabled(prefs, id) { names.push(alias.clone()) }
+                if !mcp_owned(a, w.session, id) && providers.is_extension_enabled(prefs, providers.local_mcp_key(alias)) { names.push(alias.clone()) }
             }
         }
     }
@@ -84,7 +84,7 @@ priv fn mcp_refusal(mut a: Assistant, w: agent.Work, original: agent.Call, eval:
     if checked && !eval.rewritten { return "" }
     let .Some(prefs) = saved_extension_prefs(mut a)? else { return MCP_PREFS_ERROR }
     for alias in [server.clone(), target.clone()] {
-        if !providers.is_extension_enabled(prefs, "mcp.$alias") {
+        if !providers.is_extension_enabled(prefs, providers.local_mcp_key(alias)) {
             return "本机 MCP 服务「$alias」已停用，请在扩展与技能中重新启用。"
         }
     }

@@ -146,6 +146,7 @@ pub struct ExtensionPrefs {
 
 @derive(std.Json, Eq)
 pub struct ExtensionRegistrySnapshot {
+    pub scoped_mcp: bool = false
     @std.Json(omit_empty) pub skill_note: str = ""
     pub host_version: str = AMAZME_ENGINE_VERSION
     pub mcp_config_path: str = ""
@@ -707,13 +708,8 @@ pub fn extension_key(m: ExtensionManifest) -> str {
 
 pub fn is_extension_enabled_with_default(prefs: ExtensionPrefs, id: str, default_enabled: bool) -> bool {
     if id.is_empty() { return default_enabled }
-    for d in prefs.disabled_ids {
-        if d == id { return false }
-    }
-    for e in prefs.enabled_ids {
-        if e == id { return true }
-    }
-    default_enabled
+    if id.starts_with("mcp.") || id.starts_with(LOCAL_MCP) { return mcp_choice(prefs, id, default_enabled) }
+    extension_choice(prefs, id) ?? default_enabled
 }
 
 pub fn is_extension_enabled(prefs: ExtensionPrefs, id: str) -> bool {
@@ -722,6 +718,7 @@ pub fn is_extension_enabled(prefs: ExtensionPrefs, id: str) -> bool {
 
 pub fn toggle_extension_enabled_with_default(mut prefs: ExtensionPrefs, id: str, default_enabled: bool) -> bool {
     if id.is_empty() { return default_enabled }
+    if id.starts_with("mcp.") || id.starts_with(LOCAL_MCP) { return toggle_mcp_choice(mut prefs, id, default_enabled) }
     let currently_enabled = is_extension_enabled_with_default(prefs, id, default_enabled)
     let next = !currently_enabled
     prefs.disabled_ids.retain(|x: str| -> bool { x != id })

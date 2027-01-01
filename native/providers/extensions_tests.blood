@@ -226,3 +226,27 @@ test "serialized registry entries do not give same-ID external plugins the built
         assert matched == 1
     }
 }
+
+test "local MCP and plugin decisions round trip independently and keep older readers conservative" {
+    let local = local_mcp_key("docs")
+    let plugin = "mcp.docs"
+    for default_on in [false, true] {
+        let prefs = ExtensionPrefs { disabled_ids: ["other"] }
+        assert !valid_plugin_id(local) && valid_plugin_id(plugin)
+        assert !toggle_extension_enabled(mut prefs, local)
+        assert !is_extension_enabled(prefs, local) && is_extension_enabled(prefs, local_mcp_key("Docs"))
+        assert is_extension_enabled_with_default(prefs, plugin, default_on) == default_on
+        assert prefs.disabled_ids.contains(plugin) && prefs.disabled_ids.contains("other")
+        assert toggle_extension_enabled(mut prefs, local)
+        assert is_extension_enabled_with_default(prefs, plugin, default_on) == default_on
+        assert !prefs.enabled_ids.contains(plugin) && !prefs.disabled_ids.contains(plugin)
+        if !default_on { assert toggle_extension_enabled_with_default(mut prefs, plugin, default_on) }
+        assert !toggle_extension_enabled_with_default(mut prefs, plugin, default_on)
+        assert is_extension_enabled(prefs, local) && prefs.disabled_ids.contains(plugin)
+        assert !toggle_extension_enabled(mut prefs, local)
+        assert toggle_extension_enabled_with_default(mut prefs, plugin, default_on)
+        let saved = std.json.decode<ExtensionPrefs>(std.json.encode(prefs))?
+        assert is_extension_enabled_with_default(saved, plugin, default_on) && !is_extension_enabled(saved, local)
+        assert saved.disabled_ids.contains(plugin) && !saved.enabled_ids.contains(plugin)
+    }
+}

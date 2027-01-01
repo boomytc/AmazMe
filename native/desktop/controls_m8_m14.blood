@@ -265,6 +265,7 @@ priv struct PiImportApplyPayload {
 
 @derive(std.Json, Eq)
 priv struct ExtensionsListPayload {
+    scoped_mcp: bool = false
     skill_note: str = ""
     host_version: str = providers.AMAZME_ENGINE_VERSION
     mcp_config_path: str = ""
@@ -979,6 +980,14 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         "extensions_list" => {
             if decode_opt<ExtensionsListPayload>(reply.content) is .Some(payload) {
                 normalize_skill_catalog(mut payload)
+                if !payload.scoped_mcp {
+                    for e in mut payload.entries {
+                        if e.id.starts_with("mcp.") && e.toggleable && !extension_issue(e) {
+                            e.toggleable = false
+                            e.error = "请更新本地服务后再管理此项，以免影响同名扩展。"
+                        }
+                    }
+                }
                 // The registry is scoped to this project. Keep choices for
                 // packages that are absent, untrusted or currently unavailable.
                 for e in payload.entries {

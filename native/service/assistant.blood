@@ -745,7 +745,7 @@ priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Re
             })
         } else {
             extra.push(providers.ExtensionManifest {
-                id: move mid, name: name.clone(), source: "mcp", category: "tools"
+                id: providers.local_mcp_key(name), name: name.clone(), source: "mcp", category: "tools"
                 summary: "本地 MCP 服务器 · mcp.json", extension_points: ["tools", "mcp"]
                 toggleable: saved.is_some(), enabled: saved.is_some(), healthy: saved.is_some()
                 error: if saved.is_none() { MCP_PREFS_ERROR } else { "" }, origin_path: mcp_path.clone()
@@ -758,7 +758,7 @@ priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Re
         entries.push(item.clone())
     }
     let out = providers.ExtensionRegistrySnapshot {
-        skill_note,
+        scoped_mcp: true, skill_note,
         host_version: providers.AMAZME_ENGINE_VERSION
         mcp_config_path: mcp_path.clone()
         mcp_config_exists: mcp_exists

@@ -148,7 +148,7 @@ test "MCP lifecycle projects exact aliases into the registry and model payload, 
             let rows = 0u64
             for entry in snapshot.entries {
                 if entry.source != "mcp" { continue }
-                assert entry.healthy && entry.toggleable && entry.enabled == (entry.id == "mcp.Docs")
+                assert entry.healthy && entry.toggleable && entry.enabled == (entry.id == providers.local_mcp_key("Docs"))
                 rows += 1
             }
             assert rows == 2

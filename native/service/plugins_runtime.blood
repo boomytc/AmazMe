@@ -751,13 +751,15 @@ priv fn collect_trusted_project_native_plugins(
         let parsed = providers.parse_amazme_plugin_manifest(raw, pdir, providers.AMAZME_ENGINE_VERSION)
         if !parsed.ok || parsed.manifest.id.is_empty() { continue }
         let m = parsed.manifest
-        if !providers.is_extension_enabled_with_default(ext_prefs, m.id, m.default_enabled) { continue }
+        let enabled = providers.is_extension_enabled_with_default(ext_prefs, m.id, m.default_enabled)
+        // A paused plugin still reserves its local MCP alias in this project.
+        if !enabled && !m.id.starts_with("mcp.") { continue }
         out.push(agentdb.InstalledPackageRecord {
             id: m.id.clone(), kind: "plugin"
             title: if m.title.is_empty() { m.id.clone() } else { m.title.clone() }
             version: m.version.clone(), source_spec: "project:$pdir", install_path: pdir.clone()
             data_owner: providers.effective_data_owner(m), manifest_json: move raw
-            enabled: true, trusted: true
+            enabled, trusted: true
         })
     }
     move out
@@ -988,6 +990,7 @@ priv fn ensure_session_plugins(mut a: Assistant, sid: str, cwd: str)
     remember_mcp_owners(mut a.plugins, sid, proj_native.view_of())
     let norm_cwd = if cwd.trim().is_empty() { "" } else { std.path.normalize(cwd) }
     for ppkg in proj_native {
+        if !ppkg.enabled { continue }
         if !norm_cwd.is_empty() {
             let tracked = a.plugins.project_native_plugin_ids.lookup(norm_cwd) ?? []
             if !tracked.contains(ppkg.id) {

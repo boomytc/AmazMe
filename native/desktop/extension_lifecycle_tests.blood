@@ -281,3 +281,38 @@ test "a delayed switch cannot toggle a replacement package with the same identit
     act(mut s, current)
     assert extension_write(s).is_some() && !s.ext_manager.entries[0].enabled
 }
+
+test "a legacy shared MCP switch cannot turn on a plugin through an older service" {
+    let s = switching_extensions()
+    s.ext_manager.prefs.disabled_ids = ["mcp.docs"]
+    let req = agent.Request { op: "extensions_list", after: s.controls.ext_revision }
+    let payload = providers.ExtensionRegistrySnapshot { entries: [
+        providers.ExtensionManifest { id: "mcp.docs", name: "docs", source: "mcp", enabled: false }
+    ] }
+    control_rpc_received(mut s, req, agent.Reply { status: "ok", content: std.json.encode(payload) })
+    act(mut s, control(.ToggleExtension { id: "mcp.docs" }))
+    assert extension_write(s).is_none() && s.ext_manager.prefs.disabled_ids == ["mcp.docs"]
+    assert !extension_can_toggle(s.ext_manager.entries[0]) && s.ext_manager.entries[0].error.contains("更新")
+}
+
+test "switching a plugin in one catalog cannot undo the independent MCP choice in another" {
+    let s = switching_extensions()
+    let plugin = "mcp.docs"
+    let local = providers.local_mcp_key("docs")
+    for id in [plugin.clone(), local.clone(), local.clone()] {
+        let server = id == local
+        let entry = providers.ExtensionManifest { id: id.clone(), name: "docs", source: if server { "mcp" } else { "plugin" },
+            enabled: providers.is_extension_enabled(s.ext_manager.prefs, id) }
+        let payload = providers.ExtensionRegistrySnapshot { scoped_mcp: true, entries: [entry] }
+        let req = agent.Request { op: "extensions_list", after: s.controls.ext_revision }
+        control_rpc_received(mut s, req, agent.Reply { status: "ok", content: std.json.encode(payload) })
+        assert extension_can_toggle(s.ext_manager.entries[0])
+        act(mut s, extension_nav(.Switch { id: id.clone(), revision: s.controls.ext_revision }))
+        let .Some(write) = extension_write(s) else { assert false; return }
+        let sent = std.json.decode<providers.ExtensionPrefs>(write.text)?
+        assert sent.disabled_ids.contains(plugin) && !providers.is_extension_enabled(sent, plugin)
+        assert providers.is_extension_enabled(sent, id) == s.ext_manager.entries[0].enabled
+        control_rpc_received(mut s, write, agent.Reply { status: "ok" })
+    }
+    assert providers.is_extension_enabled(s.ext_manager.prefs, local)
+}

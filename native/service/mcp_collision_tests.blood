@@ -36,7 +36,7 @@ test "MCP alias collision freezes only the local server and leaves the external 
             assert agentdb.remove_installed_package(mut a.db, record.id)?
             let restored = std.json.decode<providers.ExtensionRegistrySnapshot>(command(mut a, query)?.content)?
             let available = for e in restored.entries {
-                if e.id == record.id { break e.source == "mcp" && e.toggleable && !e.enabled && e.error.is_empty() }
+                if e.id == providers.local_mcp_key("docs") { break e.source == "mcp" && e.toggleable && !e.enabled && e.error.is_empty() }
             } else { false }
             assert available
         }?
@@ -101,6 +101,49 @@ test "MCP alias collision is scoped to the trusted project and clears on redisco
                 assert mcp_model_body(mut a, other)?.contains("\"docs\"")
                 assert a.steps.is_empty() && a.plugins.sup.active_process_count() == 0
             }
+        }?
+    }
+}
+
+test "turning on a local MCP alias outside a trusted project cannot restart that project's disabled plugin" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, command.RewindMetadata } {
+        std.test.with_temp_dir("mcp-switch") { base =>
+            let a = mcp_demo(base)?
+            defer close_assistant(move a)
+            let folder = "$base/project"
+            let dir = "$folder/.amazme/plugins/sample"
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/amazme-plugin.json", """
+                {"id":"mcp.docs","title":"Local package","version":"1.0.0","engines":{"amazme":">=0.1.0"}}
+                """)?
+            plugins.set_project_trust(a.home, folder, true, wall())?
+            let project = agent.Request { op: "extensions_list", session: "s" }
+            let shared = "mcp.docs"
+            mcp_disable_docs(mut a)?
+            let prefs = saved_extension_prefs(mut a)? ?? providers.ExtensionPrefs {}
+            let initial = collect_trusted_project_native_plugins(mut a, folder, prefs)?
+            assert initial.len() == 1 && !initial[0].enabled
+            let fresh = std.json.decode<providers.ExtensionRegistrySnapshot>(command(mut a, agent.Request { op: "extensions_list" })?.content)?
+            let item = for entry in fresh.entries {
+                if entry.source == "mcp" && entry.name == "docs" { break entry.clone() }
+            } else { providers.ExtensionManifest {} }
+            assert item.toggleable && !item.enabled && !item.id.is_empty()
+            assert providers.toggle_extension_enabled_with_default(mut prefs, item.id, item.default_enabled)
+            assert !providers.is_extension_enabled(prefs, shared)
+            assert !providers.valid_plugin_id(item.id) && prefs.disabled_ids.contains(shared)
+            let save = agent.Request { op: "set_prefs", expected: "extensions", id: "reopen", text: std.json.encode(prefs) }
+            assert command(mut a, save)?.status == "ok"
+            let restored = saved_extension_prefs(mut a)? ?? providers.ExtensionPrefs {}
+            let returned = collect_trusted_project_native_plugins(mut a, folder, restored)?
+            assert returned.len() == 1 && !returned[0].enabled
+            ensure_session_plugins(mut a, "s", folder)?
+            assert !mcp_model_body(mut a, agent.Work { session: "s", root: "project" })?.contains("\"docs\"")
+            let snapshot = std.json.decode<providers.ExtensionRegistrySnapshot>(command(mut a, project)?.content)?
+            let off = snapshot.entries.any(|e: providers.ExtensionManifest| -> bool { e.id == shared && e.source == "plugin" && !e.enabled })
+            assert off && mcp_model_body(mut a, agent.Work { session: "other", root: "other" })?.contains("\"docs\"")
+            let blocked = mcp_model_body(mut a, agent.Work { session: "s", root: "project" })?
+            assert !blocked.contains("\"docs\"") && blocked.contains("\"Docs\"")
+            assert a.steps.is_empty() && a.plugins.sup.active_process_count() == 0
         }?
     }
 }

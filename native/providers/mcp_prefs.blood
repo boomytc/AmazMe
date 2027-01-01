@@ -1,0 +1,57 @@
+namespace providers
+
+// A legacy mcp.<alias> bit represented either a local server or a plugin.
+// Colons cannot appear in plugin IDs. The first edit records a local choice
+// and preserves any explicit plugin choice. An absent plugin choice still
+// follows its manifest, including a future opt-in-only installation.
+priv const LOCAL_MCP: str = "mcp:local:"
+
+pub fn local_mcp_key(alias: str) -> str { "mcp:local:$alias" }
+
+priv fn extension_choice(prefs: ExtensionPrefs, id: str) -> Option<bool> {
+    if prefs.disabled_ids.contains(id) { return .Some(false) }
+    if prefs.enabled_ids.contains(id) { return .Some(true) }
+    .None
+}
+
+priv fn mcp_choice(prefs: ExtensionPrefs, id: str, fallback: bool) -> bool {
+    if id.starts_with(LOCAL_MCP) {
+        let alias = id[LOCAL_MCP.len()..id.len()]
+        return extension_choice(prefs, id) ?? (extension_choice(prefs, "mcp.$alias") ?? true)
+    }
+    let alias = id[4..id.len()]
+    if extension_choice(prefs, local_mcp_key(alias)).is_some() {
+        return extension_choice(prefs, "mcp:plugin:$alias") ?? fallback
+    }
+    extension_choice(prefs, id) ?? fallback
+}
+
+priv fn set_choice(mut prefs: ExtensionPrefs, id: str, value: Option<bool>) {
+    prefs.disabled_ids.retain(|x: str| -> bool { x != id })
+    prefs.enabled_ids.retain(|x: str| -> bool { x != id })
+    if value is .Some(enabled) {
+        if enabled { prefs.enabled_ids.push(id.clone()) }
+        else { prefs.disabled_ids.push(id.clone()) }
+    }
+}
+
+priv fn toggle_mcp_choice(mut prefs: ExtensionPrefs, id: str, fallback: bool) -> bool {
+    let local = id.starts_with(LOCAL_MCP)
+    let start = if local { LOCAL_MCP.len() } else { 4u64 }
+    let alias = id[start..id.len()]
+    let key = local_mcp_key(alias)
+    let plugin = "mcp:plugin:$alias"
+    let shared = "mcp.$alias"
+    let current = extension_choice(prefs, key)
+    let legacy = extension_choice(prefs, shared)
+    let server = current ?? (legacy ?? true)
+    let owner = if current.is_some() { extension_choice(prefs, plugin) } else { legacy }
+    let next = if local { !server } else { !(owner ?? fallback) }
+    if local { server = next } else { owner = .Some(next) }
+    set_choice(mut prefs, key, .Some(server))
+    set_choice(mut prefs, plugin, owner)
+    // An older service has only one switch. Never let it reopen either
+    // disabled owner, or turn an implicit opt-in into an explicit grant.
+    set_choice(mut prefs, shared, if server { owner } else { .Some(false) })
+    next
+}
