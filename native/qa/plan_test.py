@@ -17,18 +17,30 @@ def window(dest, clients):
         shutil.copy2(Path(clients) / "desktop", lab.bin / "desktop")
         ui = Workbench(lab)
 
-        def steps(titles):
+        def steps(view):
+            active = "等待确认" if view["phase"] == "approval" else "进行中"
+            status = {"completed": "已完成", "in_progress": active, "pending": "待处理"}
+            expected = [(step["title"], "助手报告 · " + status[step["status"]]) for step in view["steps"]]
+
             def present():
-                labels = ui.labels()
-                return all(sum(title in label for label in labels) == 1 for title in titles)
-            until(present, "a single current checklist " + repr(titles))
+                # macOS exposes the step name and its changing state separately.
+                rows = ui.info()["ax"]
+                current = [(r.get("description"), r.get("value")) for r in rows
+                           if r["role"] == "AXStaticText" and r.get("value", "").startswith("助手报告 · ")]
+                headers = [r.get("value", "") for r in rows
+                           if r["role"] == "AXButton" and r.get("title") == "任务进度"]
+                done = sum(step["status"] == "completed" for step in view["steps"])
+                return (current == expected and len(headers) == 1 and
+                        headers[0].startswith(f"{done}/{len(expected)} · 本轮活跃时间 ") and "h " not in headers[0])
+
+            until(present, "a single current checklist " + repr(expected))
             assert "更新步骤" not in ui.labels()
 
         first = lab.view()
         assert first["steps_run"] == "r" and first["phase"] == "executing"
         assert [row["status"] for row in first["steps"]] == ["completed", "in_progress", "pending", "pending"]
         with ui.open("--session", "s", "--width", "824", "--height", "600", "--dark"):
-            steps([row["title"] for row in first["steps"]])
+            steps(first)
             assert not any("proposal.txt" in name for name in ui.labels())
             ui.evidence("steps-active")
             lab.release("first")
@@ -36,9 +48,8 @@ def window(dest, clients):
             next_view = lab.view()
             assert next_view["evidence"] == ["first"]
             assert [row["status"] for row in next_view["steps"]] == ["completed", "completed", "in_progress", "pending"]
-            titles = [row["title"] for row in next_view["steps"]]
-            steps(titles)
-            assert not any("检查文件内容" in item for item in ui.labels())
+            assert all("检查文件内容" not in step["title"] for step in next_view["steps"])
+            steps(next_view)
         lab.release("second")
         pending = lab.agent("watch", "s")["view"]
         assert pending["phase"] == "approval" and pending["evidence"] == ["first", "second"]
@@ -46,7 +57,7 @@ def window(dest, clients):
         lab.start()
         with ui.open("--session", "s", "--width", "600", "--height", "560"):
             ui.visible("查看请求")
-            steps(titles)
+            steps(pending)
             assert lab.view() == pending and not (lab.folder / "proposal.txt").exists()
             ui.act("press", "停止")
             until(lambda: lab.view()["phase"] == "stopped", "unapproved task stopped")
