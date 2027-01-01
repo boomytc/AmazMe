@@ -354,6 +354,56 @@ test "a long change request at minimum size scrolls separately and never treats 
     assert s.conversation.plan is .Some(req) && req.op == "deny" && req.expected == c.run
 }
 
+test "late model reads and superseded title writes cannot reverse the last switch or drop provider settings" {
+    let s = chat_demo()
+    act(mut s, control(.ToggleAutoTitle))
+    let .Some(first) = next_control_rpc(s) else { assert false; return }
+    assert title_write(first) && first.text == "off"
+    for i in 0..23 { act(mut s, control(.ToggleAutoTitle)) }
+    let .Some(latest) = next_control_rpc(s) else { assert false; return }
+    assert s.controls.pending_rpc.len() == 1 && title_write(latest) && latest.text == "on" && latest.id != first.id
+    chat_received(mut s, first, 0, agent.Reply { status: "offline" }, 1)
+    assert s.online && s.controls.pending_rpc == [latest.clone()]
+    let saved = providers.ModelPrefs { title_model: "off", fast_default: true, global_default: "ollama:local" }
+    chat_received(mut s, agent.Request { op: "prefs" }, 0, agent.Reply { status: "ok", content: std.json.encode(saved) }, 2)
+    assert s.model_picker.prefs.title_model.is_empty() && s.model_picker.prefs.fast_default
+    assert s.model_picker.prefs.global_default == "ollama:local"
+    chat_received(mut s, latest, 0, agent.Reply { status: "invalid" }, 3)
+    assert s.controls.status_line.contains("未保存")
+    let .Some(refresh) = next_control_rpc(s) else { assert false; return }
+    assert refresh.op == "prefs" && refresh.text.is_empty()
+    chat_received(mut s, refresh, 0, agent.Reply { status: "ok", content: std.json.encode(saved) }, 4)
+    assert s.model_picker.prefs == saved
+}
+
+test "local titles keep prompt text out of create before the first send is accepted" {
+    let s = chat_demo()
+    act(mut s, control(.ToggleAutoTitle))
+    assert s.model_picker.prefs.title_model == "off"
+    act(mut s, .Typed { value: "仅在正文展示\n第二行" })
+    act(mut s, .Start)
+    let .Some(plan) = s.conversation.plan.clone() else { assert false; return }
+    s.conversation.plan = .None
+    submit_agent(mut s, move plan, "send-1", "s", "create")
+    s.dirty = false
+    let .Some(create) = chat_request(s, 0) else { assert false; return }
+    assert create.op == "create" && create.title.is_empty() && create.goal.is_empty()
+    assert s.book.outgoing is .Some(o) && o.then_send is .Some(p) && p.text == "仅在正文展示\n第二行"
+    chat_received(mut s, create, 1, agent.Reply { status: "ok", view: .Some(agent.Session { id: "s" }) }, 1)
+    s.dirty = false
+    let .Some(pref) = chat_request(s, 1) else { assert false; return }
+    assert title_write(pref) && pref.text == "off"
+    chat_received(mut s, pref, 1, agent.Reply { status: "ok" }, 2)
+    assert s.controls.status_line.is_empty()
+    assert chat_request(s, 2) is .Some(next) && next.op == "send"
+
+    let opened = chat_demo()
+    open_inspector(mut opened, "list")
+    let .Some(workspace) = opened.conversation.plan.clone() else { assert false; return }
+    submit_agent(mut opened, move workspace, "open", "workspace", "create-open")
+    assert opened.book.outgoing is .Some(o) && o.request.title.is_empty() && o.then_send.is_none()
+}
+
 test "goal mode toggle attaches goal verification on send, and Cmd N keeps the original conversation draft" {
     let s = chat_demo()
     act(mut s, chat(.ToggleGoalMode))
@@ -366,11 +416,11 @@ test "goal mode toggle attaches goal verification on send, and Cmd N keeps the o
     submit_agent(mut s, move plan, "send-1", "s", "create")
     s.dirty = false
     let .Some(create) = chat_request(s, 0) else { assert false; return }
-    assert create.op == "create" && create.title == "实现筛选并通过测试" && create.goal == "实现筛选并通过测试"
+    assert create.op == "create" && create.title.is_empty() && create.goal == "实现筛选并通过测试"
     chat_received(mut s, create, 1, agent.Reply { status: "ok", view: .Some(agent.Session { id: create.session.clone() }) }, 1)
     s.dirty = false
     let .Some(sent) = chat_request(s, 1) else { assert false; return }
-    assert sent.op == "send" && sent.text == create.title
+    assert sent.op == "send" && sent.text == create.goal
     chat_received(mut s, sent, 1, agent.Reply { status: "ok" }, 2)
     let c = agent.Session { id: "s", folder: "/demo", goal: create.goal.clone() }
     install_chat(mut s, agent.Reply { status: "ok", view: .Some(move c) })

@@ -771,26 +771,6 @@ priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Re
     agent.Reply { status: "ok", content: std.json.encode(out), message: move mcp_path }
 }
 
-priv fn maybe_auto_title(mut a: Assistant, req: agent.Request, reply: agent.Reply)
-    needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error }
-{
-    if req.op != "send" || reply.status != "ok" { return }
-    let .Some(v) = reply.view.clone() else { return }
-    if v.readonly || v.review || v.manual_title { return }
-    let raw_prefs = agentdb.load_prefs_json(mut a.db)?
-    let prefs = std.json.decode<providers.ModelPrefs>(raw_prefs) catch { std.json.Bad { .. } => providers.ModelPrefs {} }
-    if prefs.title_model == "off" { return }
-    let cur_title = if v.title == "新会话" { "" } else { v.title.clone() }
-    if !providers.can_auto_title(v.manual_title, cur_title, 0) { return }
-    let candidate = providers.sanitize_title(req.text)
-    if candidate.is_empty() { return }
-    let suffix = if req.id.len() <= 84 { req.id.clone() } else { req.id[0..84].clone() }
-    let _ = agentdb.request(mut a.db, agent.Request {
-        op: "rename", id: "auto-title-$suffix", session: req.session.clone()
-        title: move candidate, expected: "auto"
-    }, wall())?
-}
-
 priv fn restore_checkpoint(mut a: Assistant, req: agent.Request) -> agent.Reply
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
     match move agentdb.prepare_rewind(mut a.db, req, wall())? {
@@ -1013,15 +993,16 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
             return agent.Reply { status: "conflict", message: "模型或数据保留设置已变化，请确认后重新发送图片。" }
         }
     }
+    // Never derive a title from a plugin rewrite or a template's expansion.
+    let title = if req.op == "send" && req.text.len() <= 32_768 { providers.sanitize_title(req.text) } else { "" }
     let reply = if reference_model is .Some(selection) {
-        agentdb.send_references(mut a.db, req, selection, wall())?
+        agentdb.send_references(mut a.db, req, selection, wall(), title)?
     } else if effective_req.op == "rewind" { restore_checkpoint(mut a, effective_req)? } else {
         let root = if effective_req.op != "create" { "" }
             else if effective_req.folder.is_empty() && effective_req.expected == agent.CHAT_ONLY { agent.CHAT_ONLY }
             else { project.authorize(effective_req.folder, a.home) }
-        agentdb.request(mut a.db, effective_req, wall(), root, effective_exp)?
+        agentdb.request(mut a.db, effective_req, wall(), root, effective_exp, title)?
     }
-    maybe_auto_title(mut a, effective_req, reply)?
 
     // Post-command plugin lifecycle & state broadcasts
     if reply.status == "ok" {

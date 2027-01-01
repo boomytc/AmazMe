@@ -76,7 +76,7 @@ priv fn delete_session_tx(mut db: bsqlite.Database, sid: str)
 }
 
 priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str, expansion: Option<str>,
-    reference_model: Option<agent.ModelSelection> = .None)
+    reference_model: Option<agent.ModelSelection> = .None, title_candidate: str = "")
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if replay(mut db, req)? is .Some(prior) { return prior.clone() }
     // Only the scheduler can create an owned, budgeted child.
@@ -122,6 +122,7 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
         if req.op != "send" || req.text.len() > 32_768 || body.trim().is_empty() { return refusal("invalid") }
         effective.text = body.clone()
     }
+    let first_send = req.op == "send" && state.awaiting_title
     let transfer = Option.None<agent.Checkout>
     if req.op == "isolate" || req.op == "integrate" {
         transfer = transfer_target(mut db, state, req)?
@@ -148,6 +149,14 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
     }
     if req.op == "create" {
         state.view.ancestors = dir_lineage(state.view.folder, state.view.root)
+    }
+    // Commit the title with the accepted message, its index and its receipt.
+    // Internal plugin and scheduler dispatches never supply a candidate.
+    if first_send && !title_candidate.is_empty() && title_candidate.len() <= 72 &&
+        !state.view.manual_title && !state.view.readonly && !state.view.review &&
+        !key_material(std.text.ascii_lower_str(req.text)) && !key_material(std.text.ascii_lower_str(title_candidate)) &&
+        local_titles_enabled(mut db)? {
+        state.view.title = title_candidate.clone()
     }
     if req.op == "pin" && pinned_count(mut db)? >= PINNED_LIMIT {
         return agent.Reply { status: "conflict", message: "最多可同时固定 64 个会话，请先取消固定其他会话。" }
@@ -230,7 +239,8 @@ priv fn valid_request_bounds(req: agent.Request) -> bool {
         req.after <= std.i64.MAX.to_u64() && req.change <= std.i64.MAX.to_u64()
 }
 
-pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", expansion: Option<str> = .None)
+pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", expansion: Option<str> = .None,
+    title_candidate: str = "")
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if !valid_request_bounds(req) { return refusal("invalid") }
     if !req.references.is_empty() { return refusal("denied") }
@@ -332,6 +342,6 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
     if req.op == "changes" || req.op == "preview" { return files(mut store.db, req)? }
     if !agent.mutates(req.op) { return refusal("invalid") }
     store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-        submit(mut db, req, now, root, expansion)?
+        submit(mut db, req, now, root, expansion, .None, title_candidate)?
     })?
 }

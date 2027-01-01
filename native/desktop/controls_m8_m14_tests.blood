@@ -1070,6 +1070,34 @@ test "narrow layout lint gate, hugging keycaps, non-overlay frost budget, scrim 
     }
 }
 
+test "local titles share one preference across the general switch and the accessible model controls" {
+    let s = chat_demo()
+    s.model_picker.prefs.title_model = "openai:gpt-5"
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(4096, 824.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    act(mut s, chat(.Panel { name: "settings" }))
+    let page = ui.key("root").child("body").child("settings")
+    let toggle = page.child("behavior-card").child("auto-title-pref").child("toggle")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert sidebar_button(scene, toggle, "自动生成会话标题：已开启")
+    click(mut scene, mut s, toggle)
+    assert s.model_picker.prefs.title_model == "off"
+    act(mut s, control(.SelectSettingsTab { tab: "providers" }))
+    s.controls.expanded_provider = ""
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let rect = box(scene, page)
+    scene.input(mut s, .Wheel { x: rect.x + 20.0, y: rect.y + 30.0, dy: 4000.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let seg = page.child("global-model-prefs").child("title-model-row").child("seg")
+    let .Some(off) = scene.a11y.node(seg.child("tm-off")) else { assert false; return }
+    assert off.flags & ui.SELECTED != 0u8 && sidebar_button(scene, seg.child("tm-auto"), "会话标题，本机生成")
+    click(mut scene, mut s, seg.child("tm-auto"))
+    assert s.model_picker.prefs.title_model.is_empty()
+}
+
 test "visual polish regressions: toggle_switch hover tooltips, context monitor alignment, square QR, protocol label" {
     let sh = ui.FakeShell {}
 

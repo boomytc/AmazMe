@@ -566,6 +566,22 @@ priv fn save_model_prefs(mut s: State, tag: str = "prefs") {
     })
 }
 
+priv fn title_write(req: agent.Request) -> bool { req.op == "set_prefs" && req.expected == "local_titles" }
+
+priv fn set_local_titles(mut s: State, enabled: bool) {
+    if enabled == (s.model_picker.prefs.title_model != "off") { return }
+    s.controls.pending_rpc.retain(|q: agent.Request| -> bool { !title_write(q) })
+    if s.controls.pending_rpc.len() >= CONTROL_QUEUE_LIMIT {
+        s.controls.status_line = "设置正在同步，请稍后再试。"
+        return
+    }
+    s.model_picker.prefs.title_model = if enabled { "" } else { "off" }
+    let id = next_control_id(mut s, "title")
+    enqueue_control_rpc(mut s, agent.Request {
+        op: "set_prefs", expected: "local_titles", id, text: if enabled { "on" } else { "off" }
+    })
+}
+
 priv fn ensure_provider_config(mut prefs: providers.ModelPrefs, provider: str) -> u64 {
     let canon = providers.canonical_provider_id(provider)
     for i in 0..prefs.providers.len() {
@@ -728,7 +744,14 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         command_received(mut s, req, reply)
         return
     }
+    if title_write(req) && !s.controls.pending_rpc.contains(req) { return }
     pop_matching_rpc(mut s, req)
+    if title_write(req) {
+        if reply.status == "ok" { return }
+        s.controls.status_line = "会话标题设置未保存，请重试。"
+        enqueue_control_rpc(mut s, agent.Request { op: "prefs" })
+        return
+    }
     if !req.session.is_empty() && req.session != s.book.session { return }
     if req.op == "bg_read" && !req.expected.is_empty() {
         log_received(mut s, req, reply)
@@ -822,6 +845,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                     if pending.op == "set_prefs" && pending.expected.is_empty() { return }
                 }
                 if decode_opt<providers.ModelPrefs>(reply.content) is .Some(p) {
+                    if s.controls.pending_rpc.any(title_write) { p.title_model = s.model_picker.prefs.title_model.clone() }
                     s.model_picker.catalog = providers.effective_catalog(p)
                     s.model_picker.prefs = move p
                     if !s.model_picker.switching_lock {
@@ -1477,14 +1501,8 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 save_ui_prefs(mut s)
             }
         }
-        .ToggleAutoTitle => {
-            s.model_picker.prefs.title_model = if s.model_picker.prefs.title_model == "off" { "" } else { "off" }
-            save_model_prefs(mut s, "title")
-        }
-        .SetTitleModel { model } => {
-            s.model_picker.prefs.title_model = model.clone()
-            save_model_prefs(mut s, "title")
-        }
+        .ToggleAutoTitle => set_local_titles(mut s, s.model_picker.prefs.title_model == "off")
+        .SetTitleModel { model } => set_local_titles(mut s, model != "off")
         .ToggleVoiceProofread => {
             s.voice.proofread_enabled = !s.voice.proofread_enabled
             save_ui_prefs(mut s)

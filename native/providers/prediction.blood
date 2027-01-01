@@ -60,12 +60,35 @@ pub fn can_auto_title(manual_title: bool, current_title: str, first_msg_age_ms: 
     !manual_title && current_title.trim().is_empty() && first_msg_age_ms <= AUTO_TITLE_WINDOW_MS
 }
 
+/// Use only the user's first nonempty line. Resource bodies can include
+/// private instructions, so name a slash invocation by its arguments or name.
 pub fn sanitize_title(raw: str) -> str {
-    let cleaned = raw.trim().replace("\n", " ").replace("\r", " ")
-    let stripped = if cleaned.starts_with("\"") && cleaned.ends_with("\"") && cleaned.len() >= 2 {
-        cleaned[1..cleaned.len() - 1].trim()
-    } else { cleaned }
-    if stripped.is_empty() { return "" }
-    let end = stripped.floor_char_boundary(std.num.min(stripped.len(), 72))
-    stripped[0..end].trim()
+    let input = raw.trim()
+    let lf = input.find("\n") catch { std.NotFound {} => input.len() }
+    let cr = input.find("\r") catch { std.NotFound {} => input.len() }
+    let line = input[0..std.num.min(lf, cr)].clone().replace("\t", " ")
+    let content = if line.starts_with("/skill:") || line.starts_with("/prompt:") {
+        let space = line.find(" ") catch { std.NotFound {} => line.len() }
+        let args = line[space..line.len()].trim()
+        let prefix = if line.starts_with("/skill:") { "/skill:" } else { "/prompt:" }
+        if args.is_empty() { line[prefix.len()..space].trim() } else { args }
+    } else { line.trim() }
+    let stripped = if content.starts_with("\"") && content.ends_with("\"") && content.len() >= 2 {
+        content[1..content.len() - 1].trim()
+    } else { content }
+    let title = ""
+    let gap = false
+    for ch in std.text.chars(stripped) {
+        if ch == 0x2028 || ch == 0x2029 { break }
+        if std.text.is_whitespace(ch) { gap = !title.is_empty(); continue }
+        if ch < 32 || (ch >= 127 && ch <= 159) || (ch >= 0x202a && ch <= 0x202e) ||
+            (ch >= 0x2066 && ch <= 0x2069) { return "" }
+        if gap { title.push(" "); gap = false }
+        title.push_char(ch)
+        if title.len() > 72 {
+            let prefix = title[0..title.floor_char_boundary(72 - "…".len())].trim()
+            return "${prefix}…"
+        }
+    }
+    title
 }

@@ -8,6 +8,8 @@ pub struct State {
     pub author: Option<agent.Checkout> = .None
     pub transfer: Option<agent.Checkout> = .None
     pub view: agent.Session = agent.Session {}
+    // Absent from old snapshots. Never infer permission from a display title.
+    pub awaiting_title: bool = false
     pub attempt: u64 = 0
     pub prepared_at: u64 = 0
     pub interruptions: u64 = 0
@@ -254,6 +256,7 @@ priv fn advance(mut s: State, mut out: Vec<agent.Message>, final: bool) {
 }
 
 priv fn begin(mut s: State, req: agent.Request, mut out: Vec<agent.Message>) {
+    s.awaiting_title = false
     s.review_round = 0
     s.graph = agent.Graph {}
     s.reports.clear()
@@ -370,6 +373,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             id: req.session.clone(), title: if req.title.is_empty() { "新会话" } else { req.title.clone() }
             folder: req.folder.clone(), root: root.clone(), goal: req.goal.clone()
         }
+        s.awaiting_title = req.title.is_empty()
         if req.initial_model is .Some(choice) {
             if choice.provider.len() + 1 + choice.model.len() > 128 || !apply_model(mut s.view, choice, true) { return "invalid" }
         }
@@ -582,10 +586,11 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
         "rename" => {
             if req.title.trim().is_empty() { return "invalid" }
             if req.expected == "auto" {
-                if s.view.manual_title || (s.view.title != "新会话" && !s.view.title.is_empty()) { return "conflict" }
+                if !s.awaiting_title || s.view.manual_title { return "conflict" }
             } else {
                 s.view.manual_title = true
             }
+            s.awaiting_title = false
             s.view.title = req.title.clone()
         }
         "set_model" => {

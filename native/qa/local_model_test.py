@@ -327,6 +327,7 @@ def scenario(lab, server):
     assert created["status"] == "ok" and all(created["view"][k] == v for k, v in selected.items())
     cmd = ("send", "s", "读取样例.txt，核对标记并报告。", "--id", "r", "--rounds", "3")
     ack = lab.agent(*cmd)
+    assert ack["view"]["title"] == cmd[2] and not ack["view"]["manual_title"]
 
     def progress():
         reply = lab.agent("show", "s")
@@ -335,6 +336,7 @@ def scenario(lab, server):
         return reply if view["preview"] else None
 
     live = until(progress, "streamed prefix before provider completion")
+    assert live["view"]["title"] == ack["view"]["title"]
     assert live["view"]["preview"] == PREFIX and live["view"]["steps"] == DONE
     server.release.set()
     assert len(server.records) == 3

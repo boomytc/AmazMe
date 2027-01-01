@@ -234,6 +234,21 @@ test "input prediction privacy filter strips drafts, tool logs and reasoning, an
     assert sanitize_title("  \"排查 SQLite 锁竞争\"\n ") == "排查 SQLite 锁竞争"
 }
 
+test "local titles use the first visible line, not slash command syntax or expanded instructions" {
+    assert sanitize_title(" \r\n  修复   SQLite\t锁竞争\r\n第二行") == "修复 SQLite 锁竞争"
+    assert sanitize_title("/skill:review  检查 main.blood\n补充") == "检查 main.blood"
+    assert sanitize_title("/prompt:解释 \"中文 标点\"") == "中文 标点"
+    assert sanitize_title("/prompt:解释") == "解释"
+    assert sanitize_title("/usr/bin/env --version") == "/usr/bin/env --version"
+    assert sanitize_title("修复　 C++　 构建") == "修复 C++ 构建"
+    assert sanitize_title("标题\u{202e}异常") == ""
+    assert sanitize_title(" \t\n ") == ""
+    assert sanitize_title(std.text.repeat("界", 24)) == std.text.repeat("界", 24)
+    let prefix = std.text.repeat("界", 23)
+    assert sanitize_title(std.text.repeat("界", 25)) == "${prefix}…"
+    assert migrate_model_prefs(ModelPrefs { title_model: "off" }).title_model == "off"
+}
+
 test "all four protocols serialize tools arrays and tool call/result history accurately" {
     let tools = default_tools(ToolCaps {}, [])
     let history: Vec<TurnInput> = [

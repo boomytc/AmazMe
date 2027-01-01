@@ -546,6 +546,8 @@ priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }
 }
 
+priv const AUTO_TITLE_HINT: str = "在本机用首条消息的首行命名，不调用模型，不覆盖已有标题"
+
 priv fn settings_general_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     // 1. Active Model & Connection Status Card
     let ready = any_provider_ready(s)
@@ -641,9 +643,9 @@ priv fn settings_general_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
         let auto_title_on = s.model_picker.prefs.title_model != "off"
         v.row("auto-title-pref", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
             line(mut v, "label", "自动生成会话标题", t.text, 13.5, true)
-            hint_for(mut v, "首轮发送后自动提炼简洁标题，不覆盖手动重命名的会话", t)
+            hint_for(mut v, AUTO_TITLE_HINT, t)
             toggle_switch(mut v, "toggle", auto_title_on, "自动生成会话标题", t,
-                control(.ToggleAutoTitle), false, "首轮发送后自动提炼简洁标题，不覆盖手动重命名")
+                control(.ToggleAutoTitle), false, AUTO_TITLE_HINT)
         }
         settings_row_divider(mut v, "div-4", t)
         v.row("motion-pref", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
@@ -1461,14 +1463,14 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
     }) { mut v =>
         let auto_on = s.model_picker.prefs.title_model != "off"
         v.row("title-model-row", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
-            line(mut v, "label", "自动标题生成策略", t.text, 13.5, true)
-            hint_for(mut v, "首轮发送后自动提炼简洁标题，不覆盖手动重命名的会话", t)
+            line(mut v, "label", "会话标题", t.text, 13.5, true)
+            hint_for(mut v, AUTO_TITLE_HINT, t)
             v.row("seg", ui.Box {
                 w: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.all(2.0)
                 style: v.style(glass_segmented_track_style(s, t, false))
             }) { mut v =>
-                for pair in [("tm-auto", "跟随会话", ""), ("tm-off", "关闭", "off")] {
-                    let active = if pair.2 == "off" { !auto_on } else { auto_on && s.model_picker.prefs.title_model.is_empty() }
+                for pair in [("tm-auto", "本机生成", ""), ("tm-off", "关闭", "off")] {
+                    let active = if pair.2 == "off" { !auto_on } else { auto_on }
                     v.row(pair.0, ui.Box {
                         w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0)
                         style: v.style(glass_segmented_item_style(s, t, active, false))
@@ -1479,7 +1481,8 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                         }))
                     }
                     v.on_click(control(.SetTitleModel { model: pair.2.clone() }))
-                    v.describe_label(pair.1)
+                    v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "")
+                    v.describe_label("会话标题，${pair.1}")
                 }
             }
         }

@@ -482,10 +482,9 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
     let key = if owns || just_open { draft_key(s.book) } else { "" }
     let generation = if owns { s.conversation.submitted_generation } else { s.book.generation }
     if new_session {
-        let first_line = std.text.trim(req.text)
-        let title = if just_open { project(s.book.folder) } else if req.op == "plan" { "只读任务计划" }
-            else { short(first_line[0..line_end(first_line, 0)].clone(), 120) }
-        let goal_text = if req.op == "send" && !s.book.folder.is_empty() && s.book.goal_mode { short(first_line, 8192) } else { "" }
+        // Opening a workspace or persisting an outbox is not an accepted user message.
+        let title = if req.op == "plan" { "只读任务计划" } else if just_open { req.title.clone() } else { "" }
+        let goal_text = if req.op == "send" && !s.book.folder.is_empty() && s.book.goal_mode { short(req.text.trim(), 8192) } else { "" }
         let create = agent.Request { op: "create", session: session_id.clone(), id: create_id.clone(), title: move title,
             initial_model: .Some(picker_selection(s.model_picker)), folder: s.book.folder.clone(), goal: move goal_text
             expected: if s.book.folder.is_empty() { agent.CHAT_ONLY } else if s.book.folder == s.book.selection.folder { s.book.selection.root.clone() } else { "" } }

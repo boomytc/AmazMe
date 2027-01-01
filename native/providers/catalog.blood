@@ -182,7 +182,7 @@ pub fn migrate_model_prefs(prefs: ModelPrefs) -> ModelPrefs {
     if !out.global_default.is_empty() { out.global_default = canonical_model_ref(out.global_default) }
     if !out.local_memory.is_empty() { out.local_memory = canonical_model_ref(out.local_memory) }
     if !out.prediction_model.is_empty() { out.prediction_model = canonical_model_ref(out.prediction_model) }
-    if !out.title_model.is_empty() { out.title_model = canonical_model_ref(out.title_model) }
+    if !out.title_model.is_empty() && out.title_model != "off" { out.title_model = canonical_model_ref(out.title_model) }
     for i in 0..out.project_defaults.len() {
         if !out.project_defaults[i].value.is_empty() {
             out.project_defaults[i].value = canonical_model_ref(out.project_defaults[i].value)

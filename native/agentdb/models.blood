@@ -51,6 +51,18 @@ priv fn get_prefs(mut db: bsqlite.Database, req: agent.Request)
     agent.Reply { status: "ok", content }
 }
 
+@derive(std.Json)
+priv struct TitlePrefs {
+    title_model: str = ""
+}
+
+priv fn local_titles_enabled(mut db: bsqlite.Database) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let prefs = get_prefs(mut db, agent.Request {})?
+    let title = std.json.decode<TitlePrefs>(prefs.content) catch { std.json.Bad { .. } => return false }
+    title.title_model != "off"
+}
+
 pub fn load_prefs_json(mut store: Store, key: str = "model_prefs")
     -> str needs { std.sys.Fs } fails { bsqlite.Error } {
     let rows = store.db.query_params("SELECT value FROM provider_prefs WHERE key=?", [text(key)])?
@@ -77,10 +89,26 @@ priv fn set_prefs(mut db: bsqlite.Database, req: agent.Request, now: u64)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if req.text.len() > 262_144 { return refusal("invalid") }
     let key = if req.expected.is_empty() { "model_prefs" } else { req.expected.clone() }
+    let value = req.text.clone()
+    // The toggle is also available before the model picker loads. Apply
+    // just its field to the current record in this write transaction.
+    if key == "local_titles" {
+        if req.text != "off" && req.text != "on" { return refusal("invalid") }
+        key = "model_prefs"
+        let stored = get_prefs(mut db, agent.Request {})?.content
+        let mode = if req.text == "off" { "off" } else { "" }
+        let updated = db.query_params("""
+            SELECT CASE WHEN json_valid(body) THEN
+                CASE WHEN json_type(body)='object' THEN json_set(body,'$.title_model',?) ELSE '' END
+                ELSE '' END FROM (SELECT ? AS body)
+            """, [text(mode), text(stored)])?
+        value = cell(updated, 0, 0)?
+        if value.is_empty() || value.len() > 262_144 { return refusal("invalid") }
+    }
     if key.len() > 64 || !allowed_prefs_key(key) { return refusal("invalid") }
     let _ = db.exec_params("INSERT OR REPLACE INTO provider_prefs VALUES(?,?,?)",
-        [text(key), text(req.text), num(now)])?
-    agent.Reply { status: "ok", content: req.text.clone() }
+        [text(key), text(value), num(now)])?
+    agent.Reply { status: "ok", content: move value }
 }
 
 priv fn attach_image(mut db: bsqlite.Database, req: agent.Request, now: u64)

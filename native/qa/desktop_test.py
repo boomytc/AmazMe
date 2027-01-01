@@ -649,6 +649,40 @@ def rejected_directive(bindir):
         print("ok • moved project rejected skill, released outbox and preserved unsent draft")
 
 
+def title_settings(bindir):
+    with Lab(bindir) as lab:
+        ui = Workbench(lab)
+
+        def prefs():
+            return json.loads(lab.ask("agent", flow=dict(op="prefs"))["flow"]["content"])
+
+        enabled = "自动生成会话标题：已开启"
+        disabled = "自动生成会话标题：已关闭"
+        with ui.open("--folder", lab.folder, "--width", "824", "--height", "760", isolated=True):
+            ui.act("type", "保留标题外的设置")
+            ui.act("cmd-comma")
+            ui.visible(enabled)
+            # A different client saves a provider choice while Settings is open.
+            updated = dict(global_default="ollama:local", fast_default=True, providers=[dict(id="ollama", enabled=True)])
+            save = lab.ask("agent", flow=dict(op="set_prefs", id="second-window", text=json.dumps(updated)))
+            assert save["status"] == "ok" and prefs() == updated
+            ui.act("press", enabled)
+            ui.visible(disabled)
+            until(lambda: prefs().get("title_model") == "off", "disabled local titles")
+            assert prefs() == dict(updated, title_model="off")
+            ui.evidence("title-setting")
+            ui.act("escape")
+            until(lambda: ui.note() == "保留标题外的设置", "draft after disabling titles")
+        with ui.open("--folder", lab.folder, "--width", "824", "--height", "760", "--dark", isolated=True):
+            ui.act("cmd-comma")
+            ui.visible(disabled)
+            ui.act("press", disabled)
+            ui.visible(enabled)
+            until(lambda: prefs().get("title_model") == "", "enabled local titles")
+            assert prefs() == dict(updated, title_model="") and not lab.agent("list")["sessions"]
+    print("ok • local titles change without replacing another client's provider choices, draft or session")
+
+
 def navigation(bindir):
     with Lab(bindir) as lab:
         ui = Workbench(lab)
@@ -1533,6 +1567,7 @@ if __name__ == "__main__":
     main(Path(sys.argv[1]))
     picker_panels(Path(sys.argv[1]))
     workspace(Path(sys.argv[1]))
+    title_settings(Path(sys.argv[1]))
     navigation(Path(sys.argv[1]))
     rejected_directive(Path(sys.argv[1]))
     composer_menu(Path(sys.argv[1]))

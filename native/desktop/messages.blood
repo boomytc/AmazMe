@@ -9,6 +9,10 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     if probe_connection(s) { return .Some(agent.Request { op: "config" }) }
     if s.book.outgoing is .Some(p) {
         if s.dirty || save_failed(s) { return .None }
+        // Keep a fast send from overtaking the user's pending title preference.
+        if p.request.op == "send" && s.controls.pending_rpc.any(title_write) && next_control_rpc(s) is .Some(ctrl) {
+            return .Some(ctrl)
+        }
         return .Some(p.request.clone())
     }
     if next_control_rpc(s) is .Some(ctrl) { return .Some(ctrl) }
@@ -400,6 +404,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
 
 priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move reply: agent.Reply, now: u64) {
     s.busy = false
+    if title_write(req) && !s.controls.pending_rpc.contains(req) { return }
     if evidence_op(req.op) { evidence_received(mut s, req, revision, move reply, now); return }
     if req.op == "fetch_balance" && !s.controls.pending_rpc.contains(req) { return }
     if req.op == "usage_detail" && stale_usage(s, req, reply) { discard_usage(mut s, req); return }

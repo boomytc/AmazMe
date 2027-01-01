@@ -1,5 +1,77 @@
 namespace agentdb
 
+test "title-only writes merge with the latest stored model choices and leave other clients' keys intact" {
+    provide { std.sys.MemFs } {
+        let d = open("/title-setting.db")?
+        defer close(move d)
+        let off = agent.Request { op: "set_prefs", expected: "local_titles", id: "off", text: "off" }
+        let on = agent.Request { text: "on", id: "on", ..off.clone() }
+        assert request(mut d, off, 1)?.status == "ok" && !local_titles_enabled(mut d.db)?
+        let prefs = "{\"global_default\":\"ollama:local\",\"fast_default\":true,\"future\":{\"pinned\":[4,3]}}"
+        assert save_prefs_json(mut d, "model_prefs", prefs, 2)?
+        assert request(mut d, off, 3)?.status == "ok"
+        let saved = load_prefs_json(mut d)?
+        assert saved.contains("\"title_model\":\"off\"") && saved.contains("\"fast_default\":true")
+        assert saved.contains("\"future\":{\"pinned\":[4,3]}") && saved.contains("\"global_default\":\"ollama:local\"")
+        assert request(mut d, agent.Request { text: "model", ..on.clone() }, 4)?.status == "invalid"
+        assert load_prefs_json(mut d)? == saved && load_prefs_json(mut d, "local_titles")? == "{}"
+        assert request(mut d, on, 5)?.status == "ok" && local_titles_enabled(mut d.db)?
+        for malformed in ["[0]", "{", "null"] {
+            assert save_prefs_json(mut d, "model_prefs", malformed, 6)?
+            assert request(mut d, off, 7)?.status == "invalid" && load_prefs_json(mut d)? == malformed
+        }
+    }
+}
+
+test "local titles are consumed once in the accepted send transaction, including the index and replay" {
+    provide { std.sys.MemFs } {
+        let d = open("/titles.db")?
+        defer close(move d)
+        let create = agent.Request { op: "create", id: "c", session: "s", folder: "/demo" }
+        assert request(mut d, create, 1, "root")?.status == "ok"
+        let send = agent.Request { op: "send", id: "r", session: "s", text: "/skill:review 检查变更" }
+        assert request(mut d, agent.Request { text: "", ..send.clone() }, 2, "", .None, "拒绝")?.status == "invalid"
+        let receipt = request(mut d, send, 3, "", .Some("展开后的私有指令"), "检查变更")?
+        assert receipt.view is .Some(v) && v.title == "检查变更" && !v.manual_title
+        let listed = request(mut d, agent.Request { op: "list" }, 4)?
+        assert listed.sessions.len() == 1 && listed.sessions[0].title == "检查变更"
+        let shown = request(mut d, agent.Request { op: "show", session: "s" }, 5)?
+        assert shown.messages[0].text == "展开后的私有指令" && shown.seq == receipt.seq
+        assert request(mut d, agent.Request { op: "rename", id: "name", session: "s", title: "手动命名" }, 6)?.status == "ok"
+        assert request(mut d, send, 7, "", .None, "禁止重算")? == receipt
+        assert show_one(mut d, "s")?.title == "手动命名"
+    }
+}
+
+test "local titles skip disabled, legacy, explicit, manual, sensitive and internal first messages permanently" {
+    provide { std.sys.MemFs } {
+        let d = open("/title-guards.db")?
+        defer close(move d)
+        for sid in ["off", "legacy", "explicit", "manual", "sensitive", "internal"] {
+            let create = agent.Request { op: "create", id: "c", session: sid.clone(), folder: "/demo",
+                title: if sid == "explicit" { "新会话" } else { "" } }
+            assert request(mut d, create, 1, "root")?.status == "ok"
+            if sid == "off" { assert save_prefs_json(mut d, "model_prefs", "{\"title_model\":\"off\"}", 2)? }
+            if sid == "legacy" {
+                let _ = d.db.exec("UPDATE sessions SET state=json_remove(state,'$.awaiting_title') WHERE sid='legacy'")?
+            }
+            if sid == "manual" {
+                assert request(mut d, agent.Request { op: "rename", id: "n", session: sid.clone(), title: "新会话" }, 2)?.status == "ok"
+            }
+            let text = if sid == "sensitive" { "Authorization: Bearer test" } else { "第一条消息" }
+            let first = agent.Request { op: "send", id: "r", session: sid.clone(), text: text.clone() }
+            let title = if sid == "internal" { "" } else { text.clone() }
+            let receipt = request(mut d, first, 3, "", .None, title)?
+            assert receipt.view is .Some(v) && v.title == "新会话"
+            if sid == "off" { assert save_prefs_json(mut d, "model_prefs", "{}", 4)? }
+            assert request(mut d, agent.Request { op: "stop", id: "stop", session: sid.clone(), expected: "r" }, 5)?.status == "ok"
+            let second = agent.Request { op: "send", id: "r2", session: sid.clone(), text: "第二条消息" }
+            assert request(mut d, second, 6, "", .None, "第二条消息")?.status == "ok"
+            assert show_one(mut d, sid)?.title == "新会话"
+        }
+    }
+}
+
 test "v8 schema persists model selection, provider prefs, image attachments, manual rename priority and usage ledger" {
     provide { std.sys.MemFs } {
         let store = open("/m8-models.db", 1000)?
