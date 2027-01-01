@@ -45,11 +45,7 @@ priv fn source_received(mut s: State, req: agent.Request, revision: u64, reply: 
     if !current_source_visit(s, p) { return }
     if reply.status == "ok" && reply.view is .Some(v) && v.id == p.source.target_sid &&
         v.generation == p.source.generation && v.branch == p.source.branch && v.seq >= p.source.through && agent.reference_session(v) {
-        navigate(mut s, v.id, v.folder)
-        if s.book.branch != v.branch {
-            s.book.branch = v.branch.clone()
-            restore_draft(mut s)
-        }
+        check_visit(mut s, v.clone(), .Reference { visit: move p })
         return
     }
     s.notice = if reply.status == "offline" { "服务连接已中断，连接后可重试。" }

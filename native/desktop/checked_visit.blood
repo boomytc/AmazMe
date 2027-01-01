@@ -1,0 +1,55 @@
+namespace desktop
+
+// A locate result or a side pane is a snapshot. Keep the original editor
+// intact until the full, current page proves it still names that snapshot.
+priv enum VisitFrom {
+    Reference { visit: SourceVisit }
+    Peer { ticket: u64 }
+}
+
+priv struct CheckedVisit {
+    request: agent.Request
+    target: agent.Session
+    origin: VisitFrom
+    revision: u64
+    generation: u64
+}
+
+priv fn check_visit(mut s: State, move target: agent.Session, move origin: VisitFrom) {
+    let call = next_control_id(mut s, "visit")
+    // Leave branch empty. Asking for the old branch explicitly can return
+    // a historical page even after the active branch has changed.
+    let request = agent.Request { op: "show", expected: "checked-visit", call, session: target.id.clone() }
+    s.checked_visit = .Some(CheckedVisit {
+        request, target: move target, origin: move origin, revision: s.revision, generation: s.book.generation
+    })
+}
+
+priv fn current_checked_visit(s: State, p: CheckedVisit) -> bool {
+    if s.revision != p.revision || s.book.generation != p.generation || blocked(s) || composing(s.note) ||
+        s.safety.closing || s.conversation.stale || !s.online { return false }
+    match p.origin {
+        .Reference { visit } => current_source_visit(s, visit)
+        .Peer { ticket } => current_peer(s) && s.peer.ticket == ticket && !choosing_peer(s.peer) &&
+            !composing_peer(s) && s.peer.target == p.target.id && s.peer.generation == p.target.generation &&
+            s.peer.view is .Some(v) && v.branch == p.target.branch
+    }
+}
+
+priv fn checked_visit_received(mut s: State, req: agent.Request, revision: u64, move reply: agent.Reply, now: u64) {
+    if !(s.checked_visit is .Some(p) && p.request == req && revision == p.revision) { return }
+    let .Some(p) = s.checked_visit.take() else { return }
+    if !current_checked_visit(s, p) { return }
+    let expected = p.target
+    if reply.status != "ok" || !(reply.view is .Some(v) && v.id == expected.id && v.generation == expected.generation &&
+        v.branch == expected.branch && v.folder == expected.folder && (expected.root.is_empty() || v.root == expected.root) &&
+        v.seq == reply.seq && v.seq >= expected.seq && agent.reference_session(v)) {
+        s.notice = if reply.status == "offline" { "服务连接已中断，连接后可重试。" }
+            else { "会话或分支已变化，请重新选择。" }
+        return
+    }
+    navigate(mut s, expected.id, expected.folder)
+    s.due_view = now + (if s.watch_live { 15_000_000_000 } else { 2_000_000_000 })
+    install_chat(mut s, move reply, false, now)
+    if !s.conversation.stale && running(s) { s.due_view = now + 140_000_000 }
+}

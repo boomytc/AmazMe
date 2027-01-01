@@ -44,6 +44,9 @@ test "wrapped sent labels are links and plain lookalikes are not, even when the 
             assert req.op == "session_preview" && req.expected == "locate" && req.session == "dest" && req.at == 3
             assert s.book.session == "dest" && !blocked(s)
             chat_received(mut s, req, revision, source_place(), 1)
+            let .Some(open) = chat_request(s, 2) else { assert false; return }
+            assert open.op == "show" && s.book.session == "dest"
+            chat_received(mut s, open, revision, agent.Reply { seq: 9, ..source_place() }, 3)
             assert s.book.session == "source" && s.book.folder == "/else" && s.book.branch == "feature"
             assert s.switcher.previous == "dest" && !blocked(s)
             navigate(mut s, "dest", "/demo")

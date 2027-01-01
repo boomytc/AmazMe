@@ -83,6 +83,7 @@ priv fn current_peer(s: State) -> bool {
 }
 
 priv fn reset_peer(mut s: State) {
+    if s.checked_visit is .Some(p) && p.origin is .Peer { .. } { s.checked_visit = .None }
     if composing_peer(s) { s.cancel_ime = true }
     if s.peer.ticket != 0 { s.peer = PeerPanel {} }
 }
@@ -251,9 +252,8 @@ priv fn peer_action(mut s: State, ticket: u64, action: PeerAction, mut cmds: ui.
             if blocked(s) || choosing_peer(s.peer) { return }
             let .Some(peer) = s.peer.view else { return }
             if peer.id != s.peer.target || peer.generation != s.peer.generation || !peer_allowed(owner,peer) { return }
-            let id = peer.id.clone()
-            let folder = peer.folder.clone()
-            navigate(mut s,id,folder)
+            let target = peer.clone()
+            check_visit(mut s, move target, .Peer { ticket })
         }
         .Page { down } => if focused_peer(s) && !choosing_peer(s.peer) {
             s.peer.scroll.intent = if down { .PageDown } else { .PageUp }

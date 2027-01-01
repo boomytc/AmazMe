@@ -30,6 +30,7 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
         return .Some(extension_preferences_request(s))
     }
     if paused_reference_clear(s) is .Some(clear) { return .Some(move clear) }
+    if s.checked_visit is .Some(p) && current_checked_visit(s, p) { return .Some(p.request.clone()) }
     if s.source_visit is .Some(p) && current_source_visit(s, p) { return .Some(p.request.clone()) }
     if current_turns(s) && s.turns.pending is .Some(q) && now >= s.turns.due { return .Some(q.clone()) }
     if current_excerpt(s) && s.excerpts.pending is .Some(request) { return .Some(request.clone()) }
@@ -483,6 +484,10 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         if revision == s.revision && current_peer(s) && s.peer.pending == .Some(req.clone()) {
             peer_received(mut s, req, move reply, now)
         }
+        return
+    }
+    if req.op == "show" && req.expected == "checked-visit" {
+        checked_visit_received(mut s, req, revision, move reply, now)
         return
     }
     if req.op == "show" && req.expected == "side-child" {

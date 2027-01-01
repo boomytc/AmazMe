@@ -1,0 +1,91 @@
+namespace desktop
+
+test "opening old peer history waits for a full page matching its incarnation and project" {
+    for mode in ["generation", "branch", "folder", "root", "archived", "stale", "missing", "ok"] {
+        let s = peer_selected()
+        s.peer.offset = 32
+        s.peer.changed = true
+        let old = std.json.encode(s.book)
+        let rev = s.revision
+        act(mut s, peer_msg(s.peer.ticket, .Open))
+        assert s.book.session == "a" && s.book.folder == "/demo" && s.note.doc.text() == "主区草稿"
+        let .Some(q) = chat_request(s, 99) else { assert false; return }
+        assert q.op == "show" && q.session == "b" && q.side_chat.is_none() && q.after == 0 && q.offset == 0
+        let b = test_peer("b")
+        if mode == "generation" { b.generation = "recreated" }
+        if mode == "branch" { b.branch = "other" }
+        if mode == "folder" { b.folder = "/replacement" }
+        if mode == "root" { b.root = "replacement" }
+        if mode == "archived" { b.archived = true }
+        if mode == "stale" { b.seq = 2 }
+        let reply = agent.Reply { status: if mode == "missing" { "missing" } else { "ok" },
+            seq: b.seq, view: .Some(b), messages: [agent.Message { seq: 1, role: "user", text: "首屏" }] }
+        chat_received(mut s, q, rev, move reply, 100)
+        if mode == "ok" {
+            assert s.book.session == "b" && s.conversation.view.is_some() && s.conversation.messages[0].text == "首屏"
+            assert s.notice.is_empty()
+        } else {
+            assert std.json.encode(s.book) == old && s.note.doc.text() == "主区草稿" && !s.notice.is_empty()
+        }
+        s.notice = ""
+        chat_received(mut s, q, rev, agent.Reply { status: "offline" }, 101)
+        assert s.online && s.notice.is_empty() && chat_request(s, 102) != .Some(q.clone())
+    }
+}
+
+test "a located reference cannot redirect the editor when its source is replaced before show" {
+    for mode in ["generation", "branch", "folder", "root", "edited", "ok"] {
+        let s = source_fixture(600.0)
+        s.conversation.messages[0].references[0].generation = REFERENCE_A.clone()
+        let old = std.json.encode(s.book)
+        let rev = s.revision
+        act(mut s, source_click(s))
+        let .Some(locate) = chat_request(s, 0) else { assert false; return }
+        let c = agent.Session { id: "source", generation: REFERENCE_A.clone(), branch: "feature", folder: "/else", root: "1:4", seq: 9 }
+        chat_received(mut s, locate, rev, agent.Reply { status: "ok", view: .Some(c.clone()) }, 1)
+        assert s.book.session == "dest" && s.note.doc.text() == "保留我的草稿"
+        let .Some(q) = chat_request(s, 2) else { assert false; return }
+        assert q.op == "show" && q.session == "source" && q.branch.is_empty()
+        if mode == "generation" { c.generation = "" }
+        if mode == "branch" { c.branch = "main" }
+        if mode == "folder" { c.folder = "/new" }
+        if mode == "root" { c.root = "1:7" }
+        if mode == "edited" { act(mut s, .Typed { value: "继续" }) }
+        chat_received(mut s, q, rev, agent.Reply { status: "ok", seq: c.seq, view: .Some(c) }, 3)
+        if mode == "ok" {
+            assert s.book.session == "source" && s.book.branch == "feature" && s.book.folder == "/else"
+            assert s.conversation.view is .Some(v) && v.generation == REFERENCE_A && s.notice.is_empty()
+        } else if mode == "edited" {
+            assert s.book.session == "dest" && s.note.doc.text() == "保留我的草稿继续" && s.notice.is_empty()
+        } else {
+            assert std.json.encode(s.book) == old && s.note.doc.text() == "保留我的草稿" && !s.notice.is_empty()
+        }
+    }
+}
+
+test "a superseded peer button cannot hijack the current opening or discard either editor" {
+    let s = peer_selected()
+    peer_input(mut s, .Typed { value: "侧边草稿" })
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let button = peer_root().child("head").child("open")
+    click(mut scene, mut s, button)
+    let .Some(first) = chat_request(s, 10) else { assert false; return }
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, button)
+    let .Some(second) = chat_request(s, 11) else { assert false; return }
+    assert first != second && first.op == "show" && second.op == "show"
+    let rev = s.revision
+    chat_received(mut s, first, rev, agent.Reply { status: "offline" }, 12)
+    assert s.online && s.notice.is_empty() && chat_request(s, 13) == .Some(second.clone())
+    chat_received(mut s, second, rev, agent.Reply { status: "missing" }, 14)
+    assert s.book.session == "a" && side_note(s) == "侧边草稿" && s.note.doc.text() == "主区草稿"
+    assert s.checked_visit.is_none() && !s.notice.is_empty()
+    act(mut s, peer_msg(s.peer.ticket, .Open))
+    let .Some(retry) = chat_request(s, 15) else { assert false; return }
+    chat_received(mut s, retry, rev, peer_page("b", 6), 16)
+    assert s.book.session == "b" && s.notice.is_empty() && s.checked_visit.is_none()
+}

@@ -131,6 +131,9 @@ test "peer history advances over hidden pages and does not jump to a newer answe
     peer_answer(mut s,peer_page("b",6))
     assert s.peer.offset == 0 && s.peer.view is .Some(b) && b.seq == 6
     act(mut s,peer_msg(ticket,.Open))
+    let .Some(open) = chat_request(s, 12) else { assert false; return }
+    assert open.op == "show" && open.side_chat.is_none() && s.book.session == "a"
+    chat_received(mut s,open,s.revision,peer_page("b",6),13)
     assert s.book.session == "b" && !current_peer(s) && s.peer.messages.is_empty()
     navigate(mut s,"a","/demo")
     assert s.note.doc.text() == "主区草稿"

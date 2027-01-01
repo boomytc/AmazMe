@@ -179,7 +179,7 @@ priv fn locate_reference(mut db: bsqlite.Database, req: agent.Request)
     if !reference_owner(v) || v.generation != link.generation || v.seq < link.through || v.branch != link.branch ||
         reference_origin(mut db, link.target_sid)? != link.origin { return reference_denied() }
     agent.Reply { status: "ok", view: .Some(agent.Session {
-        id: v.id.clone(), generation: v.generation.clone(), folder: v.folder.clone(), branch: v.branch.clone(), seq: v.seq
+        id: v.id.clone(), generation: v.generation.clone(), folder: v.folder.clone(), root: v.root.clone(), branch: v.branch.clone(), seq: v.seq
     }) }
 }
 

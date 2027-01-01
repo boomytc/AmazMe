@@ -17,6 +17,7 @@ priv fn replaced_visit(mut s: State) {
     s.confirm = .None
     s.context_menu = ContextMenuState {}
     s.source_visit = .None
+    s.checked_visit = .None
     s.navigation.reminder = .None
     s.reopen = .None
     reset_excerpts(mut s)

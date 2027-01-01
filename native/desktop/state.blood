@@ -114,6 +114,7 @@ priv enum Msg {
 priv struct State {
     excerpts: Excerpts = Excerpts {}
     source_visit: Option<SourceVisit> = .None
+    checked_visit: Option<CheckedVisit> = .None
     reference_cycle: u64 = 0
     reference_runtime: Option<bool> = .None
     turns: TurnNavigator = TurnNavigator {}
@@ -318,6 +319,7 @@ priv fn clear_page(mut s: State) {
 
 priv fn navigate(mut s: State, session: str, folder: str) {
     s.source_visit = .None
+    s.checked_visit = .None
     s.reopen = .None
     reset_excerpts(mut s)
     finish_navigation(mut s)
@@ -555,7 +557,10 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 
 priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
-    if s.source_visit.is_some() && !(msg is .Tick | .Blur | .Release | .Hint { .. }) { s.source_visit = .None }
+    if (s.source_visit.is_some() || s.checked_visit.is_some()) && !(msg is .Tick | .Blur | .Release | .Hint { .. }) {
+        s.source_visit = .None
+        s.checked_visit = .None
+    }
     if s.turns.pending is .Some(q) && q.op == "turn_locate" &&
         !(msg is .Tick | .Release | .Blur | .Hint { .. } | .Turns { action: .Focus, .. } | .Turns { action: .Blur, .. }) {
         s.turns.pending = .None

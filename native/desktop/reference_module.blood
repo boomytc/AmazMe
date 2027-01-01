@@ -34,6 +34,7 @@ priv fn sync_reference_runtime(mut s: State) {
     if !enabled {
         s.reference_cycle += 1
         s.source_visit = .None
+        if s.checked_visit is .Some(p) && p.origin is .Reference { .. } { s.checked_visit = .None }
         if s.excerpts.open {
             reset_excerpts(mut s)
             s.focus_on_open = true

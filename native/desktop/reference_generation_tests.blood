@@ -149,7 +149,12 @@ test "a sent reference revisits only the bound source and originating destinatio
         let target = agent.Session { id: "source", seq: 9, branch: "feature", folder: "/else",
             generation: if mode == "different source" { "" } else { REFERENCE_A.clone() } }
         if mode == "different destination" { s.conversation.view = .Some(agent.Session { id: "dest", folder: "/demo" }) }
-        chat_received(mut s, req, revision, agent.Reply { status: "ok", view: .Some(move target) }, 1)
+        chat_received(mut s, req, revision, agent.Reply { status: "ok", view: .Some(target.clone()) }, 1)
+        if mode == "ok" {
+            let .Some(open) = chat_request(s, 2) else { assert false; return }
+            assert open.op == "show" && s.book.session == "dest"
+            chat_received(mut s, open, revision, agent.Reply { status: "ok", seq: 9, view: .Some(move target) }, 3)
+        }
         assert (s.book.session == "source") == (mode == "ok")
         if mode != "ok" { assert s.note.doc.text() == "保留我的草稿" }
     }

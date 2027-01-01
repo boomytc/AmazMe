@@ -87,7 +87,7 @@ test "a sent label resolves only the recorded source incarnation on its current 
             at: msg.seq, text: std.json.encode(link) }
         let found = request(mut d, req, 15)?
         assert found.status == "ok" && found.messages.is_empty() && found.content.is_empty()
-        assert found.view is .Some(src) && src.id == "from" && src.folder == "/from" && src.branch == "main"
+        assert found.view is .Some(src) && src.id == "from" && src.folder == "/from" && src.root == "1:10" && src.branch == "main"
         assert !std.json.encode(found).contains("source-only-marker")
         assert request(mut d, agent.Request { branch: "old", ..req.clone() }, 16)?.status != "ok"
         assert request(mut d, agent.Request { at: msg.seq + 1, ..req.clone() }, 16)?.status != "ok"
