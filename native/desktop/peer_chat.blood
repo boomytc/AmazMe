@@ -1,0 +1,223 @@
+namespace desktop
+
+@derive(std.Json)
+priv struct PeerDestination {
+    id: str
+    folder: str
+    root: str
+}
+
+priv struct PeerPanel {
+    ticket: u64 = 0
+    visit: u64 = 0
+    owner: Option<agent.SideChat> = .None
+    target: str = ""
+    picking: bool = false
+    choices: Vec<agent.Session> = []
+    view: Option<agent.Session> = .None
+    messages: Vec<agent.Message> = []
+    offset: u64 = 0
+    next: u64 = 0
+    pending: Option<agent.Request> = .None
+    changed: bool = false
+    earliest: u64 = 0
+    due: u64 = std.u64.MAX
+    error: str = ""
+}
+
+priv enum PeerAction {
+    Picker, New, Open, Refresh, Older, Latest
+    Pick { id: str }
+}
+
+priv fn peer_msg(ticket: u64, move action: PeerAction) -> Msg {
+    .Peer { ticket, action: move action }
+}
+
+priv fn valid_peer(host: str, dest: PeerDestination) -> bool {
+    !dest.id.is_empty() && dest.id != host && dest.id.len() <= 96 && agent.project_root(dest.folder) &&
+        !dest.root.is_empty() && dest.root != agent.CHAT_ONLY && dest.root != "invalid" && dest.root.len() <= 128
+}
+
+priv fn peer_scope(s: State) -> Option<agent.SideChat> {
+    let .Some(c) = s.conversation.view else { return .None }
+    if !agent.reference_session(c) || c.id != s.book.session || c.branch != s.book.branch || c.seq == 0 ||
+        c.folder != s.book.folder || !agent.project_root(c.folder) || c.root.is_empty() ||
+        c.root == agent.CHAT_ONLY || c.root == "invalid" { return .None }
+    .Some(agent.SideChat { host: c.id.clone(), host_branch: c.branch.clone(), folder: c.folder.clone(), root: c.root.clone() })
+}
+
+priv fn peer_visible(s: State) -> bool {
+    s.book.right_pane == "side-chat" && right_pane_shown(s,s.conversation.viewport) && !showing_task(s)
+}
+
+priv fn current_peer(s: State) -> bool {
+    s.peer.ticket != 0 && s.peer.visit == s.revision && s.online && s.conversation.side_chat &&
+        peer_visible(s) && s.peer.owner.is_some() && peer_scope(s) == s.peer.owner
+}
+
+priv fn reset_peer(mut s: State) {
+    if s.peer.ticket != 0 { s.peer = PeerPanel {} }
+}
+
+priv fn peer_allowed(owner: agent.SideChat, v: agent.Session) -> bool {
+    v.id != owner.host && agent.reference_session(v) && v.seq > 0 && v.folder == owner.folder && v.root == owner.root
+}
+
+priv fn remember_peer(mut s: State, id: str) {
+    let .Some(owner) = s.peer.owner else { return }
+    let tabs = visible_tabs(s)
+    if !tabs.items.contains("side-chat") || tabs.session != owner.host { return }
+    if id.is_empty() { tabs.peer = .None }
+    else {
+        tabs.peer = .Some(PeerDestination { id: id.clone(), folder: owner.folder.clone(), root: owner.root.clone() })
+    }
+    update_tabs(mut s, move tabs)
+    s.dirty = true
+}
+
+priv fn choosing_peer(n: PeerPanel) -> bool { n.target.is_empty() || n.picking }
+
+// The session list is read independently of sidebar search and pagination.
+// The content request always uses the dedicated operation, even on reconnect.
+priv fn request_peer(mut s: State, offset: u64 = 0, fresh: bool = false) {
+    let .Some(owner) = s.peer.owner else { return }
+    s.side_ticket += 1
+    let call = "peer-${s.side_ticket}"
+    if choosing_peer(s.peer) {
+        s.peer.pending = .Some(agent.Request { op: "list", call, offset })
+    } else {
+        let q = agent.Request { op: "show", session: s.peer.target.clone(), side_chat: .Some(owner.clone()), call, offset }
+        if !fresh && s.peer.view is .Some(v) { q.after = v.seq; q.at = v.updated }
+        s.peer.pending = .Some(move q)
+    }
+    s.peer.error = ""
+    s.peer.changed = false
+    s.peer.due = std.u64.MAX
+}
+
+priv fn load_peer(mut s: State, owner: agent.SideChat, id: str) {
+    s.side_ticket += 1
+    s.peer = PeerPanel { ticket: s.side_ticket, visit: s.revision, owner: .Some(owner.clone()), target: id.clone() }
+    request_peer(mut s)
+}
+
+priv fn sync_peer(mut s: State, now: u64) -> bool {
+    if !peer_visible(s) || !s.online || !s.conversation.side_chat {
+        if s.peer.ticket == 0 { return false }
+        reset_peer(mut s)
+        return true
+    }
+    let .Some(owner) = peer_scope(s) else {
+        if s.peer.ticket == 0 { return false }
+        reset_peer(mut s)
+        return true
+    }
+    if !current_peer(s) {
+        let tabs = visible_tabs(s)
+        let id = if tabs.peer is .Some(d) && valid_peer(owner.host, d) && d.root == owner.root && d.folder == owner.folder {
+            d.id.clone()
+        } else { "" }
+        load_peer(mut s, owner, id)
+        return true
+    }
+    if s.peer.pending.is_some() || choosing_peer(s.peer) || s.peer.offset != 0 || !s.peer.error.is_empty() { return false }
+    if now >= s.peer.due || (s.peer.changed && now >= s.peer.earliest) { request_peer(mut s); return true }
+    false
+}
+
+priv fn peer_choices(mut n: PeerPanel, items: [agent.Session]) {
+    let .Some(owner) = n.owner else { return }
+    for c in items {
+        if !peer_allowed(owner, c) { continue }
+        let seen = for prev in n.choices { if prev.id == c.id { break true } } else { false }
+        if !seen { n.choices.push(c.clone()) }
+    }
+}
+
+priv fn peer_root() -> ui.Id {
+    ui.key("root").child("right-pane").child("peer")
+}
+
+priv fn peer_feed_id(n: PeerPanel) -> str { "feed:${n.ticket}:${n.offset}" }
+
+priv fn peer_received(mut s: State, req: agent.Request, move reply: agent.Reply, now: u64) {
+    let .Some(owner) = s.peer.owner else { return }
+    s.peer.pending = .None
+    if req.op == "list" {
+        if reply.status != "ok" {
+            s.peer.error = problem(reply)
+            return
+        }
+        s.peer.choices.clear()
+        if req.offset == 0 { peer_choices(mut s.peer,reply.pinned.view_of()) }
+        peer_choices(mut s.peer,reply.sessions.view_of())
+        s.peer.offset = req.offset
+        s.peer.next = if reply.more && !reply.sessions.is_empty() { req.offset + reply.sessions.len() } else { 0 }
+        return
+    }
+    s.peer.earliest = now + 450_000_000
+    s.peer.due = now + (if s.watch_live { 15_000_000_000 } else { 2_500_000_000 })
+    if reply.status == "unchanged" && req.after != 0 && req.offset == 0 && reply.seq == req.after { return }
+    if reply.status != "ok" || !(reply.view is .Some(p) && p.id == s.peer.target && peer_allowed(owner,p) &&
+        p.updated != 0 && p.seq == reply.seq && p.seq >= req.after && !p.branch.is_empty() &&
+        (req.offset == 0 || (p.seq == req.after && p.updated == req.at))) {
+        s.peer.error = if reply.status == "ok" { "会话已变化，请重新选择。" } else { problem(reply) }
+        s.peer.view = .None
+        s.peer.messages.clear()
+        s.peer.next = 0
+        return
+    }
+    let previous = if s.peer.messages.is_empty() { 0u64 } else { s.peer.messages[s.peer.messages.len()-1].seq }
+    s.peer.messages.clear()
+    for m in reply.messages {
+        if (m.role != "user" && m.role != "assistant") || !m.calls.is_empty() || m.text.is_empty() { continue }
+        s.peer.messages.push(agent.Message { seq: m.seq, role: m.role.clone(), text: short(m.text, 4096) })
+    }
+    s.peer.view = move reply.view
+    s.peer.offset = req.offset
+    s.peer.next = if reply.more && reply.next > req.offset { reply.next } else { 0 }
+    if !s.peer.messages.is_empty() && s.peer.messages[s.peer.messages.len()-1].seq != previous && s.pending_reveal.is_none() {
+        let viewport = peer_root().child(peer_feed_id(s.peer))
+        s.pending_reveal = .Some(ScrollTarget { viewport, target: viewport.child("end") })
+    }
+}
+
+priv fn peer_action(mut s: State, ticket: u64, action: PeerAction) {
+    if ticket != s.peer.ticket || !current_peer(s) || composing(s.note) { return }
+    let .Some(owner) = s.peer.owner.clone() else { return }
+    match action {
+        .Picker => {
+            if s.peer.target.is_empty() { return }
+            s.peer.picking = !s.peer.picking
+            s.peer.choices.clear()
+            s.peer.offset = 0
+            s.peer.next = 0
+            request_peer(mut s,0,true)
+        }
+        .Pick { id } => {
+            if !choosing_peer(s.peer) { return }
+            let valid = for c in s.peer.choices { if c.id == id && peer_allowed(owner,c) { break true } } else { false }
+            if !valid { return }
+            remember_peer(mut s, id)
+            load_peer(mut s,owner,id)
+        }
+        .New => {
+            remember_peer(mut s,"")
+            load_peer(mut s,owner,"")
+        }
+        .Open => {
+            if blocked(s) || choosing_peer(s.peer) { return }
+            let .Some(peer) = s.peer.view else { return }
+            if peer.id != s.peer.target || !peer_allowed(owner,peer) { return }
+            let id = peer.id.clone()
+            let folder = peer.folder.clone()
+            navigate(mut s,id,folder)
+        }
+        .Refresh | .Latest => if s.peer.pending.is_none() { request_peer(mut s,0,true) }
+        .Older => if s.peer.pending.is_none() && s.peer.next != 0 {
+            let offset = s.peer.next
+            request_peer(mut s,offset)
+        }
+    }
+}

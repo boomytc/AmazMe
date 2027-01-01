@@ -72,7 +72,8 @@ priv fn add_plugin_choices(s: State, q: str, mut out: Vec<SideChoice>) {
 priv fn side_choices(s: State) -> Vec<SideChoice> {
     let q = std.text.lower(s.side_search.query.trim())
     let out = Vec.new<SideChoice>()
-    for key in ["changes", "activity", "overview", "list", "artifacts", "resources", "questions"] {
+    for key in ["changes", "activity", "overview", "list", "artifacts", "resources", "questions", "side-chat"] {
+        if key == "side-chat" && peer_scope(s).is_none() { continue }
         if key == "questions" && !turn_destination(s) { continue }
         if s.book.folder.is_empty() && key != "overview" && key != "questions" { continue }
         if s.book.session.is_empty() && (key == "artifacts" || key == "activity" ||
@@ -83,6 +84,7 @@ priv fn side_choices(s: State) -> Vec<SideChoice> {
             "activity" => "tasks 用量 任务"
             "artifacts" => "outputs 产物"
             "resources" => "skills 模板"
+            "side-chat" => "chat session 同项目会话 对话 并排"
             "questions" => "turns bookmark 书签 提问 回答 索引"
             _ => "项目"
         }

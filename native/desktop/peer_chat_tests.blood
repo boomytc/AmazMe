@@ -1,0 +1,156 @@
+namespace desktop
+
+priv fn test_peer(id: str, seq: u64 = 5) -> agent.Session {
+    agent.Session { id: id.clone(), title: "会话 $id", seq, updated: seq + 100, folder: "/demo", root: "original",
+        phase: "done", provider: "deepseek", model: "deepseek-flash" }
+}
+
+priv fn peer_demo() -> State {
+    let s = seeded_chat(test_peer("a"))
+    s.conversation.side_chat = true
+    s.conversation.viewport = 1120.0
+    s.conversation.viewport_h = 520.0
+    s.controls.pending_rpc.clear()
+    act(mut s,.Typed { value: "主区草稿" })
+    act(mut s,.SetRightPane { tab: "side-chat" })
+    let _ = sync_peer(mut s,1)
+    s
+}
+
+priv fn peer_answer(mut s: State, move reply: agent.Reply) {
+    let .Some(q) = s.peer.pending.clone() else { assert false; return }
+    chat_received(mut s,q,s.revision,move reply,10)
+}
+
+priv fn peer_page(id: str, seq: u64 = 5) -> agent.Reply {
+    agent.Reply { status: "ok", seq, view: .Some(test_peer(id,seq)),messages: [
+        agent.Message { seq: 2,role: "user",text: "侧边提问" },
+        agent.Message { seq: 3,role: "assistant",text: "侧边答复" }
+    ] }
+}
+
+test "a peer picker accepts distinct project siblings only and cannot replace the primary transcript or draft" {
+    let s = peer_demo()
+    assert current_peer(s) && s.peer.pending is .Some(q) && q.op == "list" && q.call.starts_with("peer-")
+    let a = s.conversation.view.clone()
+    let revision = s.revision
+    let session = s.book.session.clone()
+    let b = test_peer("b")
+    let old = test_peer("old")
+    old.archived = true
+    let foreign = test_peer("foreign")
+    foreign.root = "other"
+    let member = test_peer("member")
+    member.parent = "a"
+    let reply = agent.Reply {status: "ok",pinned: [b.clone()],sessions: [old,foreign,member,test_peer("a"),b,test_peer("c")] }
+    peer_answer(mut s,move reply)
+    assert s.peer.choices.len() == 2 && s.peer.choices[0].id == "b" && s.peer.choices[1].id == "c"
+    act(mut s,peer_msg(s.peer.ticket,.Pick { id: "foreign" }))
+    assert s.peer.target.is_empty() && s.peer.pending.is_none()
+    let scene = ui.Scene.open<Msg>(4096,1120.0,520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s,mut sh,ui.OutlineText {})
+    click(mut scene,mut s,peer_root().child("pick:0").child("peer:b"))
+    let .Some(q) = s.peer.pending.clone() else { assert false; return }
+    assert q.op == "show" && q.session == "b" && q.side_chat is .Some(binding) && binding.host == "a"
+    assert q.id.is_empty() && q.after == 0 && q.at == 0 && q.branch.is_empty()
+    peer_answer(mut s,peer_page("b"))
+    assert s.peer.view is .Some(view) && view.id == "b"
+    assert s.peer.messages.len() == 2 && s.peer.messages[0].text == "侧边提问"
+    assert s.book.session == session && s.conversation.view == a && s.revision == revision
+    assert s.note.doc.text() == "主区草稿" && s.conversation.messages.is_empty() && s.book.outgoing.is_none()
+    assert s.conversation.sessions.is_empty() && s.conversation.pinned.is_empty()
+    scene.invalidate()
+    let _ = scene.step_outline(s,mut sh,ui.OutlineText {})
+    assert scene.rect_of(peer_root().child(peer_feed_id(s.peer)).child("post:3")).is_some()
+}
+
+priv fn peer_selected() -> State {
+    let s = peer_demo()
+    peer_answer(mut s,agent.Reply { status: "ok",sessions: [test_peer("b")] })
+    let ticket = s.peer.ticket
+    act(mut s,peer_msg(ticket,.Pick { id: "b" }))
+    peer_answer(mut s,peer_page("b"))
+    s
+}
+
+test "a peer tab restores only this host and project and ignores a previous visit even to the same target" {
+    let s = peer_selected()
+    let book = std.json.decode<Book>(std.json.encode(s.book))?
+    normalize_tabs(mut book)
+    assert tab_set(book).peer is .Some(dest) && dest.id == "b"
+    assert !std.json.encode(book).contains("侧边答复")
+    book.session = "other"
+    assert tab_set(book).peer.is_none()
+    s.peer.changed = true
+    assert !sync_peer(mut s,11)
+    assert sync_peer(mut s,1_000_000_010)
+    let .Some(old) = s.peer.pending.clone() else { assert false; return }
+    let old_ticket = s.peer.ticket
+    assert old.after == 5 && old.at == 105 && old.session == "b"
+    act(mut s,.ToggleRightPane)
+    assert !current_peer(s) && s.peer.messages.is_empty()
+    act(mut s,.ToggleRightPane)
+    assert sync_peer(mut s,1_000_000_011) && current_peer(s)
+    assert s.peer.target == "b" && s.peer.ticket != old_ticket
+    let wait = s.peer.pending.clone()
+    chat_received(mut s,old,s.revision,peer_page("b",8),1_000_000_012)
+    act(mut s,peer_msg(old_ticket,.New))
+    assert s.peer.target == "b" && s.peer.messages.is_empty() && s.peer.pending == wait
+    peer_answer(mut s,peer_page("b"))
+    let swapped = test_peer("a",10)
+    swapped.root = "replacement"
+    install_chat(mut s,agent.Reply { status: "ok",view: .Some(move swapped) })
+    assert !current_peer(s) && sync_peer(mut s,1_000_000_020)
+    assert s.peer.target.is_empty() && s.peer.messages.is_empty() && s.peer.pending is .Some(q) && q.op == "list"
+    s.conversation.side_chat = false
+    assert sync_peer(mut s,1_000_000_021) && !current_peer(s) && s.peer.pending.is_none()
+}
+
+test "peer history advances over hidden pages and does not jump to a newer answer when reading older messages" {
+    let s = peer_demo()
+    peer_answer(mut s,agent.Reply { status: "ok",sessions: [test_peer("b")] })
+    let list = s.peer.ticket
+    act(mut s,peer_msg(list,.Pick { id: "b" }))
+    let hidden = peer_page("b")
+    hidden.messages.clear()
+    hidden.next = 32
+    hidden.more = true
+    peer_answer(mut s,move hidden)
+    let ticket = s.peer.ticket
+    act(mut s,peer_msg(ticket,.Older))
+    assert s.peer.pending is .Some(p) && p.after == 5 && p.offset == 32 && p.at == 105
+    peer_answer(mut s,peer_page("b"))
+    assert s.peer.offset == 32 && s.peer.view.is_some()
+    apply_notice(mut s,wire.Notice { kind: "agent",session: "b",session_seq: 6 })
+    assert !sync_peer(mut s,20_000_000_000) && s.peer.pending.is_none()
+    act(mut s,peer_msg(ticket,.Latest))
+    assert s.peer.pending is .Some(p) && p.after == 0 && p.at == 0 && p.offset == 0
+    peer_answer(mut s,peer_page("b",6))
+    assert s.peer.offset == 0 && s.peer.view is .Some(b) && b.seq == 6
+    act(mut s,peer_msg(ticket,.Open))
+    assert s.book.session == "b" && !current_peer(s) && s.peer.messages.is_empty()
+    navigate(mut s,"a","/demo")
+    assert s.note.doc.text() == "主区草稿"
+}
+
+test "a rejected or mismatched side show cannot leak content or take down the primary" {
+    let s = peer_selected()
+    let ticket = s.peer.ticket
+    act(mut s,peer_msg(ticket,.Refresh))
+    peer_answer(mut s,peer_page("c"))
+    assert s.peer.view.is_none() && s.peer.messages.is_empty() && !s.peer.error.is_empty()
+    assert !sync_peer(mut s,std.u64.MAX) && s.peer.pending.is_none()
+    act(mut s,peer_msg(ticket,.Refresh))
+    let .Some(q) = s.peer.pending.clone() else { assert false; return }
+    s.conversation.viewport = 600.0
+    chat_received(mut s,q,s.revision,agent.Reply { status: "offline" },1_000)
+    assert s.online && s.book.session == "a" && s.note.doc.text() == "主区草稿"
+    assert sync_peer(mut s,1_000) && s.peer.ticket == 0
+    s.conversation.viewport = 1120.0
+    assert sync_peer(mut s,1_001) && s.peer.pending.is_some()
+    peer_answer(mut s,agent.Reply { status: "denied",message: "项目已变化" })
+    assert s.peer.view.is_none() && s.peer.error == "项目已变化" && s.online
+}

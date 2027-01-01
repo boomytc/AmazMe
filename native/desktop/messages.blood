@@ -46,6 +46,7 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     if !s.book.session.is_empty() && s.due_view <= now {
         return .Some(chat_page_request(s))
     }
+    if current_peer(s) && s.peer.pending is .Some(p) { return .Some(p.clone()) }
     if !s.child_preview.id.is_empty() && !s.child_preview.finished && s.child_preview.due <= now && conversation_page(s) {
         return .Some(agent.Request { op: "show", expected: "side-child", session: s.child_preview.id.clone(),
             call: s.child_preview.ticket.clone(), after: s.child_preview.seq })
@@ -432,6 +433,12 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     if !s.book.chat { return }
     if req.op == "bg_read" && !req.expected.is_empty() && !s.controls.pending_rpc.contains(req) { return }
     if plugin_session_rpc(req.op) && (req.session != s.book.session || revision < s.plugin_ui.session_revision) { return }
+    if (req.op == "show" && req.side_chat.is_some()) || (req.op == "list" && req.call.starts_with("peer-")) {
+        if revision == s.revision && current_peer(s) && s.peer.pending == .Some(req.clone()) {
+            peer_received(mut s, req, move reply, now)
+        }
+        return
+    }
     if req.op == "show" && req.expected == "side-child" {
         if revision == s.revision { child_received(mut s, req, move reply, now) }
         return
@@ -526,6 +533,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         s.conversation.config_known = true
         s.conversation.image_inputs = reply.status == "ok" && reply.image_inputs
         s.conversation.session_references = reply.status == "ok" && reply.session_references
+        s.conversation.side_chat = reply.status == "ok" && reply.side_chat
         s.conversation.configured = reply.configured
         s.conversation.config_text = reply.message.clone()
         s.conversation.due_config = now + (if reply.configured { 60_000_000_000 } else { 5_000_000_000 })
@@ -597,6 +605,9 @@ priv fn apply_notice(mut s: State, n: wire.Notice) {
     }
     if s.book.chat {
         if !n.kind.is_empty() && n.kind != "agent" { return }
+        if !n.session.is_empty() && n.session == s.peer.target {
+            if n.session_seq == 0 || !(s.peer.view is .Some(p) && p.seq >= n.session_seq) { s.peer.changed = true }
+        }
         if n.session == s.book.session && n.session_seq == 0 { s.tasks_checked = "" }
         if n.list || n.attention {
             s.due_list = 0
@@ -625,6 +636,7 @@ priv fn apply_notice(mut s: State, n: wire.Notice) {
 priv fn watch_connected(mut s: State, seq: u64) {
     s.watch_live = true
     if seq == 0 || seq != s.watch_seq {
+        s.peer.changed = true
         s.due_list = 0
         if s.conversation.archive { s.conversation.archived_due = 0 }
         s.due_view = 0
@@ -636,6 +648,7 @@ priv fn watch_disconnected(mut s: State) {
     s.watch_live = false
     s.conversation.image_inputs = false
     s.conversation.session_references = false
+    s.conversation.side_chat = false
     s.conversation.due_config = 0
     s.due_list = 0
     if s.conversation.archive { s.conversation.archived_due = 0 }

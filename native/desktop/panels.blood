@@ -20,6 +20,7 @@ priv fn right_sidebar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             }
             return
         }
+        if tab == "side-chat" { peer_panel(s, mut v, t); return }
         if tab == "questions" { turn_navigator(s, mut v, t); return }
         if tab == "list" { right_directory(s, mut v, t); return }
         if tab.starts_with("file:") || (tab == "changes" && !s.side_search.preview.op.is_empty()) { right_file(s, mut v, t); return }

@@ -94,6 +94,7 @@ priv enum Msg {
     Detach { key: str, generation: u64 }
     RestartService, ChangeMode, Chat { cmd: ChatCmd }, Browse { action: Browse }
     Tick, Focus, Blur, CancelMark, Release, Pick, Start, Stop { session: str, run: str }, Refresh, Theme, Sidebar, ToggleSidebar, ToggleRightPane, SetRightPane { tab: str }, Side { action: SideAction }, New,
+    Peer { ticket: u64, action: PeerAction }
     Visit { session: str, folder: str }
     SourceVisit { revision: u64, seq: u64, item: agent.SessionMention }
     Page { offset: u64 }, Sessions { offset: u64 }, Filter, Inspect { path: str }, Copy { value: str }
@@ -149,6 +150,7 @@ priv struct State {
     child_preview: ChildPreview = ChildPreview {}
     side_search: SideSearch = SideSearch {}
     side_ticket: u64 = 0
+    peer: PeerPanel = PeerPanel {}
     navigation: Navigation = Navigation {}
     lookup: Lookup = Lookup {}
     inspector: Inspector = Inspector {}
@@ -655,6 +657,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Checkpoint { visit, action } => checkpoint_action(mut s, visit, action, mut cmds)
         .EditFile { target, version } => open_buffer(mut s, target, version, mut cmds)
         .FileAction { .. } => {}
+        .Peer { ticket, action } => peer_action(mut s, ticket, action)
         .Turns { ticket, action } => turn_action(mut s, ticket, action, mut cmds)
         .Lookup { action } => lookup_action(mut s, action, mut cmds)
         .Keychain { action } => key_action(mut s, action)

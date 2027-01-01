@@ -71,6 +71,7 @@ priv struct Conversation {
     config_known: bool = false
     image_inputs: bool = false
     session_references: bool = false
+    side_chat: bool = false
     configured: bool = false
     config_text: str = ""
     archive: bool = false

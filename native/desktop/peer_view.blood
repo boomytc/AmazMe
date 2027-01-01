@@ -1,0 +1,171 @@
+namespace desktop
+
+priv fn peer_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let n = s.peer
+    let a = bloodlineui.Action { kind: .Ghost, height: 27.0 }
+    let title = if n.picking { "同项目会话" } else if n.view is .Some(c) { chat_title(c) }
+        else if n.target.is_empty() { "新对话" } else { "侧边会话" }
+    v.row("head", ui.Box { h: .Fixed { pt: 44.0 }, gap: 4.0, align: .Center, pad: ui.Insets.xy(10.0,0.0) }) { mut v =>
+        if n.target.is_empty() {
+            line(mut v,"title",title,t.text,13.5,true)
+        } else {
+            let id = v.scope_id().child("switch")
+            v.row("switch",ui.Box { h: .Fixed { pt: 30.0 }, w: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0,0.0),
+                style: v.style(ui.Style { radius: row_radius(s), focus_for: id,
+                    hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t)) })
+            }) { mut v =>
+                let shown = nav_label(mut v, title, 174.0, ui.Font { size_pt: 13.5, face: ui.FACE_SEMIBOLD })
+                line(mut v,"title",shown,t.text,13.5,true)
+                icons.icon(mut v,"arrow", if n.picking { .ChevronUp } else { .ChevronDown },13.0,t.muted)
+            }
+            v.on_click(peer_msg(n.ticket,.Picker))
+            v.describe_label(if n.picking { "返回侧边对话" } else { "切换侧边会话，$title" })
+            hint_for(mut v, if n.picking { "返回侧边对话" } else { "切换侧边会话 · $title" }, t)
+            icon_button(mut v,"new",.NewChat,"新建侧边对话",t,a,peer_msg(n.ticket,.New))
+            if n.view.is_some() && !n.picking {
+                icon_button(mut v,"open",.Expand,"在主区打开侧边会话",t,
+                    bloodlineui.Action { disabled: blocked(s), ..a },peer_msg(n.ticket,.Open))
+            }
+        }
+        icon_button(mut v,"refresh",.Refresh,"刷新侧边聊天",t,
+            bloodlineui.Action { disabled: n.pending.is_some(), ..a },peer_msg(n.ticket,.Refresh))
+    }
+}
+
+priv fn peer_choice(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
+    let active = s.peer.target == c.id
+    let key = "peer:${c.id}"
+    let title = chat_title(c)
+    let id = v.scope_id().child(key)
+    v.row(key, ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 9.0, pad: ui.Insets.xy(9.0,0.0),
+        style: v.style(ui.Style { radius: row_radius(s), focus_for: id,
+            bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() }),
+            hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t)) })
+    }) { mut v =>
+        dot(mut v,chat_ink(c,t))
+        v.col("info",ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+            let label = nav_label(mut v, title, 237.0, ui.Font { size_pt: 13.0,face: ui.FACE_MEDIUM })
+            line(mut v,"title",label,t.text,13.0,false)
+            let details = if c.branch == "main" { chat_phase(c) } else { "${chat_phase(c)}  ·  ${c.branch}" }
+            line(mut v,"detail",details,t.muted,11.5,false)
+        }
+        if active || c.pinned > 0 { icons.icon(mut v,"mark",if active { .Check } else { .StarFilled },12.0,if active { t.accent } else { t.muted }) }
+    }
+    v.on_click(peer_msg(s.peer.ticket,.Pick { id: c.id.clone() }))
+    v.describe_label("在侧边打开，$title")
+    v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "")
+    hint_for(mut v,"$title\n${c.branch} · ${chat_phase(c)}",t)
+}
+
+priv fn peer_lines(mut v: ui.View<Msg>, text: str, width: f32) -> Vec<str> {
+    let lines = Vec.new<str>()
+    let font = ui.Font { size_pt: 13.5 }
+    let at = 0u64
+    while at < text.len() && lines.len() < 24 {
+        let (end,next,_) = draft_break(text,at,width * 1.5,text.len())
+        if end > at && v.measure_text(text[at..end],font) > width {
+            let lo = text.next_grapheme(at)
+            let hi = end
+            while hi > lo + 1 {
+                let mid = ui.doc.boundary(text, lo + (hi - lo)/2, .Before)
+                if mid <= lo { break }
+                if v.measure_text(text[at..mid],font) <= width { lo = mid } else { hi = mid }
+            }
+            let (end,_,_) = draft_break(text,at,width * 1.5,lo)
+            let cut = if end <= at { lo } else { end }
+            lines.push(text[at..cut].clone())
+            at = cut
+        } else {
+            lines.push(text[at..end].clone())
+            at = next
+        }
+    }
+    if at < text.len() { lines.push("…") }
+    move lines
+}
+
+priv fn peer_message(mut v: ui.View<Msg>, t: bloodlineui.Theme, m: agent.Message) {
+    let mine = m.role == "user"
+    let width = RIGHT_SIDEBAR_WIDTH - (if mine { 78.0 } else { 36.0 })
+    let lines = peer_lines(mut v, m.text, width)
+    let font = ui.Font { size_pt: 13.5 }
+    let longest = 0.0f32
+    if mine {
+        for row in lines { longest = std.f32.max(longest,v.measure_text(row,font)) }
+    }
+    let body_width = if mine { std.f32.min(width + 22.0,longest + 22.0) } else { width + 2.0 }
+    let bubble = ui.Color.from_rgb(t.text,if t.dark { 0.035 } else { 0.04 })
+    v.row("post:${m.seq}",ui.Box {}) { mut v =>
+        if mine { v.spacer("gutter",.Fill,.Hug) }
+        let pad = if mine { ui.Insets.xy(10.0,7.0) } else { ui.Insets {} }
+        v.col("body",ui.Box { w: .Fixed { pt: body_width }, pad, gap: 1.0,
+            style: v.style(ui.Style { radius: 11.0, squircle: true, corners: .Squircle,
+                bg: .Some(if mine { bubble } else { ui.Color.clear() }) })
+        }) { mut v =>
+            for i in 0..lines.len() {
+                v.text_box("row:$i",lines[i],.Fill,.Fixed { pt: 19.0 },v.style(ui.Style {
+                    font, color: .Some(bloodlineui.color(t.text)),text_trim: .Cap
+                }))
+            }
+        }
+    }
+}
+
+priv fn peer_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let n = s.peer
+    v.col("peer",ui.Box { h: .Fill }) { mut v =>
+        if !current_peer(s) {
+            let msg = if !s.online { "正在重新连接…" }
+                else if s.conversation.config_known && !s.conversation.side_chat { "请更新本地服务以使用侧边聊天" }
+                else if s.conversation.view.is_some() && peer_scope(s).is_none() { "请先打开项目中的普通会话" }
+                else { "正在读取…" }
+            v.col("waiting",ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
+                body_text(mut v,"status",msg,t)
+            }
+            return
+        }
+        peer_header(s,mut v,t)
+        if choosing_peer(n) {
+            v.scroll("pick:${n.offset}",ui.Box { h: .Fill, gap: 3.0, pad: ui.Insets.xy(9.0,4.0) }) { mut v =>
+                if !n.picking {
+                    v.row("sub",ui.Box { h: .Fixed { pt: 28.0 },align: .Center,pad: ui.Insets.xy(8.0,0.0) }) { mut v =>
+                        line(mut v,"scope","同项目会话",t.muted,12.0,true)
+                    }
+                }
+                for c in n.choices { peer_choice(s,mut v,t,c) }
+                if n.choices.is_empty() && n.error.is_empty() {
+                    let empty = if n.pending.is_some() { "正在读取…" } else if n.next != 0 { "此页没有同项目会话" } else { "暂时没有其他会话" }
+                    body_text(mut v,"empty",empty,t)
+                }
+            }
+        } else {
+            v.scroll(peer_feed_id(n),ui.Box { h: .Fill,gap: 14.0,pad: ui.Insets.xy(16.0,8.0) }) { mut v =>
+                if n.messages.is_empty() && n.error.is_empty() {
+                    let label = if n.pending.is_some() { "正在读取…" } else if n.next != 0 { "此页没有可显示的对话" } else { "还没有消息" }
+                    body_text(mut v,"empty",label,t)
+                }
+                for m in n.messages { peer_message(mut v,t,m) }
+                v.spacer("end",.Fill,.Fixed { pt: 1.0 })
+            }
+        }
+        if !n.error.is_empty() || n.view.is_some() || n.next != 0 || n.offset != 0 {
+            v.row("foot",ui.Box { h: .Fixed { pt: 34.0 },align: .Center,gap: 3.0,pad: ui.Insets.xy(12.0,0.0) }) { mut v =>
+                let a = bloodlineui.Action { kind: .Ghost,height: 26.0,disabled: n.pending.is_some() }
+                if !n.error.is_empty() {
+                    line(mut v,"status",n.error,t.muted,12.0,false)
+                    hint_for(mut v,n.error,t)
+                } else if !choosing_peer(n) && n.view is .Some(c) {
+                    dot(mut v,chat_ink(c,t))
+                    line(mut v,"status",if n.offset == 0 { chat_phase(c) } else { "正在查看历史" },t.muted,12.0,false)
+                } else { v.spacer("gap",.Fill,.Hug) }
+                if n.offset != 0 {
+                    icon_pill(mut v,"latest",.ArrowDown,"最新",t,a,peer_msg(n.ticket,.Latest))
+                }
+                if n.next != 0 {
+                    icon_button(mut v,"older",if choosing_peer(n) { .ChevronDown } else { .ChevronUp },
+                        if choosing_peer(n) { "更多同项目会话" } else { "较早的侧边对话" },t,a,peer_msg(n.ticket,.Older))
+                }
+            }
+        }
+    }
+}

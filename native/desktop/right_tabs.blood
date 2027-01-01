@@ -6,6 +6,7 @@ priv struct RightTabs {
     session: str
     items: Vec<str> = []
     active: str = "new"
+    @std.Json(omit_empty) peer: Option<PeerDestination> = .None
 }
 
 priv fn tab_set(book: Book) -> RightTabs {
@@ -53,7 +54,7 @@ priv fn save_tabs(mut book: Book, move tabs: RightTabs) {
 priv fn valid_tab(session: str, key: str) -> bool {
     key == "overview" || key == "changes" || key == "activity" ||
         (key.starts_with("plugin:") && key.len() > 9 && key[7..key.len()].contains(":")) ||
-        (!session.is_empty() && (key == "list" || key == "details" || key == "questions")) ||
+        (!session.is_empty() && (key == "list" || key == "details" || key == "questions" || key == "side-chat")) ||
         (!session.is_empty() && key.starts_with("file:") && agent.relative_source(key[5..key.len()].clone()))
 }
 
@@ -63,6 +64,9 @@ priv fn normalize_tabs(mut book: Book) {
         let clean = RightTabs { session: set.session.clone() }
         for item in set.items {
             if valid_tab(set.session, item) && !clean.items.contains(item) { clean.items.push(item.clone()) }
+        }
+        if clean.items.contains("side-chat") && set.peer is .Some(dest) && valid_peer(set.session, dest) {
+            clean.peer = .Some(dest.clone())
         }
         if clean.items.contains(set.active) { clean.active = set.active.clone() }
         else if !clean.items.is_empty() { clean.active = clean.items[0].clone() }
@@ -80,6 +84,7 @@ priv fn normalize_tabs(mut book: Book) {
 
 priv fn switch_right_session(mut s: State) {
     reset_turns(mut s)
+    reset_peer(mut s)
     s.side_search = SideSearch {}
     s.controls.draft_tabs = .None
     s.controls.synced_session = ""
@@ -106,6 +111,7 @@ priv fn set_right_pane(mut s: State, tab: str) {
     }
     let resize = tab.is_empty() || s.book.right_pane.is_empty()
     s.side_search = SideSearch {}
+    reset_peer(mut s)
     s.book.right_pane = tab.clone()
     load_right_pane(mut s)
     s.dirty = true
@@ -120,6 +126,7 @@ priv fn close_right_tab(mut s: State) {
     let tabs = visible_tabs(s)
     let active = s.book.right_pane.clone()
     let index = for i in 0..tabs.items.len() { if tabs.items[i] == active { break i } } else { 0u64 }
+    if active == "side-chat" { tabs.peer = .None }
     tabs.items.retain(|tab: str| -> bool { tab != active })
     let next = if tabs.items.is_empty() { "" }
         else if active == "new" { tabs.active.clone() }
@@ -137,6 +144,7 @@ priv fn tab_title(key: str) -> str {
         "list" => "文件"
         "details" => "管理"
         "questions" => "问答"
+        "side-chat" => "侧边聊天"
         "artifacts" => "成果"
         "resources" => "技能"
         _ => if key.starts_with("file:") { visible_name(project(key[5..key.len()].clone())) }
@@ -154,6 +162,7 @@ priv fn tab_icon(key: str) -> icons.Symbol {
         "list" => .Folder
         "details" => .More
         "questions" => .List
+        "side-chat" => .Chat
         "artifacts" => .Box
         "resources" => .Book
         _ => if key.starts_with("plugin:") { .Layers } else if key.starts_with("dir:") { .Folder } else { .File }
