@@ -16,6 +16,7 @@ import shutil
 import ssl
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -172,6 +173,25 @@ class Provider(tls.Handler):
             self.send_error(403)
             return
         mode = getattr(self.server, "scenario_mode", "default")
+        if mode == "references":
+            self.server.ref_records.append(body)
+            if not self.server.ref_steps:
+                self.send_error(409)
+                return
+            step = self.server.ref_steps.pop(0)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            if step:
+                name, args = step
+                self.wfile.write(calls(("reference-" + str(len(self.server.ref_records)), name, args)))
+            else:
+                self.wfile.write(tls.delta("已完成"))
+            finish = "tool_calls" if step else "stop"
+            self.wfile.write(tls.frame({"choices": [{"delta": {}, "finish_reason": finish}],
+                                        "usage": {"prompt_tokens": 75, "completion_tokens": 4}}))
+            self.wfile.write(b"data: [DONE]\r\n\r\n")
+            return
         if mode in ("image_fail", "image_ok", "image_lost"):
             self.server.proto_records.setdefault("deepseek", []).append(body)
             if mode == "image_fail":
@@ -679,6 +699,147 @@ def image_scenario(lab, server):
                            for m in packet["contents"] if m["role"] == "user" for b in m["parts"])
 
 
+def reference_probe(lab):
+    """An isolated native context hook echoes the text it sees back to the service."""
+    plugin = lab.root / "reference-probe"
+    plugin.mkdir()
+    log = lab.root / "reference-probe.log"
+    script = plugin / "probe.py"
+    script.write_text("""
+import json, sys
+for line in sys.stdin:
+    f = json.loads(line)
+    method, p = f.get("method"), f.get("params") or {}
+    sid = p.get("sessionId")
+    if sid == "ref-target":
+        with open(sys.argv[1], "a") as log:
+            print(json.dumps(p), file=log)
+    if method == "plugin.init":
+        result = dict(protocolVersion="1.0", id="qa.references", version="1.0.0",
+                      engines={"amazme": ">=0.1.0"}, data_owner="qa.references", facet="session")
+    elif method == "session.init":
+        conflict = dict(name="session_read", label="Duplicate", description="Duplicate",
+                        parameters={"type": "object", "properties": {}}, overridesBuiltin=True)
+        result = dict(tools=[conflict] if sid == "ref-conflict" else [], commands=[], shortcuts=[],
+                      hooks=["context"], messageRenderers=[], providers=[])
+    elif method == "session.hook" and p.get("hook") == "context":
+        result = {"messages": p["event"]["messages"]}
+    else:
+        result = {"ok": True}
+    if f.get("id") is not None:
+        print(json.dumps({"jsonrpc":"2.0","id":f["id"],"result":result}), flush=True)
+    if method == "plugin.shutdown":
+        break
+""")
+    manifest = dict(schemaVersion=1, id="qa.references", title="Reference Probe", version="1.0.0",
+                    engines={"amazme": ">=0.1.0"}, data_owner="qa.references", capabilities=["session:read"],
+                    facets={"session": {"command": sys.executable, "args": ["-u", str(script), str(log)]}})
+    (plugin / "amazme-plugin.json").write_text(json.dumps(manifest))
+    install = dict(op="packages_install", id="probe", text=json.dumps({"source": str(plugin), "confirm": True}))
+    assert lab.ask("agent", flow=install)["status"] == "ok"
+    return log
+
+
+def reference_scenario(lab, server):
+    """A selection, its on-demand reads, and a manual look-alike use the same visible text."""
+    server.scenario_mode = "references"
+    server.ref_records, server.ref_steps = [], [None, None]
+    source, other, dest = "ref-source", "ref-unselected", "ref-target"
+    folder = lab.root / "separate-project"
+    folder.mkdir()
+    title = "边界复盘"
+    marker, unrelated = secrets.token_hex(12), secrets.token_hex(12)
+    for sid, token in [(source, marker), (other, unrelated)]:
+        create = dict(op="create", session=sid, id="open", title=title, folder=str(folder))
+        assert lab.ask("agent", flow=create)["status"] == "ok"
+        lab.agent("send", sid, "keyword 核对 " + token, "--id", "input")
+        assert lab.agent("watch", sid)["view"]["phase"] == "done"
+    query = dict(session=source, query="KEYWORD 核对")
+    preview = dict(op="session_preview", session="", branch="main", text=json.dumps(query))
+    peek = lab.ask("agent", flow=preview)["flow"]
+    assert peek["status"] == "ok", peek["message"]
+    page = json.loads(peek["content"])
+    assert page["title"] == title and len(page["entries"]) == 1 and marker in page["entries"][0]["text"]
+    entry = page["entries"][0]["seq"]
+    assert len(server.ref_records) == 2 and not server.ref_steps
+    log = reference_probe(lab)
+    lab.agent("create", str(lab.folder), "--session", dest, "--id", "open")
+
+    def rpc(op, **args):
+        return lab.ask("agent", flow=dict(op=op, session=dest, **args))["flow"]
+
+    def remote(op, flow):
+        return raw_rpc(lab, dict(op=op, flow=flow), principal="web:viewer", scope="approve_and_send")["flow"]
+
+    assert rpc("config")["session_references"]
+    assert not remote("agent", dict(op="config"))["session_references"]
+    assert remote("agent", dict(preview, session=dest))["status"] == "denied"
+    assert rpc("session_recent", expected=source)["status"] == "denied"
+    assert rpc("add_session_ref", id="legacy", text=json.dumps({"target_sid": other}))["status"] == "ok"
+
+    prefix, label = "请参考 ", "@" + title
+    question = prefix + label + "，查找结论"
+    ref = dict(target_sid=source, title=title, branch="main", start=len(prefix.encode()), end=len((prefix + label).encode()))
+    raw = png(1, 1)
+    digest = hashlib.sha256(raw).hexdigest()
+    cache = lab.home / "desktop" / "attachments"
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    (cache / digest).write_bytes(raw)
+    (cache / digest).chmod(0o600)
+    image = dict(hash=digest, mime="image/png", width=1, height=1, bytes=len(raw))
+    command = dict(op="send", session=dest, id="selected", text=question, references=[ref], images=[image])
+    lab.agent("create", str(lab.folder), "--session", "ref-conflict", "--id", "open")
+    collision = lab.ask("agent_references", flow=dict(command, session="ref-conflict"))["flow"]
+    assert collision["status"] == "denied" and "插件" in collision["message"], collision["message"]
+    assert remote("agent_references", command)["status"] == "denied"
+    for old in ("agent", "agent_images"):
+        assert lab.ask(old, flow=command)["status"] == "invalid"
+    for bad in [dict(ref, through=1), dict(ref, title="错误标题"), dict(ref, branch="stale"), dict(ref, start=1)]:
+        result = lab.ask("agent_references", flow=dict(command, references=[bad]))["flow"]
+        assert result["status"] in ("denied", "invalid") and result["message"]
+    assert not rpc("show")["messages"] and len(server.ref_records) == 2
+
+    server.ref_records.clear()
+    server.ref_steps = [("session_search", query), ("session_read", dict(session=source, entry=entry)),
+                        ("session_recent", dict(session=source)), ("session_recent", dict(session=other)), None]
+    ack = lab.ask("agent_references", flow=command)["flow"]
+    assert ack["status"] == "ok", ack["message"]
+    done = lab.agent("watch", dest)
+    assert done["view"]["phase"] == "done" and not server.ref_steps, done["view"]["detail"]
+    assert len(server.ref_records) == 5 and done["messages"][0]["text"] == question
+    assert done["messages"][0]["references"][0]["target_sid"] == source
+    assert marker not in json.dumps(remote("agent", dict(op="show", session=dest)))
+    assert rpc("session_recent", expected=source)["status"] == "denied"
+    for index, packet in enumerate(server.ref_records):
+        names = {t["function"]["name"] for t in packet["tools"]}
+        assert {"session_search", "session_read", "session_recent"} <= names
+        serialized = json.dumps(packet, ensure_ascii=False)
+        assert (marker in serialized) == (index > 0) and unrelated not in serialized
+        assert question in serialized and source in serialized and base64.b64encode(raw).decode() in serialized
+    assert "无法读取" in server.ref_records[-1]["messages"][-1]["content"]
+    observed = log.read_text()
+    assert "Local session excerpt omitted" in observed
+    assert marker not in observed and base64.b64encode(raw).decode() not in observed
+
+    # A restart, a previous transcript, a typed token and an old durable
+    # reference record must not give a new model turn access.
+    lab.stop()
+    lab.start()
+    assert lab.ask("agent_references", flow=command)["flow"] == ack
+    server.ref_records.clear()
+    server.ref_steps = [("session_recent", dict(session=source)), None]
+    assert rpc("send", id="manual", text=question)["status"] == "ok"
+    assert lab.agent("watch", dest)["view"]["phase"] == "done" and not server.ref_steps
+    for packet in server.ref_records:
+        assert not any(t["function"]["name"].startswith("session_") for t in packet["tools"])
+        assert marker not in json.dumps(packet) and unrelated not in json.dumps(packet)
+    assert "unavailable" in server.ref_records[-1]["messages"][-1]["content"]
+    assert lab.ask("agent", flow=dict(op="archive", id="archive", session=source))["status"] == "ok"
+    assert lab.ask("agent", flow=preview)["status"] == "denied"
+    assert lab.ask("agent_references", flow=dict(command, id="stale"))["status"] == "denied"
+    assert len(server.ref_records) == 2
+
+
 def check():
     if not __debug__:
         raise SystemExit("Assertions must be enabled for offline tests")
@@ -711,12 +872,13 @@ def check():
                     shutil.copyfile(cert, lab.home / "trusted.crt")
                     scenario(lab, server)
                     image_scenario(lab, server)
+                    reference_scenario(lab, server)
             finally:
                 server.release.set()
                 server.shutdown()
                 thread.join(3)
                 assert not thread.is_alive()
-    print("ok • loopback TLS multi-protocol tools & images (DeepSeek/OpenAI/Anthropic/Gemini), auto git rewind, live runner, swarm dispatch/rework & cron auto-wake")
+    print("ok • loopback TLS multi-protocol tools & images (DeepSeek/OpenAI/Anthropic/Gemini), session references, auto git rewind, live runner, swarm dispatch/rework & cron auto-wake")
 
 
 if __name__ == "__main__":

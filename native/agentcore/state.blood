@@ -24,6 +24,7 @@ pub struct State {
     pub task_start: u64 = 0
     // Only this immutable user message may supply local images to a model.
     pub image_start: u64 = 0
+    pub reference_start: u64 = 0
     pub receipts: Vec<Proof> = []
     pub candidate: str = ""
     pub verify_files: Vec<FileVersion> = []
@@ -72,6 +73,7 @@ pub fn access(name: str) -> str {
 }
 
 pub fn access_for(s: State, name: str) -> str {
+    if s.reference_start != 0 && agent.reference_tool(name) { return "reference" }
     let base = access(name)
     if base != "unsupported" { return base }
     if s.plugin_tools.contains(name) { return "plugin" }
@@ -120,7 +122,11 @@ priv fn release_inputs(mut s: State) {
 
 priv fn report_tool(mut s: State, mut out: Vec<agent.Message>, outcome: agent.ToolOutcome, text: str) {
     let id = s.calls[s.cursor].id.clone()
-    emit(mut s, mut out, agent.Message { role: "tool", call_id: id, tool_outcome: .Some(outcome), text: text.clone() })
+    let private_quote = s.reference_start != 0 && agent.reference_tool(s.calls[s.cursor].name)
+    emit(mut s, mut out, agent.Message {
+        role: "tool", call_id: id, tool_outcome: .Some(outcome), text: text.clone()
+        reference_hidden: if private_quote { .Some(true) } else { .None }
+    })
     s.cursor += 1
     s.view.question = .None
     s.view.pending = .None
@@ -207,7 +213,7 @@ priv fn advance(mut s: State, mut out: Vec<agent.Message>, final: bool) {
             continue
         }
         match kind {
-            "read" | "plugin" => { queue(mut s, "tool"); return }
+            "read" | "plugin" | "reference" => { queue(mut s, "tool"); return }
             "write" => { queue(mut s, "prepare"); return }
             "delegate" | "review" => { queue(mut s, kind); return }
             "steps" => {
@@ -234,7 +240,7 @@ priv fn advance(mut s: State, mut out: Vec<agent.Message>, final: bool) {
     let place_follow = final || !s.view.goal.is_empty()
     flush_steering(mut s, mut out)
     if place_follow {
-        if final && !s.follow.is_empty() { s.image_start = 0 }
+        if final && !s.follow.is_empty() { s.image_start = 0; s.reference_start = 0 }
         if !s.follow.is_empty() { invalidate(mut s) }
         s.follow_ids.clear()
         let follow = std.mem.take(mut s.follow)
@@ -281,9 +287,12 @@ priv fn begin(mut s: State, req: agent.Request, mut out: Vec<agent.Message>) {
     }
     if req.op != "retry" {
         s.objective = req.text.clone()
-        emit(mut s, mut out, agent.Message { role: "user", text: req.text.clone(), images: req.images.clone() })
+        emit(mut s, mut out, agent.Message {
+            role: "user", text: req.text.clone(), images: req.images.clone(), references: req.references.clone()
+        })
         s.task_start = s.view.seq
         if !req.images.is_empty() { s.image_start = s.task_start }
+        if !req.references.is_empty() { s.reference_start = s.task_start }
     }
     if req.op == "delegate" {
         let spec = Assignment { task: req.text.clone(), title: req.title.clone() }
@@ -344,6 +353,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
         req.goal.len() > 8192 || req.rounds > 128 || req.budget > 2_000_000 ||
         (req.op != "plan" && (!req.tasks.is_empty() || req.parallel != 0)) ||
         (!req.images.is_empty() && (req.op != "send" || !agent.image_request_error(req.images.view_of()).is_empty())) ||
+        (!req.references.is_empty() && req.op != "send") ||
         (req.initial_model.is_some() && (req.op != "create" || !req.model.is_empty())) ||
         (req.op != "set_model" && !req.model.is_empty() && req.model != agent.MODEL) {
         return "invalid"
@@ -521,6 +531,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             emit(mut s, mut out, agent.Message { role: "summary", text: req.text.clone() })
             s.task_start = s.view.seq
             s.image_start = 0
+            s.reference_start = 0
             s.objective = req.text.clone()
         }
         "auto_compact" => {

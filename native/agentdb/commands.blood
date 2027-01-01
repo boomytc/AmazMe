@@ -75,7 +75,8 @@ priv fn delete_session_tx(mut db: bsqlite.Database, sid: str)
     if n != 1 { fail .Corrupt }
 }
 
-priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str, expansion: Option<str>)
+priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str, expansion: Option<str>,
+    reference_model: Option<agent.ModelSelection> = .None)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if replay(mut db, req)? is .Some(prior) { return prior.clone() }
     // Only the scheduler can create an owned, budgeted child.
@@ -85,7 +86,11 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
     let state = load(mut db, req.session)?
     let before = state.view.seq
     let parent = state.view.branch.clone()
-    let image_model: Option<agent.ModelSelection> = if req.op == "set_model" && state.image_start != 0 && agent.active(state.view) {
+    if req.op == "retry" && state.reference_start != 0 {
+        return agent.Reply { status: "conflict", message: "上轮会话引用已失效，请重新选择来源后发送。" }
+    }
+    let bound_model: Option<agent.ModelSelection> = if req.op == "set_model" &&
+        (state.image_start != 0 || state.reference_start != 0) && agent.active(state.view) {
         .Some(agent.session_model(state.view))
     } else { .None }
     let live = agentcore.in_flight(state)
@@ -108,6 +113,11 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
     // The receipt binds the original input. Only the accepted transcript
     // and model work see the immutable expansion, never a later re-read.
     let effective = req.clone()
+    if !req.references.is_empty() {
+        let .Some(model) = reference_model else { return refusal("denied") }
+        if expansion.is_some() { return refusal("invalid") }
+        if authorize_references(mut db, state.view, model, mut effective)? is .Some(error) { return move error }
+    }
     if expansion is .Some(body) {
         if req.op != "send" || req.text.len() > 32_768 || body.trim().is_empty() { return refusal("invalid") }
         effective.text = body.clone()
@@ -123,9 +133,14 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
         if !reason.is_empty() { return agent.Reply { status: "invalid", message: reason.clone() } }
     }
     if decision != "ok" { return refusal(decision) }
-    if image_model is .Some(previous) && (state.view.model != previous.model ||
+    if expansion.is_some() {
+        for message in mut out { if message.role == "user" { message.reference_hidden = .Some(true) } }
+    }
+    if bound_model is .Some(previous) && (state.view.model != previous.model ||
         state.view.provider != previous.provider || state.view.zdr != previous.zdr) {
-        return agent.Reply { status: "conflict", message: "图片任务正在进行，请等任务结束后再切换模型或数据保留设置。" }
+        return agent.Reply { status: "conflict", message: if state.reference_start != 0 {
+            "会话引用正在使用，请等任务结束后再切换模型或数据保留设置。"
+        } else { "图片任务正在进行，请等任务结束后再切换模型或数据保留设置。" } }
     }
     if req.op == "delete" {
         delete_session_tx(mut db, req.session)?
@@ -218,7 +233,9 @@ priv fn valid_request_bounds(req: agent.Request) -> bool {
 pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", expansion: Option<str> = .None)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if !valid_request_bounds(req) { return refusal("invalid") }
+    if !req.references.is_empty() { return refusal("denied") }
     if !req.images.is_empty() && req.op != "send" { return refusal("invalid") }
+    if req.op == "session_preview" { return preview_session(mut store.db, req)? }
     if req.op == "usage" { return usage(mut store.db, req, now)? }
     if req.op == "prefs" { return get_prefs(mut store.db, req)? }
     if req.op == "set_prefs" {

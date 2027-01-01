@@ -182,7 +182,7 @@ pub fn poll_notice(mut w: Watcher, timeout_ms: i32 = 0) -> WatchEvent
 
 pub fn ask(req: agent.Request) -> agent.Reply
     needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock } {
-    let op = if req.images.is_empty() { "agent" } else { wire.IMAGE_SEND }
+    let op = wire.agent_operation(req)
     let r = call(am.Request { op, flow: .Some(req.clone()) })
     if r.flow is .Some(answer) { return answer.clone() }
     agent.Reply { status: r.status.clone(), message: r.message.clone() }

@@ -1,0 +1,170 @@
+namespace agentdb
+
+// Reuse search's small batches, scan budget and credential exclusions.
+// Leave space for provenance inside the prompt's 24 KiB tool excerpt.
+priv const REFERENCE_PAGE_BYTES: u64 = 21_000
+priv const REFERENCE_UNAVAILABLE: str = "来源会话已不可用，请重新选择或手动摘录。"
+
+priv fn reference_owner(v: agent.Session) -> bool {
+    v.seq != 0 && agent.reference_session(v) &&
+        !key_material(std.text.ascii_lower_str(v.id)) && !key_material(std.text.ascii_lower_str(v.branch)) &&
+        !key_material(std.text.ascii_lower_str(v.title))
+}
+
+priv fn reference_denied() -> agent.Reply {
+    agent.Reply { status: "denied", message: REFERENCE_UNAVAILABLE }
+}
+
+priv fn quoted_message(raw: str) -> Option<agent.Message> fails { bsqlite.Error } {
+    let m = decode<agent.Message>(raw)?
+    if (m.role != "user" && m.role != "assistant") || m.reference_hidden == .Some(true) ||
+        !m.calls.is_empty() || m.text.trim().is_empty() || key_material(std.text.ascii_lower_str(m.text)) {
+        return .None
+    }
+    .Some(move m)
+}
+
+// A cursor into a surrogate pair lands on that scalar's start. Never return
+// partial UTF-8 or depend on a potentially overflowing offset + limit.
+priv fn quoted_slice(m: agent.Message, start: u64, limit: u64) -> agent.ReferenceEntry {
+    let at = 0u64
+    let units = 0u64
+    while at < m.text.len() && units < start {
+        let d = std.text.decode_char(m.text, at)
+        let n = if d.c > 0xffff { 2u64 } else { 1u64 }
+        if units + n > start { break }
+        units += n
+        at += d.len
+    }
+    let first = at
+    let offset = units
+    while at < m.text.len() {
+        let d = std.text.decode_char(m.text, at)
+        let n = if d.c > 0xffff { 2u64 } else { 1u64 }
+        if units + n - offset > limit { break }
+        units += n
+        at += d.len
+    }
+    let entry = agent.ReferenceEntry {
+        seq: m.seq, role: m.role.clone(), text: m.text[first..at].clone()
+        offset, length: agent.reference_units(m.text)
+    }
+    while std.json.encode(entry).len() > REFERENCE_PAGE_BYTES {
+        let cut = entry.text.floor_char_boundary(entry.text.len() * 3 / 4)
+        entry.text = entry.text[0..cut].clone()
+    }
+    move entry
+}
+
+priv fn quoted_hit(m: agent.Message, words: [str]) -> Option<agent.ReferenceEntry> {
+    if words.len == 0 { return .Some(quoted_slice(m, 0, 1200)) }
+    let lower = std.text.lower(m.text)
+    for word in words { if !lower.contains(word) { return .None } }
+    let hit = lower.find(words[0]) catch { std.NotFound {} => return .None }
+    let at = agent.reference_units(lower[0..hit])
+    .Some(quoted_slice(m, at.saturating_sub(180), 720))
+}
+
+// Bounds are inclusive internally. The returned before cursor is exclusive,
+// even when a page contains no visible messages.
+priv fn scan_reference(mut db: bsqlite.Database, source: agent.Session, low: u64, high: u64,
+    ascending: bool, count: u64, words: [str]) -> agent.ReferencePage needs { std.sys.Fs } fails { bsqlite.Error } {
+    let page = agent.ReferencePage { session: source.id.clone(), branch: source.branch.clone(), title: source.title.clone() }
+    let floor = low
+    let upper = high
+    let scanned = 0u64
+    let raw_bytes = 0u64
+    let space = REFERENCE_PAGE_BYTES
+    let order = if ascending { "ASC" } else { "DESC" }
+    while floor <= upper && count != 0 {
+        let rows = db.query_params("""
+            SELECT h.seq,m.body FROM history h JOIN messages m ON h.sid=m.sid AND h.seq=m.seq
+            WHERE h.sid=? AND h.branch=? AND h.seq>=? AND h.seq<=? ORDER BY h.seq $order LIMIT ?
+            """, [text(source.id), text(source.branch), num(floor), num(upper), num(BATCH)])?
+        for i in 0..rows.len() {
+            let seq = integer(rows, i, 0)?
+            let raw = cell(rows, i, 1)?
+            if page.entries.len() >= count || scanned >= SCAN_LIMIT || raw_bytes >= SCAN_BYTES {
+                if !ascending { page.before = seq + 1 }
+                return move page
+            }
+            scanned += 1
+            raw_bytes += raw.len()
+            if ascending { floor = seq + 1 } else { upper = seq - 1 }
+            let .Some(m) = quoted_message(raw)? else { continue }
+            let .Some(entry) = quoted_hit(m, words) else { continue }
+            let bytes = std.json.encode(entry).len() + 1
+            if bytes > space {
+                if !ascending { page.before = seq + 1 }
+                return move page
+            }
+            space -= bytes
+            page.entries.push(move entry)
+        }
+        if rows.len() < BATCH { break }
+    }
+    move page
+}
+
+priv fn reference_query(mut db: bsqlite.Database, source: agent.Session, through: u64, q: agent.ReferenceQuery)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    if q.session != source.id || through == 0 || through > source.seq || !reference_owner(source) {
+        return reference_denied()
+    }
+    if q.limit == 0 || q.limit > 15 || q.query.len() > 512 || q.query.contains("\0") || q.entry > through ||
+        q.before > through + 1 || q.around > 3 || (q.entry == 0 && (q.offset != 0 || q.around != 0)) ||
+        (q.entry != 0 && (!q.query.is_empty() || q.before != 0)) {
+        return agent.Reply { status: "invalid", message: "请检查检索关键词、条目编号和读取范围。" }
+    }
+    if q.entry == 0 {
+        let words = Vec.new<str>()
+        let folded = std.text.lower(q.query.trim()).replace("\t", " ").replace("\n", " ").replace("\r", " ")
+        for word in folded.split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+        if words.len() > 16 || (!q.query.is_empty() && words.is_empty()) {
+            return agent.Reply { status: "invalid", message: "请输入 1 至 16 个检索关键词。" }
+        }
+        let upper = if q.before == 0 { through } else { q.before - 1 }
+        let page = scan_reference(mut db, source, 1, upper, false, q.limit, words.view_of())?
+        return agent.Reply { status: "ok", content: std.json.encode(page) }
+    }
+    let rows = db.query_params("""
+        SELECT m.body FROM history h JOIN messages m ON h.sid=m.sid AND h.seq=m.seq
+        WHERE h.sid=? AND h.branch=? AND h.seq=?
+        """, [text(source.id), text(source.branch), num(q.entry)])?
+    if rows.is_empty() { return reference_denied() }
+    let .Some(m) = quoted_message(cell(rows, 0, 0)?)? else { return reference_denied() }
+    let focus = quoted_slice(m, q.offset, 9000)
+    if focus.text.is_empty() { return agent.Reply { status: "invalid", message: "读取位置超出原文范围。" } }
+    let page = agent.ReferencePage { session: source.id.clone(), branch: source.branch.clone(), title: source.title.clone() }
+    let space = REFERENCE_PAGE_BYTES - std.json.encode(focus).len()
+    let older = scan_reference(mut db, source, 1, q.entry - 1, false, q.around, [])?
+    for e in older.entries {
+        let bytes = std.json.encode(e).len() + 1
+        if bytes > space { break }
+        space -= bytes
+        page.entries.insert(0, e.clone()) catch { std.NotFound {} => fail .Corrupt }
+    }
+    page.entries.push(move focus)
+    let later = scan_reference(mut db, source, q.entry + 1, through, true, q.around, [])?
+    for e in later.entries {
+        let bytes = std.json.encode(e).len() + 1
+        if bytes > space { break }
+        space -= bytes
+        page.entries.push(e.clone())
+    }
+    agent.Reply { status: "ok", content: std.json.encode(page) }
+}
+
+// Local human preview is independent of the model's per-input grant.
+priv fn preview_session(mut db: bsqlite.Database, req: agent.Request) -> agent.Reply
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if req.text.len() > 4096 || !agentcore.identifier(req.branch) { return refusal("invalid") }
+    let q = std.json.decode<agent.ReferenceQuery>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if !agentcore.identifier(q.session) || q.session == req.session { return reference_denied() }
+    if !req.session.is_empty() && (!agentcore.identifier(req.session) || !reference_owner(load(mut db, req.session)?.view)) {
+        return reference_denied()
+    }
+    let src = load(mut db, q.session)?
+    if req.branch != src.view.branch || !reference_owner(src.view) { return reference_denied() }
+    reference_query(mut db, src.view, src.view.seq, q)?
+}

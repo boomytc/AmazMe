@@ -815,8 +815,13 @@ priv fn restore_checkpoint(mut a: Assistant, req: agent.Request) -> agent.Reply
     }
 }
 
-priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .None) -> agent.Reply
+priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .None, reference_send: bool = false) -> agent.Reply
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
+    let reference_model = Option.None<agent.ModelSelection>
+    if !req.references.is_empty() {
+        if !reference_send || expansion.is_some() { return agent.Reply { status: "denied", message: REFERENCE_COMMAND_ERROR } }
+        if check_reference_submission(mut a, req, mut reference_model)? is .Some(reply) { return move reply }
+    }
     let image_selection = Option.None<agent.ModelSelection>
     if !req.images.is_empty() || req.op == "retry" {
         if check_image_submission(mut a, req, mut image_selection)? is .Some(reply) { return move reply }
@@ -865,7 +870,7 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
             vault.read_provider(prov).is_some() || vault.read_oauth(prov).is_some()
         }
         return agent.Reply {
-            status: "ok", configured: ready, image_inputs: true
+            status: "ok", configured: ready, image_inputs: true, session_references: true
             message: if ready { if prov == "deepseek" { agent.MODEL } else { prov } } else { "请先在设置中配置供应商凭据（或运行 ./start.sh auth）。" }
         }
     }
@@ -953,6 +958,7 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
                 if c.spec.name == cmd_name { break true }
             } else { false }
             if is_plugin_cmd {
+                if reference_send { return agent.Reply { status: "invalid", message: REFERENCE_COMMAND_ERROR } }
                 if !req.images.is_empty() { return agent.Reply { status: "invalid", message: IMAGE_COMMAND_ERROR } }
                 return handle_plugin_command_run(mut a, agent.Request {
                     op: "plugin_command_run", session: req.session.clone()
@@ -972,6 +978,9 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
         }
         // Run `input` hook (`continue` | `transform` | `handled`)
         let (action, next_text) = run_input_hook(mut a, req.session, req.text)?
+        if reference_send && (action == "handled" || (action == "transform" && next_text != req.text)) {
+            return agent.Reply { status: "conflict", message: "插件接管或更改了消息，未发送会话引用。请检查插件设置。" }
+        }
         if action == "handled" {
             if !req.images.is_empty() { return agent.Reply { status: "conflict", message: "插件已处理文字，图片未发送。请检查插件设置。" } }
             return agent.Reply { status: "ok", message: "handled_by_plugin" }
@@ -1004,7 +1013,9 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
             return agent.Reply { status: "conflict", message: "模型或数据保留设置已变化，请确认后重新发送图片。" }
         }
     }
-    let reply = if effective_req.op == "rewind" { restore_checkpoint(mut a, effective_req)? } else {
+    let reply = if reference_model is .Some(selection) {
+        agentdb.send_references(mut a.db, req, selection, wall())?
+    } else if effective_req.op == "rewind" { restore_checkpoint(mut a, effective_req)? } else {
         let root = if effective_req.op != "create" { "" }
             else if effective_req.folder.is_empty() && effective_req.expected == agent.CHAT_ONLY { agent.CHAT_ONLY }
             else { project.authorize(effective_req.folder, a.home) }
@@ -1199,11 +1210,20 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
     // 1. Model / compact dispatch: 4-layer ProviderRegistry + plugin hooks + native vs pi-compat routing!
     if w.kind == "model" || w.kind == "compact" {
         ensure_enabled_service_plugins(mut a)?
+        let referenced = has_references(w)
+        if referenced { ensure_session_plugins(mut a, w.session, w.folder)? }
         let (reg, _) = build_provider_registry(mut a)?
         let fallback_prov = default_provider_from_prefs(reg.prefs)
         let prov = providers.canonical_provider_id(if w.provider.is_empty() { fallback_prov } else { w.provider.clone() })
         let (contract, spec, allow_custom_https) = model_spec_from_registry(reg, prov, w.model)
         let with_images = has_local_images(w)
+        if referenced {
+            let reason = reference_route_error(a, w.session, contract, spec)
+            if !reason.is_empty() {
+                let _ = agentdb.complete(mut a.db, w, local_failure(reason), wall())?
+                return
+            }
+        }
         if with_images {
             let reason = image_route_error(a, w.session, contract, spec, w.zdr)
             if !reason.is_empty() {
@@ -1243,7 +1263,7 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
             system = norm.system
             for m in norm.messages {
                 turns.push(providers.TurnInput {
-                    role: m.role.clone(), text: m.text.clone(), reasoning: m.reasoning.clone()
+                    role: m.role.clone(), text: plugin_visible_text(m), reasoning: m.reasoning.clone()
                     call_id: m.call_id.clone(), calls: m.calls.clone()
                 })
             }
@@ -1258,6 +1278,15 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
                 }
             }
             tools = if w.root == agent.CHAT_ONLY { [] } else { effective_tools_for_session(a, w, names.view_of()) }
+            if referenced {
+                let route = reference_route_error(a, w.session, contract, spec)
+                let reason = if !route.is_empty() { route }
+                    else { bind_reference_tools(norm.messages.view_of(), mut system, mut turns, mut tools) }
+                if !reason.is_empty() {
+                    let _ = agentdb.complete(mut a.db, w, local_failure(reason), wall())?
+                    return
+                }
+            }
         }
 
         let eff_fast_mode = agent.requested_fast(w, contract.request_params.fast_mode)
@@ -1282,6 +1311,10 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
         // Route non-native APIs (`encoded.dispatch == "pi-compat"`) OR plugin custom-stream providers via PluginSupervisor!
         let custom_owner = a.plugins.provider_custom_stream.lookup(prov) ?? ""
         if encoded.dispatch == "pi-compat" || !custom_owner.is_empty() {
+            if referenced {
+                let _ = agentdb.complete(mut a.db, w, local_failure(REFERENCE_PROVIDER_ERROR), wall())?
+                return
+            }
             if with_images {
                 let _ = agentdb.complete(mut a.db, w, local_failure("图片无法交给插件转发，请切换到原生视觉模型。"), wall())?
                 return
@@ -1302,7 +1335,7 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
             return
         }
 
-        let final_body = if w.kind == "model" && !with_images {
+        let final_body = if w.kind == "model" && !with_images && !referenced {
             run_before_provider_request_hook(mut a, w, encoded.body)?
         } else {
             encoded.body
@@ -1328,6 +1361,13 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
             }
         }
         a.steps.push(move step)
+        return
+    }
+
+    // The database alone can resolve a placed mention. A plugin must never
+    // rewrite, override or receive its read, even when tool names collide.
+    if w.reference_call == .Some(true) {
+        let _ = agentdb.complete_reference(mut a.db, w, wall())?
         return
     }
 

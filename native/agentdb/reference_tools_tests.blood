@@ -1,0 +1,161 @@
+namespace agentdb
+
+priv fn ref_command() -> agent.Request {
+    let label = agent.reference_token("项目")
+    agent.Request {
+        op: "send", session: "to", id: "use", text: "$label 请核对"
+        references: [agent.SessionMention { target_sid: "from", branch: "main", title: "项目", end: label.len() }]
+    }
+}
+
+priv fn ref_call(name: str, id: str, q: agent.ReferenceQuery) -> agent.Result {
+    agent.Result {
+        calls: [agent.Call { name: name.clone(), id: id.clone(), arguments: std.json.encode(q) }]
+        usage_known: true, input: 10, output: 10
+    }
+}
+
+priv fn ref_fixture(mut d: Store) needs { std.sys.Fs } fails { bsqlite.Error } {
+    start_session(mut d, "to", "/to", "1:20")?
+    start_session(mut d, "from", "/from", "1:10")?
+    let _ = send(mut d, "from", "start", "原始问题")?
+    let first = take(mut d, "model")?
+    let _ = complete(mut d, first, answer("source-only-marker"), 10)?
+}
+
+test "only a placed local reference can open its exact branch and bounded message prefix" {
+    provide { std.sys.MemFs } {
+        let d = open("/reference-tool.db")?
+        defer close(move d)
+        ref_fixture(mut d)?
+        let cmd = ref_command()
+        assert request(mut d, cmd, 12)?.status == "denied"
+        let model = agent.ModelSelection {}
+        let ack = send_references(mut d, cmd, model, 13)?
+        assert ack.status == "ok"
+        assert send_references(mut d, cmd, model, 14)? == ack
+        assert request(mut d, agent.Request { op: "session_refs", session: "to" }, 15)?.content == "[]"
+        let w = take(mut d, "model")?
+        assert w.messages.len() == 1 && w.messages[0].references.len() == 1
+        let ref = w.messages[0].references[0]
+        assert ref.through > 0 && ref.origin.is_some()
+        assert !std.json.encode(w.messages).contains("source-only-marker")
+        let _ = send(mut d, "from", "later", "later-marker")?
+        let source = take(mut d, "model")?
+        assert complete(mut d, source, answer("newer-marker"), 17)?
+        let q = agent.ReferenceQuery { session: "from" }
+        assert complete(mut d, w, ref_call("session_recent", "ask", q), 18)?
+        let read = take(mut d, "tool")?
+        assert read.reference_call == .Some(true) && read.messages.is_empty()
+        let forged = read.clone()
+        forged.call = .Some(agent.Call { name: "session_recent", id: "ask", arguments: "{}" })
+        assert !complete_reference(mut d, forged, 19)?
+        assert complete_reference(mut d, read, 20)? && !complete_reference(mut d, read, 21)?
+        let second = take(mut d, "model")?
+        let tool = second.messages[2]
+        assert tool.role == "tool" && tool.tool_outcome == .Some(.Succeeded) && tool.reference_hidden == .Some(true)
+        assert tool.text.contains("source-only-marker") && !tool.text.contains("later-marker") && !tool.text.contains("newer-marker")
+        assert second.messages[0].references == w.messages[0].references
+        assert complete(mut d, second, answer("已核对"), 22)?
+        let shown = request(mut d, agent.Request { op: "show", session: "to" }, 23)?
+        assert shown.messages[0].references == w.messages[0].references && shown.messages[2].text == tool.text
+        let _ = send(mut d, "to", "new", cmd.text)?
+        let third = take(mut d, "model")?
+        for m in third.messages { assert m.references.is_empty() && !m.text.contains("source-only-marker") }
+        assert complete(mut d, third, ref_call("session_recent", "old", q), 24)?
+        let denied = take(mut d, "model")?
+        assert denied.messages[denied.messages.len()-1].text.contains("unavailable")
+    }
+}
+
+test "failed send leaves no user row, grant or command receipt" {
+    provide { std.sys.MemFs } {
+        let d = open("/reference-invalid.db")?
+        defer close(move d)
+        ref_fixture(mut d)?
+        let cmd = ref_command()
+        let model = agent.ModelSelection {}
+        cmd.references[0].end -= 1
+        assert send_references(mut d, cmd, model, 11)?.status == "invalid"
+        cmd = ref_command()
+        cmd.references[0].target_sid = "to"
+        assert send_references(mut d, cmd, model, 12)?.status == "denied"
+        cmd.references[0].target_sid = "missing"
+        assert send_references(mut d, cmd, model, 13)?.status == "denied"
+        cmd = ref_command()
+        cmd.references[0].branch = "wrong"
+        assert send_references(mut d, cmd, model, 14)?.status == "denied"
+        assert receipt(mut d, cmd)?.is_none() && claim(mut d, 15)?.is_none()
+        assert request(mut d, agent.Request { op: "show", session: "to" }, 16)?.messages.is_empty()
+        cmd = ref_command()
+        assert send_references(mut d, cmd, model, 17)?.status == "ok"
+    }
+}
+
+test "unselected, archived, switched or re-created sources never satisfy a tool read" {
+    provide { std.sys.MemFs } {
+        for op in ["archive", "fork", "delete", "legacy"] {
+            let d = open("/ref-$op.db")?
+            defer close(move d)
+            ref_fixture(mut d)?
+            let q = agent.ReferenceQuery { session: "from" }
+            if op == "legacy" {
+                start_session(mut d, "other")?
+                let old = agent.SessionRef { target_sid: "other" }
+                assert request(mut d, agent.Request {
+                    op: "add_session_ref", session: "to", id: "legacy", text: std.json.encode(old)
+                }, 11)?.status == "ok"
+                q.session = "other"
+            }
+            assert send_references(mut d, ref_command(), agent.ModelSelection {}, 12)?.status == "ok"
+            let w = take(mut d, "model")?
+            if op != "legacy" {
+                assert request(mut d, agent.Request {
+                    op: op.clone(), session: "from", id: "change", branch: if op == "fork" { "alt" } else { "" }
+                }, 13)?.status == "ok"
+            }
+            if op == "delete" {
+                start_session(mut d, "from", "/from", "1:10")?
+                let _ = send(mut d, "from", "start", "replacement")?
+                let source = take(mut d, "model")?
+                assert complete(mut d, source, answer("replacement"), 14)?
+            }
+            assert complete(mut d, w, ref_call("session_recent", "q", q), 15)?
+            let read = take(mut d, "tool")?
+            assert complete_reference(mut d, read, 16)?
+            let next = take(mut d, "model")?
+            assert next.messages[2].tool_outcome == .Some(.Failed)
+            assert !next.messages[2].text.contains("source-only-marker") && !next.messages[2].text.contains("replacement")
+        }
+    }
+}
+
+test "automatic retry keeps a placed grant, a queued follow-up or another run cannot inherit it" {
+    provide { std.sys.MemFs } {
+        for op in ["followup", "retry"] {
+            let d = open("/reference-lifetime-$op.db")?
+            defer close(move d)
+            ref_fixture(mut d)?
+            let cmd = ref_command()
+            assert send_references(mut d, cmd, agent.ModelSelection {}, 11)?.status == "ok"
+            let initial = take_at(mut d, 12)?
+            assert complete(mut d, initial, agent.Result {
+                failed: true, error_code: "rate_limit", detail: "繁忙", usage_known: true
+            }, 13)?
+            let retry = take_at(mut d, 1_013)?
+            assert retry.messages[0].references.len() == 1 && retry.messages[0].references == initial.messages[0].references
+            if op == "retry" {
+                assert complete(mut d, retry, agent.Result { failed: true, detail: "失败" }, 1_014)?
+                let other_run = agent.Request { op: "retry", id: "other", session: "to", expected: "use" }
+                assert request(mut d, other_run, 1_015)?.status == "conflict"
+                assert claim(mut d, 1_016)?.is_none()
+            } else {
+                let later = agent.Request { op: "followup", id: "later", session: "to", expected: "use", text: "新的问题" }
+                assert request(mut d, later, 1_014)?.status == "ok"
+                assert complete(mut d, retry, answer("已完成"), 1_015)?
+                let next = take_at(mut d, 1_016)?
+                for m in next.messages { assert m.references.is_empty() }
+            }
+        }
+    }
+}

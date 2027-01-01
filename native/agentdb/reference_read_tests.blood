@@ -1,0 +1,73 @@
+namespace agentdb
+
+priv fn read_page(mut d: Store, q: agent.ReferenceQuery, dest: str = "", branch: str = "main")
+    -> agent.ReferencePage needs { std.sys.Fs } fails { bsqlite.Error } {
+    let reply = request(mut d, agent.Request {
+        op: "session_preview", session: dest.clone(), branch: branch.clone(), text: std.json.encode(q)
+    }, 30)?
+    if reply.status != "ok" { fail .Mismatch }
+    decode<agent.ReferencePage>(reply.content)?
+}
+
+test "local preview pages visible words only and never establishes a grant" {
+    provide { std.sys.MemFs } {
+        let d = open("/references.db")?
+        defer close(move d)
+        start_session(mut d, "from", "/first")?
+        start_session(mut d, "to", "/second")?
+        let _ = send(mut d, "from", "r", "上次的结论 NEEDLE")?
+        let w = take(mut d, "model")?
+        let call = tool_request("read", "f")
+        call.text = "private progress"
+        assert complete(mut d, w, call, 3)?
+        let rd = take(mut d, "tool")?
+        assert complete(mut d, rd, agent.Result { text: "private tool output" }, 4)?
+        let next = take(mut d, "model")?
+        let final = answer("说明：😺")
+        final.reasoning = "private reasoning"
+        assert complete(mut d, next, final, 5)?
+        let _ = send(mut d, "from", "key", "Authorization: Bearer private")?
+        let last = take(mut d, "model")?
+        assert complete(mut d, last, answer("收到"), 6)?
+        let q = agent.ReferenceQuery { session: "from", limit: 1 }
+        let a = read_page(mut d, q)?
+        assert a.entries.len() == 1 && a.entries[0].text == "收到" && a.before > 0
+        q.before = a.before
+        let b = read_page(mut d, q, "to")?
+        assert b.entries.len() == 1 && b.entries[0].text == "说明：😺" && b.before > 0
+        let full = read_page(mut d, agent.ReferenceQuery { session: "from" })?
+        assert full.entries.len() == 3 && !std.json.encode(full).contains("private")
+        let search = read_page(mut d, agent.ReferenceQuery { session: "from", query: "needle 结论" })?
+        assert search.entries.len() == 1 && search.entries[0].role == "user"
+        let focus = read_page(mut d, agent.ReferenceQuery {
+            session: "from", entry: b.entries[0].seq, offset: 4, around: 1
+        })?
+        assert focus.entries.len() == 3 && focus.entries[1].text == "😺"
+        assert focus.entries[1].offset == 3 && focus.entries[1].length == 5
+        assert request(mut d, agent.Request { op: "session_recent", session: "to", expected: "from" }, 7)?.status == "denied"
+        assert request(mut d, agent.Request { op: "session_refs", session: "to" }, 8)?.content == "[]"
+        let preview = agent.Request { op: "session_preview", session: "to", branch: "main", text: std.json.encode(q) }
+        preview.session = "from"
+        assert request(mut d, preview, 9)?.status == "denied"
+        preview.session = "to"
+        assert request(mut d, agent.Request { op: "fork", session: "from", branch: "new", id: "fork" }, 10)?.status == "ok"
+        assert request(mut d, preview, 11)?.status == "denied"
+        preview.branch = "new"
+        assert request(mut d, agent.Request { op: "archive", session: "from", id: "archive" }, 12)?.status == "ok"
+        assert request(mut d, preview, 13)?.status == "denied"
+    }
+}
+
+test "precise source read is bounded, scalar-safe and skips expanded or interrupted text" {
+    let text = std.text.repeat("😺猫", 4500)
+    let m = agent.Message { role: "assistant", seq: 4, text: text.clone() }
+    let start = quoted_slice(m, 0, 9000)
+    assert start.offset == 0 && start.length == 13_500 && std.json.encode(start).len() <= REFERENCE_PAGE_BYTES
+    let offset = agent.reference_units(start.text)
+    let next = quoted_slice(m, offset, 9000)
+    assert next.offset == offset && text.starts_with("${start.text}${next.text}")
+    m.reference_hidden = .Some(true)
+    assert quoted_message(std.json.encode(m))?.is_none()
+    m.role = "user"
+    assert quoted_message(std.json.encode(m))?.is_none()
+}

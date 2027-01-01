@@ -7,6 +7,7 @@ priv fn bind_run(mut s: State, run: str, retry: bool = false) {
     s.view.steps.clear()
     s.view.steps_run = ""
     if !retry { s.image_start = 0 }
+    s.reference_start = 0
 }
 
 priv fn step_title(value: str) -> bool {

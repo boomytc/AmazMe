@@ -39,6 +39,7 @@ pub struct Request {
     /// The desktop sends references by digest without source paths or image data.
     @std.Json(omit_empty)
     pub images: Vec<ImageAttachment> = []
+    @std.Json(omit_empty) pub references: Vec<SessionMention> = []
     pub tasks: Vec<Task> = []
     pub parallel: u64 = 0
     pub change: u64 = 0
@@ -83,12 +84,15 @@ pub struct Message {
     pub text: str = ""
     @std.Json(omit_empty)
     pub images: Vec<ImageAttachment> = []
+    @std.Json(omit_empty) pub references: Vec<SessionMention> = []
     pub run: str = ""
     pub call_id: str = ""
     pub calls: Vec<Call> = []
     pub reasoning: str = ""
     pub keep_from: u64 = 0
     @std.Json(omit_empty: true) pub tool_outcome: Option<ToolOutcome> = .None
+    // Exclude partial answers and internally expanded text from other sessions.
+    @std.Json(omit_empty: true) pub reference_hidden: Option<bool> = .None
 }
 
 // A page may cut a call group in half. Never use another run, a later
@@ -177,6 +181,7 @@ pub struct ReplyStamp {
 @derive(std.Json, Eq)
 pub struct Reply {
     pub image_inputs: bool = false
+    pub session_references: bool = false
     pub stamps: Vec<ReplyStamp> = []
     pub usage: Option<Usage> = .None
     pub usage_detail: Option<UsageDetail> = .None
@@ -208,6 +213,7 @@ pub struct Reply {
 
 @derive(std.Json, Eq)
 pub struct Work {
+    @std.Json(omit_empty: true) pub reference_call: Option<bool> = .None
     pub revision: Option<str> = .None
     pub checkout: Option<Checkout> = .None
     pub isolation: str = ""

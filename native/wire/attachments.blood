@@ -3,6 +3,12 @@ namespace wire
 // Older services ignore unknown JSON fields. They must reject a send
 // containing images even if the service changed after capability discovery.
 pub const IMAGE_SEND: str = "agent_images"
+pub const REFERENCE_SEND: str = "agent_references"
+
+pub fn agent_operation(req: agent.Request) -> str {
+    if !req.references.is_empty() { return REFERENCE_SEND }
+    if !req.images.is_empty() { IMAGE_SEND } else { "agent" }
+}
 
 // The caller supplies the already selected profile and a content digest,
 // never an absolute source path or a relative filename from a message.

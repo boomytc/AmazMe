@@ -1,0 +1,22 @@
+namespace agent
+
+test "visible reference tokens use byte ranges while quoted text uses UTF-16 offsets" {
+    assert reference_units("A😺中") == 4
+    assert reference_token(" \n项目\t说明 ") == "@项目说明"
+    assert reference_token(" \n") == "@新会话"
+    let label = reference_token("测试")
+    let text = "参考 $label 的结论"
+    let r = SessionMention {
+        target_sid: "old", branch: "main", title: "测试", start: "参考 ".len(), end: "参考 ".len() + label.len()
+    }
+    assert reference_request_error(text, [r.clone()]).is_empty()
+    assert !reference_request_error("参考 @手写 的结论", [r.clone()]).is_empty()
+    assert !reference_request_error(text, [r.clone(), r.clone()]).is_empty()
+    r.through = 45
+    assert !reference_request_error(text, [r.clone()]).is_empty()
+    r.through = 0
+    r.start = 2
+    assert !reference_request_error(text, [r.clone()]).is_empty()
+    r.end = std.u64.MAX
+    assert !reference_request_error(text, [r]).is_empty()
+}

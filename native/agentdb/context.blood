@@ -26,8 +26,9 @@ priv fn tool_excerpt(mut m: agent.Message, limit: u64) {
     m.text = agent.truncate_tool_output(m.text, limit, true)
 }
 
-priv fn as_input(mut m: agent.Message, image_start: u64 = 0) {
+priv fn as_input(mut m: agent.Message, image_start: u64 = 0, reference_start: u64 = 0) {
     if image_start == 0 || m.seq != image_start || m.role != "user" { m.images.clear() }
+    project_reference(mut m, reference_start)
     if m.role == "dispatch" || m.role == "proposal" { m.role = "assistant" }
     if m.role == "guidance" { m.role = "user" }
     if m.role == "summary" {
@@ -38,7 +39,7 @@ priv fn as_input(mut m: agent.Message, image_start: u64 = 0) {
 
 // Read backwards only until the latest manual summary or the first overflow.
 // Complete the oldest tool group even if it straddles a database page.
-priv fn read_window(mut db: bsqlite.Database, v: agent.Session, image_start: u64)
+priv fn read_window(mut db: bsqlite.Database, v: agent.Session, image_start: u64, reference_start: u64)
     -> Window needs { std.sys.Fs } fails { bsqlite.Error } {
     let w = Window {}
     let before = 0u64
@@ -54,7 +55,7 @@ priv fn read_window(mut db: bsqlite.Database, v: agent.Session, image_start: u64
             let keep_from = if summary { m.keep_from } else { 0u64 }
             let summary_seq = m.seq
             let tool = m.role == "tool"
-            as_input(mut m, image_start)
+            as_input(mut m, image_start, reference_start)
             if tool && m.text.len() > TOOL_LIMIT {
                 w.shortened = true
                 tool_excerpt(mut m, TOOL_LIMIT)
@@ -68,7 +69,7 @@ priv fn read_window(mut db: bsqlite.Database, v: agent.Session, image_start: u64
                     let km = decode<agent.Message>(cell(kept_rows, ki, 0)?)?
                     if km.role == "interrupted" || km.role == "summary" { continue }
                     let ktool = km.role == "tool"
-                    as_input(mut km, image_start)
+                    as_input(mut km, image_start, reference_start)
                     if ktool && km.text.len() > TOOL_LIMIT {
                         w.shortened = true
                         tool_excerpt(mut km, TOOL_LIMIT)
@@ -127,7 +128,7 @@ priv fn anchors(mut db: bsqlite.Database, s: agentcore.State)
         if bytes > agentcore.CONTEXT_BYTES { return [] }
         let m = decode<agent.Message>(raw)?
         if m.role != "user" { fail .Corrupt }
-        as_input(mut m, s.image_start)
+        as_input(mut m, s.image_start, s.reference_start)
         required.push(move m)
     }
     move required
@@ -332,6 +333,7 @@ priv fn build_compact_plan(mut db: bsqlite.Database, s: agentcore.State, pre_ove
         let m = decode<agent.Message>(cell(rows, i, 0)?)?
         if m.role == "interrupted" || m.role == "summary" { continue }
         m.images.clear()
+        project_reference(mut m, 0)
         total_bytes += std.json.encode(m).len() + 1
         if m.role == "user" { turn_starts.push(all.len()) }
         all.push(move m)
@@ -414,7 +416,7 @@ pub fn image_target(mut store: Store, sid: str) -> Option<(agent.Session, Vec<ag
 
 priv fn context(mut db: bsqlite.Database, mut s: agentcore.State)
     -> Vec<agent.Message> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let w = read_window(mut db, s.view, s.image_start)?
+    let w = read_window(mut db, s.view, s.image_start, s.reference_start)?
     let list = Vec.new<agent.Message>()
     s.view.context_bytes = 0
     s.view.context_note = ""
@@ -435,6 +437,12 @@ priv fn context(mut db: bsqlite.Database, mut s: agentcore.State)
         for i in 0..w.reverse.len() { list.push(w.reverse[w.reverse.len()-1-i].clone()) }
     }
     if list.is_empty() || list[0].role != "user" { return [] }
+    if s.reference_start != 0 && !(for m in list {
+        if m.seq == s.reference_start && m.role == "user" && !m.references.is_empty() { break true }
+    } else { false }) {
+        s.view.context_note = "本次会话引用未能保留，请重新选择后发送。"
+        return []
+    }
     if s.image_start != 0 && !(for m in list {
         if m.seq == s.image_start && m.role == "user" && !m.images.is_empty() { break true }
     } else { false }) {

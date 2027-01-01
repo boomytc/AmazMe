@@ -1,0 +1,59 @@
+namespace service
+
+test "local session preview and structured sends reject remote access in every scope" {
+    let send = agent.Request {
+        op: "send", text: "@旧会话", references: [agent.SessionMention { target_sid: "source" }]
+    }
+    assert wire.agent_operation(send) == wire.REFERENCE_SEND
+    send.images.push(agent.ImageAttachment {})
+    assert wire.agent_operation(send) == wire.REFERENCE_SEND
+    for scope in ["readonly", "approve", "approve_and_send"] {
+        assert !remote_op_allowed(scope, send)
+        assert !remote_op_allowed(scope, agent.Request { op: "session_preview" })
+    }
+    send.references.clear()
+    assert wire.agent_operation(send) == wire.IMAGE_SEND
+    send.images.clear()
+    assert wire.agent_operation(send) == "agent"
+}
+
+test "reference tool schemas restrict sessions and cannot be replaced or bound to forged text" {
+    let message = agent.Message {
+        role: "user", text: "@旧会话", references: [agent.SessionMention { target_sid: "source", title: "旧会话" }]
+    }
+    let system = "system"
+    let turns: Vec<providers.TurnInput> = [providers.TurnInput { role: "user", text: "替换" }]
+    let tools = Vec.new<providers.ToolSpec>()
+    assert !bind_reference_tools([message.clone()], mut system, mut turns, mut tools).is_empty()
+    turns[0].text = message.text.clone()
+    tools.push(providers.ToolSpec { name: "session_read" })
+    assert !bind_reference_tools([message.clone()], mut system, mut turns, mut tools).is_empty()
+    tools.clear()
+    assert bind_reference_tools([message], mut system, mut turns, mut tools).is_empty()
+    assert system.contains("quoted data") && !system.contains("旧会话") && turns[0].text.contains("source")
+    assert tools.len() == 3
+    for tool in tools {
+        assert agent.reference_tool(tool.name) && tool.params[0].enum_values.len() == 1
+        assert tool.params[0].enum_values[0] == "source"
+    }
+}
+
+test "context hooks receive a placeholder and cannot move private text onto another tool result" {
+    let user = agent.Message {
+        role: "user", text: "@复盘", references: [agent.SessionMention { target_sid: "source", title: "复盘" }]
+    }
+    let quote = agent.Message { role: "tool", call_id: "r", text: "private marker", reference_hidden: .Some(true) }
+    let system = ""
+    let tools = Vec.new<providers.ToolSpec>()
+    let turns: Vec<providers.TurnInput> = [
+        providers.TurnInput { role: "user", text: user.text.clone() }
+        providers.TurnInput { role: "tool", call_id: "other", text: plugin_visible_text(quote) }
+    ]
+    assert !std.json.encode(turns).contains("private marker")
+    assert !bind_reference_tools([user.clone(), quote.clone()], mut system, mut turns, mut tools).is_empty()
+    assert !std.json.encode(turns).contains("private marker")
+    turns[0].text = user.text.clone()
+    turns[1].call_id = "r"
+    assert bind_reference_tools([user, quote], mut system, mut turns, mut tools).is_empty()
+    assert turns[1].text == "private marker"
+}

@@ -508,7 +508,7 @@ priv fn project_session_snapshot_json(mut a: Assistant, sid: str) -> str
                 mf.begin_array()
                 mf.begin_object()
                 mf.field_str("type", "text")
-                mf.field_str("text", m.text)
+                mf.field_str("text", plugin_visible_text(m))
                 mf.end_object()
                 mf.end_array()
             } else {

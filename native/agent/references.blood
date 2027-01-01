@@ -1,0 +1,92 @@
+namespace agent
+
+// A title in the editor is a label. Only a locally selected, in-range
+// mention may be bound to a source branch when the message is accepted.
+pub const MAX_SEND_REFERENCES: u64 = 8
+
+@derive(std.Json, Eq)
+pub struct SessionMention {
+    pub target_sid: str = ""
+    pub branch: str = ""
+    pub title: str = ""
+    pub start: u64 = 0
+    pub end: u64 = 0
+    // Set by the store. Future messages in the source are outside this grant.
+    pub through: u64 = 0
+    @std.Json(omit_empty: true) pub origin: Option<u64> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct ReferenceQuery {
+    pub session: str = ""
+    pub query: str = ""
+    pub before: u64 = 0
+    pub limit: u64 = 8
+    pub entry: u64 = 0
+    pub offset: u64 = 0
+    pub around: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct ReferenceEntry {
+    pub seq: u64 = 0
+    pub role: str = ""
+    pub text: str = ""
+    // Offsets inside an entry use UTF-16 units, unlike the UTF-8 editor.
+    pub offset: u64 = 0
+    pub length: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct ReferencePage {
+    pub session: str = ""
+    pub branch: str = ""
+    pub title: str = ""
+    pub entries: Vec<ReferenceEntry> = []
+    pub before: u64 = 0
+}
+
+pub fn reference_units(text: str) -> u64 {
+    let n = 0u64
+    for cp in std.text.chars(text) { n += if cp > 0xffff { 2u64 } else { 1u64 } }
+    n
+}
+
+pub fn reference_tool(name: str) -> bool {
+    name == "session_recent" || name == "session_search" || name == "session_read"
+}
+
+pub fn reference_session(c: Session) -> bool {
+    !c.id.is_empty() && !c.archived && !c.readonly && !c.review && c.parent.is_empty() && c.origin.is_empty() &&
+        !c.id.starts_with("member-") && !c.id.starts_with("am-author-")
+}
+
+pub fn reference_token(title: str) -> str {
+    let label = ""
+    for cp in std.text.chars(title.trim()) {
+        if cp < 32 || (cp >= 127 && cp <= 159) || cp == 0x061c || cp == 0x200e || cp == 0x200f ||
+            (cp >= 0x2028 && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069) || cp == 0xfeff { continue }
+        if label.len() >= 120 { label.push("…"); break }
+        label.push_char(cp)
+    }
+    if label.is_empty() { "@新会话" } else { "@$label" }
+}
+
+pub fn reference_request_error(text: str, references: [SessionMention]) -> str {
+    if references.len > MAX_SEND_REFERENCES { return "每次最多引用 8 个会话，请分开发送。" }
+    let last = 0u64
+    for i in 0..references.len {
+        let r = references[i]
+        if r.target_sid.is_empty() || r.branch.is_empty() || r.target_sid.len() > 96 || r.branch.len() > 96 ||
+            r.title.len() > 512 || r.through != 0 || r.origin.is_some() || r.start < last || r.start >= r.end || r.end > text.len() ||
+            !text.is_char_boundary(r.start) || !text.is_char_boundary(r.end) ||
+            text[r.start..r.end] != reference_token(r.title) {
+            return "会话引用已变化，请移除后重新选择。"
+        }
+        for j in 0..i {
+            if references[j].target_sid == r.target_sid { return "请移除重复的会话引用。" }
+        }
+        last = r.end
+    }
+    ""
+}

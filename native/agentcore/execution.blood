@@ -100,6 +100,7 @@ pub fn claim(mut s: State, move messages: Vec<agent.Message>, now: u64, mut out:
         let allowed = match scope {
             "read" => s.next == "tool"
             "plugin" => !s.view.readonly && s.next == "tool"
+            "reference" => !s.view.readonly && !s.view.review && s.next == "tool"
             "write" => !s.view.readonly && (s.next == "prepare" || (s.next == "tool" && !c.seal.is_empty() &&
                 s.view.pending == .Some(c.clone())))
             _ => false
@@ -109,6 +110,7 @@ pub fn claim(mut s: State, move messages: Vec<agent.Message>, now: u64, mut out:
             return .None
         }
         w.call = .Some(c.clone())
+        if scope == "reference" { w.reference_call = .Some(true) }
         s.view.phase = if s.next == "prepare" { "preparing" } else { "executing" }
     }
     .Some(move w)
@@ -211,7 +213,7 @@ priv fn model_answer(mut s: State, r: agent.Result, now: u64, mut out: Vec<agent
                 if !partial_text.trim().is_empty() && partial_text.len() <= PREVIEW_BYTES &&
                     partial_reasoning.len() <= PREVIEW_BYTES {
                     emit(mut s, mut out, agent.Message {
-                        role: "assistant", text: partial_text, reasoning: partial_reasoning
+                        role: "assistant", text: partial_text, reasoning: partial_reasoning, reference_hidden: .Some(true)
                     })
                 }
                 emit(mut s, mut out, agent.Message {
@@ -366,7 +368,7 @@ pub fn complete(mut s: State, w: agent.Work, r: agent.Result, now: u64, mut out:
             (.Unconfirmed, "Tool output too large. Request a narrower range.")
         } else { (.Succeeded, r.text.clone()) }
         if writing(s) { invalidate(mut s) }
-        if s.next == "tool" && outcome == .Succeeded {
+        if s.next == "tool" && outcome == .Succeeded && access_for(s, s.calls[s.cursor].name) != "reference" {
             remember_result(mut s, result, r.seal)
         }
         report_tool(mut s, mut out, outcome, result)
