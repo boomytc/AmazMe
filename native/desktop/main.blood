@@ -49,7 +49,7 @@ priv fn window_spec(s: State) -> ui.app.WindowSpec {
 priv fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, effective_window_title(s), window_spec(s))
     let tick_ms = if s.icon_editor.picker.is_some() { 16 }
-        else if s.busy || (s.side_search.pending.is_some() && right_pane_shown(s, s.conversation.viewport) && s.online) || s.safety.wait_until != 0 { 24 }
+        else if s.media_preview.work.waiting || importing_images(s.media_preview) || s.busy || (s.side_search.pending.is_some() && right_pane_shown(s, s.conversation.viewport) && s.online) || s.safety.wait_until != 0 { 24 }
         else if running(s) { 100 }
         else { 350 }
     sh.every("service", std.time.millis(tick_ms), Msg.Tick)
@@ -60,18 +60,6 @@ priv fn load_book(file: str) -> Option<Book> needs { std.sys.Fs } {
     let data = std.sys.Fs.read_regular_bounded_nofollow(file, BOOK_LIMIT) catch { std.sys.IoError { .. } => return .None }
     let book = std.json.decode<Book>(data.to_str() catch { std.Malformed { .. } => return .None }) catch { std.json.Bad { .. } => return .None }
     .Some(move book)
-}
-
-priv fn save_attachment_bytes(file: str, hash: str, bytes: [u8]) -> bool needs { std.sys.Fs } {
-    let dir = std.path.parent(file) catch { std.NotFound {} => return false }
-    let att_dir = "$dir/attachments"
-    std.sys.Fs.make_dir_all(att_dir) catch { std.sys.IoError { .. } => return false }
-    let dest = "$att_dir/$hash"
-    if std.sys.Fs.exists(dest) ?? false { return true }
-    let staged = std.sys.AtomicFile.create(dest, 0o600) catch { std.sys.IoError { .. } => return false }
-    staged.write_all(bytes) catch { std.sys.IoError { .. } => { staged.abort(); return false } }
-    staged.commit() catch { std.sys.IoError { .. } => return false }
-    true
 }
 
 // AppKit can leave an active application without a key window when a modal panel closes.
@@ -106,33 +94,13 @@ priv fn take_actions(file: str, mut s: State, mut runner: ui.app.Runner<ui.app.M
         s.media_preview.picking_image = false
         let paths = ui.desktop.open_files(ui.desktop.OpenFileOptions {
             title: .Some("选择图片附件"), prompt: .Some("附带"), can_choose_files: true, can_choose_directories: false
+            directory: if s.book.folder.is_empty() { .None } else { .Some(s.book.folder.clone()) }
+            allows_multiple: true, allowed_extensions: ["png", "jpg", "jpeg", "gif", "webp"]
         }) catch { ui.desktop.Error.Unsupported | ui.desktop.Error.Failed { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.InvalidUrl { .. } => { s.notice = "无法打开图片选择器。"; .None } }
         finish_file_pick(mut s.file_picker, paths)
-        if paths is .Some(items) && !items.is_empty() {
-            let src = items[0]
-            let data = std.sys.Fs.read_regular_bounded_nofollow(src, 20_971_520) catch {
-                std.sys.IoError { .. } => { s.notice = "读取图片失败或超过 20 MiB 上限。"; std.bytes.Bytes.new() }
-            }
-            if data.len() > 0 {
-                let (mime, w, h) = parse_image_header(data.view_of())
-                if mime.is_empty() {
-                    s.notice = "仅支持 PNG / JPEG / GIF / WebP 图片。"
-                } else {
-                    let hash = std.enc.hex_32(std.crypto.sha256(data.view_of()))
-                    let name = std.path.file_name(src) ?? "image"
-                    if !save_attachment_bytes(file, hash, data.view_of()) {
-                        s.notice = "无法写入本地附件缓存目录。"
-                    } else {
-                        let att = agent.ImageAttachment { hash: hash.clone(), mime, name, bytes: data.len(), width: w, height: h }
-                        if add_media_item(mut s.media_preview, att) && !s.book.session.is_empty() {
-                            enqueue_control_rpc(mut s, agent.Request {
-                                op: "attach_image", id: next_control_id(mut s, "img")
-                                session: s.book.session.clone(), text: std.json.encode(att)
-                            })
-                        }
-                    }
-                }
-            }
+        if !s.file_picker.cancelled {
+            let selected = std.mem.take(mut s.file_picker.last_paths)
+            queue_image_files(mut s, move selected)
         }
         s.focus_on_open = true
         refocus_after_panel(mut runner)
@@ -402,7 +370,8 @@ priv fn voice_worker(cmds: std.sync.Channel<VoiceCmd>, events: std.sync.Channel<
 
 priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, responses: std.sync.Channel<Response>,
     signals: std.sync.Channel<WatchSignal>, writes: std.sync.Channel<KeyWrite>, saved: std.sync.Channel<KeyOutcome>,
-    voice_cmds: std.sync.Channel<VoiceCmd>, voice_events: std.sync.Channel<VoiceEvent>) -> u8
+    voice_cmds: std.sync.Channel<VoiceCmd>, voice_events: std.sync.Channel<VoiceEvent>,
+    images: std.sync.Channel<ImageJob>, pixels: std.sync.Channel<ImageResult>) -> u8
     needs { DisplayHost, IconHost, ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs, std.sys.ProcSys, std.sys.Clock } {
     let runner = ui.app.Runner.open<ui.app.Main, Msg>()
     defer runner.close()
@@ -433,6 +402,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         refresh_pick(mut s, mut runner)
         reveal_pending(mut s.pending_reveal, mut runner)
         take_actions(file, mut s, mut runner)
+        image_pump(mut s, mut runner, images, pixels)
         if runner.window(ui.app.MAIN) is .Some(info) {
             if info.h != s.conversation.viewport_h { s.conversation.viewport_h = info.h }
             if info.w != s.conversation.viewport { rebuild_feed(mut s, info.w); runner.invalidate_all() }
@@ -539,6 +509,10 @@ priv fn live(mut s: State, file: str) -> u8
     let saved = std.sync.Channel.new<KeyOutcome>(1)
     let voice_cmds = std.sync.Channel.new<VoiceCmd>(4)
     let voice_events = std.sync.Channel.new<VoiceEvent>(16)
+    let images = std.sync.Channel.new<ImageJob>(1)
+    let pixels = std.sync.Channel.new<ImageResult>(1)
+    defer images.release()
+    defer pixels.release()
     defer voice_cmds.release()
     defer voice_events.release()
     defer writes.release()
@@ -547,12 +521,14 @@ priv fn live(mut s: State, file: str) -> u8
     defer signals.release()
     defer requests.release()
     defer responses.release()
+    let home = s.controls.storage_path.clone()
     scope {
+        let image_task = fork { image_worker(home, images, pixels) }
         let job = fork { worker(requests, responses) }
         let watcher = fork { watch_worker(stop_watch, signals) }
         let keys = fork { key_worker(writes, saved) }
         let voice_task = fork { voice_worker(voice_cmds, voice_events) }
-        let result = pump(mut s, file, requests, responses, signals, writes, saved, voice_cmds, voice_events)
+        let result = pump(mut s, file, requests, responses, signals, writes, saved, voice_cmds, voice_events, images, pixels)
         if s.gateway.enabled && s.gateway.port != 0 && !s.gateway.admin_token.is_empty() {
             let _ = boot.gateway_admin(boot.AdminReq {
                 port: s.gateway.port, admin_token: s.gateway.admin_token.clone()
@@ -561,6 +537,9 @@ priv fn live(mut s: State, file: str) -> u8
             s.gateway.enabled = false
         }
         reap_children(mut s.children)
+        images.close()
+        pixels.close()
+        image_task.cancel()
         voice_cmds.close()
         voice_events.close()
         voice_task.cancel()

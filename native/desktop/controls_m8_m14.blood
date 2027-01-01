@@ -82,11 +82,6 @@ priv enum ControlAction {
     // Right Sidebar Inline Git
     RefreshRightGit
     PickImage
-    RemoveMedia { hash: str }
-    OpenLightbox { index: u64 }
-    CloseLightbox
-    ZoomLightbox { delta: i64 }
-    StepLightbox { delta: i64 }
     // M13 Offline Voice Input Controls
     ToggleVoice
     CancelVoice
@@ -1949,20 +1944,8 @@ priv fn control_action(mut s: State, action: ControlAction) {
             }
         }
         .PickImage => {
-            if begin_file_pick(mut s.file_picker, "single_file") {
+            if may_import_images(s) && !importing_images(s.media_preview) && begin_file_pick(mut s.file_picker, "multi_file") {
                 s.media_preview.picking_image = true
-            }
-        }
-        .RemoveMedia { hash } => remove_media_item(mut s.media_preview, hash)
-        .OpenLightbox { index } => open_lightbox(mut s.media_preview, index)
-        .CloseLightbox => s.media_preview.lightbox_index = .None
-        .ZoomLightbox { delta } => step_lightbox_zoom(mut s.media_preview, delta)
-        .StepLightbox { delta } => {
-            if s.media_preview.lightbox_index is .Some(cur) && !s.media_preview.items.is_empty() {
-                let n = s.media_preview.items.len().to_i64()
-                let next = (cur.to_i64() + delta + n) % n
-                s.media_preview.lightbox_index = .Some(next.to_u64())
-                s.media_preview.zoom_pct = 100
             }
         }
         .ToggleVoice => {
@@ -2620,7 +2603,7 @@ priv fn native_strip_height(s: State, width: f32, height: f32) -> f32 {
     if completing(s) { return total }
     if running_tasks_count(s) > 0 && s.conversation.feed.task_y.is_none() && !activity_visible(s, width) { total += 24.0 + gap }
     if show_quick_replies(s, width) && !compact_replies(s, width) { total += REPLY_HEIGHT + gap }
-    if !s.media_preview.items.is_empty() { total += 40.0 + gap }
+    if has_draft_images(s.media_preview) { total += MEDIA_HEIGHT + gap }
     total
 }
 
@@ -2712,7 +2695,7 @@ priv fn composer_inline_strips(s: State, mut v: ui.View<Msg>, t: bloodlineui.The
     running_tasks_trigger_view(s, mut v, t)
     if s.conversation.view is .Some(c) && dock_request(s, c) { attention_row(s, mut v, t, c) }
     if !compact_replies(s, v.width()) { reply_dock_view(s, mut v, t) }
-    media_preview_strip(s.media_preview, mut v, t)
+    media_preview_strip(s, mut v, t)
     voice_bar_view(s, s.voice, mut v, t)
 }
 

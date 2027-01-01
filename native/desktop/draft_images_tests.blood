@@ -1,0 +1,247 @@
+namespace desktop
+
+priv fn draft_image_fixture(token: str) -> agent.ImageAttachment {
+    agent.ImageAttachment { hash: std.text.repeat(token, 64), name: "$token.png", bytes: 128, width: 2, height: 3 }
+}
+
+priv fn stage_image_send(mut s: State, id: str) {
+    act(mut s, .Start)
+    let .Some(req) = std.mem.replace(mut s.conversation.plan, .None) else { assert false; return }
+    assert req.op == "send" && !req.images.is_empty() && req.images == s.media_preview.items
+    submit_agent(mut s, move req, id, "created", "create")
+    assert s.book.outgoing.is_some() && chat_request(s, 0).is_none()
+    s.dirty = false
+}
+
+test "an image-only draft survives disk, navigation, intent and mode changes until removal or explicit clear" {
+    provide { std.sys.MemFs } {
+        let a = draft_image_fixture("a")
+        let b = draft_image_fixture("b")
+        let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "done" })
+        assert add_draft_image(mut s, a)
+        let version = s.book.generation
+        assert !add_draft_image(mut s, a)
+        assert !add_draft_image(mut s, agent.ImageAttachment { bytes: agent.MAX_SEND_IMAGE_BYTES, ..b.clone() })
+        assert !add_draft_image(mut s, agent.ImageAttachment { name: "/private/image.png", ..b.clone() })
+        assert s.book.generation == version && session_has_draft(s, "s") && !can_post(s)
+        act(mut s, .Start)
+        assert s.conversation.plan.is_none() && s.notice.contains("文字")
+        act(mut s, picture(s.media_preview, .Open { hash: a.hash.clone() }))
+        act(mut s, picture(s.media_preview, .Zoom { delta: 50 }))
+        save_book("/book.json", mut s, 1)
+        let .Some(book) = load_book("/book.json") else { assert false; return }
+        assert export_texts(book, "/drafts.json")
+        let copy = std.sys.Fs.read("/drafts.json")?.to_str()?
+        assert copy.contains(a.hash) && copy.contains(a.name) && !copy.contains("generation") && !copy.contains("outgoing")
+        let next = new_state(move book)
+        assert next.media_preview.items == s.media_preview.items && next.media_preview.lightbox_index.is_none()
+        assert next.media_preview.zoom_pct == 100
+        act(mut s, .New)
+        assert showing_gallery(s) && s.book.session == "s"
+        act(mut s, picture(s.media_preview, .Close))
+        act(mut s, .New)
+        assert s.media_preview.items.is_empty() && s.media_preview.lightbox_index.is_none() && s.media_preview.zoom_pct == 100
+        assert session_has_draft(s, "s") && add_draft_image(mut s, b)
+        act(mut s, .Visit { session: "s", folder: "/demo" })
+        assert s.media_preview.items.len() == 1 && s.media_preview.items[0] == a
+        act(mut s, chat(.Intent { name: "rename" }))
+        assert s.media_preview.items.is_empty() && !add_draft_image(mut s, b)
+        act(mut s, .Typed { value: "重命名草稿" })
+        act(mut s, chat(.Intent { name: "goal" }))
+        assert s.note.doc.len() == 0 && s.media_preview.items[0] == a
+        act(mut s, .ChangeMode)
+        assert s.media_preview.items.is_empty()
+        act(mut s, .ChangeMode)
+        assert s.media_preview.items[0] == a
+        act(mut s, picture(s.media_preview, .Remove { hash: a.hash.clone() }))
+        assert s.media_preview.items.is_empty() && new_state(s.book.clone()).media_preview.items.is_empty()
+        act(mut s, .New)
+        assert s.media_preview.items[0] == b
+        act(mut s, .Typed { value: "/clear" })
+        act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+        assert s.note.doc.len() == 0 && s.media_preview.items.is_empty()
+        assert new_state(s.book.clone()).media_preview.items.is_empty()
+    }
+}
+
+test "create and replay probe image support before dispatch and retain the exact request after transport loss" {
+    let s = chat_demo()
+    s.conversation.image_inputs = true
+    assert add_draft_image(mut s, draft_image_fixture("a"))
+    act(mut s, .Typed { value: "识别图片" })
+    stage_image_send(mut s, "send")
+    let .Some(create) = chat_request(s, 0) else { assert false; return }
+    assert create.op == "create" && create.images.is_empty() && s.book.session == "created"
+    let reopened = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+    let config = agent.Request { op: "config" }
+    assert chat_request(reopened, 0) == .Some(config.clone())
+    chat_received(mut reopened, config, 0, agent.Reply { status: "ok", configured: true }, 1)
+    assert !reopened.online && reopened.book.outgoing.is_some() && reopened.connection.contains("图片")
+    assert chat_request(reopened, 3_000_000_000) == .Some(config.clone())
+    chat_received(mut reopened, config, 0, agent.Reply { status: "ok", image_inputs: true }, 2)
+    assert chat_request(reopened, 3) == .Some(create.clone())
+    chat_received(mut reopened, create, 0, agent.Reply { status: "ok", view: .Some(agent.Session { id: "created" }) }, 4)
+    assert reopened.media_preview.items.len() == 1 && reopened.dirty
+    reopened.dirty = false
+    let .Some(send) = chat_request(reopened, 5) else { assert false; return }
+    assert send.op == "send" && send.images == s.media_preview.items && send.text == "识别图片"
+    chat_received(mut reopened, send, 0, agent.Reply { status: "offline" }, 6)
+    assert chat_request(reopened, 3_000_000_000) == .Some(config.clone())
+    chat_received(mut reopened, config, 0, agent.Reply { status: "ok", image_inputs: true }, 7)
+    assert chat_request(reopened, 8) == .Some(send.clone())
+    chat_received(mut reopened, send, 0, agent.Reply { status: "invalid", message: "找不到图片" }, 9)
+    assert !blocked(reopened) && reopened.notice == "找不到图片" && reopened.note.doc.text() == "识别图片"
+    assert new_state(reopened.book.clone()).media_preview.items == send.images
+    chat_received(mut s, create, 0, agent.Reply { status: "conflict" }, 1)
+    assert !blocked(s) && s.book.session.is_empty() && s.media_preview.items == send.images
+    assert new_state(s.book.clone()).media_preview.items == send.images
+}
+
+test "a send receipt consumes only its own images and text even after reattachment or switching branches" {
+    let a = draft_image_fixture("a")
+    let b = draft_image_fixture("b")
+    for change in ["none", "text", "add", "reattach", "branch"] {
+        let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "done", seq: 1 })
+        s.conversation.image_inputs = true
+        act(mut s, .Typed { value: "旧文字" })
+        assert add_draft_image(mut s, a)
+        stage_image_send(mut s, "sent")
+        let .Some(send) = chat_request(s, 0) else { assert false; return }
+        let wrong = agent.Request { images: [], ..send.clone() }
+        chat_received(mut s, wrong, 0, agent.Reply { status: "ok" }, 1)
+        assert blocked(s) && s.media_preview.items == send.images
+        if change == "text" { act(mut s, .Typed { value: "新编辑" }) }
+        if change == "branch" {
+            install_chat(mut s, agent.Reply { status: "ok", view: .Some(agent.Session {
+                id: "s", folder: "/demo", branch: "next", phase: "done", seq: 2 }) })
+            assert s.media_preview.items.is_empty()
+        }
+        if change == "add" || change == "branch" { assert add_draft_image(mut s, b) }
+        if change == "reattach" {
+            act(mut s, picture(s.media_preview, .Remove { hash: a.hash.clone() }))
+            assert add_draft_image(mut s, a)
+        }
+        let restored = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+        chat_received(mut restored, send, 0, agent.Reply { status: "ok" }, 2)
+        assert !blocked(restored)
+        if change == "text" { assert restored.note.doc.text() == "旧文字新编辑" }
+        else { assert restored.note.doc.len() == 0 }
+        if change == "add" || change == "branch" { assert restored.media_preview.items.len() == 1 && restored.media_preview.items[0] == b }
+        else if change == "reattach" { assert restored.media_preview.items == send.images }
+        else { assert restored.media_preview.items.is_empty() }
+        assert new_state(restored.book.clone()).media_preview.items == restored.media_preview.items
+        if change == "branch" {
+            install_chat(mut restored, agent.Reply { status: "ok", view: .Some(agent.Session {
+                id: "s", folder: "/demo", branch: "main", phase: "done", seq: 3 }) })
+            assert restored.note.doc.len() == 0 && restored.media_preview.items.is_empty()
+        }
+    }
+}
+
+test "a legacy service, a text-only model and queued or resumed instructions never silently drop images" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "done" })
+    let a = draft_image_fixture("a")
+    assert add_draft_image(mut s, a)
+    act(mut s, .Typed { value: "识图" })
+    act(mut s, .Start)
+    assert !blocked(s) && s.notice.contains("本地服务")
+    s.conversation.image_inputs = true
+    assert pick_model(mut s.model_picker, "deepseek", "deepseek-v4-pro")
+    act(mut s, .Start)
+    assert !blocked(s) && s.notice.contains("模型")
+    assert pick_model(mut s.model_picker, "deepseek", agent.MODEL)
+    assert can_post(s)
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(queued_chat()) })
+    for steer in [true, false] {
+        act(mut s, chat(.Queue { run: "r", steer }))
+        assert !blocked(s) && s.notice.contains("普通消息")
+    }
+    let paused = suspended()
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(paused.clone()) })
+    act(mut s, resume_button(paused, s.book.generation, true))
+    assert !blocked(s) && s.notice.contains("保留草稿")
+    act(mut s, resume_button(paused, s.book.generation, false))
+    assert s.conversation.plan is .Some(req) && req.op == "resume" && req.text.is_empty() && req.images.is_empty()
+    assert s.media_preview.items[0] == a && s.note.doc.text() == "识图"
+}
+
+test "a goal prelude cannot consume images and denial preserves the draft for explicit retry" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "done" })
+    s.conversation.image_inputs = true
+    act(mut s, chat(.ToggleGoalMode))
+    assert add_draft_image(mut s, draft_image_fixture("a"))
+    act(mut s, .Typed { value: "核对目标图" })
+    stage_image_send(mut s, "first")
+    let .Some(goal) = chat_request(s, 0) else { assert false; return }
+    assert goal.op == "goal" && goal.images.is_empty()
+    chat_received(mut s, goal, 0, agent.Reply { status: "ok" }, 1)
+    s.dirty = false
+    let .Some(send) = chat_request(s, 2) else { assert false; return }
+    assert send.op == "send" && send.images == s.media_preview.items && send.images.len() == 1
+    chat_received(mut s, send, 0, agent.Reply { status: "denied", message: "模型已变更" }, 3)
+    assert !blocked(s) && s.notice == "模型已变更" && s.media_preview.items == send.images
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(agent.Session {
+        id: "s", folder: "/demo", phase: "done", goal: goal.text.clone(), seq: 2 }) })
+    stage_image_send(mut s, "second")
+    let .Some(retry) = chat_request(s, 4) else { assert false; return }
+    assert retry.op == "send" && retry.id != send.id && retry.images == send.images
+    chat_received(mut s, send, 0, agent.Reply { status: "ok" }, 5)
+    assert blocked(s) && s.media_preview.items == retry.images
+    chat_received(mut s, retry, 0, agent.Reply { status: "ok" }, 6)
+    assert !blocked(s) && s.note.doc.len() == 0 && s.media_preview.items.is_empty() && !session_has_draft(s, "s")
+}
+
+test "rollback after taking queued text keeps the original image-only draft" {
+    let s = seeded_chat(queued_chat())
+    assert add_draft_image(mut s, draft_image_fixture("a"))
+    open_inbox(mut s)
+    act(mut s, inbox_take(s))
+    submit_inbox(mut s, "take")
+    let restored = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+    let .Some(req) = chat_request(restored, 0) else { assert false; return }
+    assert req.op == "take" && req.images.is_empty()
+    chat_received(mut restored, req, 0, agent.Reply { status: "conflict" }, 1)
+    assert restored.note.doc.len() == 0 && restored.media_preview.items == s.media_preview.items
+    assert new_state(restored.book.clone()).media_preview.items == s.media_preview.items
+}
+
+test "opening a project moves only the unbound draft and never overwrites another image-only draft" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let dir = std.r#test.TempDir.with_prefix("amazme-draft-images")?
+        defer dir.close_quiet()
+        let a = draft_image_fixture("a")
+        let b = draft_image_fixture("b")
+        let s = new_state(Book { chat: true })
+        assert add_draft_image(mut s, a)
+        open_project(mut s, dir.path())
+        assert s.book.folder == dir.path() && s.media_preview.items[0] == a && s.book.drafts.len() == 1
+        navigate(mut s, "", "")
+        assert s.media_preview.items.is_empty() && add_draft_image(mut s, b)
+        open_project(mut s, dir.path())
+        assert s.media_preview.items[0] == a && s.book.drafts.len() == 2
+        navigate(mut s, "", "")
+        assert s.media_preview.items[0] == b
+    }
+}
+
+test "prompt recall restores the whole message and never replaces an image-only or edited draft" {
+    let a = draft_image_fixture("a")
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "done" })
+    s.conversation.messages = [
+        agent.Message { role: "user", text: "旧消息" }
+        agent.Message { role: "user", text: "核对", images: [a.clone()] }
+    ]
+    assert add_draft_image(mut s, a)
+    act(mut s, .Edit { key: .Up, mods: ui.Mods {} })
+    assert s.note.doc.len() == 0 && s.media_preview.items[0] == a
+    act(mut s, picture(s.media_preview, .Remove { hash: a.hash.clone() }))
+    act(mut s, .Edit { key: .Up, mods: ui.Mods {} })
+    assert s.note.doc.text() == "核对" && new_state(s.book.clone()).media_preview.items[0] == a
+    act(mut s, .Edit { key: .Up, mods: ui.Mods {} })
+    assert s.note.doc.text() == "旧消息" && s.media_preview.items.is_empty()
+    act(mut s, .Edit { key: .Down, mods: ui.Mods {} })
+    assert s.note.doc.text() == "核对" && s.media_preview.items[0] == a
+    act(mut s, picture(s.media_preview, .Remove { hash: a.hash.clone() }))
+    act(mut s, .Edit { key: .Down, mods: ui.Mods {} })
+    assert s.note.doc.text() == "核对" && s.media_preview.items.is_empty()
+}

@@ -94,7 +94,8 @@ priv fn slash_pick(mut s: State, generation: u64, name: str, mut cmds: ui.Cmds<M
             let focused = s.note.focused
             s.note = editor("")
             s.note.focused = focused
-            remember(mut s)
+            clear_draft_images(mut s)
+            remember(mut s, true)
             cmds.focus(field)
         }
         "/goal" | "/plan" | "/delegate" | "/compact" => {

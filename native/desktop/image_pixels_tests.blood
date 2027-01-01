@@ -1,0 +1,297 @@
+namespace desktop
+
+priv fn pixel_instance(tmp: str) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let .Some(home) = wire.data_path("$tmp/instance") else { assert false; return "" }
+    std.os.mkdir(home, 0o700)?
+    let marker = std.os.open("$home/${agent.INSTANCE_MARKER}", std.os.O_CREAT | std.os.O_EXCL | std.os.O_WRONLY, 0o600)?
+    std.os.close_quiet(move marker)
+    move home
+}
+
+priv fn numbered_pixels() -> image.Image {
+    image.Image { w: 2, h: 3, pixels: [
+        1, 55, 90, 255, 2, 97, 11, 255,
+        3, 23, 57, 255, 4, 50, 15, 255,
+        5, 61, 83, 255, 6, 21, 18, 255
+    ] }
+}
+
+priv fn pixel_tag(orientation: u8, le: bool) -> Vec<u8> {
+    if le { [73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0, 0, 0, 0, 0] }
+    else { [77, 77, 0, 42, 0, 0, 0, 8, 0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0, 0, 0, 0, 0] }
+}
+
+priv fn pixel_png_extra(png: [u8], kind: [u8], payload: [u8]) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    out.push_bytes(png[0..33])
+    out.push_bytes([0u8, 0, 0, payload.len.to_u8()])
+    out.push_bytes(kind)
+    out.push_bytes(payload)
+    let crc = std.hash.crc32(out.view_of()[37..out.len()])
+    out.push_bytes([(crc >> 24).to_u8(), (crc >> 16).to_u8(), (crc >> 8).to_u8(), crc.to_u8()])
+    out.push_bytes(png[33..png.len])
+    move out
+}
+
+test "eight EXIF transforms use real PNG pixels and strip metadata in both byte orders" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        std.test.with_temp_dir("am-orient") { tmp =>
+            let home = pixel_instance(tmp)?
+            let expected = [
+                [1u8, 2, 3, 4, 5, 6], [2u8, 1, 4, 3, 6, 5], [6u8, 5, 4, 3, 2, 1], [5u8, 6, 3, 4, 1, 2],
+                [1u8, 3, 5, 2, 4, 6], [5u8, 3, 1, 6, 4, 2], [6u8, 4, 2, 5, 3, 1], [2u8, 4, 6, 1, 3, 5]
+            ]
+            let raw = image.png_encode(numbered_pixels())?
+            let labeled = pixel_png_extra(raw.view_of(), b"tEXt", b"location\0private text")
+            for idx in 0..8u64 {
+                let tag = pixel_tag((idx + 1).to_u8(), idx % 2 == 0)
+                let bytes = pixel_png_extra(labeled.view_of(), b"eXIf", tag.view_of())
+                let result = prepare_image_bytes(home, bytes.view_of(), [])
+                let .Some(item) = result.item else { assert false; return }
+                assert result.error.is_empty() && item.mime == "image/png"
+                assert item.width == (if idx < 4 { 2u64 } else { 3u64 }) && item.height == 5 - item.width
+                let preview = attachment_pixels(home, item, 160)
+                assert preview.error.is_empty() && preview.width == item.width && preview.height == item.height
+                assert preview.rgba.len() == 24
+                for i in 0..6 { assert preview.rgba[i * 4] == expected[idx][i] }
+                let .Some(cache) = wire.read_attachment(home, item.hash) else { assert false; return }
+                let clean = image.png_encode(image.Image {
+                    w: preview.width.to_u32(), h: preview.height.to_u32(), pixels: preview.rgba.clone()
+                })?
+                assert cache.view_of() == clean.view_of()
+            }
+        }?
+    }
+}
+
+test "JPEG orientation is baked before caching and formats are determined from pixels" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        std.test.with_temp_dir("am-formats") { tmp =>
+            let home = pixel_instance(tmp)?
+            let src = numbered_pixels()
+            let jpg = image.jpeg_encode(src, 90)?
+            let tagged = Vec.new<u8>()
+            tagged.push_bytes(b"\xff\xd8\xff\xe1\x00\x22Exif\0\0")
+            tagged.push_bytes(pixel_tag(6, true).view_of())
+            tagged.push_bytes(jpg.view_of()[2..jpg.len()])
+            let jpg_import = prepare_image_bytes(home, tagged.view_of(), [])
+            let .Some(item) = jpg_import.item else { assert false; return }
+            assert item.mime == "image/jpeg" && item.width == 3 && item.height == 2 && !jpg_import.notice.is_empty()
+            let .Some(cache) = wire.read_attachment(home, item.hash) else { assert false; return }
+            assert jpeg_orientation(cache.view_of()) == 1
+            let small = attachment_pixels(home, item, 2)
+            assert small.width == 2 && small.height == 1 && small.rgba.len() == 8
+            let assets = [image.png_encode(src)?, image.gif_encode(src)?, image.webp_encode(src)?]
+            for bytes in assets {
+                let result = prepare_image_bytes(home, bytes.view_of(), [])
+                let .Some(still) = result.item else { assert false; return }
+                assert still.width == 2 && still.height == 3 && still.mime == "image/png"
+                assert attachment_pixels(home, still, 160).rgba == src.pixels
+                assert !prepare_image_bytes(home, bytes.view_of(), [still.clone()]).error.is_empty()
+            }
+        }?
+    }
+}
+
+test "file and clipboard imports share sanitized pixels and refuse replaced files and damaged previews" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        std.test.with_temp_dir("am-selection") { tmp =>
+            let home = pixel_instance(tmp)?
+            let path = "$tmp/private-name.dat"
+            let src = image.Image { w: 3, h: 1, pixels: [99, 23, 40, 0, 20, 100, 80, 99, 12, 45, 67, 255] }
+            let bytes = image.png_encode(src)?
+            std.sys.Fs.write(path, bytes)?
+            let selected = prepare_image_file(home, path, [])
+            let .Some(item) = selected.item else { assert false; return }
+            assert selected.error.is_empty() && !item.name.contains("private") && !std.json.encode(item).contains(tmp)
+            assert prepare_image_bytes(home, bytes.view_of(), []).item == selected.item
+            let preview = attachment_pixels(home, item, 200)
+            assert preview.rgba.view_of() == [0u8, 0, 0, 0, 20, 100, 80, 99, 12, 45, 67, 255]
+            assert preview.width == 3 && preview.height == 1
+            assert !attachment_pixels(home, item, 0).error.is_empty()
+            for invalid in [
+                agent.ImageAttachment { mime: "image/jpeg", ..item.clone() }
+                agent.ImageAttachment { width: 1, height: 3, ..item.clone() }
+                agent.ImageAttachment { bytes: item.bytes + 1, ..item.clone() }
+                agent.ImageAttachment { hash: "../outside", ..item.clone() }
+            ] {
+                let result = attachment_pixels(home, invalid, 120)
+                assert result.rgba.is_empty() && !result.error.is_empty()
+            }
+            std.sys.write_text("$home/desktop/attachments/${item.hash}", "not an image")?
+            assert !attachment_pixels(home, item, 200).error.is_empty()
+            let before = std.sys.Fs.lstat(path)?
+            std.sys.write_text(path, "replacement")?
+            assert (try read_selected_image(path, before)).is_err()
+            let dir = std.os.DirFd.open_dir(tmp)?
+            defer std.os.DirFd.close_quiet(move dir)
+            std.os.symlinkat("private-name.dat", dir, "alias")?
+            for invalid in [tmp.clone(), "$tmp/alias", "relative.png", "$tmp/private-name.dat\0file"] {
+                assert prepare_image_file(home, invalid, []).error == IMAGE_READ_ERROR
+            }
+            let large = std.os.open("$tmp/large", std.os.O_CREAT | std.os.O_WRONLY, 0o600)?
+            defer std.os.close_quiet(move large)
+            std.os.ftruncate(mut large, MAX_IMAGE_INPUT_BYTES + 1)?
+            assert prepare_image_file(home, "$tmp/large", []).error == IMAGE_BYTES_ERROR
+        }?
+    }
+}
+
+test "animation, malformed payloads and oversized headers cannot produce partial imports" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        std.test.with_temp_dir("am-pixel-limits") { tmp =>
+            let home = pixel_instance(tmp)?
+            let src = numbered_pixels()
+            let png = image.png_encode(src)?
+            let animated = pixel_png_extra(png.view_of(), b"acTL", [0u8, 0, 0, 2, 0, 0, 0, 0])
+            assert prepare_image_bytes(home, animated.view_of(), []).error == IMAGE_ANIMATED_ERROR
+            let gif = image.gif_encode(src)?
+            let body = 13u64 + (3u64 << ((gif[10] & 7) + 1))
+            let two = Vec.new<u8>()
+            two.push_bytes(gif.view_of()[0..gif.len()-1])
+            two.push_bytes(gif.view_of()[body..gif.len()])
+            assert prepare_image_bytes(home, two.view_of(), []).error == IMAGE_ANIMATED_ERROR
+            for stop in [0u64, 2, 23, 42] {
+                let failed = prepare_image_bytes(home, png.view_of()[0..stop], [])
+                assert !failed.error.is_empty() && failed.item.is_none()
+            }
+            for (w, h) in [(16_385u32, 1u32), (8_000u32, 4_001u32)] {
+                let oversized = png.clone()
+                let header = oversized.view_of_mut()
+                std.bytes.store_u32_le_slice(mut header, 16, w.swap_bytes())
+                std.bytes.store_u32_le_slice(mut header, 20, h.swap_bytes())
+                let crc = std.hash.crc32(header[12..29])
+                std.bytes.store_u32_le_slice(mut header, 29, crc.swap_bytes())
+                assert prepare_image_bytes(home, oversized.view_of(), []).error == IMAGE_SIZE_ERROR
+            }
+            let many: Vec<u8> = Vec.filled(MAX_IMAGE_INPUT_BYTES + 1, 0)
+            assert prepare_image_bytes(home, many.view_of(), []).error == IMAGE_BYTES_ERROR
+            assert exif_orientation(b"II\x2a\x00\xff\xff\xff\xff") == 1
+            assert exif_orientation(b"MM\x00\x2a\x00\x00\x00\x08\xff\xff") == 1
+            assert (try std.sys.Fs.lstat("$home/desktop/attachments")).is_err()
+        }?
+    }
+}
+
+test "aggregate byte, pixel and count limits are checked before publishing to the cache" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        std.test.with_temp_dir("am-batch") { tmp =>
+            let home = pixel_instance(tmp)?
+            let bytes = image.png_encode(numbered_pixels())?
+            let first = agent.ImageAttachment { hash: std.text.repeat("a", 64), width: 1, height: 1, bytes: 2 }
+            let full = agent.ImageAttachment { bytes: agent.MAX_SEND_IMAGE_BYTES, ..first.clone() }
+            let wide = agent.ImageAttachment { width: 8_000, height: 4_000, ..first.clone() }
+            let count: Vec<agent.ImageAttachment> = Vec.filled(agent.MAX_SEND_IMAGES, first.clone())
+            assert prepare_image_bytes(home, bytes.view_of(), [full]).error.contains("2 MiB")
+            assert prepare_image_bytes(home, bytes.view_of(), [wide]).error.contains("像素")
+            assert prepare_image_bytes(home, bytes.view_of(), count.view_of()).error.contains("12")
+            assert (try std.sys.Fs.lstat("$home/desktop/attachments")).is_err()
+            let result = prepare_image_bytes(home, bytes.view_of(), [first])
+            assert result.error.is_empty() && result.item.is_some()
+        }?
+    }
+}
+
+priv fn generated_pixels(w: u32, h: u32, noise: bool, alpha: bool) -> image.Image {
+    let count = w.to_u64() * h.to_u64()
+    let pixels: Vec<u8> = Vec.filled(count * 4, 255)
+    let p = pixels.view_of_mut()
+    let value = 0x1357_2468u32
+    for i in 0..count {
+        if noise {
+            value = value.wrapping_mul(1664525).wrapping_add(1013904223)
+            std.bytes.store_u32_le_slice(mut p, i * 4, if alpha { value } else { value | 0xff00_0000 })
+        } else {
+            let x = i % w.to_u64()
+            let y = i / w.to_u64()
+            let fill = if x < 180 || y < 45 { 0xfff0_f0f0u32 }
+                else if y % 21 < 3 && x % 37 > 8 { 0xff22_4455u32 } else { 0xfffa_fafau32 }
+            std.bytes.store_u32_le_slice(mut p, i * 4, fill)
+        }
+    }
+    image.Image { w, h, pixels: move pixels }
+}
+
+test "opaque and transparent oversized PNGs are resized within budget with correct RGBA previews" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        std.test.with_temp_dir("am-resample") { tmp =>
+            let home = pixel_instance(tmp)?
+            for alpha in [false, true] {
+                let raw = image.png_encode(generated_pixels(1280, 960, true, alpha))?
+                assert raw.len() > agent.MAX_SEND_IMAGE_BYTES
+                let result = prepare_image_bytes(home, raw.view_of(), [])
+                let .Some(item) = result.item else { assert false; return }
+                assert !result.notice.is_empty() && item.bytes <= agent.MAX_SEND_IMAGE_BYTES
+                assert (item.mime == "image/png") == alpha && item.width <= 1280 && item.height <= 960
+                let small = attachment_pixels(home, item, 128)
+                assert small.error.is_empty() && small.width == 128 && small.height == 96 && small.rgba.len() == 128 * 96 * 4
+                let full = attachment_pixels(home, item, std.u64.MAX)
+                assert full.error.is_empty() && full.width == item.width && full.height == item.height
+                if alpha {
+                    assert full.width < 1280 && full.height < 960
+                    assert full.rgba[3] < 255
+                }
+            }
+            let strip = image.png_encode(generated_pixels(4096, 8, false, false))?
+            let result = prepare_image_bytes(home, strip.view_of(), [])
+            let .Some(item) = result.item else { assert false; return }
+            assert item.width == MAX_ATTACHMENT_EDGE && item.height == 6 && result.notice.contains("缩小")
+            let large = attachment_pixels(home, item, 9000)
+            assert large.width == MAX_PREVIEW_EDGE && large.height == 4
+            let tiny = attachment_pixels(home, item, 20)
+            assert tiny.width == 20 && tiny.height == 1
+        }?
+    }
+}
+
+test "WebP EXIF after the image chunk is applied and animation is refused" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        std.test.with_temp_dir("am-webp") { tmp =>
+            let home = pixel_instance(tmp)?
+            let still = image.webp_encode(numbered_pixels())?
+            for animated in [false, true] {
+                let bytes = Vec.new<u8>()
+                bytes.push_bytes(still.view_of()[0..12])
+                bytes.push_bytes(b"VP8X\x0a\0\0\0")
+                bytes.push(if animated { 2 } else { 8 })
+                bytes.push_bytes(b"\0\0\0\x01\0\0\x02\0\0")
+                if animated {
+                    bytes.push_bytes(b"ANIM\x06\0\0\0\0\0\0\0\0\0ANMF")
+                    bytes.push((16 + still.len() - 12).to_u8())
+                    bytes.push_bytes(b"\0\0\0\0\0\0\0\0\0\x01\0\0\x02\0\0\x64\0\0\0")
+                }
+                bytes.push_bytes(still.view_of()[12..still.len()])
+                if !animated {
+                    bytes.push_bytes(b"EXIF\x1a\0\0\0")
+                    bytes.push_bytes(pixel_tag(8, false).view_of())
+                }
+                let size = (bytes.len() - 8).to_u32()
+                let data = bytes.view_of_mut()
+                std.bytes.store_u32_le_slice(mut data, 4, size)
+                let result = prepare_image_bytes(home, bytes.view_of(), [])
+                if animated { assert result.error == IMAGE_ANIMATED_ERROR && result.item.is_none(); continue }
+                let .Some(item) = result.item else { assert false; return }
+                assert item.width == 3 && item.height == 2 && item.mime == "image/png"
+                assert attachment_pixels(home, item, 20).rgba[0] == 2
+            }
+        }?
+    }
+}
+
+test "odd-sized JPEG thumbnails use the original aspect ratio and upload as straight RGBA" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, ui.WindowHost } {
+        std.test.with_temp_dir("am-texture") { tmp =>
+            let home = pixel_instance(tmp)?
+            let bytes = image.jpeg_encode_420(generated_pixels(641, 281, false, false), 80)?
+            let result = prepare_image_bytes(home, bytes.view_of(), [])
+            let .Some(item) = result.item else { assert false; return }
+            let thumb = attachment_pixels(home, item, 160)
+            assert thumb.width == 160 && thumb.height == 70 && thumb.rgba.len() == 160 * 70 * 4
+            let win = ui.Window.open(320.0, 180.0, "Upload", .Light, .Headless { scale: .Scale1x })
+            defer win.close()
+            let id = win.upload_image(thumb.rgba.view_of(), thumb.width, thumb.height)
+            assert !id.is_none()
+            win.release_image(id)
+        }?
+    }
+}

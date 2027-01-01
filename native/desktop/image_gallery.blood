@@ -1,0 +1,115 @@
+namespace desktop
+
+priv fn gallery_id() -> ui.Id { ui.key("root").child("gallery-host").child("gallery").child("card") }
+
+priv fn gallery_viewer(media: MediaPreviewState, item: agent.ImageAttachment, size: ui.Size,
+    mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let frame = fit_image(item, size)
+    let scale = media.zoom_pct.to_f32() / 100.0
+    let limit_x = std.f32.max(0.0, (frame.w * scale - size.w) * 0.5)
+    let limit_y = std.f32.max(0.0, (frame.h * scale - size.h) * 0.5)
+    let x = if limit_x > 0.0 { 0.5 - media.pan_x * limit_x / (frame.w * (scale - 1.0)) } else { 0.5f32 }
+    let y = if limit_y > 0.0 { 0.5 - media.pan_y * limit_y / (frame.h * (scale - 1.0)) } else { 0.5f32 }
+    let large = image_texture(media, item.hash, true)
+    let texture = if large.is_some() { large } else { image_texture(media, item.hash, false) }
+    v.row("viewer", ui.Box {
+        w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, align: .Center, justify: .Center
+        style: v.style(ui.Style {
+            overlay: true, clip_children: true, radius: 11.0, transition: .Snap
+            bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.065 } else { 0.04 }))
+        })
+    }) { mut v =>
+        if texture is .Some(tex) && !tex.id.is_none() {
+            v.image_styled("photo", frame, tex.id, v.style(ui.Style {
+                overlay: true, scale, anchor_x: x, anchor_y: y, transition: .Snap
+            }))
+            v.describe_image("图片预览 ${item.width} × ${item.height}")
+        } else if texture is .Some(failed) && !failed.error.is_empty() {
+            bloodlineui.text(mut v, "error", failed.error, t, bloodlineui.Text { size: 13.0, muted: true })
+        } else {
+            bloodlineui.text(mut v, "pending", "正在载入图片…", t, bloodlineui.Text { size: 13.0, muted: true })
+        }
+    }
+    if limit_x > 0.0 || limit_y > 0.0 {
+        let revision = media.revision
+        v.on_drag { ev =>
+            let pan = if ev.kind is .Start { PictureAction.BeginPan } else {
+                PictureAction.Pan {
+                    x: if limit_x > 0.0 { ev.dx / limit_x } else { 0.0f32 }
+                    y: if limit_y > 0.0 { ev.dy / limit_y } else { 0.0f32 }
+                }
+            }
+            .Some(.Picture { revision, action: move pan })
+        }
+    }
+}
+
+priv fn gallery_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let media = s.media_preview
+    let .Some(i) = media.lightbox_index else { return }
+    if i >= media.items.len() { return }
+    let item = media.items[i]
+    let width = std.f32.min(1460.0, v.width() - 56.0)
+    let height = std.f32.min(1040.0, v.height() - 74.0)
+    let size = ui.Size { w: width - 24.0, h: height - 102.0 }
+    let multiple = media.items.len() > 1
+    let button = bloodlineui.Action { kind: .Ghost, height: 30.0 }
+    let close = picture(media, .Close)
+    let prior = picture(media, .Step { delta: -1 })
+    let next = picture(media, .Step { delta: 1 })
+    let increase = picture(media, .Zoom { delta: 25 })
+    let decrease = picture(media, .Zoom { delta: -25 })
+    let fit = picture(media, .Fit)
+    let shade = v.style(ui.Style {
+        overlay: true, blocks_input: true, transition: .Snap
+        bg: .Some(ui.Color.from_rgb(0x090a10, if t.dark { 0.68 } else { 0.36 }))
+    })
+    let host = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
+    v.col("gallery-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
+        v.col("gallery", ui.Box {
+            w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, justify: .Center
+            pad: ui.Insets { top: NAV_BAR_HEIGHT }, style: shade
+        }) { mut v =>
+            v.key(.Escape, ui.Mods {}, close.clone())
+            v.key(.Char { ch: '=' }, ui.Mods { cmd: true }, increase.clone())
+            v.key(.Char { ch: '-' }, ui.Mods { cmd: true }, decrease.clone())
+            v.key(.Char { ch: '0' }, ui.Mods { cmd: true }, fit.clone())
+            if multiple {
+                v.key(.Left, ui.Mods {}, prior.clone())
+                v.key(.Right, ui.Mods {}, next.clone())
+            }
+            v.col("card", ui.Box {
+                w: .Fixed { pt: width }, h: .Fixed { pt: height }, gap: 9.0, pad: ui.Insets.xy(12.0, 10.0)
+                style: v.style(solid_popover_style(s, t))
+            }) { mut v =>
+                v.row("head", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, gap: 5.0 }) { mut v =>
+                    if multiple {
+                        icon_button(mut v, "prior", .ChevronLeft, "上一张", t, button, move prior, "←")
+                    }
+                    bloodlineui.text(mut v, "index", "图片 ${i + 1} / ${media.items.len()}", t, bloodlineui.Text { size: 13.0, strong: true })
+                    v.describe_heading()
+                    if multiple { icon_button(mut v, "next", .ChevronRight, "下一张", t, button, move next, "→") }
+                    v.spacer("flex", .Fill, .Hug)
+                    icon_button(mut v, "smaller", .Minus, "缩小", t,
+                        bloodlineui.Action { disabled: media.zoom_pct <= 50, ..button }, move decrease, "⌘−")
+                    bloodlineui.action(mut v, "size", "${media.zoom_pct}%", t, button, move fit)
+                    v.describe_label("适合窗口，当前缩放 ${media.zoom_pct}%")
+                    icon_button(mut v, "larger", .Plus, "放大", t,
+                        bloodlineui.Action { disabled: media.zoom_pct >= 400, ..button }, move increase, "⌘+")
+                    v.spacer("gap", .Fixed { pt: 4.0 }, .Hug)
+                    icon_button(mut v, "close", .Close, "关闭预览", t, button, move close, "Esc")
+                }
+                gallery_viewer(media, item, size, mut v, t)
+                v.row("foot", ui.Box { h: .Fixed { pt: 32.0 }, pad: ui.Insets.xy(4.0, 0.0), gap: 8.0, align: .Center }) { mut v =>
+                    let kind = if item.mime == "image/jpeg" { "JPEG" } else { "PNG" }
+                    let detail = "$kind  ·  ${item.width} × ${item.height}  ·  ${media_size_label(item.bytes)}"
+                    line(mut v, "detail", detail, t.muted, 12.0, false)
+                    if media.zoom_pct > 100 {
+                        bloodlineui.text(mut v, "pan", "拖动查看", t, bloodlineui.Text { size: 12.0, muted: true })
+                    }
+                    icon_pill(mut v, "remove", .Trash, "从草稿移除", t, button, picture(media, .Remove { hash: item.hash.clone() }))
+                }
+            }
+        }
+    }
+}

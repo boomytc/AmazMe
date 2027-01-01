@@ -27,7 +27,7 @@ priv struct QuickSwitcher {
 priv fn switch_msg(token: u64, move action: SwitchAction) -> Msg { .QuickSwitch { token, action: move action } }
 
 priv fn switch_allowed(s: State) -> bool {
-    conversation_page(s) && !s.bg_terminals.reader.open && s.book.intent == "send" && !s.nav && !s.navigation.revealed && !filtering(s) &&
+    conversation_page(s) && !showing_gallery(s) && !s.bg_terminals.reader.open && s.book.intent == "send" && !s.nav && !s.navigation.revealed && !filtering(s) &&
         !s.conversation.archive && !s.conversation.searching && !s.conversation.search_focused && !s.side_search.focused &&
         !composing(s.note) && !completing(s) && !inspecting(s) && !finding_text(s) && !blocked(s) &&
         !s.safety.closing && !connection_alert(s) && s.creation.is_none() && s.confirm.is_none() &&

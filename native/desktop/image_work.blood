@@ -1,0 +1,220 @@
+namespace desktop
+
+// One job at a time bounds the decoded pixel storage. Only the owning window
+// may convert a completed buffer to a renderer handle.
+priv enum ImageSource {
+    Selected { path: str }
+    Clipboard { data: Vec<u8> }
+}
+
+priv enum ImageJob {
+    Import { epoch: u64, key: str, source: ImageSource, existing: Vec<agent.ImageAttachment> }
+    Preview { item: agent.ImageAttachment, large: bool }
+}
+
+priv enum ImageResult {
+    Imported { epoch: u64, key: str, value: ImageImport, thumb: ImagePixels }
+    Loaded { item: agent.ImageAttachment, large: bool, pixels: ImagePixels }
+}
+
+priv struct MediaTexture {
+    hash: str
+    id: ui.ImageId = ui.ImageId.none()
+    large: bool = false
+    width: u64 = 0
+    height: u64 = 0
+    error: str = ""
+}
+
+priv struct ImageWork {
+    epoch: u64 = 0
+    waiting: bool = false
+    importing: bool = false
+    pending: Vec<ImageSource> = []
+    textures: Vec<MediaTexture> = []
+    error: str = ""
+    notice: str = ""
+}
+
+priv const THUMB_EDGE: u64 = 160
+
+priv fn perform_image_job(home: str, move job: ImageJob) -> ImageResult
+    needs { std.sys.Fs, std.os.Libc } {
+    match move job {
+        .Import { epoch, key, source, existing } => {
+            let value = match move source {
+                .Selected { path } => prepare_image_file(home, path, existing.view_of())
+                .Clipboard { data } => prepare_image_bytes(home, data.view_of(), existing.view_of())
+            }
+            let thumb = if value.item is .Some(item) { attachment_pixels(home, item, THUMB_EDGE) } else { ImagePixels {} }
+            .Imported { epoch, key, value: move value, thumb: move thumb }
+        }
+        .Preview { item, large } => {
+            let pixels = attachment_pixels(home, item, if large { MAX_PREVIEW_EDGE } else { THUMB_EDGE })
+            .Loaded { item: move item, large, pixels: move pixels }
+        }
+    }
+}
+
+priv fn image_worker(home: str, jobs: std.sync.Channel<ImageJob>, results: std.sync.Channel<ImageResult>)
+    needs { std.sys.Fs, std.os.Libc } {
+    loop {
+        let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
+        let completed = perform_image_job(home, move job)
+        if results.send(move completed) is .Err(_) { return }
+    }
+}
+
+priv fn importing_images(media: MediaPreviewState) -> bool {
+    media.work.importing || !media.work.pending.is_empty()
+}
+
+priv fn cancel_imports(mut media: MediaPreviewState) {
+    // A worker already decoding an image will finish, but its result must
+    // not be added to a different draft or a second visit to the same one.
+    media.work.epoch += 1
+    media.work.pending.clear()
+    media.work.importing = false
+    media.work.error = ""
+    media.work.notice = ""
+}
+
+priv fn may_import_images(s: State) -> bool {
+    s.book.chat && s.book.intent == "send" && s.buffer.is_none() && !in_settings(s) &&
+        !inspecting(s) && !finding_text(s) && !s.safety.closing && !composing(s.note) &&
+        s.media_preview.lightbox_index.is_none() && !(s.conversation.view is .Some(c) && (c.readonly || c.archived))
+}
+
+priv fn queue_image_sources(mut s: State, move sources: Vec<ImageSource>) {
+    if sources.is_empty() { return }
+    if !may_import_images(s) { s.notice = "请回到普通消息再添加图片。"; return }
+    if importing_images(s.media_preview) { s.notice = "正在处理所选图片，请完成后再添加。"; return }
+    if s.media_preview.items.len() + sources.len() > agent.MAX_SEND_IMAGES {
+        s.notice = "每条消息最多附带 12 张图片，请减少选择。"
+        return
+    }
+    s.media_preview.work.pending = move sources
+    s.media_preview.work.error = ""
+    s.media_preview.work.notice = ""
+    s.notice = ""
+}
+
+priv fn queue_image_files(mut s: State, move paths: Vec<str>) {
+    let sources = Vec.new<ImageSource>()
+    for path in paths { sources.push(.Selected { path: path.clone() }) }
+    queue_image_sources(mut s, move sources)
+}
+
+priv fn image_texture(media: MediaPreviewState, hash: str, large: bool) -> Option<MediaTexture> {
+    for tex in media.work.textures {
+        if tex.hash == hash && tex.large == large { return .Some(tex.clone()) }
+    }
+    .None
+}
+
+priv fn wants_image(media: MediaPreviewState, hash: str, large: bool) -> bool {
+    if large {
+        return media.lightbox_index is .Some(i) && i < media.items.len() && media.items[i].hash == hash
+    }
+    for item in media.items { if item.hash == hash { return true } }
+    false
+}
+
+priv fn retire_textures(mut media: MediaPreviewState, mut win: ui.Window) needs { ui.WindowHost } {
+    let i = media.work.textures.len()
+    while i > 0 {
+        i -= 1
+        let tex = media.work.textures[i]
+        if !wants_image(media, tex.hash, tex.large) {
+            win.release_image(tex.id)
+            let _ = media.work.textures.remove(i) ?? MediaTexture { hash: "" }
+        }
+    }
+}
+
+priv fn install_pixels(mut media: MediaPreviewState, mut win: ui.Window, item: agent.ImageAttachment,
+    large: bool, move pixels: ImagePixels) needs { ui.WindowHost } {
+    if !wants_image(media, item.hash, large) || image_texture(media, item.hash, large).is_some() { return }
+    let id = ui.ImageId.none()
+    if pixels.error.is_empty() && pixels.width > 0 && pixels.height > 0 {
+        id = win.upload_image(pixels.rgba.view_of(), pixels.width, pixels.height)
+    }
+    let error = if id.is_none() && pixels.error.is_empty() { "无法显示图片，请重新打开预览。" } else { pixels.error.clone() }
+    media.work.textures.push(MediaTexture {
+        hash: item.hash.clone(), id, large, width: pixels.width, height: pixels.height, error: move error
+    })
+}
+
+priv fn receive_image(mut s: State, mut win: ui.Window, move completed: ImageResult) needs { ui.WindowHost } {
+    s.media_preview.work.waiting = false
+    match move completed {
+        .Imported { epoch, key, value, thumb } => {
+            if epoch != s.media_preview.work.epoch { return }
+            s.media_preview.work.importing = false
+            if key != draft_key(s.book) || !s.book.chat || s.book.intent != "send" {
+                cancel_imports(mut s.media_preview)
+                return
+            }
+            let focus = s.focus_on_open
+            if value.item is .Some(item) && add_draft_image(mut s, item) {
+                s.focus_on_open = focus
+                install_pixels(mut s.media_preview, mut win, item, false, move thumb)
+                if !value.notice.is_empty() { s.media_preview.work.notice = value.notice.clone() }
+            } else {
+                s.media_preview.work.error = if value.error.is_empty() { s.notice.clone() } else { value.error.clone() }
+            }
+            if s.media_preview.work.pending.is_empty() && !s.media_preview.work.error.is_empty() {
+                s.notice = s.media_preview.work.error.clone()
+            }
+        }
+        .Loaded { item, large, pixels } => install_pixels(mut s.media_preview, mut win, item, large, move pixels)
+    }
+}
+
+priv fn next_preview(media: MediaPreviewState) -> Option<ImageJob> {
+    if media.lightbox_index is .Some(i) && i < media.items.len() {
+        let current = media.items[i]
+        if image_texture(media, current.hash, true).is_none() { return .Some(.Preview { item: current.clone(), large: true }) }
+    }
+    for item in media.items {
+        if image_texture(media, item.hash, false).is_none() { return .Some(.Preview { item: item.clone(), large: false }) }
+    }
+    .None
+}
+
+priv fn take_image_job(mut s: State) -> Option<ImageJob> {
+    if s.media_preview.work.waiting || s.safety.closing { return .None }
+    if !s.media_preview.work.pending.is_empty() {
+        let source = s.media_preview.work.pending.remove(0) catch { std.NotFound {} => return .None }
+        s.media_preview.work.waiting = true
+        s.media_preview.work.importing = true
+        return .Some(.Import { epoch: s.media_preview.work.epoch, key: draft_key(s.book),
+            source: move source, existing: s.media_preview.items.clone() })
+    }
+    let request = next_preview(s.media_preview)
+    s.media_preview.work.waiting = request.is_some()
+    move request
+}
+
+priv fn image_pump(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>,
+    jobs: std.sync.Channel<ImageJob>, results: std.sync.Channel<ImageResult>) needs { ui.WindowHost } {
+    if !s.media_preview.work.waiting && s.media_preview.work.pending.is_empty() &&
+        s.media_preview.work.textures.is_empty() && s.media_preview.items.is_empty() { return }
+    let changed = false
+    let _ = runner.with_window(ui.app.MAIN) { mut win =>
+        retire_textures(mut s.media_preview, mut win)
+        if s.media_preview.work.waiting && move results.try_recv() is .Ok(completed) {
+            receive_image(mut s, mut win, move completed)
+            changed = true
+        }
+    }
+    if changed { runner.invalidate_all() }
+    if move take_image_job(mut s) is .Some(job) {
+        if jobs.try_send(move job) is .Err(_) {
+            s.media_preview.work.waiting = false
+            cancel_imports(mut s.media_preview)
+            s.notice = "图片处理暂不可用，请重试。"
+        }
+        runner.invalidate_all()
+    }
+}

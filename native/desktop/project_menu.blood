@@ -269,7 +269,7 @@ priv fn open_project(mut s: State, folder: str) needs { std.sys.Fs } {
         return
     }
     let source = if s.book.session.is_empty() && s.book.folder.is_empty() && s.book.intent == "send" &&
-        !s.note.doc.text().is_empty() { draft_key(s.book) } else { "" }
+        (!s.note.doc.text().is_empty() || !s.media_preview.items.is_empty()) { draft_key(s.book) } else { "" }
     chat_action(mut s, .SearchDone)
     s.navigation.attention = false
     s.session_offset = 0
@@ -277,10 +277,10 @@ priv fn open_project(mut s: State, folder: str) needs { std.sys.Fs } {
     expand_group(mut s, folder)
     navigate(mut s, "", folder)
     remember_folder(mut s, folder, root)
-    if !source.is_empty() && s.note.doc.text().is_empty() {
+    if !source.is_empty() && s.note.doc.text().is_empty() && s.media_preview.items.is_empty() {
         let dest = draft_key(s.book)
         for draft in mut s.book.drafts { if draft.key == source { draft.key = dest.clone() } }
-        s.note = draft_editor(s.book)
+        restore_draft(mut s)
     }
     let recent = Vec.new<str>()
     recent.push(folder.clone())

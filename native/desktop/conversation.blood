@@ -66,6 +66,7 @@ priv struct Conversation {
     viewport_h: f32 = 760.0
     due_config: u64 = 0
     config_known: bool = false
+    image_inputs: bool = false
     configured: bool = false
     config_text: str = ""
     archive: bool = false
@@ -161,7 +162,7 @@ priv fn change_mode(mut s: State) {
     reset_conversation(mut s)
     s.view = .None
     clear_page(mut s)
-    s.note = draft_editor(s.book)
+    restore_draft(mut s)
     reset_plugin_session(mut s)
     s.focus_on_open = true
     s.due_list = 0
@@ -173,17 +174,14 @@ priv fn set_intent(mut s: State, name: str, at: u64) {
     s.conversation.panel = ""
     if name == "goal" {
         s.book.goal_mode = true
-        s.book.intent = "send"
-        s.book.fork_at = 0
         s.dirty = true
-        s.focus_on_open = true
-        s.notice = ""
+        set_intent(mut s, "send", 0)
         return
     }
     if s.book.intent != name || s.book.fork_at != at {
         s.book.intent = name.clone()
         s.book.fork_at = at
-        s.note = draft_editor(s.book)
+        restore_draft(mut s)
         s.dirty = true
     }
     s.focus_on_open = true
@@ -208,6 +206,7 @@ priv fn can_post(s: State) -> bool {
     if finding_text(s) || completing(s) || !s.plugin_ui.focused_ansi_key.is_empty() ||
         compact_panels_shown(s, s.conversation.viewport) { return false }
     if !writable(s) || std.text.trim(s.note.doc.text()).is_empty() { return false }
+    if !image_send_error(s).is_empty() { return false }
     if s.book.intent == "answer" { return s.conversation.view is .Some(c) && answering(s, c) }
     if s.book.intent == "resolve" {
         return s.conversation.view is .Some(c) && c.phase == "unknown" && c.pending is .Some(p) && current_review(s, c, p)
@@ -228,7 +227,13 @@ priv fn start_input(mut s: State) {
         if can_start(s) { s.start = true }
         return
     }
-    if !can_post(s) { return }
+    if !can_post(s) {
+        if writable(s) && has_draft_images(s.media_preview) {
+            let error = image_send_error(s)
+            if !error.is_empty() { s.notice = move error }
+        }
+        return
+    }
     if draft_command(s) is .Some(choice) { submit_plugin_command(mut s, choice); return }
     let text = s.note.doc.to_str()
     let session = s.book.session.clone()
@@ -256,7 +261,7 @@ priv fn start_input(mut s: State) {
         "compact" => agent.Request { op: "compact", session: session.clone(), text: text.clone() }
         "child" => agent.Request { op: "delegate", session: session.clone(), text: text.clone(), budget: s.book.budget, rounds: s.book.rounds }
         "send" => agent.Request { op: "send", session: session.clone(), text: text.clone(),
-            branch: s.book.branch.clone(),
+            branch: s.book.branch.clone(), images: s.media_preview.items.clone(),
             budget: s.book.budget, rounds: s.book.rounds }
         _ => return
     }
@@ -435,6 +440,10 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         .Queue { run, steer } => {
             if draft_command(s).is_some() { return }
             if !writable(s) || s.book.intent != "send" || std.text.trim(s.note.doc.text()).is_empty() { return }
+            if has_draft_images(s.media_preview) {
+                s.notice = "图片仅支持普通消息，请在当前任务结束后发送。"
+                return
+            }
             if s.conversation.view is .Some(c) && c.run == run && c.pause_id.is_empty() && agent.active(c) {
                 s.conversation.submitted_generation = s.book.generation
                 s.conversation.plan = .Some(agent.Request { op: if steer { "steer" } else { "followup" },

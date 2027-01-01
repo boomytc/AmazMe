@@ -42,7 +42,22 @@ priv fn copied(mut e: Editor, edit: ClipEdit, success: bool) -> Option<Feedback>
     .Some(.Copied)
 }
 
-priv fn compose_clipboard(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+priv fn paste_clipboard_image(mut s: State) needs { ui.desktop.Host } {
+    if !may_import_images(s) { return }
+    let data = ui.desktop.clipboard_read_png() catch {
+        ui.desktop.Error.Unsupported => return
+        ui.desktop.Error.Failed { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.InvalidUrl { .. } => {
+            s.notice = "读取剪贴板图片失败，请重新复制或选择文件。"
+            return
+        }
+    }
+    if move data is .Some(png) {
+        if png.len() > MAX_IMAGE_INPUT_BYTES { s.notice = IMAGE_BYTES_ERROR; return }
+        if !png.is_empty() { queue_image_sources(mut s, [ImageSource.Clipboard { data: move png }]) }
+    }
+}
+
+priv fn compose_clipboard(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, ui.desktop.Host } {
     if s.copy.is_empty() && s.note.clip.is_none() { return }
     let text = std.mem.take(mut s.copy)
     let pending = take_clip(mut s.note)
@@ -60,7 +75,7 @@ priv fn compose_clipboard(mut s: State, mut runner: ui.app.Runner<ui.app.Main, M
                         remember(mut s)
                         if s.slash.mention || value.contains("@") { refresh_slash(mut s, q.left) }
                     }
-                }
+                } else { paste_clipboard_image(mut s) }
             } else {
                 let success = w.clipboard_write(s.note.doc.text()[q.left..q.right])
                 if copied(mut s.note, q, success) is .Some(done) {

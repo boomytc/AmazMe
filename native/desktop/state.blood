@@ -5,6 +5,9 @@ priv struct Draft {
     key: str
     note: str
     parts: Vec<Attached> = []
+    @std.Json(omit_empty)
+    images: Vec<DraftImage> = []
+    // Text and each image have independent ownership across an outstanding send.
     @std.Json(omit_empty) command: Option<DraftCommand> = .None
     generation: u64
 }
@@ -68,6 +71,7 @@ priv enum Msg {
     ContextMenu { action: ContextMenuAction }
     PickText { index: u64, action: PickAction }
     Draft { action: DraftAction }
+    Picture { revision: u64, action: PictureAction }
     Confirm { action: ConfirmAction }
     Connection { action: ConnectionAction }
     Hint { event: HintEvent }
@@ -236,17 +240,31 @@ priv fn new_state(move book: Book) -> State {
     }
     normalize_tabs(mut book)
     let note = draft_editor(book)
-    State { note: move note, book: move book }
+    let s = State { note: move note, book: move book }
+    restore_draft_images(mut s)
+    move s
 }
 
-priv fn remember(mut s: State) {
+priv fn restore_draft(mut s: State) {
+    s.note = draft_editor(s.book)
+    restore_draft_images(mut s)
+}
+
+priv fn remember(mut s: State, image_edit: bool = false) {
     let key = draft_key(s.book)
     let parts = preserved(s, key)
     let command = draft_command(s)
-    s.book.drafts.retain(|d: Draft| -> bool { d.key != key })
     s.book.generation += 1
-    if s.note.doc.len() > 0 {
-        s.book.drafts.push(Draft { key: key.clone(), note: s.note.doc.to_str(), parts: move parts, command: move command, generation: s.book.generation })
+    let generation = s.book.generation
+    let images = for d in mut s.book.drafts {
+        if d.key != key { continue }
+        if image_edit && d.note == s.note.doc.text() { generation = d.generation }
+        break std.mem.take(mut d.images)
+    } else { Vec.new<DraftImage>() }
+    if image_edit { sync_draft_images(mut images, s.media_preview.items.view_of(), s.book.generation) }
+    s.book.drafts.retain(|d: Draft| -> bool { d.key != key })
+    if s.note.doc.len() > 0 || !images.is_empty() {
+        s.book.drafts.push(Draft { key: key.clone(), note: s.note.doc.to_str(), parts: move parts, images: move images, command: move command, generation })
     }
     s.dirty = true
 }
@@ -276,7 +294,7 @@ priv fn navigate(mut s: State, session: str, folder: str) {
     if s.book.chat { reset_conversation(mut s) }
     reset_controls_for_session(mut s)
     sync_voice_destination(mut s)
-    s.note = draft_editor(s.book)
+    restore_draft(mut s)
     s.focus_on_open = true
     s.view = .None
     s.exceptions = false
@@ -503,6 +521,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.confirm.is_some() && !finishing_input(msg) { return }
     if msg is .CreateProject { action } { handle_creation(mut s, action, mut cmds); return }
     if s.creation.is_some() && !(msg is .Blur | .CancelMark | .Release) { return }
+    if showing_gallery(s) && !(msg is .Blur | .Release | .CancelMark | .Picture { .. }) { return }
     if !has_plugin_dialog(s) {
         if msg is .JobLog { session, revision, generation, action } {
             if revision == s.revision { handle_log_action(mut s, session, generation, action, mut cmds) }
@@ -522,6 +541,16 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         return
     }
     if has_plugin_dialog(s) && !finishing_input(msg) { return }
+    if msg is .Picture { revision, action } {
+        let was_open = showing_gallery(s)
+        picture_action(mut s, revision, action)
+        if !was_open && showing_gallery(s) {
+            cmds.focus(gallery_id().child("head").child("close"))
+        } else if was_open && !showing_gallery(s) {
+            cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+        }
+        return
+    }
     if msg is .ContextMenu { action } { handle_context_menu(mut s, action, mut cmds); return }
     if s.context_menu.open && !(msg is .Tick | .Hint { .. } | .Focus | .Blur | .Release) {
         close_context_menu(mut s)
@@ -558,7 +587,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let was_answer = s.book.intent == "answer"
     match msg {
         .CreateProject { .. } | .Draft { .. } | .Confirm { .. } | .PluginUi { .. } | .Connection { .. } | .PickText { .. } | .ContextMenu { .. } => {}
-        .Hint { .. } | .QuickSwitch { .. } | .PluginTerminal { .. } | .JobLog { .. } => {}
+        .Hint { .. } | .QuickSwitch { .. } | .PluginTerminal { .. } | .JobLog { .. } | .Picture { .. } => {}
         .Control { action } => control_action(mut s, action)
         .ExtensionNavigation { action } => navigate_extensions(mut s, action, mut cmds)
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)

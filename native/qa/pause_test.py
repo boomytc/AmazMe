@@ -169,8 +169,37 @@ def window(dest, clients):
         with ui.open("--session", "s"):
             ui.visible("已暂停", "直接继续", "发送并继续")
             assert ui.drafts() == [draft]
+        # Restore a private image draft without touching the pasteboard.
+        from hashlib import sha256
+        from local_model_test import png
+        book = json.loads(ui.book.read_text())
+        saved, = book["drafts"]
+        pixels = png(48, 32)
+        key_hash = sha256(pixels).hexdigest()
+        cache = ui.book.parent / "attachments"
+        cache.mkdir(mode=0o700, exist_ok=True)
+        path = cache / key_hash
+        path.write_bytes(pixels)
+        path.chmod(0o600)
+        item = dict(hash=key_hash, mime="image/png", name="图.png", width=48, height=32, bytes=len(pixels))
+        saved["images"] = [dict(item=item, generation=book["generation"])]
+        ui.book.write_text(json.dumps(book))
+        with ui.open("--session", "s", "--width", "600", "--height", "520", isolated=True):
+            ui.visible("已暂停", "直接继续", "预览图片 1", "图文将保留在草稿中")
+            assert "发送并继续" not in ui.labels()
+            ui.evidence("paused-image")
+            ui.act("press", "预览图片 1")
+            ui.visible("图片 1 / 1", "从草稿移除")
+            ui.act("escape")
+            ui.visible("直接继续", "移除图片 1")
+            assert ui.drafts() == [draft] and lab.view() == parked
             ui.act("press", "直接继续")
             lab.wait("second")
+            ui.visible("调用工具", "暂停", "移除图片 1")
+            assert ui.drafts() == [draft]
+            ui.act("press", "移除图片 1")
+            until(lambda: not json.loads(ui.book.read_text())["drafts"][0].get("images"), "only the image removed")
+        with ui.open("--session", "s", isolated=True):
             ui.visible("调用工具", "暂停")
             assert ui.drafts() == [draft]
             proc = subprocess.Popen(command, cwd=lab.root, env=lab.env, stdin=subprocess.PIPE,

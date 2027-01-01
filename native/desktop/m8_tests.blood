@@ -88,11 +88,7 @@ test "media preview has zero footprint when empty, deduplicates hashes, supports
     assert media.items.len() == 1 && media.lightbox_index == .Some(0)
 }
 
-test "image headers and fenced view extraction" {
-    // Pure Blood PNG/GIF header dimension parser & fenced amazme-view extraction.
-    let png: Vec<u8> = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x02, 0x80, 0, 0, 0x01, 0xE0]
-    let (mime, w, h) = parse_image_header(png.view_of())
-    assert mime == "image/png" && w == 640 && h == 480
+test "fenced view extraction" {
     let fenced = "结论如下：\n```amazme-view\n{\"kind\":\"kanban\",\"title\":\"任务板\",\"items\":[{\"label\":\"API\",\"status\":\"done\"}]}\n```\n完成。"
     assert extract_declarative_spec(fenced) is .Some(sp) && sp.kind == "kanban" && sp.items.len() == 1
 }

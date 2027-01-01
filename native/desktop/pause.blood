@@ -10,6 +10,7 @@ priv fn continue_run(mut s: State, session: str, run: str, ticket: str, note: bo
     if note {
         if generation != s.book.generation || std.text.trim(s.note.doc.text()).is_empty() ||
             s.note.doc.len() > PROMPT_BYTES { return }
+        if has_draft_images(s.media_preview) { s.notice = "图片仅支持普通消息，直接继续会保留草稿。"; return }
         req.text = s.note.doc.to_str()
         s.conversation.submitted_generation = generation
     }
@@ -23,13 +24,15 @@ priv fn resume_button(c: agent.Session, generation: u64, note: bool) -> Msg {
 priv fn pause_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
     let typed = !std.text.trim(s.note.doc.text()).is_empty()
     let disabled = !writable(s) || c.pause_id.is_empty()
-    let hint = if composing(s.note) { "请先完成输入" } else if blocked(s) { "等待服务确认" } else { "" }
+    let images = has_draft_images(s.media_preview)
+    let hint = if composing(s.note) { "请先完成输入" } else if blocked(s) { "等待服务确认" }
+        else if images { "图文将保留在草稿中" } else { "" }
     if hint.is_empty() { v.spacer("help", .Fill, .Fixed { pt: 1.0 }) }
     else { line(mut v, "help", hint, t.muted, 13.0, false) }
     if composing(s.note) {
         icon_button(mut v, "cancel", .Close, "取消拼写", t, bloodlineui.Action { kind: .Ghost }, Msg.CancelMark)
     } else {
-        if typed {
+        if typed && !images {
             let signal = run_control(s, "signal", true)
             bloodlineui.action(mut v, signal, "发送并继续", t,
                 bloodlineui.Action { disabled: disabled || s.note.doc.len() > PROMPT_BYTES },

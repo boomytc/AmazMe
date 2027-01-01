@@ -1,0 +1,321 @@
+namespace desktop
+
+// These functions run on the image worker. The draft receives a digest,
+// a neutral label and output dimensions. Never retain source paths or EXIF.
+priv const MAX_IMAGE_INPUT_BYTES: u64 = 20 * 1024 * 1024
+priv const MAX_ATTACHMENT_EDGE: u64 = 3072
+priv const MAX_PREVIEW_EDGE: u64 = 2048
+priv const IMAGE_BYTES_ERROR: str = "单张原图不能超过 20 MiB，请缩小后重新选择。"
+priv const IMAGE_READ_ERROR: str = "无法读取所选图片，请确认文件仍在本机且可以打开。"
+priv const IMAGE_DECODE_ERROR: str = "无法解码图片，请重新导出为 PNG、JPEG、GIF 或 WebP。"
+priv const IMAGE_SIZE_ERROR: str = "原图不能超过 3,200 万像素，单边不能超过 16,384 像素。"
+priv const IMAGE_ANIMATED_ERROR: str = "暂不支持动图，请导出希望发送的静态帧。"
+priv const IMAGE_PREVIEW_ERROR: str = "图片缓存缺失或内容已变化，请重新选择图片。"
+
+priv struct ImageImport {
+    item: Option<agent.ImageAttachment> = .None
+    error: str = ""
+    notice: str = ""
+}
+
+priv struct ImagePixels {
+    rgba: Vec<u8> = []
+    width: u64 = 0
+    height: u64 = 0
+    error: str = ""
+}
+
+@derive(Copy)
+priv enum ImageIssue { Animated }
+
+priv fn exif16(data: [u8], at: u64, le: bool) -> u64 {
+    if le { std.bytes.load_u16_le(data, at).to_u64() } else { std.bytes.load_u16_be(data, at).to_u64() }
+}
+
+priv fn exif32(data: [u8], at: u64, le: bool) -> u64 {
+    if le { std.bytes.load_u32_le(data, at).to_u64() } else { std.bytes.load_u32_be(data, at).to_u64() }
+}
+
+// Read the one inline SHORT in TIFF IFD0. Never follow nested offsets (GPS,
+// thumbnails or manufacturer data) or copy any part of an EXIF block.
+priv fn exif_orientation(data: [u8]) -> u64 {
+    let base = if data.len >= 6 && std.bytes.eq(data[0..6], b"Exif\0\0") { 6u64 } else { 0u64 }
+    if data.len < base + 8 { return 1 }
+    let le = std.bytes.eq(data[base..base+2], b"II")
+    if (!le && !std.bytes.eq(data[base..base+2], b"MM")) || exif16(data, base + 2, le) != 42 { return 1 }
+    let start = base + exif32(data, base + 4, le)
+    if start < base + 8 || start + 2 > data.len { return 1 }
+    let count = exif16(data, start, le)
+    if count > (data.len - start - 2) / 12 { return 1 }
+    for i in 0..count {
+        let at = start + 2 + 12 * i
+        if exif16(data, at, le) != 274 || exif16(data, at + 2, le) != 3 || exif32(data, at + 4, le) != 1 { continue }
+        let value = exif16(data, at + 8, le)
+        if value >= 1 && value <= 8 { return value }
+    }
+    1
+}
+
+priv fn jpeg_orientation(data: [u8]) -> u64 {
+    let at = 2u64
+    while at + 4 <= data.len && data[at] == 0xff {
+        while at < data.len && data[at] == 0xff { at += 1 }
+        if at + 3 > data.len || data[at] == 0xda || data[at] == 0xd9 { break }
+        let tag = data[at]
+        at += 1
+        if tag == 1 || (tag >= 0xd0 && tag <= 0xd8) { continue }
+        let size = std.bytes.load_u16_be(data, at).to_u64()
+        if size < 2 || size > data.len - at { break }
+        if tag == 0xe1 && size >= 8 && std.bytes.eq(data[at+2..at+8], b"Exif\0\0") {
+            return exif_orientation(data[at+2..at+size])
+        }
+        at += size
+    }
+    1
+}
+
+priv fn raster_orientation(data: [u8], format: image.Format) -> u64 fails { ImageIssue, image.Error } {
+    if format == .Jpeg { return jpeg_orientation(data) }
+    if format != .Png && format != .Webp { return 1 }
+    let png = format == .Png
+    if data.len < 12 { fail image.Error.Malformed }
+    let limit = if png { data.len } else { 8 + std.bytes.load_u32_le(data, 4).to_u64() }
+    if limit > data.len { fail image.Error.Malformed }
+    let at = if png { 8u64 } else { 12u64 }
+    let orientation = 1u64
+    let chunks = 0u64
+    while at + 8 <= limit {
+        chunks += 1
+        if chunks > image.DEFAULT_MAX_CHUNKS { fail image.Error.Malformed }
+        let start = if png { at + 4 } else { at }
+        let kind = data[start..start+4]
+        let size = if png { std.bytes.load_u32_be(data, at).to_u64() } else { std.bytes.load_u32_le(data, at + 4).to_u64() }
+        at += 8
+        let next = at + size + (if png { 4u64 } else { size % 2 })
+        if next > limit { fail image.Error.Malformed }
+        if (png && std.bytes.eq(kind, b"acTL")) ||
+            (!png && (std.bytes.eq(kind, b"ANIM") || std.bytes.eq(kind, b"ANMF"))) { fail ImageIssue.Animated }
+        if (png && std.bytes.eq(kind, b"eXIf")) || (!png && std.bytes.eq(kind, b"EXIF")) {
+            if png { image.png_chunk(data, at - 8)?.check_crc(data)? }
+            orientation = exif_orientation(data[at..at+size])
+        }
+        if png && std.bytes.eq(kind, b"IEND") { break }
+        at = next
+    }
+    orientation
+}
+
+priv fn orient_image(move src: image.Image, orientation: u64) -> image.Image {
+    if orientation == 1 { return move src }
+    let w = src.w.to_u64()
+    let h = src.h.to_u64()
+    let swap = orientation >= 5
+    let width = if swap { h } else { w }
+    let height = if swap { w } else { h }
+    let flip_x = orientation == 2 || orientation == 3 || orientation == 6 || orientation == 7
+    let flip_y = orientation == 3 || orientation == 4 || orientation == 7 || orientation == 8
+    let pixels: Vec<u8> = Vec.filled(src.pixels.len(), 0)
+    let dst = pixels.view_of_mut()
+    for y in 0..height {
+        let v = if flip_y { height - y - 1 } else { y }
+        for x in 0..width {
+            let u = if flip_x { width - x - 1 } else { x }
+            let index = if swap { u * w + v } else { v * w + u }
+            let pixel = std.bytes.load_u32_le(src.pixels.view_of(), index * 4)
+            std.bytes.store_u32_le_slice(mut dst, (y * width + x) * 4, pixel)
+        }
+    }
+    image.Image { w: width.to_u32(), h: height.to_u32(), pixels: move pixels }
+}
+
+// Derive both dimensions from the original header. Subsampled JPEG dimensions
+// round up per axis and would otherwise change the aspect ratio of narrow images.
+priv fn fitted_pixels(original_w: u32, original_h: u32, edge: u64) -> (u32, u32) {
+    let w = original_w.to_u64()
+    let h = original_h.to_u64()
+    let side = std.num.max(w, h)
+    if side <= edge { return (original_w, original_h) }
+    let width = std.num.max(1u64, (w * edge + side / 2) / side)
+    let height = std.num.max(1u64, (h * edge + side / 2) / side)
+    (width.to_u32(), height.to_u32())
+}
+
+// Only decode the first two GIF frames, so animated files fail explicitly.
+// JPEG decodes at 1, 1/2, 1/4 or 1/8 resolution before the final Lanczos pass.
+priv fn decode_pixels(data: [u8], head: image.Header, edge: u64) -> image.Image fails { image.Error, ImageIssue } {
+    let caps = image.Caps { max_pixels: head.w.to_u64() * head.h.to_u64() }
+    let (width, height) = fitted_pixels(head.w, head.h, edge)
+    if head.format == .Gif {
+        let reader = image.gif_open(data, caps)?
+        if image.gif_next(data, mut reader)?.is_none() { fail image.Error.Malformed }
+        if image.gif_next(data, mut reader)?.is_some() { fail ImageIssue.Animated }
+        return image.resize(reader.frame(), width, height)?
+    }
+    let orientation = raster_orientation(data, head.format)?
+    let side = std.num.max(head.w, head.h).to_u64()
+    let divisor = 1u64
+    if head.format == .Jpeg {
+        while divisor < 8 && side >= edge * 2 * divisor { divisor *= 2 }
+    }
+    let src = if divisor == 1 { image.decode(data, caps)? } else {
+        image.jpeg_decode_with(data, caps, image.JpegOptions { scale: (8 / divisor).to_u32() })?
+    }
+    if src.w.to_u64() != (head.w.to_u64() + divisor - 1) / divisor ||
+        src.h.to_u64() != (head.h.to_u64() + divisor - 1) / divisor { fail image.Error.Malformed }
+    if src.w != width || src.h != height { src = image.resize(src, width, height)? }
+    orient_image(move src, orientation)
+}
+
+priv fn alpha_cleanup(mut src: image.Image) -> bool {
+    let alpha = false
+    let p = src.pixels.view_of_mut()
+    let i = 0u64
+    while i < p.len {
+        if p[i + 3] != 255 { alpha = true }
+        // Invisible RGB can carry an entire second image behind transparent pixels.
+        if p[i + 3] == 0 { std.bytes.store_u32_le_slice(mut p, i, 0) }
+        i += 4
+    }
+    alpha
+}
+
+priv struct PreparedImage {
+    bytes: Vec<u8>
+    mime: str
+    width: u64
+    height: u64
+}
+
+// Preserve small glyphs and diagrams without chroma subsampling. Large
+// photographic inputs benefit more from retaining their spatial resolution.
+priv fn attachment_jpeg(src: image.Image) -> Vec<u8> fails { image.Error } {
+    if src.w.to_u64() * src.h.to_u64() <= 1_000_000 { return image.jpeg_encode(src, 90)? }
+    image.jpeg_encode_420(src, 86)?
+}
+
+// Normalize each image independently of the remaining batch budget. Repeating
+// a selection must retain its identity even when other images have been added.
+priv fn encode_attachment(move src: image.Image, source: image.Format) -> PreparedImage fails { image.Error } {
+    let jpeg = source == .Jpeg
+    loop {
+        let alpha = !jpeg && alpha_cleanup(mut src)
+        let bytes = if jpeg { attachment_jpeg(src)? } else { image.png_encode(src)? }
+        if !jpeg && !alpha && bytes.len() > agent.MAX_SEND_IMAGE_BYTES {
+            bytes = attachment_jpeg(src)?
+            jpeg = true
+        }
+        if bytes.len() <= agent.MAX_SEND_IMAGE_BYTES {
+            return PreparedImage { bytes: move bytes, mime: if jpeg { "image/jpeg" } else { "image/png" }
+                width: src.w.to_u64(), height: src.h.to_u64() }
+        }
+        let edge = std.num.max(src.w, src.h).to_u64()
+        if edge <= 640 { fail image.Error.PixelLimit { w: src.w, h: src.h } }
+        let next = if bytes.len() > 5 * agent.MAX_SEND_IMAGE_BYTES { edge * 3 / 8 }
+            else if bytes.len() > 2 * agent.MAX_SEND_IMAGE_BYTES { edge * 5 / 8 } else { edge * 4 / 5 }
+        let (w, h) = fitted_pixels(src.w, src.h, std.num.max(640u64, next))
+        src = image.resize(src, w, h)?
+    }
+}
+
+priv fn import_capacity(existing: [agent.ImageAttachment]) -> str {
+    if existing.len >= agent.MAX_SEND_IMAGES { return "每条消息最多附带 ${agent.MAX_SEND_IMAGES} 张图片，请分开发送。" }
+    agent.image_request_error(existing)
+}
+
+priv fn prepare_image_bytes(home: str, bytes: [u8], existing: [agent.ImageAttachment]) -> ImageImport
+    needs { std.sys.Fs, std.os.Libc } {
+    let invalid = import_capacity(existing)
+    if !invalid.is_empty() { return ImageImport { error: move invalid } }
+    if bytes.len > MAX_IMAGE_INPUT_BYTES { return ImageImport { error: IMAGE_BYTES_ERROR } }
+    let head = image.inspect(bytes, image.Caps { max_pixels: agent.MAX_SEND_IMAGE_PIXELS }) catch {
+        image.Error.PixelLimit { .. } => return ImageImport { error: IMAGE_SIZE_ERROR }
+        image.Error.Unsupported | image.Error.Malformed => return ImageImport { error: IMAGE_DECODE_ERROR }
+    }
+    if !(head.format is .Png | .Jpeg | .Gif | .Webp) { return ImageImport { error: IMAGE_DECODE_ERROR } }
+    if head.w == 0 || head.h == 0 || head.w > 16_384 || head.h > 16_384 { return ImageImport { error: IMAGE_SIZE_ERROR } }
+    let side = std.num.max(head.w, head.h).to_u64()
+    // Request half-resolution directly from the JPEG decoder for large photos
+    // that would otherwise need several full-raster encodes to fit.
+    let edge = if head.format == .Jpeg && bytes.len > agent.MAX_SEND_IMAGE_BYTES * 2 && side > MAX_ATTACHMENT_EDGE {
+        std.num.min(MAX_ATTACHMENT_EDGE, side / 2)
+    } else { MAX_ATTACHMENT_EDGE }
+    let src = decode_pixels(bytes, head, edge) catch {
+        ImageIssue.Animated => return ImageImport { error: IMAGE_ANIMATED_ERROR }
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } =>
+            return ImageImport { error: IMAGE_DECODE_ERROR }
+    }
+    let out = encode_attachment(move src, head.format) catch {
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } =>
+            return ImageImport { error: "图片转码失败，请缩小后重新选择。" }
+    }
+    let hash = std.enc.hex_32(std.crypto.sha256(out.bytes.view_of()))
+    let ext = if out.mime == "image/jpeg" { "jpg" } else { "png" }
+    let item = agent.ImageAttachment {
+        hash: hash.clone(), name: "图片-${hash[0..8]}.$ext", mime: out.mime.clone()
+        width: out.width, height: out.height, bytes: out.bytes.len()
+    }
+    let all = Vec.new<agent.ImageAttachment>()
+    for other in existing { all.push(other.clone()) }
+    all.push(item.clone())
+    let error = agent.image_request_error(all.view_of())
+    if !error.is_empty() { return ImageImport { error: move error } }
+    if !wire.save_attachment(home, hash, out.bytes.view_of()) {
+        return ImageImport { error: "无法保存图片，请检查本地实例和可用空间。" }
+    }
+    let notice = if std.num.max(out.width, out.height) < std.num.max(head.w, head.h).to_u64() {
+        "已将图片等比缩小至 ${out.width} × ${out.height}。"
+    } else if out.mime == "image/jpeg" { "图片已重新编码为 JPEG。" }
+    else if head.format != .Png { "图片已转为 PNG。" } else { "" }
+    ImageImport { item: .Some(move item), notice: move notice }
+}
+
+// Hold one descriptor, reject links and special files, and compare the selected
+// path and the file before and after the bounded read.
+priv fn read_selected_image(path: str, before: std.sys.Stat) -> std.bytes.Bytes
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let flags = std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow() | std.os.O_NONBLOCK
+    let file = std.os.open(path, flags, 0)?
+    defer std.os.close_quiet(move file)
+    if std.sys.stat_meta(file.fstat()?) != before { fail std.os.Errno { code: std.os.EACCES } }
+    let data = std.bytes.Bytes.with_capacity(before.len + 1)
+    while data.len() <= before.len {
+        if data.read_from_fd_upto(file, before.len - data.len() + 1)? == 0 { break }
+    }
+    if data.len() != before.len || std.sys.stat_meta(file.fstat()?) != before ||
+        std.sys.stat_meta(std.os.lstat(path)?) != before { fail std.os.Errno { code: std.os.EACCES } }
+    move data
+}
+
+priv fn prepare_image_file(home: str, path: str, existing: [agent.ImageAttachment]) -> ImageImport
+    needs { std.sys.Fs, std.os.Libc } {
+    let invalid = import_capacity(existing)
+    if !invalid.is_empty() { return ImageImport { error: move invalid } }
+    if !path.starts_with("/") || path.contains("\0") { return ImageImport { error: IMAGE_READ_ERROR } }
+    let before = std.sys.Fs.lstat(path) catch { std.sys.IoError { .. } => return ImageImport { error: IMAGE_READ_ERROR } }
+    if !(before.kind is .File) || before.file_id().is_none() || before.mode & 0o444 == 0 {
+        return ImageImport { error: IMAGE_READ_ERROR }
+    }
+    if before.len > MAX_IMAGE_INPUT_BYTES { return ImageImport { error: IMAGE_BYTES_ERROR } }
+    let data = read_selected_image(path, before) catch { std.os.Errno { .. } => return ImageImport { error: IMAGE_READ_ERROR } }
+    prepare_image_bytes(home, data.view_of(), existing)
+}
+
+priv fn attachment_pixels(home: str, item: agent.ImageAttachment, max_edge: u64) -> ImagePixels
+    needs { std.sys.Fs, std.os.Libc } {
+    if max_edge == 0 || !agent.image_request_error([item.clone()]).is_empty() {
+        return ImagePixels { error: IMAGE_PREVIEW_ERROR }
+    }
+    let .Some(data) = wire.read_attachment(home, item.hash) else { return ImagePixels { error: IMAGE_PREVIEW_ERROR } }
+    if data.len() != item.bytes { return ImagePixels { error: IMAGE_PREVIEW_ERROR } }
+    let caps = image.Caps { max_pixels: item.width * item.height }
+    let .Some(head) = image.probe(data.view_of(), caps) else { return ImagePixels { error: IMAGE_PREVIEW_ERROR } }
+    if head.format.mime() != item.mime || head.w.to_u64() != item.width || head.h.to_u64() != item.height {
+        return ImagePixels { error: IMAGE_PREVIEW_ERROR }
+    }
+    let src = decode_pixels(data.view_of(), head, std.num.min(max_edge, MAX_PREVIEW_EDGE)) catch {
+        ImageIssue.Animated => return ImagePixels { error: IMAGE_ANIMATED_ERROR }
+        image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } =>
+            return ImagePixels { error: IMAGE_DECODE_ERROR }
+    }
+    ImagePixels { width: src.w.to_u64(), height: src.h.to_u64(), rgba: move src.pixels }
+}

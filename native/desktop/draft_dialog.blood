@@ -3,12 +3,19 @@ namespace desktop
 // Human-readable recovery data only. Never export the outbox, approval
 // tokens, pending actions or the rest of the service profile.
 @derive(std.Json)
-priv struct RescuedText { name: str, text: str }
+priv struct RescuedText {
+    name: str
+    text: str
+    @std.Json(omit_empty)
+    images: Vec<agent.ImageAttachment> = []
+}
 
 priv fn export_texts(book: Book, path: str) -> bool needs { std.sys.Fs } {
     if !path.starts_with("/") || !path.ends_with(".json") { return false }
     let entries = Vec.new<RescuedText>()
-    for d in book.drafts { entries.push(RescuedText { name: d.key.clone(), text: d.note.clone() }) }
+    for d in book.drafts {
+        entries.push(RescuedText { name: d.key.clone(), text: d.note.clone(), images: draft_image_metadata(d) })
+    }
     for d in book.edits {
         entries.push(RescuedText { name: "${d.target.session}/${d.target.branch}/${d.target.path}", text: d.text.clone() })
     }
@@ -82,7 +89,11 @@ priv fn draft_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 }
                 body_text(mut v, "reason", save_reason(s.safety.issue), t)
                 if s.safety.failed_export { body_text(mut v, "failed", "副本未确认，请核对文件并换用新文件名。", t) }
-                else if can_export { body_text(mut v, "scope", "副本包含全部明文草稿，仅供手动取回。", t) }
+                else if can_export {
+                    let images = for d in s.book.drafts { if !d.images.is_empty() { break true } } else { false }
+                    let scope = if images { "副本仅含草稿文字和图片信息，不含图片文件。" } else { "副本包含全部明文草稿，仅供手动取回。" }
+                    body_text(mut v, "scope", scope, t)
+                }
                 v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                     bloodlineui.action(mut v, "stay", "继续编辑", t, bloodlineui.Action { kind: .Ghost }, Msg.Draft { action: .Stay })
                     v.spacer("space", .Fill, .Hug)

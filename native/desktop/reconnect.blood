@@ -7,6 +7,8 @@ priv fn reachability(mut s: State, status: str) {
     if !lost || s.connection.is_empty() || s.offline != (status == "offline") { s.quiet_connection = false }
     if !lost || status == "version" { s.startup_error = "" }
     if lost {
+        s.conversation.image_inputs = false
+        s.conversation.due_config = 0
         s.hint = HintState {}
         s.feedback = .None
         reset_consent(mut s)

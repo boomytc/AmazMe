@@ -1,0 +1,119 @@
+namespace desktop
+
+// Only metadata belongs in the Book. Reattaching the same bytes after a send
+// creates a new edit, so a late receipt cannot own it by digest alone.
+@derive(std.Json)
+priv struct DraftImage {
+    item: agent.ImageAttachment
+    generation: u64
+}
+
+priv fn sync_draft_images(mut images: Vec<DraftImage>, items: [agent.ImageAttachment], generation: u64) {
+    let previous = std.mem.take(mut images)
+    for item in items {
+        let added = for old in previous { if old.item == item { break old.generation } } else { generation }
+        images.push(DraftImage { item: item.clone(), generation: added })
+    }
+}
+
+priv fn clear_draft_images(mut s: State) {
+    cancel_imports(mut s.media_preview)
+    s.media_preview.items.clear()
+    s.media_preview.first = 0
+    close_gallery(mut s.media_preview)
+}
+
+priv fn draft_image_metadata(d: Draft) -> Vec<agent.ImageAttachment> {
+    let items = Vec.new<agent.ImageAttachment>()
+    for image in d.images { items.push(image.item.clone()) }
+    move items
+}
+
+priv fn restore_draft_images(mut s: State) {
+    clear_draft_images(mut s)
+    if !s.book.chat || s.book.intent != "send" { return }
+    let key = draft_key(s.book)
+    for d in s.book.drafts {
+        if d.key != key { continue }
+        s.media_preview.items = draft_image_metadata(d)
+        break
+    }
+}
+
+priv fn add_draft_image(mut s: State, item: agent.ImageAttachment) -> bool {
+    if !s.book.chat || s.book.intent != "send" {
+        s.notice = "请回到普通消息再添加图片。"
+        return false
+    }
+    for existing in s.media_preview.items {
+        if existing.hash == item.hash { s.notice = "这张图片已在草稿中。"; return false }
+    }
+    let items = s.media_preview.items.clone()
+    items.push(item.clone())
+    let error = agent.image_request_error(items.view_of())
+    if !error.is_empty() { s.notice = move error; return false }
+    s.media_preview.items = move items
+    s.media_preview.first = s.media_preview.items.len() - 1
+    s.media_preview.revision += 1
+    s.conversation.prompt_cursor = .None
+    remember(mut s, true)
+    s.notice = ""
+    s.focus_on_open = true
+    true
+}
+
+priv fn remove_draft_image(mut s: State, hash: str) {
+    if !s.book.chat || s.book.intent != "send" { return }
+    let count = s.media_preview.items.len()
+    remove_media_item(mut s.media_preview, hash)
+    if s.media_preview.items.len() == count { return }
+    s.conversation.prompt_cursor = .None
+    remember(mut s, true)
+    s.notice = ""
+}
+
+priv fn image_send_error(s: State) -> str {
+    if importing_images(s.media_preview) { return "正在处理图片，完成后即可发送。" }
+    if s.media_preview.items.is_empty() { return "" }
+    if !s.book.chat || s.book.intent != "send" { return "图片仅支持普通消息。" }
+    if draft_command(s).is_some() { return "扩展命令只接收文字，请先移除图片。" }
+    if s.media_preview.lightbox_index.is_some() { return "请先关闭图片预览。" }
+    for tex in s.media_preview.work.textures {
+        if !tex.large && !tex.error.is_empty() && wants_image(s.media_preview, tex.hash, false) { return tex.error.clone() }
+    }
+    if s.note.doc.text().trim().is_empty() { return "请添加文字说明后发送图片。" }
+    if !s.conversation.config_known { return "正在确认本地服务是否支持图片。" }
+    if !s.conversation.image_inputs { return "本地服务暂不支持图片，请更新服务或移除图片。" }
+    let spec = active_model_spec(s.model_picker)
+    if !spec.supports_vision || providers.dispatch_target(spec) != "native" {
+        return "当前模型不支持图片，请切换到支持图片的模型或移除图片。"
+    }
+    agent.image_request_error(s.media_preview.items.view_of())
+}
+
+priv fn requires_image_inputs(p: Outgoing) -> bool {
+    !p.request.images.is_empty() || (p.then_send is .Some(next) && !next.images.is_empty())
+}
+
+priv fn consume_draft(mut s: State, p: Outgoing) {
+    for d in mut s.book.drafts {
+        if d.key != p.key { continue }
+        if d.generation <= p.generation {
+            d.note = ""
+            d.parts.clear()
+        }
+        d.images.retain(|image: DraftImage| -> bool {
+            image.generation > p.generation || !p.request.images.contains(image.item)
+        })
+        break
+    }
+    s.book.drafts.retain(|d: Draft| -> bool { d.key != p.key || !d.note.is_empty() || !d.images.is_empty() })
+    if p.key != draft_key(s.book) { return }
+    if !p.request.images.is_empty() { restore_draft_images(mut s) }
+    if draft_for(s.book).is_empty() && !composing(s.note) {
+        let focus = s.note.focused
+        s.note = editor("")
+        s.note.focused = focus
+        set_intent(mut s, "send", 0)
+    }
+}

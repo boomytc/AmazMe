@@ -1,0 +1,129 @@
+namespace desktop
+
+test "a delayed import preserves continued typing, uploads once and releases both textures on removal" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, ui.WindowHost, ui.desktop.Host.Memory } {
+        std.test.with_temp_dir("am-image-work") { tmp =>
+            let home = pixel_instance(tmp)?
+            let s = seeded_chat(agent.Session { id: "a", folder: "/demo", phase: "done" })
+            let win = ui.Window.open(600.0, 520.0, "Import", .Light, .Headless { scale: .Scale1x })
+            defer win.close()
+            let png = image.png_encode(numbered_pixels())?
+            ui.desktop.clipboard_write_png(png.view_of())?
+            act(mut s, .Typed { value: "先写" })
+            paste_clipboard_image(mut s)
+            assert importing_images(s.media_preview) && !can_post(s)
+            let .Some(job) = take_image_job(mut s) else { assert false; return }
+            assert take_image_job(mut s).is_none() && importing_images(s.media_preview)
+            act(mut s, .Start)
+            assert s.conversation.plan.is_none()
+            act(mut s, .Typed { value: "再补一句" })
+            s.focus_on_open = false
+            receive_image(mut s, mut win, perform_image_job(home, move job))
+            assert s.note.doc.text() == "先写再补一句" && !s.focus_on_open && !importing_images(s.media_preview)
+            assert s.media_preview.items.len() == 1 && s.media_preview.work.textures.len() == 1
+            let a = s.media_preview.items[0].clone()
+            assert a.width == 2 && a.height == 3 && !s.media_preview.work.textures[0].id.is_none()
+            assert take_image_job(mut s).is_none()
+            open_lightbox(mut s.media_preview, 0)
+            let .Some(large) = take_image_job(mut s) else { assert false; return }
+            receive_image(mut s, mut win, perform_image_job(home, move large))
+            assert s.media_preview.work.textures.len() == 2 && take_image_job(mut s).is_none()
+            remove_draft_image(mut s, a.hash)
+            retire_textures(mut s.media_preview, mut win)
+            assert s.media_preview.work.textures.is_empty() && s.media_preview.lightbox_index.is_none()
+            assert draft_for(s.book) == "先写再补一句" && s.conversation.plan.is_none()
+        }?
+    }
+}
+
+test "a cancelled selection and a delayed import across A to B to A cannot attach to the next draft" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, ui.WindowHost } {
+        std.test.with_temp_dir("am-image-cancel") { tmp =>
+            let home = pixel_instance(tmp)?
+            let path = "$tmp/private.png"
+            std.sys.Fs.write(path, image.png_encode(numbered_pixels())?)?
+            let s = seeded_chat(agent.Session { id: "a", folder: "/demo", phase: "done" })
+            let win = ui.Window.open(600.0, 520.0, "Import", .Dark, .Headless { scale: .Scale1x })
+            defer win.close()
+            act(mut s, .Typed { value: "A 的草稿" })
+            for cancel in [false, true] {
+                queue_image_files(mut s, [path.clone(), path.clone()])
+                let .Some(job) = take_image_job(mut s) else { assert false; return }
+                if cancel { cancel_imports(mut s.media_preview) }
+                else {
+                    navigate(mut s, "b", "/demo")
+                    assert !importing_images(s.media_preview)
+                    act(mut s, .Typed { value: "B 的草稿" })
+                    navigate(mut s, "a", "/demo")
+                }
+                assert !importing_images(s.media_preview) && s.note.doc.text() == "A 的草稿"
+                receive_image(mut s, mut win, perform_image_job(home, move job))
+                assert s.media_preview.items.is_empty() && s.media_preview.work.textures.is_empty()
+                assert take_image_job(mut s).is_none()
+                for draft in s.book.drafts { assert draft.images.is_empty() }
+            }
+            assert !std.json.encode(s.book).contains(path)
+        }?
+    }
+}
+
+test "a batch preserves successful images, rejects a duplicate and cannot steer text without its pending image" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, ui.WindowHost } {
+        std.test.with_temp_dir("am-image-batch") { tmp =>
+            let home = pixel_instance(tmp)?
+            let path = "$tmp/one.png"
+            let other = "$tmp/two.png"
+            std.sys.Fs.write(path, image.png_encode(numbered_pixels())?)?
+            std.sys.Fs.write(other, image.png_encode(generated_pixels(16, 12, false, false))?)?
+            let s = seeded_chat(agent.Session { id: "a", folder: "/demo", phase: "generating", run: "r" })
+            let win = ui.Window.open(600.0, 520.0, "Import", .Light, .Headless { scale: .Scale1x })
+            defer win.close()
+            act(mut s, .Typed { value: "对比" })
+            queue_image_files(mut s, [path.clone(), path.clone(), other.clone()])
+            for i in 0..3 {
+                let .Some(job) = take_image_job(mut s) else { assert false; return }
+                act(mut s, chat(.Queue { run: "r", steer: i == 0 }))
+                assert s.conversation.plan.is_none()
+                receive_image(mut s, mut win, perform_image_job(home, move job))
+            }
+            assert s.media_preview.items.len() == 2 && !s.notice.is_empty() && !importing_images(s.media_preview)
+            assert s.media_preview.items[0].width == 2 && s.media_preview.items[1].width == 16
+            assert !std.json.encode(s.book).contains(tmp) && s.note.doc.text() == "对比"
+            clear_draft_images(mut s)
+            retire_textures(mut s.media_preview, mut win)
+            assert s.media_preview.work.textures.is_empty()
+        }?
+    }
+}
+
+test "resuming a paused turn while attaching an image never submits just the text" {
+    let c = suspended()
+    for started in [false, true] {
+        let s = seeded_chat(c.clone())
+        act(mut s, .Typed { value: "等图片" })
+        queue_image_files(mut s, ["/draft.png"])
+        if started { assert take_image_job(mut s).is_some() }
+        act(mut s, resume_button(c, s.book.generation, true))
+        assert s.conversation.plan.is_none() && s.notice.contains("保留草稿")
+        let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let commands = ui.key("root").child("body").child("composer").child("commands")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(commands.child(run_control(s, "signal", true))).is_none()
+        click(mut scene, mut s, commands.child(run_control(s, "continue")))
+        assert s.conversation.plan is .Some(r) && r.op == "resume" && r.text.is_empty()
+        assert importing_images(s.media_preview) && s.note.doc.text() == "等图片"
+    }
+}
+
+test "history recall cannot replace an image while it is in the import queue or decoding" {
+    for started in [false, true] {
+        let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "done" })
+        s.conversation.messages = [agent.Message { role: "user", text: "就绪" }]
+        queue_image_files(mut s, ["/draft.png"])
+        if started { assert take_image_job(mut s).is_some() }
+        act(mut s, .Edit { key: .Up, mods: ui.Mods {} })
+        assert importing_images(s.media_preview) && s.note.doc.len() == 0
+    }
+}

@@ -123,7 +123,7 @@ priv fn commands_gap(s: State, width: f32) -> f32 {
 }
 
 priv fn show_composer_insert(s: State) -> bool {
-    s.book.intent == "send" && !s.book.folder.is_empty() && !running(s) && !composing(s.note) &&
+    s.book.intent == "send" && !running(s) && !composing(s.note) &&
         !(s.conversation.view is .Some(c) && c.archived)
 }
 

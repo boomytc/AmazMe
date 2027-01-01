@@ -1,0 +1,108 @@
+namespace desktop
+
+priv fn gallery_state(count: u64, width: f32) -> State {
+    let s = chat_demo()
+    s.conversation.image_inputs = true
+    s.conversation.viewport = width
+    s.conversation.viewport_h = 520.0
+    act(mut s, .Typed { value: "草稿" })
+    for i in 0..count {
+        let token = if i < 10 { "$i" } else { std.text.from_scalar(97 + (i - 10).to_u32()) }
+        let a = draft_image_fixture(token)
+        assert add_draft_image(mut s, agent.ImageAttachment { width: 600 + i, height: 400, ..a.clone() })
+    }
+    rebuild_feed(mut s, width)
+    s
+}
+
+test "gallery captures pointer and keys, drags the zoomed image and restores the untouched note on escape" {
+    let s = gallery_state(3, 600.0)
+    let body = ui.key("root").child("body")
+    let strip = body.child("media-strip")
+    let note = body.child("composer").child("note")
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let thumb = strip.child("thumb:${s.media_preview.items[0].hash}")
+    click(mut scene, mut s, thumb.child("open"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let head = gallery_id().child("head")
+    assert showing_gallery(s) && s.media_preview.lightbox_index == .Some(0)
+    assert scene.focused() == head.child("close")
+    let card = box(scene, gallery_id())
+    assert card.y >= NAV_BAR_HEIGHT && card.y + card.h < 520.0
+    let stale = picture(s.media_preview, .Remove { hash: s.media_preview.items[0].hash.clone() })
+    scene.input(mut s, .Key { key: .Left })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.media_preview.lightbox_index == .Some(2)
+    act(mut s, stale)
+    assert s.media_preview.items.len() == 3
+    click(mut scene, mut s, head.child("next"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.media_preview.lightbox_index == .Some(0)
+    scene.input(mut s, .Key { key: .Char { ch: '=' }, mods: ui.Mods { cmd: true } })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.media_preview.zoom_pct == 125
+    let frame = box(scene, gallery_id().child("viewer"))
+    let x = frame.x + frame.w * 0.5
+    let y = frame.y + frame.h * 0.5
+    scene.input(mut s, .Down { x, y })
+    scene.input(mut s, .Move { x: x + 94.0, y: y - 88.0 })
+    scene.input(mut s, .Up { x: x + 94.0, y: y - 88.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.media_preview.pan_x == 1.0 && s.media_preview.pan_y == -1.0
+    scene.input(mut s, .Key { key: .Right })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.media_preview.lightbox_index == .Some(1) && s.media_preview.zoom_pct == 100 && s.media_preview.pan_x == 0.0
+    act(mut s, .Typed { value: "不应写入" })
+    act(mut s, .Visit { session: "other", folder: "/demo" })
+    act(mut s, .Start)
+    assert s.note.doc.text() == "草稿" && s.book.session.is_empty() && s.conversation.plan.is_none()
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert !showing_gallery(s) && scene.focused() == note
+    scene.input(mut s, .Commit { text: "继续", composed: false })
+    assert s.note.doc.text() == "草稿继续" && s.media_preview.items.len() == 3
+    click(mut scene, mut s, thumb.child("corner").child("remove"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.media_preview.items.len() == 2 && !showing_gallery(s)
+    assert new_state(s.book.clone()).media_preview.items == s.media_preview.items
+}
+
+test "a full strip pages within both sidebars without changing the draft or overflowing the note" {
+    for width in [600.0f32, 824.0, 1080.0, 1120.0, 1500.0] {
+        let s = gallery_state(agent.MAX_SEND_IMAGES, width)
+        s.book.right_pane = "new"
+        let version = s.book.generation
+        let body = ui.key("root").child("body")
+        let strip = body.child("media-strip")
+        let pages = strip.child("details").child("pages")
+        let scene = ui.Scene.open<Msg>(8192, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let area = box(scene, strip)
+        let editor = box(scene, body.child("composer"))
+        let cap = media_capacity(content_width_for(s, width))
+        assert cap < agent.MAX_SEND_IMAGES && area.y + area.h <= editor.y && editor.y + editor.h <= 520.0
+        let last = s.media_preview.items[agent.MAX_SEND_IMAGES - 1]
+        let end = strip.child("thumb:${last.hash}")
+        assert box(scene, end).x + THUMB_WIDTH <= box(scene, pages).x
+        assert box(scene, pages.child("next")).x + box(scene, pages.child("next")).w <= area.x + area.w
+        while s.media_preview.first >= cap {
+            let before = s.media_preview.first
+            click(mut scene, mut s, pages.child("back"))
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            assert s.media_preview.first < before
+        }
+        let first = strip.child("thumb:${s.media_preview.items[0].hash}")
+        assert box(scene, first).x >= area.x
+        click(mut scene, mut s, pages.child("next"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.media_preview.first == cap && scene.rect_of(first).is_none()
+        assert s.book.generation == version && s.note.doc.text() == "草稿" && s.conversation.plan.is_none()
+    }
+}

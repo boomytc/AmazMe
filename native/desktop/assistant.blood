@@ -246,7 +246,8 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
     let local_command = choice.is_some() && !(s.conversation.view is .Some(c) && c.archived)
     let context = ordinary && !local_command && !in_ime && ext_enabled(s, "amazme.context-monitor")
     let detach = ordinary && !in_ime && !active && attached(s) > 0
-    let followup = ordinary && !in_ime && !pending && active && !s.note.doc.text().trim().is_empty() &&
+    let followup = ordinary && !in_ime && !pending && active && !has_draft_images(s.media_preview) &&
+        !s.note.doc.text().trim().is_empty() &&
         choice.is_none() && s.conversation.view is .Some(c) && c.pause_id.is_empty() && c.run != c.plan && c.budget > 0
     let hint = if pending { "等待确认" } else if in_ime { "正在输入" } else { "" }
     if !ordinary {
@@ -282,7 +283,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         if !hint.is_empty() { room -= v.measure_text(hint, ui.Font { size_pt: 12.5 }).ceil() }
         if send_options {
             icon_button(mut v, "attach-image", .Plus, "附带图片", t,
-                bloodlineui.Action { kind: .Ghost, disabled: pending }, control(.PickImage))
+                bloodlineui.Action { kind: .Ghost, disabled: pending || importing_images(s.media_preview) }, control(.PickImage))
             if s.book.goal_mode {
                 icon_button(mut v, "goal-toggle", .Target, "目标验证：已开启", t,
                     bloodlineui.Action { kind: .Ghost, selected: true, disabled: pending }, chat(.ToggleGoalMode),

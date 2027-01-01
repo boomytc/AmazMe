@@ -9,6 +9,7 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     if probe_connection(s) { return .Some(agent.Request { op: "config" }) }
     if s.book.outgoing is .Some(p) {
         if s.dirty || save_failed(s) { return .None }
+        if requires_image_inputs(p) && !s.conversation.image_inputs { return .Some(agent.Request { op: "config" }) }
         // Keep a fast send from overtaking the user's pending title preference.
         if p.request.op == "send" && s.controls.pending_rpc.any(title_write) && next_control_rpc(s) is .Some(ctrl) {
             return .Some(ctrl)
@@ -183,13 +184,7 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
         s.book.drafts.retain(|d: Draft| -> bool { d.key != name || d.generation > p.generation })
     }
     if !p.key.is_empty() {
-        s.book.drafts.retain(|d: Draft| -> bool { d.key != p.key || d.generation > p.generation })
-        if p.key == draft_key(s.book) && draft_for(s.book).is_empty() && !composing(s.note) {
-            let focus = s.note.focused
-            s.note = editor("")
-            s.note.focused = focus
-            set_intent(mut s, "send", 0)
-        }
+        consume_draft(mut s, p)
     }
     if req.op == "integrate" && req.expected == s.book.session && req.session != s.book.session {
         navigate(mut s, req.session, "")
@@ -330,7 +325,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
         s.slash = Slash {}
         if composing(s.note) { s.cancel_ime = true }
         s.book.branch = current.branch.clone()
-        s.note = draft_editor(s.book)
+        restore_draft(mut s)
         s.conversation.prompt_cursor = .None
         s.focus_on_open = true
         s.conversation.tail = true
@@ -427,6 +422,16 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     if req.op == "queue" && !current_inbox(s, req, revision) { return }
     let finding = text_retrieval(req.op)
     if finding && !lookup_matches(s, req, revision) { return }
+    // Reconnects can reach an older server. Never drop an unconfirmed ticket
+    // or dispatch its create/goal prelude until image support is confirmed.
+    if req.op == "config" && reply.status != "offline" && reply.status != "version" &&
+        (reply.status != "ok" || !reply.image_inputs) &&
+        s.book.outgoing is .Some(p) && requires_image_inputs(p) {
+        if reply.status == "ok" || reply.message.is_empty() {
+            reply.message = "待确认的消息含有图片，请更新并重启本地服务后重试。"
+        }
+        reply.status = "version"
+    }
     reachability(mut s, reply.status)
     let workspace_request = req.op == "inspect" || req.op == "changes" || req.op == "preview" ||
         req.op == "resources" || req.op == "expand" || delivery_op(req.op)
@@ -475,6 +480,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     if !req.id.is_empty() { acknowledge_chat(mut s, req, reply); return }
     if req.op == "config" {
         s.conversation.config_known = true
+        s.conversation.image_inputs = reply.status == "ok" && reply.image_inputs
         s.conversation.configured = reply.configured
         s.conversation.config_text = reply.message.clone()
         s.conversation.due_config = now + (if reply.configured { 60_000_000_000 } else { 5_000_000_000 })
@@ -537,10 +543,7 @@ priv fn apply_notice(mut s: State, n: wire.Notice) {
     s.watch_live = true
     if n.seq > s.watch_seq { s.watch_seq = n.seq }
     if n.kind == "shutdown" {
-        s.watch_live = false
-        s.due_list = 0
-        if s.conversation.archive { s.conversation.archived_due = 0 }
-        s.due_view = 0
+        watch_disconnected(mut s)
         return
     }
     if s.book.chat {
@@ -582,6 +585,8 @@ priv fn watch_connected(mut s: State, seq: u64) {
 
 priv fn watch_disconnected(mut s: State) {
     s.watch_live = false
+    s.conversation.image_inputs = false
+    s.conversation.due_config = 0
     s.due_list = 0
     if s.conversation.archive { s.conversation.archived_due = 0 }
     s.due_view = 0

@@ -161,7 +161,7 @@ priv fn rollback_recovery(mut s: State, p: Outgoing) -> bool {
         break true
     } else { false }
     if !found { return false }
-    if p.previous.is_empty() { s.book.drafts.retain(|d: Draft| -> bool { d.key != p.key }) }
+    if p.previous.is_empty() { s.book.drafts.retain(|d: Draft| -> bool { d.key != p.key || !d.images.is_empty() }) }
     if visible {
         let focus = s.note.focused
         s.note = draft_editor(s.book)
