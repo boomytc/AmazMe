@@ -2,10 +2,11 @@ namespace agentcore
 
 // All transitions that replace the visible run go through this boundary.
 // End, pause and resume leave the last real report untouched.
-priv fn bind_run(mut v: agent.Session, run: str) {
-    v.run = run.clone()
-    v.steps.clear()
-    v.steps_run = ""
+priv fn bind_run(mut s: State, run: str, retry: bool = false) {
+    s.view.run = run.clone()
+    s.view.steps.clear()
+    s.view.steps_run = ""
+    if !retry { s.image_start = 0 }
 }
 
 priv fn step_title(value: str) -> bool {

@@ -35,8 +35,10 @@ test "old sessions decode without a plan and reports cannot cross the run bounda
     assert !valid_steps(v) && !agent.has_steps(v)
     v.steps_run = "old-run"
     assert valid_steps(v) && agent.has_steps(v)
-    bind_run(mut v, "next")
-    assert v.steps.is_empty() && v.steps_run.is_empty() && valid_steps(v)
+    let s = State { view: move v, image_start: 7 }
+    bind_run(mut s, "next")
+    assert s.view.steps.is_empty() && s.view.steps_run.is_empty() && valid_steps(s.view)
+    assert s.image_start == 0
 }
 
 test "read-only participants and reviewers reject forged progress calls without worker work" {

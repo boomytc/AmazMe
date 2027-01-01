@@ -13,7 +13,7 @@ priv fn start_manual(mut s: State, req: agent.Request, move call: agent.Call,
     s.calls = [move call]
     s.graph = agent.Graph {}
     s.cursor = 0
-    bind_run(mut s.view, req.id)
+    bind_run(mut s, req.id)
     s.view.context_note = ""
     s.view.context_bytes = 0
     s.view.turn = 0

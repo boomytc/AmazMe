@@ -817,6 +817,10 @@ priv fn restore_checkpoint(mut a: Assistant, req: agent.Request) -> agent.Reply
 
 priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .None) -> agent.Reply
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
+    let image_selection = Option.None<agent.ModelSelection>
+    if !req.images.is_empty() || req.op == "retry" {
+        if check_image_submission(mut a, req, mut image_selection)? is .Some(reply) { return move reply }
+    }
     if req.op == "computer_use" {
         return handle_computer_use(mut a, req)?
     }
@@ -861,7 +865,7 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
             vault.read_provider(prov).is_some() || vault.read_oauth(prov).is_some()
         }
         return agent.Reply {
-            status: "ok", configured: ready
+            status: "ok", configured: ready, image_inputs: true
             message: if ready { if prov == "deepseek" { agent.MODEL } else { prov } } else { "请先在设置中配置供应商凭据（或运行 ./start.sh auth）。" }
         }
     }
@@ -949,6 +953,7 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
                 if c.spec.name == cmd_name { break true }
             } else { false }
             if is_plugin_cmd {
+                if !req.images.is_empty() { return agent.Reply { status: "invalid", message: IMAGE_COMMAND_ERROR } }
                 return handle_plugin_command_run(mut a, agent.Request {
                     op: "plugin_command_run", session: req.session.clone()
                     text: std.json.encode(PluginCommandRunReq { name: cmd_name, args: cmd_args })
@@ -968,11 +973,12 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
         // Run `input` hook (`continue` | `transform` | `handled`)
         let (action, next_text) = run_input_hook(mut a, req.session, req.text)?
         if action == "handled" {
+            if !req.images.is_empty() { return agent.Reply { status: "conflict", message: "插件已处理文字，图片未发送。请检查插件设置。" } }
             return agent.Reply { status: "ok", message: "handled_by_plugin" }
         }
         if action == "transform" {
-            effective_req.text = next_text.clone()
-            if effective_exp.is_some() { effective_exp = .Some(next_text) }
+            if req.images.is_empty() { effective_req.text = next_text.clone() }
+            if effective_exp.is_some() || !req.images.is_empty() { effective_exp = .Some(next_text) }
         }
     }
     if req.op == "switch" && !req.session.is_empty() {
@@ -991,6 +997,13 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
         }
     }
 
+    // Input and session lifecycle hooks may change the selected model.
+    if image_selection is .Some(expected) {
+        let current = agentdb.image_target(mut a.db, req.session)?
+        if !(current is .Some((v, _)) && v.provider == expected.provider && v.model == expected.model && v.zdr == expected.zdr) {
+            return agent.Reply { status: "conflict", message: "模型或数据保留设置已变化，请确认后重新发送图片。" }
+        }
+    }
     let reply = if effective_req.op == "rewind" { restore_checkpoint(mut a, effective_req)? } else {
         let root = if effective_req.op != "create" { "" }
             else if effective_req.folder.is_empty() && effective_req.expected == agent.CHAT_ONLY { agent.CHAT_ONLY }
@@ -1190,6 +1203,14 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
         let fallback_prov = default_provider_from_prefs(reg.prefs)
         let prov = providers.canonical_provider_id(if w.provider.is_empty() { fallback_prov } else { w.provider.clone() })
         let (contract, spec, allow_custom_https) = model_spec_from_registry(reg, prov, w.model)
+        let with_images = has_local_images(w)
+        if with_images {
+            let reason = image_route_error(a, w.session, contract, spec, w.zdr)
+            if !reason.is_empty() {
+                let _ = agentdb.complete(mut a.db, w, local_failure(reason), wall())?
+                return
+            }
+        }
         let zdr_req = w.zdr || contract.request_params.zdr_required
         let auth = resolve_provider_auth_live(mut a, contract)?
         let is_local = contract.info.auth_kind == "none_local" || providers.is_local_provider(prov) || providers.is_loopback_http_url(auth.base_url)
@@ -1227,13 +1248,24 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
                 })
             }
             run_model_pre_hooks(mut a, w, mut system, mut turns, mut extra_headers)?
+            if with_images {
+                let route = image_route_error(a, w.session, contract, spec, w.zdr)
+                let reason = if !route.is_empty() { route }
+                    else { bind_local_images(a.home, norm.messages.view_of(), mut turns) }
+                if !reason.is_empty() {
+                    let _ = agentdb.complete(mut a.db, w, local_failure(reason), wall())?
+                    return
+                }
+            }
             tools = if w.root == agent.CHAT_ONLY { [] } else { effective_tools_for_session(a, w, names.view_of()) }
         }
 
         let eff_fast_mode = agent.requested_fast(w, contract.request_params.fast_mode)
         let eff_service_tier = if w.kind == "compact" { "" } else { contract.request_params.service_tier.clone() }
         let encoded = providers.encode_request(providers.RequestOptions {
-            model: spec.clone(), system: system.clone(), messages: turns.clone(), tools: tools.clone()
+            model: spec.clone(), system: system.clone()
+            messages: if with_images { std.mem.take(mut turns) } else { turns.clone() }
+            tools: tools.clone()
             thinking: if w.kind == "compact" { "off" } else { w.thinking.clone() }
             fast_mode: eff_fast_mode
             existing_service_tier: eff_service_tier.clone()
@@ -1250,6 +1282,10 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
         // Route non-native APIs (`encoded.dispatch == "pi-compat"`) OR plugin custom-stream providers via PluginSupervisor!
         let custom_owner = a.plugins.provider_custom_stream.lookup(prov) ?? ""
         if encoded.dispatch == "pi-compat" || !custom_owner.is_empty() {
+            if with_images {
+                let _ = agentdb.complete(mut a.db, w, local_failure("图片无法交给插件转发，请切换到原生视觉模型。"), wall())?
+                return
+            }
             let target_plugin = if !custom_owner.is_empty() { custom_owner } else { "amazme.pi-compat" }
             let stream_auth = auth.clone()
             stream_auth.headers = encoded.headers.clone()
@@ -1266,13 +1302,15 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
             return
         }
 
-        let final_body = if w.kind == "model" {
+        let final_body = if w.kind == "model" && !with_images {
             run_before_provider_request_hook(mut a, w, encoded.body)?
         } else {
             encoded.body
         }
         if final_body.is_empty() || final_body.len() > 4_194_304 {
-            let _ = agentdb.complete(mut a.db, w, local_failure("当前对话无法构成有效请求，请压缩后重试。"), wall())?
+            let reason = if with_images { "图片与对话合计超出请求上限，请缩小图片或压缩对话后重试。" }
+                else { "当前对话无法构成有效请求，请压缩后重试。" }
+            let _ = agentdb.complete(mut a.db, w, local_failure(reason), wall())?
             return
         }
         let input = std.bytes.Bytes.new()
@@ -1489,11 +1527,14 @@ priv fn accept_line(mut job: Attempt, bytes: [u8]) -> bool {
     if e.kind != "done" && e.kind != "error" { return false }
     if e.prompt > 1_000_000_000 || e.completion > 1_000_000_000 { return false }
     let failed = e.kind == "error"
+    let image_rejected = failed && (e.status == 400 || e.status == 413 || e.status == 415 || e.status == 422) &&
+        has_local_images(job.work)
     let in_val = if job.work.kind == "probe" || job.work.kind == "balance" { e.status } else { e.prompt }
     job.result = .Some(agent.Result {
         failed, text: e.text.clone(), reasoning: e.reasoning.clone(), calls: e.calls.clone()
         input: in_val, output: e.completion, cached: e.cached, cache_write: e.cache_write, usage_known: e.usage
-        detail: if failed { describe(e.code, e.status) } else { "" }
+        detail: if image_rejected { "模型服务拒绝了图文请求（HTTP ${e.status}），请检查模型的视觉支持、图片格式和大小后重试。" }
+            else if failed { describe(e.code, e.status) } else { "" }
         error_code: if failed { e.code.clone() } else { "" }
     })
     true

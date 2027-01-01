@@ -4,6 +4,8 @@
 Only private builds: no Keychain, external endpoint, GUI or billable API.
 Run with the same BLOOD and cached lockfile dependencies as offline.py.
 """
+import base64
+import hashlib
 from http.server import ThreadingHTTPServer
 import json
 import os
@@ -12,13 +14,16 @@ import re
 import secrets
 import shutil
 import ssl
+import struct
 import subprocess
 import tempfile
 import threading
 import time
 from unittest.mock import patch
+import zlib
 
 import offline
+from gateway_test import raw_rpc
 from service_test import Lab, until
 import transport_test as tls
 
@@ -167,6 +172,26 @@ class Provider(tls.Handler):
             self.send_error(403)
             return
         mode = getattr(self.server, "scenario_mode", "default")
+        if mode in ("image_fail", "image_ok", "image_lost"):
+            self.server.proto_records.setdefault("deepseek", []).append(body)
+            if mode == "image_fail":
+                self.send_error(400)
+                return
+            if mode == "image_lost" and not self.server.image_release.wait(4):
+                self.send_error(408)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            if mode == "image_lost":
+                self.wfile.write(calls(("image-tool", "read", {"path": "样例.txt"})))
+            else:
+                self.wfile.write(tls.delta("收到"))
+            finish = "tool_calls" if mode == "image_lost" else "stop"
+            self.wfile.write(tls.frame({"choices": [{"delta": {}, "finish_reason": finish}],
+                                        "usage": {"prompt_tokens": 53, "completion_tokens": 2}}))
+            self.wfile.write(b"data: [DONE]\r\n\r\n")
+            return
         if mode == "bg_runner":
             tool_msgs = [m for m in body["messages"] if m.get("role") == "tool"]
             self.send_response(200)
@@ -493,6 +518,167 @@ def scenario(lab, server):
     server.scenario_mode = "default"
 
 
+def png(width, height):
+    """Deterministic valid, uncompressed fixtures, including a near-limit body."""
+    def chunk(kind, payload):
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    pixels = (b"\0" + b"\x10\x40\x80" * width) * height
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(pixels, 0)) + chunk(b"IEND", b"")
+
+
+def image_scenario(lab, server):
+    cache = lab.home / "desktop" / "attachments"
+    cache.mkdir(mode=0o700, parents=True)
+    server.scenario_mode = "image_fail"
+    server.proto_records.clear()
+    sid = "vision"
+    lab.agent("create", str(lab.folder), "--session", sid, "--id", "start-images")
+    assert lab.ask("agent", flow=dict(op="config", session=sid))["flow"]["image_inputs"]
+    assert lab.ask("agent", flow=dict(op="status", session=sid))["flow"]["image_inputs"]
+
+    def store(raw, width, height):
+        digest = hashlib.sha256(raw).hexdigest()
+        file = cache / digest
+        file.write_bytes(raw)
+        file.chmod(0o600)
+        return dict(hash=digest, name="图.png", mime="image/png", width=width, height=height, bytes=len(raw), created=1)
+
+    def remote(op, flow):
+        return raw_rpc(lab, dict(op=op, flow=flow), principal="web:viewer", scope="approve_and_send")["flow"]
+
+    raw = png(1, 1)
+    item = store(raw, 1, 1)
+    file = cache / item["hash"]
+    command = dict(op="send", session=sid, id="with-images", text="请描述附图", images=[item])
+
+    def reject(status="invalid", **changes):
+        result = lab.ask("agent_images", flow=dict(command, **changes))["flow"]
+        assert result["status"] == status and result["message"], (result["status"], result["message"])
+
+    # A separate outer operation prevents old clients/services from silently dropping images.
+    assert lab.ask("agent", flow=command)["status"] == "invalid"
+    assert not remote("agent", dict(op="config", session=sid))["image_inputs"]
+    assert remote("agent_images", command)["status"] == "denied"
+    assert remote("agent", command)["status"] == "denied"
+    reject(images=[])
+    reject(op="steer")
+    reject(text="!pwd")
+    reject(images=[item, item])
+    reject(images=[dict(item, hash="../图.png")])
+    reject(images=[dict(item, name="../图.png")])
+    reject(images=[dict(item, mime="image/jpeg")])
+    reject(images=[dict(item, width=2)])
+    reject(images=[dict(item, width=16384, height=16384)])
+    reject(images=[dict(item, bytes=2_097_153)])
+    reject(images=[store(raw[:36], 1, 1)])
+    cache.chmod(0o755)
+    reject()
+    cache.chmod(0o700)
+    file.chmod(0o644)
+    reject()
+    file.chmod(0o600)
+    alias = cache / "alias"
+    os.link(file, alias)
+    reject()
+    file.unlink()
+    file.symlink_to(alias)
+    reject()
+    file.unlink()
+    reject()
+    file.write_bytes(b"x" * len(raw))
+    file.chmod(0o600)
+    reject()
+    file.write_bytes(raw)
+    for model, identity in [("deepseek-v4-pro", "text-only"), ("deepseek-flash", "vision")]:
+        assert lab.ask("agent", flow=dict(op="set_model", session=sid, id=identity, model=model))["status"] == "ok"
+        if identity == "text-only":
+            reject("denied")
+    assert not lab.agent("show", sid)["messages"] and not server.proto_records
+
+    # A failed request survives restart. Retry must resolve the very same digest locally.
+    ack = lab.ask("agent_images", flow=command)["flow"]
+    assert ack["status"] == "ok", ack["message"]
+    def failed():
+        view = lab.agent("show", sid)["view"]
+        return view if view["phase"] == "failed" else None
+    failure = until(failed, "image request failed")
+    assert "图文请求" in failure["detail"] and "400" in failure["detail"], failure["detail"]
+    packets = server.proto_records["deepseek"]
+    assert len(packets) == 1
+    lab.crash()
+    lab.start()
+    assert item["hash"] not in json.dumps(remote("agent", dict(op="show", session=sid)))
+    retry = dict(op="retry", id="retry-images", session=sid, expected=command["id"])
+    assert remote("agent", retry)["status"] == "denied"
+    file.unlink()
+    assert lab.ask("agent_images", flow=command)["flow"] == ack
+    assert lab.ask("agent", flow=retry)["status"] == "invalid" and len(packets) == 1
+    store(raw, 1, 1)
+    server.scenario_mode = "image_ok"
+    assert lab.ask("agent", flow=retry)["status"] == "ok"
+    done = lab.agent("watch", sid)
+    encoded = base64.b64encode(raw).decode()
+    url = "data:image/png;base64," + encoded
+    assert done["view"]["phase"] == "done" and done["messages"][0]["images"] == [item]
+    assert encoded not in json.dumps(done) and len(packets) == 2
+    for packet in packets:
+        assert item["hash"] not in json.dumps(packet)
+        assert [m["content"] for m in packet["messages"] if m["role"] == "user"] == [[
+            {"type": "text", "text": command["text"]}, {"type": "image_url", "image_url": {"url": url}}]]
+    file.unlink()
+    lab.agent("send", sid, "独立的纯文本任务", "--id", "after-images")
+    assert lab.agent("watch", sid)["view"]["phase"] == "done" and len(packets) == 3
+    assert encoded not in json.dumps(packets[-1]) and "image_url" not in json.dumps(packets[-1])
+
+    # Cross the private pipe many times, up to the encoded model request budget.
+    large = png(1024, 680)
+    assert 2_000_000 < len(large) <= 2_097_152
+    request = dict(command, id="large", images=[store(large, 1024, 680)])
+    assert lab.ask("agent_images", flow=request)["status"] == "ok"
+    assert lab.agent("watch", sid)["view"]["phase"] == "done" and len(packets) == 4
+    assert base64.b64encode(large).decode() in json.dumps(packets[-1])
+
+    # Losing the source during execution fails visibly before another provider call.
+    store(raw, 1, 1)
+    server.scenario_mode = "image_lost"
+    server.image_release = threading.Event()
+    try:
+        assert lab.ask("agent_images", flow=dict(command, id="lost"))["status"] == "ok"
+        until(lambda: len(packets) == 5, "image tool request")
+        switch = dict(op="set_model", session=sid, id="switch-active", model="openai:gpt-5.4")
+        assert remote("agent", switch)["status"] == "conflict"
+        file.unlink()
+    finally:
+        server.image_release.set()
+    lost = until(failed, "missing image must stop model continuation")
+    assert "图片缓存" in lost["detail"] and len(packets) == 5, lost["detail"]
+
+    # Verify each native protocol's actual bytes on both sides of a tool call.
+    store(raw, 1, 1)
+    for protocol, model in [("openai_responses", "openai:gpt-5.4"), ("anthropic", "anthropic:claude-sonnet-4-6"),
+                            ("gemini", "google:gemini-3.5-flash")]:
+        target = "image-" + protocol
+        lab.agent("create", str(lab.folder), "--session", target, "--id", "open")
+        assert lab.ask("agent", flow=dict(op="set_model", id="select", session=target, model=model))["status"] == "ok"
+        accepted = lab.ask("agent_images", flow=dict(command, session=target))["flow"]
+        assert accepted["status"] == "ok", (protocol, accepted["message"])
+        assert lab.agent("watch", target)["view"]["phase"] == "done"
+        assert len(server.proto_records[protocol]) == 2
+        for packet in server.proto_records[protocol]:
+            assert json.dumps(packet).count(encoded) == 1 and item["hash"] not in json.dumps(packet)
+            if protocol == "openai_responses":
+                assert any(b == {"type": "input_image", "image_url": url}
+                           for m in packet["input"] if m.get("role") == "user" for b in m["content"])
+            elif protocol == "anthropic":
+                assert any(b == {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": encoded}}
+                           for m in packet["messages"] if m["role"] == "user" for b in m["content"])
+            else:
+                assert any(b == {"inlineData": {"mimeType": "image/png", "data": encoded}}
+                           for m in packet["contents"] if m["role"] == "user" for b in m["parts"])
+
+
 def check():
     if not __debug__:
         raise SystemExit("Assertions must be enabled for offline tests")
@@ -524,12 +710,13 @@ def check():
                     shutil.copy2(base / "worker", lab.bin / "model")
                     shutil.copyfile(cert, lab.home / "trusted.crt")
                     scenario(lab, server)
+                    image_scenario(lab, server)
             finally:
                 server.release.set()
                 server.shutdown()
                 thread.join(3)
                 assert not thread.is_alive()
-    print("ok • loopback TLS multi-protocol tools (DeepSeek/OpenAI/Anthropic/Gemini), auto git rewind, live runner, swarm dispatch/rework & cron auto-wake")
+    print("ok • loopback TLS multi-protocol tools & images (DeepSeek/OpenAI/Anthropic/Gemini), auto git rewind, live runner, swarm dispatch/rework & cron auto-wake")
 
 
 if __name__ == "__main__":

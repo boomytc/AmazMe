@@ -1,0 +1,107 @@
+namespace agentdb
+
+priv fn image_command() -> agent.Request {
+    agent.Request {
+        op: "send", session: "s", id: "picture", text: "校对附件"
+        images: [agent.ImageAttachment {
+            hash: std.text.repeat("a", 64), mime: "image/png", name: "样例.png", bytes: 123, width: 42, height: 24
+        }]
+    }
+}
+
+test "image grant survives tool results, steering and retry but never enters later tasks or summaries" {
+    provide { std.sys.MemFs } {
+        let d = open("/image.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let cmd = image_command()
+        let ack = request(mut d, cmd, 2)?
+        assert ack.status == "ok"
+        let other = cmd.clone()
+        other.images[0].name = "其他.png"
+        assert request(mut d, other, 3)?.status == "conflict"
+        let change = agent.Request { op: "set_model", session: "s", id: "switch", model: "openai:gpt-5.4" }
+        assert request(mut d, change, 3)?.status == "conflict"
+        let first = take(mut d, "model")?
+        assert first.messages.len() == 1 && first.messages[0].images == cmd.images
+        assert complete(mut d, first, tool_request("read", "r"), 4)?
+        let tool = take(mut d, "tool")?
+        assert tool.messages.is_empty()
+        assert request(mut d, agent.Request {
+            op: "steer", session: "s", expected: "picture", id: "more", text: "聚焦细节"
+        }, 5)?.status == "ok"
+        assert complete(mut d, tool, agent.Result { text: "文件内容" }, 6)?
+        let next = take(mut d, "model")?
+        assert next.messages.len() == 4 && next.messages[0].images == cmd.images
+        assert next.messages[3].text == "聚焦细节" && next.messages[3].images.is_empty()
+        assert complete(mut d, next, agent.Result { failed: true, error_code: "rate_limit", detail: "繁忙" }, 7)?
+        let delayed = take_at(mut d, 1_007)?
+        assert delayed.messages[0].images == cmd.images
+        assert complete(mut d, delayed, agent.Result { failed: true, detail: "请求被拒绝" }, 1_008)?
+        let retry = agent.Request { op: "retry", id: "retry", session: "s", expected: "picture" }
+        assert request(mut d, retry, 1_009)?.status == "ok"
+        let retried = take(mut d, "model")?
+        assert retried.run == "retry" && retried.messages[0].images == cmd.images
+        assert complete(mut d, retried, answer("校对完成"), 1_010)?
+        assert request(mut d, cmd, 1_011)? == ack
+        assert request(mut d, change, 1_012)?.status == "ok"
+        assert send(mut d, "s", "text", "另一件事")?.status == "ok"
+        let after = take(mut d, "model")?
+        assert after.messages[0].text == cmd.text && !std.json.encode(after.messages).contains(cmd.images[0].hash)
+        assert complete(mut d, after, answer("收到"), 1_013)?
+        assert request(mut d, agent.Request { op: "auto_compact", id: "compress", session: "s" }, 1_014)?.status == "ok"
+        let compact = take(mut d, "compact")?
+        assert compact.messages[0].text.contains(cmd.text) && !std.json.encode(compact.messages).contains(cmd.images[0].hash)
+        assert complete(mut d, compact, answer("摘要"), 1_015)?
+        let shown = request(mut d, agent.Request { op: "show", session: "s" }, 1_016)?
+        assert shown.messages[0].images == cmd.images
+    }
+}
+
+test "new queued question after an answer and explicit compaction both clear prior image authority" {
+    provide { std.sys.MemFs } {
+        for op in ["followup", "auto_compact"] {
+            let d = open("/$op.db")?
+            defer close(move d)
+            start_session(mut d, "s")?
+            let cmd = image_command()
+            assert request(mut d, cmd, 2)?.status == "ok"
+            let first = take(mut d, "model")?
+            if op == "followup" {
+                assert request(mut d, agent.Request {
+                    op: "followup", id: "later", session: "s", expected: "picture", text: "后续问题"
+                }, 3)?.status == "ok"
+            }
+            assert complete(mut d, first, answer("已处理"), 4)?
+            if op == "auto_compact" {
+                assert request(mut d, agent.Request { op: "auto_compact", id: "summary", session: "s" }, 5)?.status == "ok"
+            }
+            let .Some((_, images)) = image_target(mut d, "s")? else { assert false; return }
+            assert images.is_empty()
+            let next = take_at(mut d, 6)?
+            assert !std.json.encode(next.messages).contains(cmd.images[0].hash)
+        }
+    }
+}
+
+test "automatic compaction sends no image to the summarizer and restores exactly the current user grant" {
+    provide { std.sys.MemFs } {
+        let d = open("/image-overflow.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let history = std.text.repeat("x", 54_000)
+        for i in 0..3 {
+            let _ = send(mut d, "s", "old-$i", "旧任务 $i")?
+            let w = take(mut d, "model")?
+            assert complete(mut d, w, answer(history), 11 + i)?
+        }
+        let cmd = image_command()
+        assert request(mut d, cmd, 50)?.status == "ok"
+        let compact = take_at(mut d, 51, true)?
+        assert compact.kind == "compact" && !std.json.encode(compact.messages).contains(cmd.images[0].hash)
+        assert complete(mut d, compact, answer("历史摘要"), 52)?
+        let next = take_at(mut d, 53, true)?
+        assert next.kind == "model" && next.messages[0].images.is_empty()
+        assert next.messages[next.messages.len()-1].images == cmd.images
+    }
+}

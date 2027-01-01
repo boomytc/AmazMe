@@ -85,6 +85,9 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
     let state = load(mut db, req.session)?
     let before = state.view.seq
     let parent = state.view.branch.clone()
+    let image_model: Option<agent.ModelSelection> = if req.op == "set_model" && state.image_start != 0 && agent.active(state.view) {
+        .Some(agent.session_model(state.view))
+    } else { .None }
     let live = agentcore.in_flight(state)
     let link = EventLink {}
     if req.op == "approve" || req.op == "deny" || req.op == "resolve" || ((req.op == "stop" || req.op == "pause") && live) {
@@ -120,6 +123,10 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
         if !reason.is_empty() { return agent.Reply { status: "invalid", message: reason.clone() } }
     }
     if decision != "ok" { return refusal(decision) }
+    if image_model is .Some(previous) && (state.view.model != previous.model ||
+        state.view.provider != previous.provider || state.view.zdr != previous.zdr) {
+        return agent.Reply { status: "conflict", message: "图片任务正在进行，请等任务结束后再切换模型或数据保留设置。" }
+    }
     if req.op == "delete" {
         delete_session_tx(mut db, req.session)?
         return agent.Reply { status: "ok", attention: attention_count(mut db)? }
@@ -211,6 +218,7 @@ priv fn valid_request_bounds(req: agent.Request) -> bool {
 pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", expansion: Option<str> = .None)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if !valid_request_bounds(req) { return refusal("invalid") }
+    if !req.images.is_empty() && req.op != "send" { return refusal("invalid") }
     if req.op == "usage" { return usage(mut store.db, req, now)? }
     if req.op == "prefs" { return get_prefs(mut store.db, req)? }
     if req.op == "set_prefs" {

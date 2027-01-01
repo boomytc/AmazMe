@@ -26,7 +26,8 @@ priv fn tool_excerpt(mut m: agent.Message, limit: u64) {
     m.text = agent.truncate_tool_output(m.text, limit, true)
 }
 
-priv fn as_input(mut m: agent.Message) {
+priv fn as_input(mut m: agent.Message, image_start: u64 = 0) {
+    if image_start == 0 || m.seq != image_start || m.role != "user" { m.images.clear() }
     if m.role == "dispatch" || m.role == "proposal" { m.role = "assistant" }
     if m.role == "guidance" { m.role = "user" }
     if m.role == "summary" {
@@ -37,7 +38,7 @@ priv fn as_input(mut m: agent.Message) {
 
 // Read backwards only until the latest manual summary or the first overflow.
 // Complete the oldest tool group even if it straddles a database page.
-priv fn read_window(mut db: bsqlite.Database, v: agent.Session)
+priv fn read_window(mut db: bsqlite.Database, v: agent.Session, image_start: u64)
     -> Window needs { std.sys.Fs } fails { bsqlite.Error } {
     let w = Window {}
     let before = 0u64
@@ -53,7 +54,7 @@ priv fn read_window(mut db: bsqlite.Database, v: agent.Session)
             let keep_from = if summary { m.keep_from } else { 0u64 }
             let summary_seq = m.seq
             let tool = m.role == "tool"
-            as_input(mut m)
+            as_input(mut m, image_start)
             if tool && m.text.len() > TOOL_LIMIT {
                 w.shortened = true
                 tool_excerpt(mut m, TOOL_LIMIT)
@@ -67,7 +68,7 @@ priv fn read_window(mut db: bsqlite.Database, v: agent.Session)
                     let km = decode<agent.Message>(cell(kept_rows, ki, 0)?)?
                     if km.role == "interrupted" || km.role == "summary" { continue }
                     let ktool = km.role == "tool"
-                    as_input(mut km)
+                    as_input(mut km, image_start)
                     if ktool && km.text.len() > TOOL_LIMIT {
                         w.shortened = true
                         tool_excerpt(mut km, TOOL_LIMIT)
@@ -126,6 +127,7 @@ priv fn anchors(mut db: bsqlite.Database, s: agentcore.State)
         if bytes > agentcore.CONTEXT_BYTES { return [] }
         let m = decode<agent.Message>(raw)?
         if m.role != "user" { fail .Corrupt }
+        as_input(mut m, s.image_start)
         required.push(move m)
     }
     move required
@@ -329,6 +331,7 @@ priv fn build_compact_plan(mut db: bsqlite.Database, s: agentcore.State, pre_ove
     for i in 0..rows.len() {
         let m = decode<agent.Message>(cell(rows, i, 0)?)?
         if m.role == "interrupted" || m.role == "summary" { continue }
+        m.images.clear()
         total_bytes += std.json.encode(m).len() + 1
         if m.role == "user" { turn_starts.push(all.len()) }
         all.push(move m)
@@ -384,9 +387,34 @@ priv fn build_compact_plan(mut db: bsqlite.Database, s: agentcore.State, pre_ove
     })
 }
 
+// The original user entry owns the image grant through retry, steering,
+// approvals and the internal compaction that resumes the same task.
+priv fn task_images(mut db: bsqlite.Database, s: agentcore.State) -> Vec<agent.ImageAttachment>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if s.image_start == 0 { return [] }
+    if s.task_start != s.image_start { fail .Corrupt }
+    let rows = db.query_params("""
+        SELECT m.body FROM history h JOIN messages m ON m.sid=h.sid AND m.seq=h.seq
+        WHERE h.sid=? AND h.branch=? AND h.seq=?
+        """, [text(s.view.id), text(s.view.branch), num(s.image_start)])?
+    if rows.is_empty() { fail .Corrupt }
+    let message = decode<agent.Message>(cell(rows, 0, 0)?)?
+    if message.role != "user" || message.images.is_empty() { fail .Corrupt }
+    move message.images
+}
+
+pub fn image_target(mut store: Store, sid: str) -> Option<(agent.Session, Vec<agent.ImageAttachment>)>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !agentcore.identifier(sid) { return .None }
+    let s = load(mut store.db, sid)?
+    if s.view.seq == 0 { return .None }
+    let images = task_images(mut store.db, s)?
+    .Some((s.view, move images))
+}
+
 priv fn context(mut db: bsqlite.Database, mut s: agentcore.State)
     -> Vec<agent.Message> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let w = read_window(mut db, s.view)?
+    let w = read_window(mut db, s.view, s.image_start)?
     let list = Vec.new<agent.Message>()
     s.view.context_bytes = 0
     s.view.context_note = ""
@@ -407,6 +435,12 @@ priv fn context(mut db: bsqlite.Database, mut s: agentcore.State)
         for i in 0..w.reverse.len() { list.push(w.reverse[w.reverse.len()-1-i].clone()) }
     }
     if list.is_empty() || list[0].role != "user" { return [] }
+    if s.image_start != 0 && !(for m in list {
+        if m.seq == s.image_start && m.role == "user" && !m.images.is_empty() { break true }
+    } else { false }) {
+        s.view.context_note = "当前图片未能保留在上下文中，请重新附图发送。"
+        return []
+    }
     s.view.context_bytes = std.json.encode(list).len()
     if s.view.context_bytes > agentcore.CONTEXT_BYTES { fail .Corrupt }
     move list

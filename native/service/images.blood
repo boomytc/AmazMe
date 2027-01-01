@@ -1,0 +1,128 @@
+namespace service
+
+priv const IMAGE_COMMAND_ERROR: str = "图片只能随普通对话发送，请移除图片或改为普通消息。"
+priv const IMAGE_CACHE_ERROR: str = "图片缓存已丢失、损坏或权限不安全，请移除后重新附图。"
+
+priv fn has_local_images(w: agent.Work) -> bool {
+    if w.kind != "model" { return false }
+    for m in w.messages { if !m.images.is_empty() { return true } }
+    false
+}
+
+// Local images never enter a plugin's provider stream, request body hook,
+// session snapshot or context event. A text-only hook is still free to run.
+priv fn image_route_error(a: Assistant, sid: str, contract: providers.ProviderContract, spec: providers.ModelSpec, zdr: bool) -> str {
+    let provider = providers.canonical_provider_id(spec.provider)
+    let plugin = a.plugins.provider_owners.lookup(provider).is_some() || a.plugins.provider_custom_stream.lookup(provider).is_some()
+    let hooks = a.plugins.session_hooks.lookup(sid) ?? []
+    image_policy_error(contract, spec, zdr, plugin, hooks.view_of())
+}
+
+priv fn image_policy_error(contract: providers.ProviderContract, spec: providers.ModelSpec,
+    zdr: bool, plugin: bool, hooks: [PluginHookBinding]) -> str {
+    if !spec.supports_vision { return "当前模型不支持图片，请切换到支持视觉的模型或移除图片。" }
+    if (zdr || contract.request_params.zdr_required) && !spec.zdr_supported {
+        return "所选模型不支持零数据留存，请选择兼容的视觉模型。"
+    }
+    let filter = contract.model_filter
+    if !filter.enabled || filter.disabled_models.contains(spec.id) ||
+        (!filter.enabled_models.is_empty() && !filter.enabled_models.contains(spec.id)) {
+        return "当前视觉模型已停用，请启用该模型或选择其他模型。"
+    }
+    if plugin || providers.dispatch_target(spec) != "native" || spec.source.starts_with("extension") ||
+        contract.info.source.starts_with("extension") || contract.info.overridden_by.starts_with("extension") {
+        return "图片无法交给插件转发，请改用原生视觉模型或移除图片。"
+    }
+    for binding in hooks {
+        if binding.hooks.contains("before_provider_request") {
+            return "插件需要读取模型请求。请停用该插件后再发送图片，或移除图片。"
+        }
+    }
+    ""
+}
+
+// Decode once before accepting the message. Later turns reopen the exact
+// same bounded content by digest. Only the outbound provider request gets
+// base64 data, never a command receipt, draft, prompt history or tool packet.
+priv fn load_local_images(home: str, images: [agent.ImageAttachment], preflight: bool, mut out: Vec<providers.ImagePart>) -> str
+    needs { std.sys.Fs, std.os.Libc } {
+    let error = agent.image_request_error(images)
+    if !error.is_empty() { return error }
+    for img in images {
+        let .Some(data) = wire.read_attachment(home, img.hash) else { return IMAGE_CACHE_ERROR }
+        if data.len() != img.bytes { return IMAGE_CACHE_ERROR }
+        let caps = image.Caps { max_pixels: img.width * img.height }
+        let .Some(head) = image.probe(data.view_of(), caps) else { return "无法识别图片，请检查格式和尺寸后重新选择。" }
+        if head.format.mime() != img.mime || head.w.to_u64() != img.width || head.h.to_u64() != img.height {
+            return "图片格式或尺寸与附件信息不符，请重新选择。"
+        }
+        if preflight {
+            let decoded = image.decode(data.view_of(), caps) catch {
+                image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } =>
+                    return "图片已损坏或无法解码，请重新导出后再选择。"
+            }
+            if decoded.w != head.w || decoded.h != head.h { return IMAGE_CACHE_ERROR }
+        } else {
+            out.push(providers.ImagePart {
+                hash: img.hash.clone(), mime: img.mime.clone()
+                base64_data: std.enc.base64_str(data.view_of(), .Standard)
+            })
+        }
+    }
+    ""
+}
+
+priv fn check_image_submission(mut a: Assistant, req: agent.Request, mut selection: Option<agent.ModelSelection>) -> Option<agent.Reply>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
+    if req.op != "send" && req.op != "retry" || req.op == "retry" && !req.images.is_empty() {
+        return .Some(agent.Reply { status: "invalid", message: IMAGE_COMMAND_ERROR })
+    }
+    let .Some((v, current)) = agentdb.image_target(mut a.db, req.session)? else {
+        if req.op == "retry" { return .None }
+        return .Some(agent.Reply { status: "missing", message: "找不到当前会话，请刷新后重试。" })
+    }
+    let images = if req.op == "retry" { move current } else { req.images.clone() }
+    if images.is_empty() { return .None }
+    // A committed send remains idempotent even if its cache has since changed.
+    if agentdb.receipt(mut a.db, req)? is .Some(prior) { return .Some(move prior) }
+    if v.readonly || v.archived || agent.active(v) || !agent.matches_branch(req, v.branch) ||
+        (req.op == "retry" && v.run != req.expected) {
+        return .Some(agent.Reply { status: "conflict", message: "会话状态已变化，请刷新后再发送图片。" })
+    }
+    if req.op == "send" && (req.text.trim().is_empty() || req.text.trim().starts_with("!") || project.directive(req.text)) {
+        return .Some(agent.Reply { status: "invalid", message: IMAGE_COMMAND_ERROR })
+    }
+    ensure_enabled_service_plugins(mut a)?
+    ensure_session_plugins(mut a, v.id, v.folder)?
+    let (reg, _) = build_provider_registry(mut a)?
+    let provider = if v.provider.is_empty() { default_provider_from_prefs(reg.prefs) } else { v.provider.clone() }
+    let (contract, spec, _) = model_spec_from_registry(reg, provider, v.model)
+    let route_error = image_route_error(a, v.id, contract, spec, v.zdr)
+    if !route_error.is_empty() { return .Some(agent.Reply { status: "denied", message: route_error }) }
+    let empty = Vec.new<providers.ImagePart>()
+    let error = load_local_images(a.home, images.view_of(), true, mut empty)
+    if !error.is_empty() { return .Some(agent.Reply { status: "invalid", message: error }) }
+    selection = .Some(agent.session_model(v))
+    .None
+}
+
+priv fn bind_local_images(home: str, messages: [agent.Message], mut turns: Vec<providers.TurnInput>) -> str
+    needs { std.sys.Fs, std.os.Libc } {
+    for turn in turns {
+        if !turn.images.is_empty() { return "插件已修改图片内容，请停用该插件后重试。" }
+    }
+    let linked = false
+    for i in 0..messages.len {
+        let m = messages[i]
+        if m.images.is_empty() { continue }
+        // Never attach to a substitute message after a plugin edits context.
+        if linked || m.role != "user" || i >= turns.len() || turns[i].role != "user" ||
+            turns[i].text != m.text {
+            return "会话上下文已变化，无法匹配原始图片消息。请检查插件设置后重试。"
+        }
+        let error = load_local_images(home, m.images.view_of(), false, mut turns[i].images)
+        if !error.is_empty() { return error }
+        linked = true
+    }
+    if linked { "" } else { "上下文中缺少本次图片消息，请重新附图发送。" }
+}

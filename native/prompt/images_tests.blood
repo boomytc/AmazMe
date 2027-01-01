@@ -1,0 +1,16 @@
+namespace prompt
+
+test "image grants follow only the originating user message through normalization" {
+    let images: Vec<agent.ImageAttachment> = [agent.ImageAttachment { hash: std.text.repeat("a", 64), bytes: 4, width: 1, height: 1 }]
+    let work = agent.Work {
+        model: agent.MODEL
+        messages: [
+            agent.Message { role: "user", text: "查看附件", images: images.clone() }
+            agent.Message { role: "assistant", text: "收到", images: images.clone() }
+        ]
+    }
+    let .Some(norm) = normalize(work, "") else { assert false; return }
+    assert norm.messages.len() == 2 && norm.messages[0].images == images
+    assert norm.messages[1].images.is_empty()
+    assert build(work, "").is_empty()
+}

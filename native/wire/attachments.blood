@@ -1,0 +1,103 @@
+namespace wire
+
+// Older services ignore unknown JSON fields. They must reject a send
+// containing images even if the service changed after capability discovery.
+pub const IMAGE_SEND: str = "agent_images"
+
+// The caller supplies the already selected profile and a content digest,
+// never an absolute source path or a relative filename from a message.
+priv fn attachment_dir(home: str, create: bool) -> std.os.DirFd
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let .Some(base) = data_path(home) else { fail reject() }
+    let root = directory(base, false)?
+    defer std.os.DirFd.close_quiet(move root)
+    if !marked(root)? { fail reject() }
+    let ui = descend(root, "desktop", create)?
+    defer std.os.DirFd.close_quiet(move ui)
+    if !owned(ui.borrow().fstat()?) { fail reject() }
+    let _ = confirm(ui, "$base/desktop", false)?
+    let dir = descend(ui, "attachments", create)?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    let _ = confirm(dir, "$base/desktop/attachments", true)?
+    move dir
+}
+
+priv fn attachment_meta(dir: std.os.DirFd, hash: str) -> std.sys.Stat
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let .Some(info) = entry(dir, hash)? else { fail reject() }
+    if !regular(info, true) { fail reject() }
+    let st = std.sys.stat_meta(info)
+    if st.len == 0 || st.len > agent.MAX_SEND_IMAGE_BYTES || st.file_id().is_none() { fail reject() }
+    st
+}
+
+priv fn read_pinned_image(dir: std.os.DirFd, hash: str) -> std.bytes.Bytes
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let before = attachment_meta(dir, hash)?
+    let flags = std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow() | std.os.O_NONBLOCK
+    let file = dir.open_at_bytes(hash, flags, 0)?
+    defer std.os.close_quiet(move file)
+    if std.sys.stat_meta(file.fstat()?) != before { fail reject() }
+    let data = std.bytes.Bytes.with_capacity(before.len + 1)
+    while data.len() <= before.len {
+        if data.read_from_fd_upto(file, before.len - data.len() + 1)? == 0 { break }
+    }
+    if data.len() != before.len || std.sys.stat_meta(file.fstat()?) != before ||
+        attachment_meta(dir, hash)? != before || std.enc.hex_32(std.crypto.sha256(data.view_of())) != hash {
+        fail reject()
+    }
+    move data
+}
+
+pub fn read_attachment(home: str, hash: str) -> Option<std.bytes.Bytes>
+    needs { std.sys.Fs, std.os.Libc } {
+    if !agent.image_digest(hash) { return .None }
+    let dir = attachment_dir(home, false) catch { std.os.Errno { .. } => return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let data = read_pinned_image(dir, hash) catch { std.os.Errno { .. } => return .None }
+    .Some(move data)
+}
+
+priv fn clear_staged_image(dir: std.os.DirFd, temp: str) needs { std.os.Libc } {
+    dir.unlink_at(temp, 0) catch { std.os.Errno { .. } => return }
+}
+
+priv fn publish_image(home: str, hash: str, bytes: [u8])
+    needs { std.sys.Fs, std.os.Libc } fails { std.os.Errno } {
+    let dir = attachment_dir(home, true)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let old = entry(dir, hash)?
+    if old is .Some(info) {
+        if !regular(info, true) { fail reject() }
+        if (try read_pinned_image(dir, hash)).is_ok() { return }
+    }
+    let nonce = std.perf.now_ns()
+    let temp = ".$hash-$nonce.tmp"
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let file = dir.open_at_bytes(temp, flags, 0o600)?
+    defer std.os.close_quiet(move file)
+    errdefer clear_staged_image(dir, temp)
+    std.os.write_all(file, bytes)?
+    std.os.sync_ordered(file)?
+    let check = attachment_dir(home, false)?
+    defer std.os.DirFd.close_quiet(move check)
+    if identity(std.sys.stat_meta(dir.borrow().fstat()?)) != identity(std.sys.stat_meta(check.borrow().fstat()?)) ||
+        std.sys.stat_meta(file.fstat()?) != attachment_meta(dir, temp)? { fail reject() }
+    if old is .Some(previous) {
+        let .Some(current) = entry(dir, hash)? else { fail reject() }
+        if !regular(current, true) || std.sys.stat_meta(previous) != std.sys.stat_meta(current) { fail reject() }
+        dir.rename_at_bytes(temp, dir, hash)?
+    } else {
+        dir.link_at_bytes(temp, dir, hash, 0)?
+        dir.unlink_at(temp, 0)?
+    }
+    dir.sync()?
+}
+
+pub fn save_attachment(home: str, hash: str, bytes: [u8]) -> bool
+    needs { std.sys.Fs, std.os.Libc } {
+    if !agent.image_digest(hash) || bytes.len == 0 || bytes.len > agent.MAX_SEND_IMAGE_BYTES ||
+        std.enc.hex_32(std.crypto.sha256(bytes)) != hash { return false }
+    publish_image(home, hash, bytes) catch { std.os.Errno { .. } => return false }
+    true
+}

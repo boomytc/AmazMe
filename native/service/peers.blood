@@ -134,6 +134,7 @@ priv fn remote_read_allowed(req: agent.Request) -> bool {
 }
 
 priv fn remote_op_allowed(scope: str, req: agent.Request) -> bool {
+    if !req.images.is_empty() { return false }
     if remote_read_allowed(req) { return true }
     if scope == "readonly" { return false }
     match req.op {
@@ -160,8 +161,10 @@ priv fn execute(body: str, endpoint: wire.Endpoint, mut control: Control, mut db
     if remote && req.op == "shutdown" {
         return am.Reply { status: "denied", message: "远程设备禁止关闭本地核心服务。" }
     }
-    if req.op == "agent" && req.flow is .Some(query) {
-        if remote && !remote_op_allowed(e.scope, query) {
+    if (req.op == "agent" || req.op == wire.IMAGE_SEND) && req.flow is .Some(query) {
+        let local_retry = remote && query.op == "retry" &&
+            agentdb.image_target(mut a.db, query.session)? is .Some((_, images)) && !images.is_empty()
+        if remote && (local_retry || !remote_op_allowed(e.scope, query)) {
             agentdb.record_policy_audit(mut a.db, policy.AuditRecord {
                 sid: query.session.clone(), run: query.expected.clone()
                 action: "principal:${e.principal}:op:${query.op}"
@@ -170,11 +173,21 @@ priv fn execute(body: str, endpoint: wire.Endpoint, mut control: Control, mut db
             let denied = agent.Reply { status: "denied", message: "当前远程设备权限范围 (${e.scope}) 禁止执行 ${query.op} 操作。" }
             return am.Reply { status: "denied", message: denied.message.clone(), flow: .Some(move denied) }
         }
+        let image_send = req.op == wire.IMAGE_SEND
+        if image_send != !query.images.is_empty() ||
+            (image_send && (query.op != "send" || project.directive(query.text))) {
+            return am.Reply { status: "invalid", message: IMAGE_COMMAND_ERROR,
+                flow: .Some(agent.Reply { status: "invalid", message: IMAGE_COMMAND_ERROR }) }
+        }
         let reading = query.op == "inspect" || query.op == "resources" || query.op == "expand" ||
             query.op == "verify_artifact" || query.op == "verify_review" ||
             query.op == "test_provider" || query.op == "fetch_balance" ||
             (query.op == "send" && project.directive(query.text))
         let answer = if reading { begin_read(mut a, query, mut p.reader)? } else { command(mut a, query)? }
+        if remote {
+            answer.image_inputs = false
+            for msg in mut answer.messages { msg.images.clear() }
+        }
         if remote && agent.request_mutates(query) {
             let allowed = if reading { !p.reader.is_empty() || answer.status == "ok" } else { answer.status == "ok" }
             agentdb.record_policy_audit(mut a.db, policy.AuditRecord {

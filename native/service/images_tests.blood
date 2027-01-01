@@ -1,0 +1,94 @@
+namespace service
+
+test "vision requests cannot route via a plugin, disabled model, body hook or downgraded privacy setting" {
+    let contract = providers.ProviderContract {}
+    let spec = providers.ModelSpec { id: "vision", api: "openai-completions", supports_vision: true }
+    let text_hooks = PluginHookBinding { hooks: ["input", "context", "turn_end"] }
+    assert image_policy_error(contract, spec, false, false, [text_hooks]).is_empty()
+    assert !image_policy_error(contract, spec, false, true, []).is_empty()
+    assert !image_policy_error(contract, spec, true, false, []).is_empty()
+    assert !image_policy_error(contract, spec, false, false, [
+        PluginHookBinding { hooks: ["before_provider_request"] }
+    ]).is_empty()
+    contract.model_filter.disabled_models = ["vision"]
+    assert !image_policy_error(contract, spec, false, false, []).is_empty()
+    contract.model_filter.disabled_models.clear()
+    spec.api = "custom-stream"
+    assert !image_policy_error(contract, spec, false, false, []).is_empty()
+    spec.api = "openai-responses"
+    contract.info.overridden_by = "extension:example"
+    assert !image_policy_error(contract, spec, false, false, []).is_empty()
+}
+
+test "context edits cannot redirect an image grant to a replacement message" {
+    provide { std.sys.SystemFs, std.os.Libc } {
+        let message = agent.Message { role: "user", text: "检查", images: [agent.ImageAttachment {}] }
+        let turns: Vec<providers.TurnInput> = [providers.TurnInput { text: "替换" }]
+        assert bind_local_images("", [message.clone()], mut turns).contains("无法匹配")
+        turns[0].images.push(providers.ImagePart {})
+        assert bind_local_images("", [message], mut turns).contains("插件")
+    }
+}
+
+test "local images require an owned instance and a private content-addressed file" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        std.test.with_temp_dir("am-images") { tmp =>
+            let .Some(home) = wire.data_path("$tmp/instance") else { assert false; return }
+            let bytes = std.bytes.of_str("fixture")
+            let digest = std.enc.hex_32(std.crypto.sha256(bytes))
+            assert !wire.save_attachment(home, digest, bytes)
+            std.os.mkdir(home, 0o700)?
+            let marker = std.os.open("$home/${agent.INSTANCE_MARKER}", std.os.O_CREAT | std.os.O_EXCL | std.os.O_WRONLY, 0o600)?
+            std.os.close_quiet(move marker)
+            assert !wire.save_attachment(home, "../outside", bytes)
+            assert !wire.save_attachment(home, digest, std.bytes.of_str("other"))
+            assert wire.read_attachment(home, digest).is_none()
+            assert wire.save_attachment(home, digest, bytes)
+            assert wire.save_attachment(home, digest, bytes)
+            let .Some(data) = wire.read_attachment(home, digest) else { assert false; return }
+            assert data.view_of() == bytes
+            let dir = std.os.DirFd.open_dir("$home/desktop/attachments")?
+            defer std.os.DirFd.close_quiet(move dir)
+            let flags = std.os.O_WRONLY | std.os.O_TRUNC | std.os.O_CLOEXEC | std.os.o_nofollow()
+            let fd = dir.open_at_bytes(digest, flags, 0)?
+            defer std.os.close_quiet(move fd)
+            std.os.write_all(fd, std.bytes.of_str("corrupt"))?
+            assert wire.read_attachment(home, digest).is_none()
+            assert wire.save_attachment(home, digest, bytes)
+            assert wire.read_attachment(home, digest).is_some()
+            dir.link_at_bytes(digest, dir, "alias", 0)?
+            assert wire.read_attachment(home, digest).is_none() && !wire.save_attachment(home, digest, bytes)
+            dir.unlink_at(digest, 0)?
+            std.os.symlinkat("alias", dir, digest)?
+            assert wire.read_attachment(home, digest).is_none() && !wire.save_attachment(home, digest, bytes)
+        }?
+    }
+}
+
+test "verified PNG, JPEG, GIF and WebP sources retain order and exact bytes at dispatch" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        std.test.with_temp_dir("am-formats") { tmp =>
+            let .Some(home) = wire.data_path("$tmp/instance") else { assert false; return }
+            std.os.mkdir(home, 0o700)?
+            let marker = std.os.open("$home/${agent.INSTANCE_MARKER}", std.os.O_CREAT | std.os.O_EXCL | std.os.O_WRONLY, 0o600)?
+            std.os.close_quiet(move marker)
+            let src = image.Image { w: 2, h: 1, pixels: [10, 20, 30, 255, 255, 0, 50, 255] }
+            let sources = [image.png_encode(src)?, image.jpeg_encode(src, 90)?, image.gif_encode(src)?, image.webp_encode(src)?]
+            let mimes = ["image/png", "image/jpeg", "image/gif", "image/webp"]
+            let refs = Vec.new<agent.ImageAttachment>()
+            for i in 0..4 {
+                let bytes = sources[i].view_of()
+                let digest = std.enc.hex_32(std.crypto.sha256(bytes))
+                assert wire.save_attachment(home, digest, bytes)
+                refs.push(agent.ImageAttachment { hash: digest, width: 2, height: 1, mime: mimes[i].clone(), bytes: bytes.len })
+            }
+            let parts = Vec.new<providers.ImagePart>()
+            assert load_local_images(home, refs.view_of(), true, mut parts).is_empty() && parts.is_empty()
+            assert load_local_images(home, refs.view_of(), false, mut parts).is_empty() && parts.len() == 4
+            for i in 0..4 {
+                assert parts[i].mime == mimes[i]
+                assert parts[i].base64_data == std.enc.base64_str(sources[i].view_of(), .Standard)
+            }
+        }?
+    }
+}

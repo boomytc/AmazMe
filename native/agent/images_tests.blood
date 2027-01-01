@@ -1,0 +1,44 @@
+namespace agent
+
+test "image metadata budgets are cumulative, bounded before arithmetic, unique and path free" {
+    let a = ImageAttachment {
+        hash: std.text.repeat("a", 64), name: "图.png", bytes: 1_048_576, width: 4000, height: 4000
+    }
+    let b = a.clone()
+    b.hash = std.text.repeat("b", 64)
+    assert image_request_error([a.clone(), b.clone()]).is_empty()
+    assert !image_request_error([a.clone(), a.clone()]).is_empty()
+    b.height += 1
+    assert !image_request_error([a.clone(), b.clone()]).is_empty()
+    b.height = 1
+    b.bytes += 1
+    assert !image_request_error([a.clone(), b.clone()]).is_empty()
+    b.bytes = 1
+    for name in ["..", "../图.png", "图\\片", "a\nb", "name\0.png"] {
+        b.name = name.clone()
+        assert !image_request_error([b.clone()]).is_empty()
+    }
+    b.name = ""
+    for mime in ["image/png", "image/jpeg", "image/gif", "image/webp"] {
+        b.mime = mime.clone()
+        assert image_request_error([b.clone()]).is_empty()
+    }
+    b.mime = "image/svg+xml"
+    assert !image_request_error([b.clone()]).is_empty()
+    assert !image_digest(std.text.repeat("A", 64)) && !image_digest("../data")
+    let batch = Vec.new<ImageAttachment>()
+    for i in 0..(MAX_SEND_IMAGES + 1) {
+        let hash = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("$i")))
+        batch.push(ImageAttachment { hash, width: 1, height: 1, bytes: 1 })
+    }
+    assert !image_request_error(batch.view_of()).is_empty()
+    assert image_request_error(batch.view_of()[0..MAX_SEND_IMAGES]).is_empty()
+}
+
+test "existing text receipts and messages remain image free on the wire" {
+    let legacy = std.json.decode<Request>("{\"op\":\"send\",\"session\":\"s\",\"id\":\"r\",\"text\":\"text\"}")?
+    assert legacy.images.is_empty() && !std.json.encode(legacy).contains("\"images\"")
+    let msg = std.json.decode<Message>("{\"role\":\"user\",\"text\":\"text\"}")?
+    assert msg.images.is_empty() && !std.json.encode(msg).contains("\"images\"")
+    assert !std.json.decode<Reply>("{\"status\":\"ok\"}")?.image_inputs
+}

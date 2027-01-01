@@ -11,6 +11,49 @@ pub struct ImageAttachment {
     pub created: u64 = 0
 }
 
+// Two MiB before base64 leaves room for the transcript and tools in the
+// native model worker's four MiB body. The final encoded size is checked too.
+pub const MAX_SEND_IMAGES: u64 = 12
+pub const MAX_SEND_IMAGE_BYTES: u64 = 2_097_152
+pub const MAX_SEND_IMAGE_PIXELS: u64 = 32_000_000
+
+pub fn image_digest(hash: str) -> bool {
+    hash.len() == 64 && std.enc.is_lower_hex(hash)
+}
+
+pub fn image_request_error(images: [ImageAttachment]) -> str {
+    if images.len > MAX_SEND_IMAGES { return "每条消息最多附带 12 张图片，请分开发送。" }
+    let bytes = 0u64
+    let pixels = 0u64
+    for i in 0..images.len {
+        let img = images[i]
+        if !image_digest(img.hash) || img.bytes == 0 || img.name.len() > 1024 ||
+            img.name.contains("/") || img.name.contains("\\") || img.name == "." || img.name == ".." {
+            return "图片信息无效，请移除后重新选择。"
+        }
+        for cp in std.text.chars(img.name) {
+            if cp < 32 || (cp >= 0x7f && cp <= 0x9f) || cp == 0x061c ||
+                (cp >= 0x2028 && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069) {
+                return "图片名称含有控制字符，请重命名后重新选择。"
+            }
+        }
+        for j in 0..i {
+            if images[j].hash == img.hash { return "请移除重复的图片。" }
+        }
+        if img.mime != "image/png" && img.mime != "image/jpeg" && img.mime != "image/gif" && img.mime != "image/webp" {
+            return "请选择 PNG、JPEG、GIF 或 WebP 图片。"
+        }
+        if img.bytes > MAX_SEND_IMAGE_BYTES - bytes { return "图片总大小超过 2 MiB，请压缩或分开发送。" }
+        bytes += img.bytes
+        if img.width == 0 || img.height == 0 || img.width > 16_384 || img.height > 16_384 {
+            return "图片尺寸无效或单边超过 16,384 像素，请缩小后重新选择。"
+        }
+        pixels += img.width * img.height
+        if pixels > MAX_SEND_IMAGE_PIXELS { return "图片总像素超过 3,200 万，请缩小或分开发送。" }
+    }
+    ""
+}
+
 @derive(std.Json, Eq)
 pub struct UsageDetail {
     // An empty branch identifies replies from before branch-aware usage.

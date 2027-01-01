@@ -151,7 +151,7 @@ priv fn normalize_transcript(history: [agent.Message], work: agent.Work) -> Vec<
         let msg = history[i]
         i += 1
         match msg.role {
-            "user" => out.push(agent.Message { role: "user", text: msg.text.clone() })
+            "user" => out.push(agent.Message { role: "user", text: msg.text.clone(), images: msg.images.clone() })
             "summary" => out.push(agent.Message { role: "user", text: "Earlier user-provided summary:\n${msg.text}" })
             "assistant" => {
                 if !valid(msg.calls.view_of()) || (msg.text.is_empty() && msg.calls.is_empty()) { continue }
@@ -247,6 +247,8 @@ pub fn build_with_runner(work: agent.Work, instructions: str, aliases: [str]) ->
 
 priv fn request(work: agent.Work, instructions: str, level: str, aliases: [str], include_runner: bool = false) -> str {
     if work.model != agent.MODEL { return "" }
+    // This legacy text-only encoder cannot resolve a local image grant.
+    for m in work.messages { if !m.images.is_empty() { return "" } }
     let .Some(norm) = normalize(work, instructions) else { return "" }
     let out = std.json.Writer.new()
     out.begin_object()

@@ -22,6 +22,8 @@ pub struct State {
     pub follow_ids: Vec<str> = []
     pub objective: str = ""
     pub task_start: u64 = 0
+    // Only this immutable user message may supply local images to a model.
+    pub image_start: u64 = 0
     pub receipts: Vec<Proof> = []
     pub candidate: str = ""
     pub verify_files: Vec<FileVersion> = []
@@ -232,6 +234,7 @@ priv fn advance(mut s: State, mut out: Vec<agent.Message>, final: bool) {
     let place_follow = final || !s.view.goal.is_empty()
     flush_steering(mut s, mut out)
     if place_follow {
+        if final && !s.follow.is_empty() { s.image_start = 0 }
         if !s.follow.is_empty() { invalidate(mut s) }
         s.follow_ids.clear()
         let follow = std.mem.take(mut s.follow)
@@ -262,7 +265,7 @@ priv fn begin(mut s: State, req: agent.Request, mut out: Vec<agent.Message>) {
     s.compact_keep_seq = 0
     s.compact_files = ""
     s.compact_guidance = ""
-    bind_run(mut s.view, req.id)
+    bind_run(mut s, req.id, req.op == "retry")
     s.view.used = 0
     s.view.reserved = 0
     s.view.turn = 0
@@ -278,8 +281,9 @@ priv fn begin(mut s: State, req: agent.Request, mut out: Vec<agent.Message>) {
     }
     if req.op != "retry" {
         s.objective = req.text.clone()
-        emit(mut s, mut out, agent.Message { role: "user", text: req.text.clone() })
+        emit(mut s, mut out, agent.Message { role: "user", text: req.text.clone(), images: req.images.clone() })
         s.task_start = s.view.seq
+        if !req.images.is_empty() { s.image_start = s.task_start }
     }
     if req.op == "delegate" {
         let spec = Assignment { task: req.text.clone(), title: req.title.clone() }
@@ -339,6 +343,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
     if !identifier(req.id) || !identifier(req.session) || req.title.len() > 512 || req.text.len() > 32768 ||
         req.goal.len() > 8192 || req.rounds > 128 || req.budget > 2_000_000 ||
         (req.op != "plan" && (!req.tasks.is_empty() || req.parallel != 0)) ||
+        (!req.images.is_empty() && (req.op != "send" || !agent.image_request_error(req.images.view_of()).is_empty())) ||
         (req.initial_model.is_some() && (req.op != "create" || !req.model.is_empty())) ||
         (req.op != "set_model" && !req.model.is_empty() && req.model != agent.MODEL) {
         return "invalid"
@@ -495,7 +500,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             s.view.context_bytes = 0
             s.view.phase = "idle"
             s.view.detail = ""
-            bind_run(mut s.view, "")
+            bind_run(mut s, "")
             s.view.turn = 0
             s.view.budget = 0
             s.view.rounds = 0
@@ -515,6 +520,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             s.view.context_bytes = 0
             emit(mut s, mut out, agent.Message { role: "summary", text: req.text.clone() })
             s.task_start = s.view.seq
+            s.image_start = 0
             s.objective = req.text.clone()
         }
         "auto_compact" => {
@@ -537,7 +543,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             s.compact_keep_seq = 0
             s.compact_files = ""
             s.compact_guidance = req.text.trim().clone()
-            bind_run(mut s.view, req.id)
+            bind_run(mut s, req.id)
             s.view.used = 0
             s.view.reserved = 0
             s.view.turn = 0

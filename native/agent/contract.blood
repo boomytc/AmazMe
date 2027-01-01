@@ -36,6 +36,9 @@ pub fn copy_model(mut target: Session, source: Session) {
 pub struct Request {
     /// Only create may carry an initial selection. Older requests use the session defaults.
     pub initial_model: Option<ModelSelection> = .None
+    /// The desktop sends references by digest without source paths or image data.
+    @std.Json(omit_empty)
+    pub images: Vec<ImageAttachment> = []
     pub tasks: Vec<Task> = []
     pub parallel: u64 = 0
     pub change: u64 = 0
@@ -78,6 +81,8 @@ pub struct Message {
     pub seq: u64 = 0
     pub role: str = ""
     pub text: str = ""
+    @std.Json(omit_empty)
+    pub images: Vec<ImageAttachment> = []
     pub run: str = ""
     pub call_id: str = ""
     pub calls: Vec<Call> = []
@@ -171,6 +176,7 @@ pub struct ReplyStamp {
 
 @derive(std.Json, Eq)
 pub struct Reply {
+    pub image_inputs: bool = false
     pub stamps: Vec<ReplyStamp> = []
     pub usage: Option<Usage> = .None
     pub usage_detail: Option<UsageDetail> = .None
