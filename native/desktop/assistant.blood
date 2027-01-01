@@ -253,7 +253,12 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
     let hovering = image_drop_hover(s)
     let drop_note = false
     let context = ordinary && !local_command && !in_ime && ext_enabled(s, "amazme.context-monitor")
-    let refs = ordinary && !in_ime && !s.note.references.is_empty()
+    if ordinary && !in_ime && !active && !pending && s.voice.phase == .Idle && paused_reference_draft(s) &&
+        !(s.conversation.view is .Some(c) && c.archived) {
+        paused_reference_controls(s, mut v, t)
+        return
+    }
+    let refs = ordinary && !in_ime && !s.note.references.is_empty() && references_enabled(s)
     let detach = ordinary && !in_ime && !active && attached(s) > 0
     let followup = ordinary && !in_ime && !pending && active && !voice_holds_draft(s.voice) && !has_draft_images(s.media_preview) &&
         s.note.references.is_empty() && !s.note.doc.text().trim().is_empty() &&
@@ -340,7 +345,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
     if refs {
         icon_button(mut v, "references", .Link, "查看会话引用与摘录", t,
             bloodlineui.Action { kind: .Ghost, selected: true, disabled: pending || s.voice.phase != .Idle },
-            excerpt_msg(s.revision, .Open { item: s.note.references[0].clone(), generation: s.book.generation }), reference_disclosure(s))
+            excerpt_msg(reference_visit(s), .Open { item: s.note.references[0].clone(), generation: s.book.generation }), reference_disclosure(s))
     }
     if voice {
         icon_button(mut v, "voice-btn", .Mic, "离线语音输入", t,

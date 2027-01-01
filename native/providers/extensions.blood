@@ -834,6 +834,11 @@ pub fn builtin_extensions() -> Vec<ExtensionManifest> {
             extension_points: ["composer"], capabilities: ["state:read", "ui:views"], toggleable: true
         }
         ExtensionManifest {
+            id: "amazme.session-reference", name: "会话引用", version: "1.0.0", source: "builtin", category: "composer"
+            summary: "输入 @ 选择会话，摘录原文或在本轮按需检索", data_owner: "amazme.session-reference", engines_amazme: ">=0.1.0"
+            extension_points: ["composer", "popover"], capabilities: ["session:read", "ui:editor", "ui:views"], toggleable: true
+        }
+        ExtensionManifest {
             id: "amazme.voice-input", name: "离线语音输入", version: "1.0.0", source: "builtin", category: "composer"
             summary: "本机 16 kHz 语音转写与中文 ITN 规范化", data_owner: "amazme.voice-input", engines_amazme: ">=0.1.0"
             extension_points: ["composer", "tools"], capabilities: ["ui:editor", "host:exec"], toggleable: true
@@ -842,6 +847,18 @@ pub fn builtin_extensions() -> Vec<ExtensionManifest> {
             id: "amazme.background-runner", name: "后台终端运行器", version: "1.0.0", source: "builtin", category: "tools"
             summary: "受控后台命令进程托管、实时日志流与一键终止", data_owner: "amazme.background-runner", engines_amazme: ">=0.1.0"
             extension_points: ["tools", "popover", "sidebar"], capabilities: ["host:exec", "ui:views"], toggleable: true
+        }
+        ExtensionManifest {
+            id: "amazme.session-navigation", name: "问答导航与书签", source: "builtin", category: "sessions"
+            summary: "在当前分支搜索问答、收藏提问并跳转到原文。停用后保留书签。"
+            data_owner: "amazme.session-navigation", engines_amazme: ">=0.1.0"
+            extension_points: ["sidebar", "panel"], capabilities: ["session:read", "ui:views"]
+        }
+        ExtensionManifest {
+            id: "amazme.rewind", name: "回复中的文件快照与回退", source: "builtin", category: "sessions"
+            summary: "查看本轮文件差异，确认后恢复文件。停用后仍保留 Git 快照。"
+            data_owner: "amazme.rewind", engines_amazme: ">=0.1.0"
+            extension_points: ["sidebar", "popover"], capabilities: ["session:read", "fs:project", "ui:views"]
         }
         ExtensionManifest {
             id: "amazme.swarm", name: "多智能体协作", version: "1.0.0", source: "builtin", category: "sessions"

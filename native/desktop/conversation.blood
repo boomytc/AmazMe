@@ -402,6 +402,7 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
             }
         }
         .Panel { name } => {
+            if name == "questions" && !turn_destination(s) { return }
             if name == "queue" && (blocked(s) || composing(s.note) || s.book.intent != "send") { return }
             if showing_inbox(s) || name == "queue" { reset_inbox(mut s) }
             s.nav = false
@@ -505,6 +506,10 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
 }
 
 priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id: str, create_id: str) {
+    if !req.references.is_empty() && !references_enabled(s) {
+        s.notice = reference_pause_reason(s)
+        return
+    }
     if !req.references.is_empty() &&
         (req.session != s.book.session || reference_destination(s) != .Some(req.session_generation.clone())) {
         s.notice = RESELECT_REFERENCE

@@ -162,6 +162,8 @@ priv fn plugin_session_rpc(op: str) -> bool {
 // Service-level views and event deduplication survive a session change.
 priv fn reset_plugin_session(mut s: State) {
     s.plugin_ui.session_revision = s.revision
+    // A rejected create leaves Settings open but drops its provisional session.
+    advance_extension_revision(mut s)
     s.plugin_ui.views.retain(|view: PluginSlotEntry| -> bool { view.session_id.is_empty() })
     s.plugin_ui.dialogs.retain(|dlg: PluginDialogRequest| -> bool { dlg.session_id.is_empty() })
     sync_active_dialog_draft(mut s)
@@ -468,6 +470,7 @@ priv fn apply_plugin_views_payload(mut s: State, payload: PluginViewsPayload) {
         let expired = act.id.saturating_sub(plugins.EDITOR_ACTION_HISTORY)
         s.book.applied_editor_actions.retain(|id: u64| -> bool { id > expired })
         s.book.applied_editor_actions.push(act.id)
+        if paused_reference_draft(s) { s.dirty = true; continue }
         if act.action == "set" {
             let focused = s.note.focused
             s.note = editor(act.text)
@@ -583,7 +586,7 @@ priv fn build_state_topic_json(s: State, topic: str) -> str {
             "{\"provider\":$prov_json,\"id\":$mod_json,\"model\":$mod_json,\"thinking\":${std.json.encode(p.selected_thinking)},\"fast_mode\":${if p.fast_mode { "true" } else { "false" }},\"zdr\":${if p.zdr_required { "true" } else { "false" }}}"
         }
         "composer.draft" => {
-            let text = s.note.doc.to_str()
+            let text = if paused_reference_draft(s) { "" } else { s.note.doc.to_str() }
             "{\"text\":${std.json.encode(text)},\"intent\":${std.json.encode(s.book.intent)},\"session\":${std.json.encode(s.book.session)}}"
         }
         "session.active" => {

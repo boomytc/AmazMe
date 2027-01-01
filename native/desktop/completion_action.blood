@@ -78,6 +78,11 @@ priv fn slash_pick(mut s: State, generation: u64, name: str, mut cmds: ui.Cmds<M
     let text = s.note.doc.text()
     // A resource command belongs at byte zero. Replace the existing prefix
     // in a single undoable edit, retaining the complete preceding prose.
+    if resource && paused_reference_draft(s) && s.note.references[0].start < end {
+        s.notice = reference_pause_reason(s)
+        s.slash = Slash {}
+        return
+    }
     let prefix = if resource {
         let sep = if swarm || (s.slash.start == 0 && end < text.len()) { "" } else { " " }
         "$name$sep${text[0..s.slash.start]}"
@@ -161,7 +166,10 @@ priv fn slash_key(mut s: State, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<
         // Return while the list is still changing must not select a
         // provisional match or create an empty session for a bare slash.
         .Enter if !s.slash.moved && (s.slash.loading || (!s.slash.mention && s.slash.query.is_empty())) => {}
-        .Down => if n > 0 { s.slash.index = (s.slash.index + 1) % n; s.slash.moved = true }
+        .Down => if n > 0 {
+            s.slash.index = if s.slash.index < n { (s.slash.index + 1) % n } else { 0 }
+            s.slash.moved = true
+        }
         .Up => if n > 0 { s.slash.index = (s.slash.index + n - 1) % n; s.slash.moved = true }
         .Tab | .Enter => if s.slash.index < n {
             let name = s.slash.rows[s.slash.index].name.clone()

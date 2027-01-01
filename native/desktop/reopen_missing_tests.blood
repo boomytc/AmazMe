@@ -13,6 +13,8 @@ priv fn reopen_state(move book: Book, opts: Options = Options {}) -> State {
     s.online = true
     s.conversation.config_known = true
     s.conversation.due_config = 60_000_000_000
+    let prefs = extension_preferences_request(s)
+    control_rpc_received(mut s, prefs, agent.Reply { status: "ok", content: "{}" })
     move s
 }
 
@@ -68,6 +70,9 @@ test "cold reopen survives the initial configuration handshake but not an outage
                 assert s.reopen.is_none() && !s.online && s.book.session == "gone"
                 live_chat_reply(mut s, config, s.revision, agent.Reply { status: "ok", configured: true }, 3)
             }
+            let .Some(prefs) = chat_request(s, 4) else { assert false; return }
+            assert prefs.op == "prefs" && prefs.text == "extensions"
+            live_chat_reply(mut s, prefs, s.revision, agent.Reply { status: "ok", content: "{}" }, 4)
             let .Some(req) = chat_request(s, 4) else { assert false; return }
             assert req.op == "show" && req.session == "gone"
             let rev = s.revision

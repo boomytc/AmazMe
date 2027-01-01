@@ -118,8 +118,7 @@ priv enum ControlAction {
     // File checkpoint review
     RewindEscape
     OpenRewind { turn: u64 }
-    RefreshCheckpoints
-    ReviewRestore { request: agent.Request }
+    ReviewRestore { visit: str, request: agent.Request }
     // M11 Runner Background Terminal Observer / Stop Panel
     RefreshBgJobs
     StopBgJob { job_id: str, start_ns: u64 }
@@ -298,6 +297,9 @@ priv struct ControlState {
     model_prefs_pending: bool = false
     ext_prefs_loaded: bool = false
     ext_prefs_pending: bool = false
+    ext_read_failed: bool = false
+    ext_revision: u64 = 0
+    ext_saved: Option<providers.ExtensionPrefs> = .None
     providers_status_pending: bool = false
     // Providers & Models Manager state
     provider_group: str = "all"
@@ -425,6 +427,7 @@ priv fn next_control_id(mut s: State, tag: str) -> str {
 priv const CONTROL_QUEUE_LIMIT: u64 = 16
 
 priv fn enqueue_control_rpc(mut s: State, move req: agent.Request) {
+    if extension_read(req) { req.after = s.controls.ext_revision }
     // A background sample must never take the last slot from an explicit action.
     if s.controls.pending_rpc.len() >= CONTROL_QUEUE_LIMIT && !req.id.is_empty() {
         discard_ring_request(mut s)
@@ -514,6 +517,9 @@ priv fn ext_enabled(s: State, id: str) -> bool {
 }
 
 priv fn sync_extension_runtime(mut s: State) {
+    sync_reference_runtime(mut s)
+    if !ext_enabled(s, "amazme.session-navigation") { disable_turns(mut s) }
+    if !ext_enabled(s, "amazme.rewind") { disable_rewind(mut s) }
     if !ext_enabled(s, "amazme.context-monitor") {
         s.context_monitor.open = false
         s.context_monitor.quota.visible = false
@@ -737,6 +743,17 @@ priv fn pending_model_switch(s: State) -> bool {
 }
 
 priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent.Reply) {
+    if stale_extension_reply(s, req) { return }
+    if extension_save(req) {
+        pop_matching_rpc(mut s, req)
+        extension_save_received(mut s, reply)
+        return
+    }
+    if req.op == "prefs" && req.text == "extensions" {
+        pop_matching_rpc(mut s, req)
+        extension_prefs_received(mut s, reply)
+        return
+    }
     if req.op == "swarm_list" && req.id.starts_with("ctl-swarm-") {
         if !s.controls.pending_rpc.contains(req) { return }
         pop_matching_rpc(mut s, req)
@@ -816,7 +833,6 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         if req.op == "plugin_views_list" { s.plugin_ui.views_dirty = false }
         if req.op == "plugin_dialog_pending" { s.plugin_ui.dialogs_dirty = false }
         if req.op == "prefs" && req.text == "ui_prefs" { s.controls.ui_prefs_loaded = true; s.controls.ui_prefs_pending = false }
-        if req.op == "prefs" && req.text == "extensions" { s.controls.ext_prefs_loaded = true; s.controls.ext_prefs_pending = false }
         if req.op == "prefs" && req.text.is_empty() { s.controls.model_prefs_loaded = true; s.controls.model_prefs_pending = false }
         if req.op == "providers_status" { s.controls.providers_status_loaded = true; s.controls.providers_status_pending = false }
         if req.op == "provider_models_json" {
@@ -849,15 +865,6 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 if !reply.content.trim().is_empty() {
                     if decode_opt<UiPrefs>(reply.content) is .Some(up) {
                         apply_ui_prefs(mut s, up)
-                    }
-                }
-            } else if req.text == "extensions" {
-                s.controls.ext_prefs_loaded = true
-                s.controls.ext_prefs_pending = false
-                if !reply.content.trim().is_empty() {
-                    if decode_opt<providers.ExtensionPrefs>(reply.content) is .Some(ep) {
-                        s.ext_manager.prefs = move ep
-                        sync_extension_runtime(mut s)
                     }
                 }
             } else {
@@ -943,16 +950,15 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         }
         "extensions_list" => {
             if decode_opt<ExtensionsListPayload>(reply.content) is .Some(payload) {
-                let disabled = Vec.new<str>()
-                let enabled = Vec.new<str>()
+                // The registry is scoped to this project. Keep choices for
+                // packages that are absent, untrusted or currently unavailable.
                 for e in payload.entries {
-                    if e.toggleable && e.healthy && e.trusted {
-                        if e.default_enabled && !e.enabled { disabled.push(extension_entry_id(e)) }
-                        if !e.default_enabled && e.enabled { enabled.push(extension_entry_id(e)) }
+                    if !e.toggleable || extension_issue(e) { continue }
+                    let id = extension_entry_id(e)
+                    if providers.is_extension_enabled_with_default(s.ext_manager.prefs, id, e.default_enabled) != e.enabled {
+                        let _ = providers.toggle_extension_enabled_with_default(mut s.ext_manager.prefs, id, e.default_enabled)
                     }
                 }
-                s.ext_manager.prefs.disabled_ids = move disabled
-                s.ext_manager.prefs.enabled_ids = move enabled
                 s.ext_manager.host_version = if !payload.host_version.is_empty() { payload.host_version } else { providers.AMAZME_ENGINE_VERSION }
                 s.ext_manager.entries = move payload.entries
                 if s.ext_manager.only_errors && !s.ext_manager.entries.any(extension_issue) { s.ext_manager.only_errors = false }
@@ -962,8 +968,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 s.ext_manager.plugins_dir_exists = payload.plugins_dir_exists
                 s.ext_manager.pi_packages_dir = move payload.pi_packages_dir
                 s.ext_manager.pi_packages_dir_exists = payload.pi_packages_dir_exists
-                s.controls.ext_prefs_loaded = true
-                s.controls.ext_prefs_pending = false
+                advance_extension_revision(mut s)
                 sync_extension_runtime(mut s)
             }
         }
@@ -986,11 +991,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             // Keep the palette under the pointer when its live preview is acknowledged.
             s.controls.status_line = if req.expected == "ui_prefs" && in_settings(s) && s.controls.settings_tab == "appearance" { "" }
                 else if req.expected == "ui_prefs" { "界面偏好已同步" }
-                else if req.expected == "extensions" { "扩展与插件状态已同步" }
                 else { "模型偏好已同步" }
-            if req.expected == "extensions" && s.ext_manager.open {
-                enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
-            }
         }
         "attach_image" => {
             s.controls.status_line = "已附带媒体文件 (${s.media_preview.items.len()})"
@@ -1856,32 +1857,14 @@ priv fn control_action(mut s: State, action: ControlAction) {
         }
         .RefreshBalances => enqueue_balance_fetches(mut s, .Refresh)
         .RefreshExtensions => {
+            s.controls.ext_read_failed = false
             enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
         }
         .SearchExtensions { query } => {
             s.ext_manager.query = query.clone()
             s.ext_manager.expanded = ""
         }
-        .ToggleExtension { id } => {
-            if id.is_empty() { return }
-            let default_on = for e in s.ext_manager.entries {
-                if extension_entry_id(e) == id { break e.default_enabled }
-            } else { true }
-            let next = providers.toggle_extension_enabled_with_default(mut s.ext_manager.prefs, id, default_on)
-            for e in mut s.ext_manager.entries {
-                if extension_entry_id(e) == id && e.toggleable {
-                    e.enabled = next
-                    break
-                }
-            }
-            sync_extension_runtime(mut s)
-            let rid = next_control_id(mut s, "ext")
-            enqueue_control_rpc(mut s, agent.Request {
-                op: "set_prefs", id: rid, expected: "extensions", text: std.json.encode(s.ext_manager.prefs)
-            })
-            enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
-            enqueue_provider_catalog_refresh(mut s)
-        }
+        .ToggleExtension { id } => toggle_extension(mut s, id)
         .EditPackageSource { source } => {
             s.ext_manager.install_source = source.clone()
             s.ext_manager.install_preview = .None
@@ -2256,8 +2239,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             }
         }
         .OpenRewind { turn } => open_rewind(mut s, turn)
-        .RefreshCheckpoints => refresh_checkpoints(mut s)
-        .ReviewRestore { request } => review_restore(mut s, request)
+        .ReviewRestore { visit, request } => if current_checkpoint_visit(s, visit) { review_restore(mut s, request) }
         .RefreshBgJobs => {
             if !s.book.session.is_empty() {
                 enqueue_control_rpc(mut s, agent.Request { op: "bg_jobs", session: s.book.session.clone() })
@@ -2368,7 +2350,8 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 if s.note.doc.len() == 0 && !saved_draft.is_empty() { s.note = editor(saved_draft) }
                 s.conversation.scroll = saved_scroll
             } else {
-                open_extension_manager(mut s.ext_manager, s.note.doc.to_str(), s.conversation.scroll)
+                let text = if s.note.references.is_empty() { s.note.doc.to_str() } else { "" }
+                open_extension_manager(mut s.ext_manager, text, s.conversation.scroll)
                 enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
             }
         }

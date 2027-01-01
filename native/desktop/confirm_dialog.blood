@@ -59,6 +59,8 @@ priv fn handle_confirm(mut s: State, action: ConfirmAction, mut cmds: ui.Cmds<Ms
         }
         .Accept if s.confirm is .Some(target) && (target.kind == "swarm_cancel" || target.kind == "rewind") => {}
         .Open { target } => {
+            // Only review_restore can issue a file-restore prompt for this preview.
+            if target.kind == "rewind" || (target.request is .Some(req) && req.op == "rewind") { return }
             if blocked(s) || composing(s.note) { return }
             s.confirm = .Some(target.clone())
             if !target.cancel_focus.is_none() {

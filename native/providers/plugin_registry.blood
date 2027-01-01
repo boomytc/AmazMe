@@ -313,6 +313,7 @@ pub fn apply_registry_prefs(mut reg: PluginRegistry, prefs: ExtensionPrefs) {
 /// Materializes the unified registry into UI-ready `ExtensionManifest` rows with live override metadata.
 pub fn snapshot_registry_entries(reg: PluginRegistry) -> Vec<ExtensionManifest> {
     let out = Vec.with_capacity<ExtensionManifest>(reg.plugins.len())
+    let builtins = builtin_extensions()
     for p in reg.plugins {
         let entry = plugin_manifest_to_extension(
             p.manifest,
@@ -321,6 +322,16 @@ pub fn snapshot_registry_entries(reg: PluginRegistry) -> Vec<ExtensionManifest> 
                 trusted: p.trusted, error: p.error.clone(), package_source: p.package_source.clone()
             }
         )
+        // Native views have no plugin contribution slot. Restore their display
+        // metadata only for a built-in source, never an external replacement.
+        if p.source == "builtin" {
+            for declared in builtins {
+                if declared.id == p.manifest.id {
+                    entry.extension_points = declared.extension_points.clone()
+                    break
+                }
+            }
+        }
         entry.category = p.category.clone()
         entry.toggleable = p.toggleable
         entry.enabled = p.enabled

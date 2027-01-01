@@ -114,6 +114,8 @@ priv enum Msg {
 priv struct State {
     excerpts: Excerpts = Excerpts {}
     source_visit: Option<SourceVisit> = .None
+    reference_cycle: u64 = 0
+    reference_runtime: Option<bool> = .None
     turns: TurnNavigator = TurnNavigator {}
     reopen: Option<ReopenTarget> = .None
     creation: Option<NewProject> = .None

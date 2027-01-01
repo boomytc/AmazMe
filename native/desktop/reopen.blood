@@ -11,6 +11,8 @@ priv struct ReopenTarget {
 
 priv fn loaded_state(move book: Book, opts: Options) -> State {
     let s = new_state(move book)
+    // Check-only windows may switch to chat before the first config reply.
+    s.controls.ext_prefs_pending = true
     if s.book.chat && !s.book.session.is_empty() && s.book.intent == "send" && !blocked(s) &&
         !opts.check && opts.snap.is_empty() && opts.session.is_empty() && opts.folder.is_empty() {
         s.reopen = .Some(ReopenTarget { session: s.book.session.clone(), draft: draft_key(s.book),

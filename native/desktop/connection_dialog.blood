@@ -68,6 +68,8 @@ priv fn connection_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 if !locked && save_failed(s) { body_text(mut v, "draft", "草稿未保存，请先保留当前内容。", t) }
                 else if !locked && (s.book.outgoing.is_some() || s.book.pending.is_some()) {
                     body_text(mut v, "waiting", "请求尚未确认，恢复连接后会核对原请求。", t)
+                } else if !locked && extension_save_pending(s) {
+                    body_text(mut v, "waiting", "扩展设置未确认，重连后将重试。现在关闭会沿用服务已保存的设置。", t)
                 }
                 v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                     bloodlineui.action(mut v, "dismiss", "稍后处理", t, bloodlineui.Action { kind: .Ghost },

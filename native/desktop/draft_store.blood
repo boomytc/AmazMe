@@ -118,7 +118,7 @@ priv fn ready_to_close(mut s: State, asked: bool, now: u64) -> bool {
     }
     s.safety.closing = false
     s.safety.failed_export = false
-    if s.online && waiting_for_receipt(s.book) {
+    if s.online && (waiting_for_receipt(s.book) || (s.book.chat && (extension_save_pending(s) || paused_reference_clear(s).is_some()))) {
         if s.safety.wait_until == 0 { s.safety.wait_until = now + 2_000_000_000 }
         if now < s.safety.wait_until { return false }
     }

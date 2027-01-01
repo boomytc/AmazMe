@@ -1,0 +1,182 @@
+namespace desktop
+
+priv fn disable_rewind_pref(mut s: State) {
+    let prefs = providers.ExtensionPrefs { disabled_ids: ["amazme.rewind"] }
+    chat_received(mut s, agent.Request { op: "prefs", text: "extensions" }, s.revision,
+        agent.Reply { status: "ok", content: std.json.encode(prefs) }, 4)
+}
+
+test "rewind module limits reply actions while preserving branch controls and file evidence" {
+    for width in [600.0f32, 824.0, 1120.0] {
+        let s = grouped_reply(width)
+        s.conversation.stamps[3].checkpoint = 2
+        rebuild_feed(mut s, width)
+        let scene = ui.Scene.open<Msg>(4096, width, 760.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let idx = find_row(s.conversation.feed, "turn-footer", 4)
+        let row = ui.key("root").child("body").child("dialogue").child("row:$idx")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let before = box(scene, row)
+        assert scene.rect_of(row.child("restore-files")).is_some()
+        s.controls.ext_prefs_pending = true
+        act(mut s, control(.OpenRewind { turn: 2 }))
+        assert !s.rewind.open && next_control_rpc(s).is_none()
+        disable_rewind_pref(mut s)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert box(scene, row) == before && scene.rect_of(row.child("restore-files")).is_none()
+        assert scene.rect_of(row.child("copy-message")).is_some() && scene.rect_of(row.child("fork")).is_some()
+        assert s.conversation.stamps[3].checkpoint == 2 && turn_destination(s)
+        act(mut s, control(.OpenRewind { turn: 2 }))
+        act(mut s, checkpoint_msg(s.rewind.reader.visit, .Refresh))
+        assert !s.rewind.open && next_control_rpc(s).is_none()
+        act(mut s, control(.ToggleExtension { id: "amazme.rewind" }))
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(row.child("restore-files")).is_some() && !s.rewind.open
+    }
+}
+
+test "rewind module drops preview requests and ignores old replies while keeping unrelated actions" {
+    for diff in [true, false] {
+        let s = if diff { checkpoint_many(3) } else { checkpoint_demo() }
+        let old = s.rewind.reader.visit.clone()
+        if diff { act(mut s, checkpoint_msg(old, .Inspect { index: 1 })) }
+        let .Some(req) = next_control_rpc(s) else { assert false; return }
+        let other = agent.Request { op: "policy", session: s.book.session.clone() }
+        enqueue_control_rpc(mut s, other.clone())
+        disable_rewind_pref(mut s)
+        assert !s.rewind.open && s.rewind.checkpoints.is_empty() && s.rewind.reader.pending.is_empty()
+        assert s.focus_on_open && s.controls.pending_rpc == [other.clone()]
+        chat_received(mut s, req, s.revision, agent.Reply { status: "offline" }, 5)
+        act(mut s, checkpoint_msg(old, .Inspect { index: 0 }))
+        assert s.online && s.controls.pending_rpc == [other.clone()] && !showing_task(s)
+        assert s.book.outgoing.is_none() && s.conversation.plan.is_none()
+    }
+}
+
+test "rewind module revokes a confirmation and cannot reinstall it as a generic prompt" {
+    let s = checkpoint_many(3)
+    let cp = s.rewind.checkpoints[0].clone()
+    act(mut s, control(.ReviewRestore { visit: s.rewind.reader.visit.clone(), request: agent.rewind_request(cp) }))
+    let .Some(target) = s.confirm.clone() else { assert false; return }
+    let .Some(prior) = target.request.clone() else { assert false; return }
+    disable_rewind_pref(mut s)
+    assert s.confirm.is_none() && !s.rewind.open && !current_restore(s, agent.rewind_request(cp))
+    act(mut s, confirm_open(target))
+    act(mut s, control(.ReviewRestore { visit: s.rewind.reader.visit.clone(), request: agent.rewind_request(cp) }))
+    assert s.confirm.is_none()
+    act(mut s, .Confirm { action: .RestoreFiles { ticket: prior.id.clone() } })
+    assert next_control_rpc(s).is_none() && s.book.outgoing.is_none() && s.conversation.plan.is_none()
+    act(mut s, confirm_open(ConfirmTarget { kind: "archive", name: "会话", confirm_label: "归档" }))
+    disable_rewind_pref(mut s)
+    assert s.confirm is .Some(other) && other.kind == "archive"
+}
+
+test "rewind module leaves a confirmed operation pending until success or refusal" {
+    for success in [true, false] {
+        let s = checkpoint_many(3)
+        let req = agent.rewind_request(s.rewind.checkpoints[0])
+        act(mut s, control(.ReviewRestore { visit: s.rewind.reader.visit.clone(), request: req }))
+        let .Some(review) = s.confirm.clone() else { assert false; return }
+        let .Some(prompt) = review.request else { assert false; return }
+        act(mut s, .Confirm { action: .RestoreFiles { ticket: prompt.id.clone() } })
+        let .Some(sent) = next_control_rpc(s) else { assert false; return }
+        assert sent.op == "rewind"
+        disable_rewind_pref(mut s)
+        assert s.controls.pending_rpc == [sent.clone()] && !s.rewind.open
+        let reply = if success { agent.Reply { status: "ok" } } else { agent.Reply { status: "conflict", message: "工作区已变化" } }
+        chat_received(mut s, sent, s.revision, move reply, 6)
+        assert next_control_rpc(s).is_none() && !s.rewind.open && s.confirm.is_none()
+        if success {
+            assert s.conversation.stamps[3].checkpoint == 0 && s.feedback is .Some(flash) && flash.action == .FilesRestored
+        } else { assert s.conversation.stamps[3].checkpoint == 2 && s.notice == "工作区已变化" }
+    }
+}
+
+priv fn module_settings(width: f32) -> State {
+    let s = extension_example()
+    s.conversation.viewport = width
+    let reg = providers.builtin_plugin_registry()
+    providers.apply_registry_prefs(mut reg, providers.ExtensionPrefs { disabled_ids: ["amazme.rewind"] })
+    let entries = std.json.encode(providers.snapshot_registry_entries(reg))
+    control_rpc_received(mut s, agent.Request { op: "extensions_list" },
+        agent.Reply { status: "ok", content: "{\"entries\":$entries}" })
+    act(mut s, control(.SearchExtensions { query: "sessions" }))
+    move s
+}
+
+test "rewind module and bookmarks toggle separately in the session registry without disabling Git" {
+    for width in [600.0f32, 824.0, 1120.0] {
+        let s = module_settings(width)
+        let scene = ui.Scene.open<Msg>(8192, width, 760.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let root = ui.key("root").child("body").child("settings").child("ext-manager").child("entries-card")
+        let rows = extension_results(s.ext_manager).rows
+        let core = false
+        let visible = 0u64
+        for i in 0..rows.len() {
+            let id = s.ext_manager.entries[rows[i]].id.clone()
+            let button = root.child("ext:$i").child("toggle:$id")
+            if id == "amazme.git" { core = scene.rect_of(button).is_none() }
+            if id != "amazme.rewind" && id != "amazme.session-navigation" { continue }
+            assert s.ext_manager.entries[rows[i]].default_enabled
+            let frame = box(scene, button)
+            assert frame.x + frame.w <= width && frame.h >= 22.0
+            click(mut scene, mut s, button)
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            visible += 1
+        }
+        assert core && visible == 2 && rewind_enabled(s) && !turns_enabled(s) && ext_enabled(s, "amazme.git")
+    }
+}
+
+test "rewind module refuses controls from before reactivation even if the exact preview was returned again" {
+    let s = checkpoint_many(3)
+    let cp = s.rewind.checkpoints[0].clone()
+    let visit = s.rewind.reader.visit.clone()
+    let refresh = checkpoint_msg(visit, .Refresh)
+    let stale = control(.ReviewRestore { visit: s.rewind.reader.visit.clone(), request: agent.rewind_request(cp) })
+    disable_rewind_pref(mut s)
+    let enabled = agent.Reply { status: "ok", content: std.json.encode(providers.ExtensionPrefs {}) }
+    chat_received(mut s, agent.Request { op: "prefs", text: "extensions" }, s.revision, enabled.clone(), 6)
+    assert !ext_enabled(s, "amazme.rewind")
+    chat_received(mut s, extension_preferences_request(s), s.revision, enabled, 7)
+    act(mut s, control(.OpenRewind { turn: 2 }))
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    let items: Vec<agent.Checkpoint> = [cp.clone()]
+    control_rpc_received(mut s, req, agent.Reply { status: "ok", content: std.json.encode(items) })
+    assert s.rewind.open && s.rewind.reader.visit != visit && current_restore(s, agent.rewind_request(cp))
+    act(mut s, checkpoint_msg(visit, .Close))
+    act(mut s, refresh)
+    assert s.rewind.open && next_control_rpc(s).is_none()
+    act(mut s, stale)
+    assert s.confirm.is_none() && next_control_rpc(s).is_none()
+    act(mut s, control(.ReviewRestore { visit: s.rewind.reader.visit.clone(), request: agent.rewind_request(cp) }))
+    assert s.confirm is .Some(target) && target.kind == "rewind"
+}
+
+test "rewind module retries a local queue refusal and closes only the current preview" {
+    let s = grouped_reply(1120.0)
+    s.conversation.stamps[3].checkpoint = 2
+    for i in 0..CONTROL_QUEUE_LIMIT { s.controls.pending_rpc.push(agent.Request { op: "policy", id: "request-$i" }) }
+    act(mut s, control(.OpenRewind { turn: 2 }))
+    let visit = s.rewind.reader.visit.clone()
+    assert !visit.is_empty() && !s.rewind.error.is_empty() && s.rewind.pending.is_empty()
+    s.controls.pending_rpc.clear()
+    act(mut s, checkpoint_msg(visit, .Refresh))
+    assert s.rewind.open && !s.rewind.pending.is_empty() && s.rewind.reader.visit != visit
+    let current = s.rewind.reader.visit.clone()
+    act(mut s, checkpoint_msg(current, .Close))
+    assert !s.rewind.open && next_control_rpc(s).is_none() && s.focus_on_open
+    s.model_picker.open = true
+    act(mut s, checkpoint_msg(current, .Close))
+    assert s.model_picker.open
+    act(mut s, control(.RewindEscape))
+    assert !s.model_picker.open
+}

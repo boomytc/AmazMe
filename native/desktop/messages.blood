@@ -25,6 +25,11 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
         }
         return .Some(outgoing_request(p))
     }
+    if s.online && s.conversation.config_known && s.controls.ext_prefs_pending && !s.controls.ext_read_failed &&
+        !(in_settings(s) && s.usage.pending) {
+        return .Some(extension_preferences_request(s))
+    }
+    if paused_reference_clear(s) is .Some(clear) { return .Some(move clear) }
     if s.source_visit is .Some(p) && current_source_visit(s, p) { return .Some(p.request.clone()) }
     if current_turns(s) && s.turns.pending is .Some(q) && now >= s.turns.due { return .Some(q.clone()) }
     if current_excerpt(s) && s.excerpts.pending is .Some(request) { return .Some(request.clone()) }
@@ -69,9 +74,6 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     if (s.controls.providers_status_pending || (in_settings(s) && s.controls.settings_tab == "providers")) &&
         !s.controls.providers_status_loaded && s.online {
         return .Some(agent.Request { op: "providers_status" })
-    }
-    if s.controls.ext_prefs_pending && !s.controls.ext_prefs_loaded && s.online {
-        return .Some(agent.Request { op: "prefs", text: "extensions" })
     }
     if (s.controls.provider_catalog_pending || (in_settings(s) && s.controls.settings_tab == "providers")) &&
         !s.controls.provider_catalog_loaded && s.online {
@@ -465,6 +467,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
 priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move reply: agent.Reply, now: u64) {
     s.busy = false
     if title_write(req) && !s.controls.pending_rpc.contains(req) { return }
+    if stale_extension_reply(s, req) { return }
     if evidence_op(req.op) { evidence_received(mut s, req, revision, move reply, now); return }
     if req.op == "fetch_balance" {
         prune_balance_access(mut s)
@@ -474,6 +477,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     if !s.book.chat { return }
     if req.op == "bg_read" && !req.expected.is_empty() && !s.controls.pending_rpc.contains(req) { return }
     if plugin_session_rpc(req.op) && (req.session != s.book.session || revision < s.plugin_ui.session_revision) { return }
+    if req.op == "plugin_state_push" && req.call == "composer.draft" && !s.plugin_ui.pending_state_pushes.contains(req) { return }
     if (req.op == "show" && req.side_chat.is_some()) || (req.op == "list" && req.call.starts_with("peer-")) {
         if revision == s.revision && current_peer(s) && s.peer.pending == .Some(req.clone()) {
             peer_received(mut s, req, move reply, now)
@@ -524,6 +528,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     // A worker refusal (including failed skill expansion) is a reply.
     // Only transport or protocol loss leaves delivery unconfirmed.
     if reply.status == "offline" || reply.status == "version" {
+        if extension_save_pending(s) { extension_status(mut s, EXTENSION_UNCONFIRMED) }
         if turns {
             s.turns.pending = .None
             s.turns.error = "连接已中断，连接后可重试。"
@@ -583,7 +588,10 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         s.conversation.due_config = now + (if reply.configured { 60_000_000_000 } else { 5_000_000_000 })
         if !s.controls.ui_prefs_loaded { s.controls.ui_prefs_pending = true }
         if !s.controls.model_prefs_loaded { s.controls.model_prefs_pending = true }
-        if !s.controls.ext_prefs_loaded { s.controls.ext_prefs_pending = true }
+        if !s.controls.ext_prefs_loaded {
+            s.controls.ext_prefs_pending = true
+            s.controls.ext_read_failed = false
+        }
         if !s.controls.providers_status_loaded { s.controls.providers_status_pending = true }
         if !s.controls.provider_catalog_loaded { s.controls.provider_catalog_pending = true }
         s.plugin_ui.views_dirty = true

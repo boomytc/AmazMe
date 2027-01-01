@@ -842,10 +842,10 @@ priv fn render_streaming_row(mut v: ui.View<Msg>, key: str, row: Segment, t: blo
 }
 
 priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64, expanded: str, branchable: bool, offset: f32,
-    card_w: f32, hint: HintState = HintState {}, pick: ReplyPick = ReplyPick {}, revision: u64 = 0) {
+    card_w: f32, hint: HintState = HintState {}, pick: ReplyPick = ReplyPick {}, links: Option<u64> = .None) {
     let key = "row:$index"
     if row.decor == "code-head" { render_code_head(mut v, key, row, t, card_w); return }
-    if row.bubble is .Some(b) { request_row(mut v, key, row, b, t, offset, card_w, revision); return }
+    if row.bubble is .Some(b) { request_row(mut v, key, row, b, t, offset, card_w, links); return }
     if row.kind == "gap" { v.spacer(key, .Fill, .Fixed { pt: row.height }); return }
     if row.kind == "thinking-head" { render_thinking_head(mut v, key, row, t, expanded, offset); return }
     if row.kind == "thinking-body" { render_thinking_body(mut v, key, row, t); return }
@@ -997,6 +997,7 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
     let _ = list.scroll_to((offset * 64.0).to_i64())
     let at = list.shown()
     let fork = !blocked(s) && !agent.active(c) && !c.archived && !c.readonly && c.phase != "unknown"
+    let links = reference_links(s)
     v.list("dialogue", ui.Box { h: .Fill }, at) { mut v =>
         for i in at.first..at.end {
             let row = feed.rows[i]
@@ -1007,7 +1008,7 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
             else if row.kind == "turn-footer" || row.kind == "user-footer" {
                 turn_footer_row(s, mut v, "row:$i", row, t, fork, row.kind == "user-footer")
             }
-            else { render_row(mut v, t, row, i, state.expanded, fork, offset, col_w, s.hint, s.pick, s.revision) }
+            else { render_row(mut v, t, row, i, state.expanded, fork, offset, col_w, s.hint, s.pick, links) }
         }
     }
     v.on_input { move ev =>

@@ -36,8 +36,12 @@ priv fn turn_msg(ticket: u64, move action: TurnAction) -> Msg {
     .Turns { ticket, action: move action }
 }
 
+priv fn turns_enabled(s: State) -> bool {
+    !s.controls.ext_prefs_pending && ext_enabled(s, "amazme.session-navigation")
+}
+
 priv fn turn_destination(s: State) -> bool {
-    s.book.chat && s.book.intent == "send" && s.conversation.view is .Some(c) && agent.turn_session(c) &&
+    turns_enabled(s) && s.book.chat && s.book.intent == "send" && s.conversation.view is .Some(c) && agent.turn_session(c) &&
         c.id == s.book.session && c.branch == s.book.branch
 }
 
@@ -106,6 +110,29 @@ priv fn restart_turns(mut s: State, delay: bool = false) {
 priv fn reset_turns(mut s: State) {
     if s.turns.ticket != 0 { s.side_search.focused = false }
     s.turns = TurnNavigator {}
+}
+
+// Do not activate a neighbouring file, tool or chat as a side effect of disabling.
+priv fn disable_turns(mut s: State) {
+    let right = s.book.right_pane == "questions"
+    let inline = inline_turns(s)
+    reset_turns(mut s)
+    s.conversation.glide.distance = 0.0
+    for tabs in mut s.book.right_tabs {
+        if !tabs.items.contains("questions") { continue }
+        tabs.items.retain(|tab: str| -> bool { tab != "questions" })
+        if tabs.active == "questions" && !tabs.items.is_empty() { tabs.active = tabs.items[0].clone() }
+        s.dirty = true
+    }
+    s.book.right_tabs.retain(|tabs: RightTabs| -> bool { !tabs.items.is_empty() })
+    if inline { s.conversation.panel = "" }
+    if right {
+        s.book.right_pane = ""
+        s.dirty = true
+        let width = s.conversation.viewport
+        rebuild_feed(mut s, width)
+    }
+    if inline || (right && conversation_page(s) && !showing_task(s)) { s.focus_on_open = true }
 }
 
 // Loaded tabs can be restored, hidden on resize, or activated without

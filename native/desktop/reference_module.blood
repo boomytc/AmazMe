@@ -1,0 +1,110 @@
+namespace desktop
+
+priv const SESSION_REFERENCE: str = "amazme.session-reference"
+priv const REFERENCES_DISABLED: str = "会话引用已停用，请移除引用或重新启用。"
+
+priv fn references_enabled(s: State) -> bool {
+    !s.controls.ext_prefs_pending && ext_enabled(s, SESSION_REFERENCE)
+}
+
+priv fn paused_reference_draft(s: State) -> bool {
+    !s.note.references.is_empty() && !references_enabled(s)
+}
+
+priv fn reference_pause_reason(s: State) -> str {
+    if !s.controls.ext_prefs_pending { return REFERENCES_DISABLED }
+    if s.controls.ext_read_failed { "无法确认会话引用设置，请重试或移除引用。" }
+    else { "正在确认会话引用设置，草稿已保留。" }
+}
+
+// A module restart can leave both the session revision and the draft unchanged.
+// Invalidate earlier hits without disturbing other actions on the same page.
+priv fn reference_visit(s: State) -> u64 {
+    s.revision + s.reference_cycle
+}
+
+priv fn reference_links(s: State) -> Option<u64> {
+    if references_enabled(s) { .Some(reference_visit(s)) } else { .None }
+}
+
+priv fn sync_reference_runtime(mut s: State) {
+    let enabled = references_enabled(s)
+    if s.reference_runtime == .Some(enabled) { return }
+    s.reference_runtime = .Some(enabled)
+    if !enabled {
+        s.reference_cycle += 1
+        s.source_visit = .None
+        if s.excerpts.open {
+            reset_excerpts(mut s)
+            s.focus_on_open = true
+        }
+        s.hint = HintState {}
+        if s.conversation.plan is .Some(p) && !p.references.is_empty() { s.conversation.plan = .None }
+        if s.slash.mention && s.book.folder.is_empty() { s.slash = Slash {} }
+    } else if s.notice == REFERENCES_DISABLED { s.notice = "" }
+    if s.slash.mention {
+        if completing(s) { refresh_mention_sessions(mut s) }
+        else { s.slash = Slash {} }
+    }
+    if !s.note.references.is_empty() {
+        // A prior push may have already left the queue. Clear it under a fresh ticket.
+        if !enabled {
+            s.plugin_ui.pending_state_pushes.retain(|q: agent.Request| -> bool { q.call != "composer.draft" })
+            let _ = s.plugin_ui.last_pushed_topics.remove("composer.draft")
+        }
+        sync_plugin_state_broadcasts(mut s)
+    }
+}
+
+// The service holds the last composer snapshot until a replacement arrives.
+// Clear it before background refreshes, within the usual close grace period.
+priv fn paused_reference_clear(s: State) -> Option<agent.Request> {
+    if !s.online || !s.plugin_ui.broadcast_armed || !paused_reference_draft(s) || extension_save_pending(s) { return .None }
+    for q in s.plugin_ui.pending_state_pushes {
+        if q.call == "composer.draft" && q.session == s.book.session &&
+            s.plugin_ui.last_pushed_topics.lookup(q.call) == .Some(build_state_topic_json(s, q.call)) {
+            return .Some(q.clone())
+        }
+    }
+    .None
+}
+
+priv fn resolve_reference(mut s: State, visit: u64, item: agent.SessionMention, generation: u64, remove: bool, mut cmds: ui.Cmds<Msg>) {
+    if visit != reference_visit(s) || generation != s.book.generation || !paused_reference_draft(s) ||
+        !conversation_page(s) || s.book.intent != "send" || blocked(s) || composing(s.note) || running(s) ||
+        s.voice.phase != .Idle || completing(s) || s.note.references[0] != item ||
+        (s.conversation.view is .Some(c) && (c.archived || c.readonly)) { return }
+    if remove {
+        let key = draft_key(s.book)
+        if !remove_draft_reference(mut s, key, generation, item) { return }
+    } else if s.controls.ext_prefs_pending {
+        if !s.online || !s.controls.ext_read_failed { return }
+        control_action(mut s, .RefreshExtensions)
+    } else {
+        control_action(mut s, .ToggleExtension { id: SESSION_REFERENCE })
+    }
+    cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+}
+
+priv fn paused_reference_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let pending = s.controls.ext_prefs_pending
+    let label = if !pending { "会话引用已停用" }
+        else if s.controls.ext_read_failed || !s.online { "会话引用暂不可用" }
+        else { "正在确认会话引用设置…" }
+    let visit = reference_visit(s)
+    let generation = s.book.generation
+    let item = s.note.references[0]
+    v.spacer("status-inset", .Fixed { pt: bloodlineui.SPACE_XS }, .Hug)
+    v.text_box("reference-status", label, .Fill, .Hug, v.style(ui.Style {
+        color: .Some(bloodlineui.color(t.muted)), font: ui.Font { size_pt: 12.5 }, text_trim: .Cap
+    }))
+    v.describe_live_polite()
+    let title = if s.note.references.len() > 1 { "移除首个引用" } else { "移除引用" }
+    bloodlineui.action(mut v, "remove-reference", title, t, bloodlineui.Action { kind: .Ghost },
+        excerpt_msg(visit, .Resolve { item: item.clone(), generation, remove: true }))
+    guarded_hint(mut v, v.scope_id().child("remove-reference"), title, "保留其他草稿内容")
+    let enable = if pending { "重新读取" } else { "重新启用" }
+    bloodlineui.action(mut v, "enable-reference", enable, t,
+        bloodlineui.Action { kind: .Secondary, disabled: !s.online || (pending && !s.controls.ext_read_failed) },
+        excerpt_msg(visit, .Resolve { item: item.clone(), generation, remove: false }))
+}

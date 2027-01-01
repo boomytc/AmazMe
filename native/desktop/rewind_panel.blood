@@ -10,6 +10,26 @@ priv struct RewindTimelineState {
     error: str = ""
 }
 
+priv fn rewind_enabled(s: State) -> bool {
+    !s.controls.ext_prefs_pending && ext_enabled(s, "amazme.rewind")
+}
+
+priv fn rewind_active(s: State) -> bool { s.rewind.open && rewind_enabled(s) }
+
+priv fn current_checkpoint_visit(s: State, visit: str) -> bool {
+    rewind_active(s) && !visit.is_empty() && visit == s.rewind.reader.visit
+}
+
+// Drop only the preview and its unconfirmed prompt. A confirmed restore
+// already in the control queue still needs its original result.
+priv fn disable_rewind(mut s: State) {
+    let prompt = s.confirm is .Some(target) && target.kind == "rewind"
+    if !prompt && !s.rewind.open { return }
+    if prompt { s.confirm = .None }
+    close_rewind(mut s)
+    if s.confirm.is_none() && conversation_page(s) { s.focus_on_open = true }
+}
+
 priv fn checkpoint_index(rw: RewindTimelineState, turn: u64) -> Option<u64> {
     if turn == 0 { return .None }
     for i in 0..rw.checkpoints.len() {
@@ -28,30 +48,30 @@ priv fn close_rewind(mut s: State) {
 }
 
 priv fn current_checkpoints(s: State, req: agent.Request) -> bool {
-    s.rewind.open && !s.rewind.pending.is_empty() && req.id == s.rewind.pending &&
+    rewind_active(s) && !s.rewind.pending.is_empty() && req.id == s.rewind.pending &&
         req.at == s.rewind.selected_turn && req.call == s.rewind.run &&
         req.session == s.book.session && req.branch == s.book.branch
 }
 
 priv fn refresh_checkpoints(mut s: State) {
     if reviewing_file(s.rewind) { return }
-    if !s.rewind.open || s.rewind.selected_turn == 0 || s.book.session.is_empty() || !s.rewind.pending.is_empty() { return }
+    if !rewind_active(s) || s.rewind.selected_turn == 0 || s.book.session.is_empty() || !s.rewind.pending.is_empty() { return }
     s.rewind.error = ""
+    // Even a local queue refusal needs a fresh ticket for the retry button.
+    let id = next_control_id(mut s, "preview")
+    s.rewind.reader.visit = id.clone()
     if s.controls.pending_rpc.len() >= CONTROL_QUEUE_LIMIT {
         s.rewind.error = "正在处理其他请求，请稍后刷新。"
         return
     }
-    // Two visits to the same run may see different previews.
-    let id = next_control_id(mut s, "preview")
     s.rewind.pending = id.clone()
-    s.rewind.reader.visit = id.clone()
     s.rewind.reader.focused = true
     enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", id, session: s.book.session.clone(), at: s.rewind.selected_turn,
         call: s.rewind.run.clone(), branch: s.book.branch.clone() })
 }
 
 priv fn open_rewind(mut s: State, turn: u64) {
-    if turn == 0 || s.book.session.is_empty() || s.confirm.is_some() || composing(s.note) || !s.book.chat { return }
+    if !rewind_enabled(s) || turn == 0 || s.book.session.is_empty() || s.confirm.is_some() || composing(s.note) || !s.book.chat { return }
     for i in 0..s.conversation.messages.len() {
         if reply_stamp(s.conversation, i).checkpoint != turn { continue }
         let run = s.conversation.messages[i].run.clone()
@@ -86,7 +106,7 @@ priv fn restore_blocker(s: State, cp: agent.Checkpoint) -> str {
 
 // Both the review button and the confirmation must refer to the same preview.
 priv fn current_restore(s: State, req: agent.Request) -> bool {
-    if !s.rewind.open || reviewing_file(s.rewind) || s.rewind.selected_turn != req.at || s.confirm.is_some() { return false }
+    if !rewind_active(s) || reviewing_file(s.rewind) || s.rewind.selected_turn != req.at || s.confirm.is_some() { return false }
     let .Some(i) = checkpoint_index(s.rewind, req.at) else { return false }
     let cp = s.rewind.checkpoints[i]
     req == agent.rewind_request(cp) && restore_blocker(s, cp).is_empty()
@@ -142,7 +162,7 @@ priv fn checkpoint_detail(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c
             let note = if cp.diff_truncated { "仅展示部分差异" } else { "保留对话和提交" }
             line(mut v, "scope", note, if cp.diff_truncated { t.warning } else { t.muted }, 12.0, false)
             icon_pill(mut v, "restore", .Undo, label, t, bloodlineui.Action { height: 30.0 },
-                control(.ReviewRestore { request: agent.rewind_request(cp) }))
+                control(.ReviewRestore { visit: s.rewind.reader.visit.clone(), request: agent.rewind_request(cp) }))
             ignore_activation_repeat(mut v)
         } else {
             line(mut v, "scope", reason, t.muted, 12.0, false)
@@ -170,10 +190,10 @@ priv fn rewind_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             }
             if !reviewing_file(rw) {
                 icon_button(mut v, "refresh", .Refresh, "刷新差异", t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: pending }, control(.RefreshCheckpoints))
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: pending }, checkpoint_msg(rw.reader.visit, .Refresh))
             }
             icon_button(mut v, "close", .Close, "关闭", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
+                bloodlineui.Action { kind: .Ghost, height: 26.0 }, checkpoint_msg(rw.reader.visit, .Close))
         }
         if selected is .Some(i) {
             checkpoint_detail(s, mut v, t, rw.checkpoints[i])

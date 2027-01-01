@@ -1204,7 +1204,10 @@ test "configured-only model picker, startup providers_status, hugging theme swat
         s.controls.model_prefs_loaded = true
         chat_received(mut s, agent.Request { op: "config" }, s.revision, agent.Reply { status: "ok", configured: true }, 1)
         assert s.controls.providers_status_pending && !s.controls.providers_status_loaded
-        assert chat_request(s, 2) is .Some(req) && req.op == "providers_status"
+        let .Some(first) = chat_request(s, 2) else { assert false; return }
+        assert first.op == "prefs" && first.text == "extensions"
+        chat_received(mut s, first, s.revision, agent.Reply { status: "ok", content: "{}" }, 3)
+        assert chat_request(s, 4) is .Some(req) && req.op == "providers_status"
     }
 
     // 2. Model Picker with ZERO configured providers shows ZERO models (no fallback to 19 providers or ollama!)

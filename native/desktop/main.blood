@@ -616,6 +616,8 @@ priv fn snapshot(mut s: State, file: str) -> u8
         chat_received(mut s, ui_p, rev, client.ask(ui_p), 0)
         let mod_p = agent.Request { op: "prefs" }
         chat_received(mut s, mod_p, rev, client.ask(mod_p), 0)
+        let ext_p = extension_preferences_request(s)
+        chat_received(mut s, ext_p, rev, client.ask(ext_p), 0)
         let list = agent.Request { op: "list" }
         chat_received(mut s, list, rev, client.ask(list), 0)
         if !s.book.session.is_empty() {

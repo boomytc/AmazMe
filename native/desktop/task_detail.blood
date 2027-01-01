@@ -78,11 +78,11 @@ priv fn preview_plan_task(s: State) -> Option<(str, str)> {
 }
 
 priv fn showing_task(s: State) -> bool {
-    s.rewind.open || !s.child_preview.id.is_empty() || !s.bg_terminals.selected.is_empty() || !s.swarm_panel.selected.is_empty()
+    rewind_active(s) || !s.child_preview.id.is_empty() || !s.bg_terminals.selected.is_empty() || !s.swarm_panel.selected.is_empty()
 }
 
 priv fn task_detail(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    if s.rewind.open { rewind_panel_view(s, mut v, t); return }
+    if rewind_active(s) { rewind_panel_view(s, mut v, t); return }
     if !s.bg_terminals.selected.is_empty() { bg_terminal_view(s, s.bg_terminals, mut v, t); return }
     if !s.swarm_panel.selected.is_empty() && s.child_preview.swarm.is_empty() {
         swarm_panel_view(s, s.swarm_panel, mut v, t)

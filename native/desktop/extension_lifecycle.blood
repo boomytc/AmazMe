@@ -1,0 +1,129 @@
+namespace desktop
+
+priv const EXTENSION_LOADING: str = "正在读取扩展设置，请稍后重试。"
+priv const EXTENSION_READ_FAILED: str = "无法读取扩展设置，请刷新后重试。"
+priv const EXTENSION_UNCONFIRMED: str = "扩展设置未确认，重连后将重试。"
+
+priv fn extension_read(q: agent.Request) -> bool {
+    q.op == "extensions_list" || (q.op == "prefs" && q.text == "extensions")
+}
+
+priv fn extension_save(q: agent.Request) -> bool {
+    q.op == "set_prefs" && q.expected == "extensions"
+}
+
+priv fn extension_save_pending(s: State) -> bool {
+    s.controls.pending_rpc.any(extension_save)
+}
+
+priv fn extension_preferences_request(s: State) -> agent.Request {
+    agent.Request { op: "prefs", text: "extensions", after: s.controls.ext_revision }
+}
+
+// The dispatcher copies a request into the worker. Advance only queued reads,
+// leaving copies already in flight tied to the snapshot they were issued for.
+priv fn advance_extension_revision(mut s: State) {
+    s.controls.ext_revision += 1
+    for q in mut s.controls.pending_rpc {
+        if extension_read(q) { q.after = s.controls.ext_revision }
+        if q.op == "extensions_list" { q.session = s.book.session.clone() }
+    }
+}
+
+priv fn stale_extension_reply(s: State, q: agent.Request) -> bool {
+    if extension_save(q) { return !s.controls.pending_rpc.contains(q) }
+    extension_read(q) && (q.after != s.controls.ext_revision || extension_save_pending(s) ||
+        (!q.session.is_empty() && q.session != s.book.session))
+}
+
+priv fn extension_status(mut s: State, message: str) {
+    s.controls.status_line = message.clone()
+    if !in_settings(s) { s.notice = message.clone() }
+}
+
+priv fn apply_extension_choices(mut s: State, move prefs: providers.ExtensionPrefs) {
+    for e in mut s.ext_manager.entries {
+        if e.toggleable && !extension_issue(e) {
+            e.enabled = providers.is_extension_enabled_with_default(prefs, extension_entry_id(e), e.default_enabled)
+        }
+    }
+    s.ext_manager.prefs = move prefs
+    advance_extension_revision(mut s)
+    sync_extension_runtime(mut s)
+}
+
+priv fn extension_default(s: State, id: str) -> Option<bool> {
+    for e in s.ext_manager.entries {
+        if extension_entry_id(e) == id {
+            if !e.toggleable || extension_issue(e) { return .None }
+            return .Some(e.default_enabled)
+        }
+    }
+    // A built-in module may offer to re-enable itself before Settings opens.
+    for m in providers.builtin_extensions() {
+        if m.id == id && m.toggleable { return .Some(m.default_enabled) }
+    }
+    .None
+}
+
+priv fn toggle_extension(mut s: State, id: str) {
+    let .Some(default_on) = extension_default(s, id) else { return }
+    if !s.online { extension_status(mut s, "扩展设置未更改，连接后请重试。"); return }
+    if s.controls.ext_prefs_pending {
+        s.controls.ext_read_failed = false
+        extension_status(mut s, EXTENSION_LOADING)
+        return
+    }
+    let prefs = s.ext_manager.prefs.clone()
+    let _ = providers.toggle_extension_enabled_with_default(mut prefs, id, default_on)
+    // set_prefs replaces the complete snapshot. Only the latest one is needed,
+    // including when an earlier write has reached the worker but has no reply.
+    s.controls.pending_rpc.retain(|q: agent.Request| -> bool { !extension_read(q) && !extension_save(q) })
+    let rid = next_control_id(mut s, "ext")
+    enqueue_control_rpc(mut s, agent.Request {
+        op: "set_prefs", id: rid, expected: "extensions", text: std.json.encode(prefs)
+    })
+    if !extension_save_pending(s) { extension_status(mut s, "扩展设置未保存，请稍后重试。"); return }
+    if s.controls.ext_saved.is_none() { s.controls.ext_saved = .Some(s.ext_manager.prefs.clone()) }
+    s.controls.ext_prefs_loaded = true
+    s.controls.status_line = ""
+    apply_extension_choices(mut s, move prefs)
+    enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+}
+
+priv fn extension_save_received(mut s: State, reply: agent.Reply) {
+    if reply.status == "ok" {
+        s.controls.ext_saved = .None
+        if s.controls.status_line == EXTENSION_UNCONFIRMED { s.controls.status_line = "" }
+        if s.notice == EXTENSION_UNCONFIRMED { s.notice = "" }
+        enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+        s.controls.provider_catalog_pending = true
+        enqueue_provider_catalog_refresh(mut s)
+        return
+    }
+    // A superseded write may already have reached the service. Reload before
+    // allowing another full-snapshot edit, even after an explicit refusal.
+    s.controls.ext_prefs_loaded = false
+    s.controls.ext_prefs_pending = true
+    s.controls.ext_read_failed = false
+    if s.controls.ext_saved is .Some(saved) { apply_extension_choices(mut s, saved.clone()) }
+    s.controls.ext_saved = .None
+    extension_status(mut s, "扩展设置未保存，请重试。")
+}
+
+priv fn extension_prefs_received(mut s: State, reply: agent.Reply) {
+    if reply.status == "ok" && decode_opt<providers.ExtensionPrefs>(reply.content) is .Some(prefs) {
+        s.controls.ext_prefs_loaded = true
+        s.controls.ext_prefs_pending = false
+        s.controls.ext_read_failed = false
+        if s.controls.status_line == EXTENSION_LOADING || s.controls.status_line == EXTENSION_READ_FAILED {
+            s.controls.status_line = ""
+        }
+        if s.notice == EXTENSION_LOADING { s.notice = "" }
+        apply_extension_choices(mut s, move prefs)
+        return
+    }
+    advance_extension_revision(mut s)
+    s.controls.ext_read_failed = true
+    s.controls.status_line = EXTENSION_READ_FAILED
+}

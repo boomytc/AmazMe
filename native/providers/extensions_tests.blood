@@ -185,3 +185,44 @@ test "unified plugin registry routes versioned contracts and tracks Pi-style ove
     assert overrides_affecting_plugin(reg, "provider.openai").len() == 1
     assert overrides_affecting_plugin(reg, "amazme.filesystem").len() == 1
 }
+
+test "serialized registry entries keep native UI extension points separate from tool ownership" {
+    let reg = builtin_plugin_registry()
+    apply_registry_prefs(mut reg, ExtensionPrefs { disabled_ids: ["amazme.theme-studio"] })
+    let slots = reg.slots.clone()
+    let payload = std.json.encode(ExtensionRegistrySnapshot { entries: snapshot_registry_entries(reg) })
+    let snapshot = std.json.decode<ExtensionRegistrySnapshot>(payload)?
+    for declared in builtin_extensions() {
+        let found = false
+        for e in snapshot.entries {
+            if e.id != declared.id { continue }
+            assert e.source == "builtin" && e.extension_points == declared.extension_points
+            assert e.capabilities == declared.capabilities
+            if e.id == "amazme.theme-studio" { assert !e.enabled && e.extension_points == ["panel"] }
+            found = true
+        }
+        assert found
+    }
+    assert reg.slots == slots && active_contribution_owner(reg, "tool", "rewind") == .Some("amazme.git")
+}
+
+test "serialized registry entries do not give same-ID external plugins the built-in view declarations" {
+    for source in ["plugin", "pi_package"] {
+        let reg = builtin_plugin_registry()
+        let external = PluginManifest {
+            id: "amazme.theme-studio", title: "主题工作室", version: "1.0.0"
+            engines: PluginEngines { amazme: ">=0.1.0" }
+            contributes: PluginContributes { commands: ["sample"] }
+        }
+        assert register_plugin(mut reg, external, PluginMetaOptions { source: source.clone() }).is_empty()
+        let payload = std.json.encode(ExtensionRegistrySnapshot { entries: snapshot_registry_entries(reg) })
+        let snapshot = std.json.decode<ExtensionRegistrySnapshot>(payload)?
+        let matched = 0u64
+        for e in snapshot.entries {
+            if e.id != external.id { continue }
+            assert e.source == source && e.extension_points == ["command"] && e.capabilities.is_empty()
+            matched += 1
+        }
+        assert matched == 1
+    }
+}

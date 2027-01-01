@@ -1,0 +1,230 @@
+namespace desktop
+
+priv fn switching_extensions() -> State {
+    let s = chat_demo()
+    s.controls.settings_tab = "extensions"
+    s.conversation.panel = "settings"
+    s.ext_manager.entries = [
+        ExtensionEntry { id: "amazme.reply-dock", name: "快捷答复" }
+        ExtensionEntry { id: "custom.opt-in", name: "测试模块", default_enabled: false, enabled: false }
+    ]
+    s.controls.pending_rpc.clear()
+    s
+}
+
+priv fn extension_write(s: State) -> Option<agent.Request> {
+    for req in s.controls.pending_rpc {
+        if req.op == "set_prefs" && req.expected == "extensions" { return .Some(req.clone()) }
+    }
+    .None
+}
+
+test "an extension toggle cannot be undone by earlier registry or preference replies" {
+    for registry in [false, true] {
+        let s = switching_extensions()
+        let old = if registry { agent.Request { op: "extensions_list" } } else { agent.Request { op: "prefs", text: "extensions" } }
+        enqueue_control_rpc(mut s, old.clone())
+        let content = if registry { "{\"entries\":[{\"id\":\"amazme.reply-dock\",\"enabled\":true}]}" } else { "{}" }
+        let stale = agent.Reply { status: "ok", content }
+        act(mut s, control(.ToggleExtension { id: "amazme.reply-dock" }))
+        let .Some(write) = extension_write(s) else { assert false; return }
+        chat_received(mut s, old, 0, stale.clone(), 1)
+        assert !ext_enabled(s, "amazme.reply-dock") && !s.ext_manager.entries[0].enabled
+        assert extension_write(s) == .Some(write.clone())
+        control_rpc_received(mut s, write, agent.Reply { status: "ok" })
+        chat_received(mut s, old, 0, stale, 2)
+        chat_received(mut s, old, 0, agent.Reply { status: "offline" }, 3)
+        assert !ext_enabled(s, "amazme.reply-dock") && s.online
+        assert s.controls.pending_rpc.any(|q: agent.Request| -> bool { q.op == "extensions_list" })
+    }
+}
+
+test "a full preference queue reports the refusal without changing the extension or losing another command" {
+    let s = switching_extensions()
+    for i in 0..CONTROL_QUEUE_LIMIT {
+        enqueue_control_rpc(mut s, agent.Request { op: "set_model", id: "write-$i", session: "s" })
+    }
+    let before = s.controls.pending_rpc.clone()
+    act(mut s, control(.ToggleExtension { id: "amazme.reply-dock" }))
+    assert ext_enabled(s, "amazme.reply-dock") && s.ext_manager.entries[0].enabled
+    assert s.controls.pending_rpc == before && s.controls.status_line.contains("重试")
+}
+
+test "rapid opt-in and opt-out changes dispatch only the latest complete snapshot" {
+    let s = switching_extensions()
+    s.ext_manager.prefs.disabled_ids.push("other.workspace")
+    act(mut s, control(.ToggleExtension { id: "amazme.reply-dock" }))
+    let .Some(first) = extension_write(s) else { assert false; return }
+    act(mut s, control(.ToggleExtension { id: "custom.opt-in" }))
+    for _ in 0..25 { act(mut s, control(.ToggleExtension { id: "amazme.reply-dock" })) }
+    let .Some(last) = extension_write(s) else { assert false; return }
+    assert !s.controls.pending_rpc.contains(first) && last.id != first.id
+    assert std.json.decode<providers.ExtensionPrefs>(last.text)? == s.ext_manager.prefs
+    assert s.ext_manager.prefs.disabled_ids == ["other.workspace"] && s.ext_manager.prefs.enabled_ids == ["custom.opt-in"]
+    assert s.ext_manager.entries[0].enabled && s.ext_manager.entries[1].enabled
+    chat_received(mut s, first, 0, agent.Reply { status: "offline" }, 2)
+    control_rpc_received(mut s, first, agent.Reply { status: "ok" })
+    assert s.online && extension_write(s) == .Some(last.clone())
+    assert s.controls.pending_rpc.len() <= 3 && next_control_rpc(s) == .Some(last.clone())
+}
+
+test "a failed extension save restores the last confirmed choice and permits an explicit retry" {
+    let s = switching_extensions()
+    act(mut s, control(.ToggleExtension { id: "custom.opt-in" }))
+    let .Some(write) = extension_write(s) else { assert false; return }
+    control_rpc_received(mut s, write, agent.Reply { status: "denied" })
+    assert !s.ext_manager.entries[1].enabled && s.ext_manager.prefs.enabled_ids.is_empty()
+    assert s.controls.status_line.contains("未保存") && extension_write(s).is_none()
+    let .Some(reload) = chat_request(s, 1) else { assert false; return }
+    assert reload.op == "prefs" && reload.text == "extensions"
+    chat_received(mut s, reload, s.revision, agent.Reply { status: "ok", content: "{}" }, 2)
+    act(mut s, control(.ToggleExtension { id: "custom.opt-in" }))
+    let .Some(retry) = extension_write(s) else { assert false; return }
+    assert retry.id != write.id && retry.text == write.text
+    chat_received(mut s, retry, s.revision, agent.Reply { status: "ok" }, 3)
+    assert s.ext_manager.entries[1].enabled && extension_write(s).is_none()
+}
+
+test "a registry snapshot cannot forget preferences for modules outside this project" {
+    let s = switching_extensions()
+    s.ext_manager.prefs.disabled_ids = ["other.workspace"]
+    s.ext_manager.prefs.enabled_ids = ["other.opt-in"]
+    control_rpc_received(mut s, agent.Request { op: "extensions_list" }, agent.Reply {
+        status: "ok", content: "{\"entries\":[{\"id\":\"amazme.reply-dock\",\"enabled\":false}]}"
+    })
+    assert !ext_enabled(s, "other.workspace") && !ext_enabled(s, "amazme.reply-dock")
+    assert s.ext_manager.prefs.enabled_ids.contains("other.opt-in")
+}
+
+test "closing waits briefly for an extension save and offline replies retain the exact ticket" {
+    let s = switching_extensions()
+    act(mut s, control(.ToggleExtension { id: "amazme.reply-dock" }))
+    let .Some(write) = extension_write(s) else { assert false; return }
+    assert !ready_to_close(mut s, true, 3)
+    chat_received(mut s, write, 0, agent.Reply { status: "offline" }, 4)
+    assert !s.online && extension_write(s) == .Some(write.clone())
+    assert chat_request(s, 3_000_000_000) == .Some(write.clone())
+    assert s.controls.status_line.contains("未确认")
+    chat_received(mut s, write, 0, agent.Reply { status: "ok" }, 5)
+    assert s.online && !ext_enabled(s, "amazme.reply-dock") && ready_to_close(mut s, false, 6)
+}
+
+test "interactive and snapshot launches wait for extension preferences before restoring optional modules" {
+    for opts in [Options {}, Options { snap: "/image" }] {
+        let s = loaded_state(saved_chat(), opts)
+        assert s.controls.ext_prefs_pending && !s.controls.ext_prefs_loaded
+        let .Some(config) = chat_request(s, 1) else { assert false; return }
+        assert config.op == "config"
+        chat_received(mut s, config, 0, agent.Reply { status: "ok" }, 2)
+        let .Some(pref) = chat_request(s, 3) else { assert false; return }
+        assert pref.op == "prefs" && pref.text == "extensions"
+        chat_received(mut s, pref, 0, agent.Reply { status: "ok", content: "{\"disabled_ids\":[\"amazme.reply-dock\"]}" }, 4)
+        assert !s.controls.ext_prefs_pending && !ext_enabled(s, "amazme.reply-dock")
+        assert chat_request(s, 5) is .Some(show) && show.op == "show" && show.session == "gone"
+    }
+}
+
+test "a queued registry refresh follows the latest preferences and obsolete reads in either order have no effect" {
+    for list_first in [false, true] {
+        let s = switching_extensions()
+        let list = agent.Request { op: "extensions_list" }
+        let prefs = extension_preferences_request(s)
+        let rows = agent.Reply { status: "ok", content: "{\"entries\":[{\"id\":\"amazme.reply-dock\",\"enabled\":false}]}" }
+        let saved = agent.Reply { status: "ok", content: "{\"disabled_ids\":[\"amazme.reply-dock\"]}" }
+        let old = if list_first { prefs.clone() } else { list.clone() }
+        let first = if list_first { list } else { prefs }
+        enqueue_control_rpc(mut s, old.clone())
+        chat_received(mut s, first, s.revision, if list_first { rows.clone() } else { saved.clone() }, 1)
+        let .Some(next) = next_control_rpc(s) else { assert false; return }
+        assert next.op == old.op && next.after != old.after
+        let stale = if list_first { "{}" } else { "{\"entries\":[{\"id\":\"amazme.reply-dock\",\"enabled\":true}]}" }
+        chat_received(mut s, old, s.revision, agent.Reply { status: "ok", content: stale }, 2)
+        assert !ext_enabled(s, "amazme.reply-dock") && !s.ext_manager.entries[0].enabled
+        assert next_control_rpc(s) == .Some(next.clone())
+        chat_received(mut s, next, s.revision, if list_first { saved } else { rows }, 3)
+        assert !ext_enabled(s, "amazme.reply-dock") && s.controls.pending_rpc.is_empty()
+    }
+}
+
+test "a failed startup read keeps modules dormant without starving normal requests and can be refreshed" {
+    let s = loaded_state(saved_chat(), Options {})
+    s.book.follow_system = true
+    let _ = apply_display_options(mut s, 5)
+    chat_received(mut s, agent.Request { op: "config" }, 0, agent.Reply { status: "ok" }, 1)
+    let .Some(p) = chat_request(s, 2) else { assert false; return }
+    assert p.text == "extensions"
+    chat_received(mut s, p, 0, agent.Reply { status: "ok", content: "invalid" }, 3)
+    assert s.controls.ext_prefs_pending && s.controls.status_line.contains("刷新")
+    assert chat_request(s, 4) is .Some(show) && show.op == "show"
+    assert dark_appearance(s) && reduced_motion(s) && !s.dirty
+    act(mut s, control(.RefreshExtensions))
+    let .Some(retry) = chat_request(s, 5) else { assert false; return }
+    assert retry.text == "extensions" && retry.after != p.after
+    chat_received(mut s, retry, 0, agent.Reply { status: "ok", content: "{}" }, 6)
+    assert !s.controls.ext_prefs_pending && dark_appearance(s) && reduced_motion(s) && !s.dirty
+}
+
+test "a refused change leaves offline and unavailable extension rows read only" {
+    let s = switching_extensions()
+    s.ext_manager.entries[1].trusted = false
+    for id in ["custom.opt-in", "unknown", "amazme.filesystem"] {
+        act(mut s, control(.ToggleExtension { id: id.clone() }))
+        assert extension_write(s).is_none() && !s.ext_manager.entries[1].enabled
+    }
+    s.online = false
+    act(mut s, control(.ToggleExtension { id: "amazme.reply-dock" }))
+    assert extension_write(s).is_none() && s.ext_manager.entries[0].enabled
+    assert s.controls.status_line.contains("连接")
+}
+
+test "a rejected create cannot leave a project registry load stuck at the front of the control queue" {
+    let s = chat_demo()
+    act(mut s, .Typed { value: "保留我的草稿" })
+    act(mut s, .Start)
+    let .Some(plan) = s.conversation.plan.take() else { assert false; return }
+    submit_agent(mut s, plan, "send", "provisional", "create")
+    s.dirty = false
+    let .Some(create) = chat_request(s, 0) else { assert false; return }
+    assert create.op == "create" && settings_available(s)
+    act(mut s, chat(.Panel { name: "settings" }))
+    act(mut s, control(.SelectSettingsTab { tab: "extensions" }))
+    let .Some(old) = next_control_rpc(s) else { assert false; return }
+    assert old.op == "extensions_list" && old.session == "provisional"
+    chat_received(mut s, create, s.revision, agent.Reply { status: "conflict" }, 1)
+    assert s.book.session.is_empty() && s.note.doc.text() == "保留我的草稿"
+    let .Some(fresh) = chat_request(s, 2) else { assert false; return }
+    assert fresh.op == "extensions_list" && fresh.session.is_empty() && fresh.after != old.after
+    chat_received(mut s, old, s.revision, agent.Reply { status: "offline" }, 3)
+    assert s.online && next_control_rpc(s) == .Some(fresh.clone())
+    chat_received(mut s, fresh, s.revision, agent.Reply { status: "ok", content: "{\"entries\":[]}" }, 4)
+    assert next_control_rpc(s) is .Some(next) && next.op == "packages_list"
+}
+
+test "a later visit to the same session ignores a pending registry snapshot from the previous visit" {
+    let s = switching_extensions()
+    navigate(mut s, "a", "/demo")
+    act(mut s, control(.RefreshExtensions))
+    let .Some(old) = next_control_rpc(s) else { assert false; return }
+    navigate(mut s, "b", "/demo")
+    navigate(mut s, "a", "/demo")
+    act(mut s, control(.RefreshExtensions))
+    let .Some(fresh) = next_control_rpc(s) else { assert false; return }
+    assert old.session == fresh.session && old.after != fresh.after
+    chat_received(mut s, old, s.revision, agent.Reply { status: "offline" }, 1)
+    assert s.online && next_control_rpc(s) == .Some(fresh.clone())
+}
+
+test "switching from a check-only launch cannot expose optional chat modules before the first preference read" {
+    let s = loaded_state(Book { chat: false, folder: "/demo" }, Options { check: true })
+    s.online = true
+    assert !s.book.chat && s.controls.pending_rpc.is_empty()
+    act(mut s, .ChangeMode)
+    assert s.book.chat && s.controls.ext_prefs_pending && !s.controls.ext_prefs_loaded
+    let .Some(config) = chat_request(s, 1) else { assert false; return }
+    assert config.op == "config"
+    chat_received(mut s, config, s.revision, agent.Reply { status: "ok" }, 2)
+    let .Some(prefs) = chat_request(s, 3) else { assert false; return }
+    assert prefs.op == "prefs" && prefs.text == "extensions"
+    chat_received(mut s, prefs, s.revision, agent.Reply { status: "ok", content: "{\"disabled_ids\":[\"amazme.reply-dock\"]}" }, 4)
+    assert !s.controls.ext_prefs_pending && !ext_enabled(s, "amazme.reply-dock")
+}

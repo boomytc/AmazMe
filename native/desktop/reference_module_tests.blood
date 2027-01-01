@@ -1,0 +1,353 @@
+namespace desktop
+
+priv fn reference_preference(mut s: State, on: bool) {
+    let q = extension_preferences_request(s)
+    let prefs = providers.ExtensionPrefs {}
+    if !on { prefs.disabled_ids.push("amazme.session-reference") }
+    control_rpc_received(mut s, q, agent.Reply { status: "ok", content: std.json.encode(prefs) })
+}
+
+test "session reference is a default-on composer module without a provider or service facet" {
+    let entry = for e in providers.builtin_extensions() {
+        if e.id == "amazme.session-reference" { break e.clone() }
+    } else { assert false; return }
+    assert entry.name == "会话引用" && entry.default_enabled && entry.toggleable
+    assert !entry.has_service_facet && !entry.has_session_facet && entry.extension_points.contains("composer")
+    assert entry.capabilities.contains("session:read") && !entry.capabilities.contains("session:write")
+    let s = reference_demo()
+    act(mut s, control(.ToggleExtension { id: entry.id.clone() }))
+    let .Some(write) = extension_write(s) else { assert false; return }
+    assert !ext_enabled(s, entry.id) && write.text.contains(entry.id)
+    assert matching_session_mentions(s, "").is_empty()
+}
+
+test "disabling references removes only session choices and rejects a stale mixed-menu click after re-enabling" {
+    let s = reference_demo()
+    act(mut s, .Typed { value: "对照 @" })
+    let stale = Msg.Complete { name: s.slash.rows[0].name.clone(), generation: s.book.generation }
+    let .Some(find) = completion_request(s) else { assert false; return }
+    reference_preference(mut s, false)
+    assert completing(s) && s.slash.rows.is_empty() && !mention_detail_text(s).contains("会话")
+    assert completion_request(s) == .Some(find.clone())
+    chat_received(mut s, find, s.revision, agent.Reply { status: "ok", entries: [
+        agent.Inspection { path: "notes.txt" }, agent.Inspection { path: "src/test" }
+    ] }, 1)
+    assert s.slash.rows.len() == 2 && mention_detail_text(s) == "项目文件"
+    act(mut s, stale)
+    assert s.note.references.is_empty() && s.note.doc.text() == "对照 @"
+    assert !insert_draft_reference(mut s, mention_source())
+    reference_preference(mut s, true)
+    assert s.slash.rows.len() == 4
+    act(mut s, stale)
+    assert s.note.references.is_empty() && s.note.doc.text() == "对照 @"
+    reference_preference(mut s, false)
+    act(mut s, .Complete { name: "notes.txt", generation: s.book.generation })
+    assert s.note.doc.text() == "对照 notes.txt " && s.note.references.is_empty() && can_post(s)
+}
+
+test "chat-only mentions remain plain while preferences are pending or disabled" {
+    let s = chat_demo()
+    navigate(mut s, "", "")
+    s.conversation.sessions = [mention_source()]
+    s.controls.ext_prefs_pending = true
+    act(mut s, .Typed { value: "@" })
+    assert !completing(s) && s.note.doc.text() == "@"
+    reference_preference(mut s, false)
+    act(mut s, .Typed { value: "索引" })
+    assert !completing(s) && s.note.references.is_empty() && can_post(s)
+    reference_preference(mut s, true)
+    act(mut s, .Typed { value: " @" })
+    assert completing(s) && s.slash.rows.len() == 1
+    reference_preference(mut s, false)
+    assert !completing(s) && !s.slash.mention && s.slash.rows.is_empty()
+}
+
+test "disabling an active preview discards source state and stale callbacks without rewriting the draft" {
+    let s = excerpt_demo(true)
+    let before = std.json.encode(s.book)
+    let first = s.note.references[0].clone()
+    let open = excerpt_msg(s.revision, .Open { item: first.clone(), generation: s.book.generation })
+    act(mut s, open)
+    excerpt_ready(mut s, [excerpt_line(3)])
+    act(mut s, excerpt_msg(s.excerpts.epoch, .Toggle { seq: 3, offset: 0 }))
+    assert !s.excerpts.selected.is_empty()
+    act(mut s, excerpt_msg(s.excerpts.epoch, .Change { delta: 1 }))
+    let .Some(pending) = s.excerpts.pending.clone() else { assert false; return }
+    assert !s.excerpts.saved.is_empty()
+    let stale = excerpt_msg(s.excerpts.epoch, .Remove)
+    reference_preference(mut s, false)
+    assert !s.excerpts.open && s.excerpts.saved.is_empty() && s.excerpts.selected.is_empty()
+    assert s.excerpts.pending.is_none() && s.excerpts.page.entries.is_empty() && s.focus_on_open
+    chat_received(mut s, pending, s.revision, agent.Reply { status: "offline" }, 2)
+    act(mut s, stale)
+    act(mut s, open)
+    let key = draft_key(s.book)
+    let generation = s.book.generation
+    assert !replace_reference_excerpt(mut s, key, generation, first, "旧回调")
+    assert s.online && !current_excerpt(s) && std.json.encode(s.book) == before
+    reference_preference(mut s, true)
+    act(mut s, open)
+    assert !s.excerpts.open && std.json.encode(s.book) == before
+}
+
+test "disabled references remain bound through editing and restart but cannot start a new delivery" {
+    let s = excerpt_demo()
+    act(mut s, .Start)
+    let .Some(plan) = s.conversation.plan.clone() else { assert false; return }
+    let before = std.json.encode(s.book)
+    reference_preference(mut s, false)
+    assert s.conversation.plan.is_none() && !can_post(s)
+    submit_agent(mut s, plan, "send", "dest", "create")
+    act(mut s, .Start)
+    assert s.notice.contains("停用") && s.book.outgoing.is_none() && std.json.encode(s.book) == before
+    let grant = s.note.references[0].clone()
+    act(mut s, .Typed { value: "，继续" })
+    let restored = loaded_state(std.json.decode<Book>(std.json.encode(s.book))?, Options {})
+    assert restored.note.references == [grant.clone()] && restored.note.doc.text().ends_with("，继续")
+    assert !reference_send_error(restored).is_empty()
+    reference_preference(mut s, true)
+    act(mut s, .Start)
+    assert s.conversation.plan is .Some(next) && next.references == [grant.clone()]
+}
+
+test "a durable reference command retains its ticket and acknowledgement boundary" {
+    let s = excerpt_demo()
+    act(mut s, .Start)
+    let .Some(plan) = s.conversation.plan.take() else { assert false; return }
+    submit_agent(mut s, plan, "send", "dest", "create")
+    s.dirty = false
+    let .Some(sent) = chat_request(s, 0) else { assert false; return }
+    assert sent.op == "send" && sent.references.len() == 1
+    reference_preference(mut s, false)
+    assert chat_request(s, 0) == .Some(sent.clone())
+    chat_received(mut s, sent, s.revision, agent.Reply { status: "ok" }, 1)
+    assert s.book.outgoing.is_none() && s.note.references.is_empty()
+}
+
+test "disabled history is still readable without a live source target or a delayed redirect" {
+    let s = source_fixture(600.0)
+    let before = s.conversation.messages[0].clone()
+    let stale = source_click(s)
+    act(mut s, stale)
+    let .Some(req) = chat_request(s, 1) else { assert false; return }
+    assert req.expected == "locate"
+    reference_preference(mut s, false)
+    assert s.source_visit.is_none()
+    act(mut s, stale)
+    assert s.source_visit.is_none()
+    chat_received(mut s, req, s.revision, source_place(), 1)
+    assert s.book.session == "dest" && s.conversation.messages[0] == before
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 580.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let row = ui.key("root").child("body").child("dialogue").child("row:0").child("bubble").child("line:0")
+    let link = row.child("source:0").child("link")
+    assert scene.rect_of(row).is_some() && scene.rect_of(link).is_none()
+    reference_preference(mut s, true)
+    act(mut s, stale)
+    assert s.source_visit.is_none()
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, link)
+    assert s.source_visit.is_some()
+}
+
+test "turning off a bound draft replaces a queued plugin snapshot and an older ack cannot delete the new one" {
+    let s = excerpt_demo()
+    s.plugin_ui.broadcast_armed = true
+    sync_plugin_state_broadcasts(mut s)
+    let old = for q in s.plugin_ui.pending_state_pushes {
+        if q.call == "composer.draft" { break q.clone() }
+    } else { assert false; return }
+    assert old.text.contains("索引")
+    reference_preference(mut s, false)
+    let clean = for q in s.plugin_ui.pending_state_pushes {
+        if q.call == "composer.draft" { break q.clone() }
+    } else { assert false; return }
+    assert old.id != clean.id && !clean.text.contains("索引") && !clean.text.contains("对照")
+    control_rpc_received(mut s, old, agent.Reply { status: "ok" })
+    assert s.plugin_ui.pending_state_pushes.contains(clean)
+    reference_preference(mut s, true)
+    let fresh = for q in s.plugin_ui.pending_state_pushes {
+        if q.call == "composer.draft" { break q.clone() }
+    } else { assert false; return }
+    assert fresh.id != old.id && fresh.text == old.text
+    control_rpc_received(mut s, clean, agent.Reply { status: "ok" })
+    assert s.plugin_ui.pending_state_pushes.contains(fresh)
+}
+
+test "a disabled draft offers focus-safe removal or re-enabling without accidental sends" {
+    for width in [600.0f32, 880.0f32, 1120.0f32] {
+        let s = excerpt_demo(true)
+        s.conversation.viewport = width
+        s.conversation.viewport_h = 540.0
+        s.book.dark = width != 600.0
+        s.book.reduced_motion = width == 880.0
+        reference_preference(mut s, false)
+        let before = std.json.encode(s.book)
+        let scene = ui.Scene.open<Msg>(4096, width, 540.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let composer = ui.key("root").child("body").child("composer")
+        let commands = composer.child("commands")
+        let review = commands.child("references")
+        let remove = commands.child("remove-reference")
+        let enable = commands.child("enable-reference")
+        assert scene.rect_of(review).is_none()
+        let msg = box(scene, commands.child("reference-status"))
+        let discard = box(scene, remove)
+        let restore = box(scene, enable)
+        assert msg.right() <= discard.x && discard.right() <= restore.x
+        assert restore.right() <= box(scene, composer).right() && restore.bottom() <= 540.0
+        let note = box(scene, composer.child("note"))
+        let x = note.x + bloodlineui.CONTROL_INSET + 18.0
+        let y = note.y + EDITOR_INSET + 7.0
+        scene.input(mut s, .Down { x, y })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Up { x, y })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert !s.excerpts.open && !s.note.drag && std.json.encode(s.book) == before
+        click(mut scene, mut s, remove)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.note.references.len() == 1 && s.note.references[0].target_sid == "other"
+        assert s.note.doc.text() == "@索引 🧭 请对照这段实现" && !can_post(s)
+        if width == 600.0 {
+            click(mut scene, mut s, remove)
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            assert s.note.references.is_empty() && s.note.doc.text() == "请对照这段实现" && can_post(s)
+            assert !ext_enabled(s, "amazme.session-reference") && scene.rect_of(enable).is_none()
+        } else {
+            click(mut scene, mut s, enable)
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            assert s.note.references.len() == 1 && can_post(s) && scene.rect_of(review).is_some()
+            click(mut scene, mut s, review)
+            assert current_excerpt(s) && s.excerpts.item.target_sid == "other"
+        }
+        assert s.conversation.plan.is_none() && s.book.outgoing.is_none()
+    }
+}
+
+test "a disabled draft keeps its binding when a resource completion would rewrite the prefix" {
+    let s = excerpt_demo()
+    reference_preference(mut s, false)
+    let grant = s.note.references[0].clone()
+    act(mut s, .Typed { value: " /rvw" })
+    slash_resource(mut s)
+    let before = std.json.encode(s.book)
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert std.json.encode(s.book) == before && s.note.references == [grant.clone()]
+    assert !can_post(s) && s.notice.contains("停用")
+    act(mut s, .Position { at: grant.end, extend: false })
+    act(mut s, .Edit { key: .Backspace, mods: ui.Mods {} })
+    assert s.note.references.is_empty()
+}
+
+test "plugin editor actions cannot replace a disabled bound draft or replay after re-enabling" {
+    let s = excerpt_demo()
+    reference_preference(mut s, false)
+    let text = s.note.doc.to_str()
+    let grant = s.note.references[0].clone()
+    let payload = PluginViewsPayload { editor_actions: [
+        PluginEditorAction { id: 17, session_id: "s", action: "set", text: text.clone() }
+        PluginEditorAction { id: 18, session_id: "s", action: "paste", text: "替换" }
+    ] }
+    apply_plugin_views_payload(mut s, payload)
+    assert s.note.references == [grant.clone()] && s.note.doc.text() == text
+    reference_preference(mut s, true)
+    apply_plugin_views_payload(mut s, payload)
+    assert s.note.references == [grant.clone()] && s.note.doc.text() == text
+    let key = draft_key(s.book)
+    let generation = s.book.generation
+    assert replace_reference_excerpt(mut s, key, generation, grant, "已摘录的内容")
+    reference_preference(mut s, false)
+    assert can_post(s) && build_state_topic_json(s, "composer.draft").contains("已摘录的内容")
+}
+
+test "removing the selected session never turns its Tab or Return into an unintended file pick" {
+    for delayed in [true, false] {
+        let s = reference_demo()
+        act(mut s, .Typed { value: "@" })
+        let .Some(find) = completion_request(s) else { assert false; return }
+        let files = agent.Reply { status: "ok", entries: [agent.Inspection { path: "guide.md" }] }
+        if !delayed { chat_received(mut s, find, s.revision, files.clone(), 1) }
+        act(mut s, .Edit { key: .Down, mods: ui.Mods {} })
+        assert !s.slash.rows[s.slash.index].source_id.is_empty()
+        reference_preference(mut s, false)
+        if delayed { chat_received(mut s, find, s.revision, files, 2) }
+        assert s.slash.rows.len() == 1 && s.slash.rows[0].name == "guide.md"
+        act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+        act(mut s, .Return { mods: ui.Mods {}, stamp: 1 })
+        assert completing(s) && s.note.doc.text() == "@" && s.conversation.plan.is_none()
+        act(mut s, .Edit { key: .Down, mods: ui.Mods {} })
+        act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+        assert !completing(s) && s.note.doc.text() == "guide.md " && s.note.references.is_empty()
+    }
+}
+
+test "an explicit file choice retains its selection through a session module refresh" {
+    let s = reference_demo()
+    act(mut s, .Typed { value: "@" })
+    let .Some(find) = completion_request(s) else { assert false; return }
+    chat_received(mut s, find, s.revision, agent.Reply { status: "ok", entries: [
+        agent.Inspection { path: "alpha.md" }, agent.Inspection { path: "beta.md" }
+    ] }, 1)
+    act(mut s, .Edit { key: .Down, mods: ui.Mods {} })
+    reference_preference(mut s, false)
+    assert s.slash.rows[s.slash.index].name == "beta.md"
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.note.doc.text() == "beta.md " && s.note.references.is_empty()
+}
+
+test "a paused reference draft clears an already published value ahead of background reads" {
+    let s = excerpt_demo()
+    s.plugin_ui.broadcast_armed = true
+    sync_plugin_state_broadcasts(mut s)
+    let prior = for q in s.plugin_ui.pending_state_pushes {
+        if q.call == "composer.draft" { break q.clone() }
+    } else { assert false; return }
+    chat_received(mut s, prior, s.revision, agent.Reply { status: "ok" }, 0)
+    act(mut s, control(.ToggleExtension { id: "amazme.session-reference" }))
+    let .Some(write) = chat_request(s, 1) else { assert false; return }
+    assert extension_save(write)
+    chat_received(mut s, write, s.revision, agent.Reply { status: "ok" }, 2)
+    let .Some(clean) = chat_request(s, 3) else { assert false; return }
+    assert clean.op == "plugin_state_push" && clean.call == "composer.draft" && !clean.text.contains("索引")
+    provide { std.sys.MemFs } { save_book("/drafts.json", mut s, 3, true) }
+    assert !s.dirty && !ready_to_close(mut s, true, 3) && s.safety.wait_until > 3
+    chat_received(mut s, prior, s.revision, agent.Reply { status: "offline" }, 4)
+    assert s.online && chat_request(s, 5) == .Some(clean.clone())
+    chat_received(mut s, clean, s.revision, agent.Reply { status: "ok" }, 6)
+    assert ready_to_close(mut s, false, 7)
+    assert chat_request(s, 7) is .Some(list) && list.op == "extensions_list"
+}
+
+test "a reference prelude published before disabling stays bound to its original receipt" {
+    for creating in [true, false] {
+        let s = if creating { mention_demo() } else { reference_demo() }
+        s.conversation.session_references = true
+        s.conversation.sessions = [mention_source()]
+        s.book.goal_mode = true
+        assert insert_draft_reference(mut s, mention_source())
+        act(mut s, .Start)
+        let .Some(plan) = s.conversation.plan.take() else { assert false; return }
+        submit_agent(mut s, plan, "send", "new", "create")
+        s.dirty = false
+        let .Some(first) = chat_request(s, 0) else { assert false; return }
+        assert first.op == (if creating { "create" } else { "goal" }) && first.references.is_empty()
+        reference_preference(mut s, false)
+        assert chat_request(s, 1) == .Some(first.clone())
+        let ack = if creating { agent.Reply { status: "ok", view: .Some(agent.Session { id: "new", generation: "new-life" }) } }
+            else { agent.Reply { status: "ok" } }
+        chat_received(mut s, first, s.revision, ack, 2)
+        s.dirty = false
+        let .Some(send) = chat_request(s, 3) else { assert false; return }
+        assert send.op == "send" && send.id == "send" && send.references == s.note.references && send.references.len() == 1
+        if creating { assert send.session_generation == "new-life" }
+        chat_received(mut s, send, s.revision, agent.Reply { status: "denied" }, 4)
+        assert s.book.outgoing.is_none() && s.note.references == send.references && !can_post(s)
+    }
+}

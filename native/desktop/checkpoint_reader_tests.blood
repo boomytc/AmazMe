@@ -25,7 +25,7 @@ test "file review binds a late reply to the selected file and never changes the 
     let .Some(a) = next_control_rpc(s) else { assert false; return }
     assert a == agent.checkpoint_diff(cp, cp.files[0].path, a.id)
     assert !current_restore(s, restore)
-    act(mut s, control(.ReviewRestore { request: restore.clone() }))
+    act(mut s, control(.ReviewRestore { visit: s.rewind.reader.visit.clone(), request: restore.clone() }))
     assert s.confirm.is_none()
     act(mut s, checkpoint_msg(ticket, .Step { forward: true }))
     let .Some(b) = next_control_rpc(s) else { assert false; return }
@@ -47,7 +47,7 @@ test "file review binds a late reply to the selected file and never changes the 
     act(mut s, checkpoint_msg(ticket, .Inspect { index: 2 }))
     assert reviewing_file(s.rewind) && s.rewind.reader.diff.raw.is_empty() && next_control_rpc(s).is_none()
     act(mut s, checkpoint_msg(ticket, .Overview))
-    act(mut s, control(.ReviewRestore { request: restore.clone() }))
+    act(mut s, control(.ReviewRestore { visit: s.rewind.reader.visit.clone(), request: restore.clone() }))
     assert s.confirm is .Some(card) && card.detail.contains("3 个文件") && card.detail.contains("新增的 1 个文件")
     act(mut s, .Confirm { action: .Cancel })
     assert s.confirm.is_none() && s.controls.pending_rpc.is_empty()
@@ -137,12 +137,12 @@ test "a 300 file review and a large patch expose the last item at both window si
 test "a dismissed file confirmation cannot activate a fresh review of the same checkpoint" {
     let s = checkpoint_many(4)
     let request = agent.rewind_request(s.rewind.checkpoints[0])
-    act(mut s, control(.ReviewRestore { request: request.clone() }))
+    act(mut s, control(.ReviewRestore { visit: s.rewind.reader.visit.clone(), request: request.clone() }))
     let .Some(first) = s.confirm.clone() else { assert false; return }
     let .Some(prior) = first.request else { assert false; return }
     assert !prior.id.is_empty() && confirm_title(first.kind, first.name) == "回退本轮文件更改？"
     act(mut s, .Confirm { action: .Cancel })
-    act(mut s, control(.ReviewRestore { request: request.clone() }))
+    act(mut s, control(.ReviewRestore { visit: s.rewind.reader.visit.clone(), request: request.clone() }))
     act(mut s, .Confirm { action: .RestoreFiles { ticket: prior.id.clone() } })
     act(mut s, .Confirm { action: .Accept })
     let .Some(next) = s.confirm else { assert false; return }

@@ -249,7 +249,7 @@ priv fn document_cursor(e: Editor, field: ui.Rect, width: f32, window: ui.Window
 }
 
 priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f32, label: str, hint: str,
-    menu: bool = false, visit: u64 = 0, generation: u64 = 0) {
+    menu: bool = false, visit: Option<u64> = .None, generation: u64 = 0) {
     let editing = composing(e)
     let presented = editor_display(e)
     let visible = editor_selection(e)
@@ -277,7 +277,7 @@ priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f
                 let rect = ui.Rect { x: MESSAGE_INSET + std.f32.min(a, b) - 1.5, y: editor_y(i - top) + 0.5,
                     w: (b - a).abs() + 3.0, h: EDITOR_LINE - 1.0 }
                 let _ = v.paint_rect(ui.PaintRect {
-                    at: rect, fill: ui.Color.from_rgb(t.accent, if t.dark { 0.22 } else { 0.12 }), radius: 4.0
+                    at: rect, fill: ui.Color.from_rgb(if visit.is_some() { t.accent } else { t.muted }, if t.dark { 0.22 } else { 0.12 }), radius: 4.0
                 })
                 // Paint uses composer coordinates. Pointer events use the field's origin.
                 links.push((index, rect.offset(bloodlineui.CONTROL_INSET - MESSAGE_INSET, -COMPOSER_PAD)))
@@ -328,8 +328,8 @@ priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f
                 !e.references.is_empty() => {
                 let at = note_hit(e, rows.view_of(), top, ev.x, ev.y)
                 for (index, area) in links {
-                    if area.contains(ev.x, ev.y) && at == e.selected.caret {
-                        return .Send(excerpt_msg(visit, .Open { item: e.references[index].clone(), generation }))
+                    if visit is .Some(epoch) && area.contains(ev.x, ev.y) && at == e.selected.caret {
+                        return .Send(excerpt_msg(epoch, .Open { item: e.references[index].clone(), generation }))
                     }
                 }
                 .Send(.Release)

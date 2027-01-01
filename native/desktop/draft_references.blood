@@ -50,6 +50,7 @@ priv const RESELECT_REFERENCE: str = "会话已变化，请移除引用后重新
 
 priv fn reference_send_error(s: State) -> str {
     if s.note.references.is_empty() { return "" }
+    if !references_enabled(s) { return reference_pause_reason(s) }
     if draft_command(s).is_some() { return "扩展命令无法携带会话引用，请移除引用或改用摘录。" }
     if !s.book.chat || s.book.intent != "send" { return "会话引用仅支持普通消息。" }
     if reference_destination(s) != .Some(s.note.reference_destination.clone()) { return RESELECT_REFERENCE }
@@ -133,7 +134,7 @@ priv fn finish_reference_edit(mut s: State, move note: Editor) {
 }
 
 priv fn insert_draft_reference(mut s: State, source: agent.Session) -> bool {
-    if !can_edit_send(s) || composing(s.note) { return false }
+    if !references_enabled(s) || !can_edit_send(s) || composing(s.note) { return false }
     let .Some(destination) = reference_destination(s) else { return false }
     if !agent.reference_session(source) || source.id == s.book.session ||
         !(find_mention_session(s, source.id) is .Some(row) && session_choice_key(row) == session_choice_key(source)) {
@@ -203,6 +204,6 @@ priv fn remove_draft_reference(mut s: State, key: str, generation: u64, item: ag
 }
 
 priv fn replace_reference_excerpt(mut s: State, key: str, generation: u64, item: agent.SessionMention, text: str) -> bool {
-    if text.trim().is_empty() { return false }
+    if !references_enabled(s) || text.trim().is_empty() { return false }
     replace_draft_reference(mut s, key, generation, item, text)
 }

@@ -13,6 +13,7 @@ priv struct CheckpointReader {
 
 @derive(Copy)
 priv enum CheckpointAction {
+    Close, Refresh
     Inspect { index: u64 }
     Pick { index: u64 }
     Step { forward: bool }
@@ -44,7 +45,7 @@ priv fn checkpoint_room(s: State, width: f32, height: f32, diff: bool) -> f32 {
 }
 
 priv fn checkpoint_focus(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    if !s.rewind.open || !s.rewind.reader.focused || s.confirm.is_some() || !s.rewind.pending.is_empty() { return }
+    if !rewind_active(s) || !s.rewind.reader.focused || s.confirm.is_some() || !s.rewind.pending.is_empty() { return }
     s.rewind.reader.focused = false
     if !conversation_page(s) || composing(s.note) { return }
     let base = checkpoint_panel_id(s)
@@ -94,7 +95,7 @@ priv fn install_checkpoint(mut s: State, move checkpoints: Vec<agent.Checkpoint>
 
 priv fn current_file_diff(s: State, req: agent.Request) -> bool {
     let rw = s.rewind
-    if !rw.open || rw.reader.pending.is_empty() || rw.reader.pending != req.id ||
+    if !rewind_active(s) || rw.reader.pending.is_empty() || rw.reader.pending != req.id ||
         req.session != s.book.session || req.branch != s.book.branch || !reviewing_file(rw) { return false }
     let .Some(at) = checkpoint_index(rw, rw.selected_turn) else { return false }
     let cp = rw.checkpoints[at]
@@ -155,7 +156,10 @@ priv fn back_to_checkpoints(mut s: State) {
 
 priv fn checkpoint_action(mut s: State, visit: str, action: CheckpointAction, mut cmds: ui.Cmds<Msg>) {
     let rw = s.rewind
-    if !rw.open || visit.is_empty() || rw.reader.visit != visit || !rw.pending.is_empty() || s.confirm.is_some() { return }
+    if !current_checkpoint_visit(s, visit) || s.confirm.is_some() { return }
+    if action is .Close { close_rewind(mut s); s.focus_on_open = true; return }
+    if action is .Refresh { refresh_checkpoints(mut s); return }
+    if !rw.pending.is_empty() { return }
     let .Some(at) = checkpoint_index(rw, rw.selected_turn) else { return }
     let cp = rw.checkpoints[at]
     if cp.sid != s.book.session || cp.branch != s.book.branch || cp.run != rw.run { return }
@@ -163,6 +167,7 @@ priv fn checkpoint_action(mut s: State, visit: str, action: CheckpointAction, mu
     let reading = reviewing_file(rw)
     let i = rw.reader.cursor
     match action {
+        .Close | .Refresh => return
         .Move { offset } => {
             if count == 1 || reading { s.rewind.reader.diff.offset = offset }
             else { s.rewind.reader.offset = offset }

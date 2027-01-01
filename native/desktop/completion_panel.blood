@@ -22,7 +22,8 @@ priv fn menu_size(s: State, height: f32, width: f32) -> f32 {
 priv fn mention_detail_text(s: State) -> str {
     let menu = s.slash
     let count = menu.rows.len()
-    if count == 0 && s.note.references.len() >= agent.MAX_SEND_REFERENCES && !menu.loading {
+    if count > 0 && menu.index >= count { return "请用方向键重新选择" }
+    if count == 0 && references_enabled(s) && s.note.references.len() >= agent.MAX_SEND_REFERENCES && !menu.loading {
         return "最多引用 ${agent.MAX_SEND_REFERENCES} 个会话"
     }
     if s.book.folder.is_empty() {
@@ -33,7 +34,9 @@ priv fn mention_detail_text(s: State) -> str {
         if count > 0 { return "会话引用 · 文件不可用" }
         return if s.online { "请重新选择项目目录" } else { "无法查找项目文件" }
     }
-    if count == 0 { return "未找到文件或会话，按 Esc 保留原文" }
+    if count == 0 {
+        return if references_enabled(s) { "未找到文件或会话，按 Esc 保留原文" } else { "未找到文件，按 Esc 保留原文" }
+    }
     let has_files = false
     let has_sessions = false
     for r in menu.rows {
@@ -62,7 +65,7 @@ priv fn completion_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme)
         else if menu.catalog.is_empty() { "命令" } else { "命令、技能与模板" }
     line(mut v, "help", detail, t.muted, bloodlineui.META_SIZE, false)
     v.describe_live_polite()
-    if count > 1 {
+    if count > 1 && menu.index < count {
         bloodlineui.text(mut v, "position", "${menu.index + 1} / $count", t, bloodlineui.Text { muted: true, mono: true, size: 12.0 })
     }
     icon_button(mut v, "dismiss", .Close, "关闭", t, bloodlineui.Action { kind: .Ghost },
@@ -189,7 +192,7 @@ priv fn slash_menu(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if count == 0 { return }
     let sessions_only = menu.mention && !menu.rows[0].source_id.is_empty()
     let limit = menu_count(s, v.height(), v.width())
-    let first = std.num.min(menu.index.saturating_sub(limit / 2), count.saturating_sub(limit))
+    let first = if menu.index >= count { 0u64 } else { std.num.min(menu.index.saturating_sub(limit / 2), count.saturating_sub(limit)) }
     let style = v.style(glass_slash_style(s, t))
     v.col("slash", ui.Box {
         h: .Fixed { pt: menu_size(s, v.height(), v.width()) }, pad: ui.Insets.xy(6.0, 5.0), style

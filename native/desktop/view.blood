@@ -375,7 +375,7 @@ priv fn composer(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         style: v.style(glass_composer_style(s, t, s.note.focused)) }) { mut v =>
         let width = draft_width_for(s, v.width())
         draw_note(s.note, mut v, t, width, if s.book.chat { "对话输入" } else { "检查备注" },
-            if image_drop_hover(s) { IMAGE_DROP_HINT } else if s.book.chat { prompt_hint(s.book) } else { "添加检查备注（可选）" }, completing(s), s.revision, s.book.generation)
+            if image_drop_hover(s) { IMAGE_DROP_HINT } else if s.book.chat { prompt_hint(s.book) } else { "添加检查备注（可选）" }, completing(s), reference_links(s), s.book.generation)
         let gap = commands_gap(s, v.width())
         v.row("commands", ui.Box { gap, align: .Center }) { mut v =>
             if s.book.chat { chat_controls(s, mut v, t, gap) }

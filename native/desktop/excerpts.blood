@@ -39,6 +39,7 @@ priv struct Excerpts {
 
 priv enum ExcerptAction {
     Open { item: agent.SessionMention, generation: u64 }
+    Resolve { item: agent.SessionMention, generation: u64, remove: bool }
     Close, Back, Retry, Remove, Insert, Preview
     Change { delta: i64 }
     Search { text: str }
@@ -63,7 +64,7 @@ priv fn excerpt_field() -> ui.Id {
 
 priv fn current_excerpt(s: State) -> bool {
     let e = s.excerpts
-    e.open && e.visit == s.revision && e.generation == s.book.generation && e.key == draft_key(s.book) &&
+    e.open && references_enabled(s) && e.visit == s.revision && e.generation == s.book.generation && e.key == draft_key(s.book) &&
         reference_destination(s) == .Some(e.destination.clone()) && (e.invalid_source || reference_source_current(s, e.item)) &&
         s.book.chat && s.book.intent == "send" && s.note.references.contains(e.item) && !blocked(s)
 }
@@ -79,6 +80,7 @@ priv fn close_excerpts(mut s: State, mut cmds: ui.Cmds<Msg>) {
 }
 
 priv fn load_excerpts(mut s: State, seq: u64 = 0, offset: u64 = 0) {
+    if !references_enabled(s) { return }
     let id = next_control_id(mut s, "excerpt")
     s.excerpts.error = ""
     s.excerpts.scroll = 0.0
@@ -221,9 +223,14 @@ priv fn begin_excerpt(mut s: State, item: agent.SessionMention, mut cmds: ui.Cmd
 }
 
 priv fn excerpt_action(mut s: State, epoch: u64, action: ExcerptAction, mut cmds: ui.Cmds<Msg>) {
+    if action is .Resolve { item, generation, remove } {
+        resolve_reference(mut s, epoch, item, generation, remove, mut cmds)
+        return
+    }
+    if !references_enabled(s) { return }
     if action is .Open { item, generation } {
         s.note.drag = false
-        if s.excerpts.open || epoch != s.revision || generation != s.book.generation ||
+        if s.excerpts.open || epoch != reference_visit(s) || generation != s.book.generation ||
             !s.note.references.contains(item) || !s.book.chat || s.book.intent != "send" ||
             !conversation_page(s) || blocked(s) || composing(s.note) || s.voice.phase != .Idle { return }
         begin_excerpt(mut s, item, mut cmds)
@@ -233,7 +240,7 @@ priv fn excerpt_action(mut s: State, epoch: u64, action: ExcerptAction, mut cmds
     if s.excerpts.mode is .Preview && !(action is .Close | .Back | .Insert | .Scroll { .. }) { return }
     s.excerpts.warning = ""
     match action {
-        .Open { .. } => {}
+        .Open { .. } | .Resolve { .. } => {}
         .Close => close_excerpts(mut s, mut cmds)
         .Preview => {
             if s.excerpts.selected.is_empty() || s.excerpts.pending.is_some() { return }

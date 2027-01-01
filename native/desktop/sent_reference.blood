@@ -14,7 +14,7 @@ priv fn valid_source_label(text: str, item: agent.SessionMention) -> bool {
 }
 
 priv fn source_present(s: State, seq: u64, link: agent.SessionMention) -> bool {
-    if !switch_allowed(s) || s.switcher.open || s.book.session.is_empty() || link.target_sid == s.book.session ||
+    if !references_enabled(s) || !switch_allowed(s) || s.switcher.open || s.book.session.is_empty() || link.target_sid == s.book.session ||
         importing_images(s.media_preview) || !s.online || save_failed(s) { return false }
     for m in s.conversation.messages {
         if m.seq == seq && m.role == "user" && m.references.contains(link) && valid_source_label(m.text, link) { return true }
@@ -23,14 +23,14 @@ priv fn source_present(s: State, seq: u64, link: agent.SessionMention) -> bool {
 }
 
 priv fn visit_source(mut s: State, revision: u64, seq: u64, link: agent.SessionMention) {
-    if revision != s.revision || !source_present(s, seq, link) { return }
+    if revision != reference_visit(s) || !source_present(s, seq, link) { return }
     let .Some(destination) = reference_destination(s) else { return }
     if !reference_source_current(s, link) { s.notice = "来源会话已变化，无法打开原引用。"; return }
     let id = next_control_id(mut s, "source")
     let request = agent.Request { op: "session_preview", id, expected: "locate",
         session_generation: move destination,
         session: s.book.session.clone(), branch: s.book.branch.clone(), at: seq, text: std.json.encode(link) }
-    s.source_visit = .Some(SourceVisit { request, source: link.clone(), revision, generation: s.book.generation })
+    s.source_visit = .Some(SourceVisit { request, source: link.clone(), revision: s.revision, generation: s.book.generation })
 }
 
 priv fn current_source_visit(s: State, p: SourceVisit) -> bool {

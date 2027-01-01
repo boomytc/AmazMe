@@ -6,7 +6,12 @@ priv fn right_sidebar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         w: .Fixed { pt: RIGHT_SIDEBAR_WIDTH }, h: .Fill, gap: 0.0
         style: v.style(glass_right_sidebar_style(s, t))
     }) { mut v =>
-        if !tab.is_empty() {
+        let waiting = tab == "questions" && !turns_enabled(s)
+        if waiting && !showing_task(s) {
+            body_text(mut v, "pending", if s.online { "正在读取…" } else { "连接后可查看" }, t)
+            return
+        }
+        if !tab.is_empty() && !waiting {
             right_header(s, mut v, t)
             bloodlineui.divider(mut v, "right-top-edge", t, false)
         }
@@ -663,6 +668,7 @@ priv fn settings_appearance_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.T
 
 priv struct ShortcutItem {
     category: str
+    module: str = ""
     title: str
     desc: str
     keys: str
@@ -683,8 +689,8 @@ priv fn all_shortcuts() -> Vec<ShortcutItem> {
         ShortcutItem { category: "nav", title: "快捷键速查表", desc: "直接打开本页并检索所有快捷键", keys: "⌘ /" }
         ShortcutItem { category: "nav", title: "搜索侧栏会话", desc: "按标题或项目路径过滤会话列表", keys: "⌘ F" }
         ShortcutItem { category: "nav", title: "切换最近会话", desc: "按标题、项目路径或分支筛选，回车切换", keys: "⌥ Tab" }
-        ShortcutItem { category: "nav", title: "浏览问答", desc: "搜索当前分支的提问和回答，回车跳转", keys: "⌘ ⇧ O" }
-        ShortcutItem { category: "nav", title: "切换书签", desc: "在问答搜索框中收藏或移除当前提问", keys: "⌘ D" }
+        ShortcutItem { category: "nav", module: "amazme.session-navigation", title: "浏览问答", desc: "搜索当前分支的提问和回答，回车跳转", keys: "⌘ ⇧ O" }
+        ShortcutItem { category: "nav", module: "amazme.session-navigation", title: "切换书签", desc: "在问答搜索框中收藏或移除当前提问", keys: "⌘ D" }
         ShortcutItem { category: "nav", title: "查找对话正文", desc: "搜索本机各会话的消息，包含已归档会话", keys: "⌘ ⌥ F" }
         ShortcutItem { category: "nav", title: "快速查看待处理", desc: "跳转至等待审批、回答或核实的会话", keys: "⌘ ⇧ A" }
         ShortcutItem { category: "nav", title: "对话分支面板", desc: "查看、切换或创建当前会话分支", keys: "⌘ B" }
@@ -725,6 +731,7 @@ priv fn settings_shortcuts_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
     let shown = Vec.new<ShortcutItem>()
     for item in items {
         if cat != "all" && item.category != cat { continue }
+        if !item.module.is_empty() && (s.controls.ext_prefs_pending || !ext_enabled(s, item.module)) { continue }
         if !q.is_empty() && !std.text.lower(item.title).contains(q) && !std.text.lower(item.desc).contains(q) && !std.text.lower(item.keys).contains(q) { continue }
         shown.push(item.clone())
     }

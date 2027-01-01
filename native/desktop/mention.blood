@@ -61,6 +61,7 @@ priv fn mention_before(text: str, caret: u64) -> Option<u64> {
 }
 
 priv fn refresh_mention(mut s: State, edit_at: u64) {
+    if s.book.folder.is_empty() && !references_enabled(s) { s.slash = Slash {}; return }
     let caret = s.note.selected.caret
     let .Some(start) = mention_before(s.note.doc.text(), caret) else { s.slash = Slash {}; return }
     for r in s.note.references {
@@ -113,9 +114,9 @@ priv fn find_mention_session(s: State, sid: str) -> Option<agent.Session> {
 
 // Absolute paths are never file choices. Binding the visible source snapshot
 // to the click also prevents a list refresh from redirecting it to a new branch.
-priv fn session_choice_key(c: agent.Session) -> str {
+priv fn session_choice_key(c: agent.Session, cycle: u64 = 0) -> str {
     let identity: Vec<str> = [c.id.clone(), c.generation.clone(), c.branch.clone(), c.title.clone()]
-    "/session/${std.json.encode(identity)}"
+    "/session/$cycle/${std.json.encode(identity)}"
 }
 
 priv fn score_session_mention(c: agent.Session, query: str) -> u64 {
@@ -131,7 +132,7 @@ priv fn score_session_mention(c: agent.Session, query: str) -> u64 {
 }
 
 priv fn matching_session_mentions(s: State, query: str) -> Vec<Completion> {
-    if s.note.references.len() >= agent.MAX_SEND_REFERENCES { return [] }
+    if !references_enabled(s) || s.note.references.len() >= agent.MAX_SEND_REFERENCES { return [] }
     let seen = Map.new<str, bool>()
     for item in s.note.references { seen.insert(item.target_sid.clone(), true) }
     let hits = Vec.new<(u64, u64, Completion)>()
@@ -146,7 +147,7 @@ priv fn matching_session_mentions(s: State, query: str) -> Vec<Completion> {
             let context = if c.folder.is_empty() { "纯聊天" } else { project_title_for(s, c.folder) }
             if c.branch != "main" { context.push(" · ${c.branch}") }
             hits.push((rank, c.updated, Completion {
-                name: session_choice_key(c), source_id: c.id.clone()
+                name: session_choice_key(c, s.reference_cycle), source_id: c.id.clone()
                 label: token[1..token.len()].clone()
                 kind: "会话"
                 shortcut: visible_name(context)
@@ -180,14 +181,17 @@ priv fn matching_session_mentions(s: State, query: str) -> Vec<Completion> {
 priv fn set_mention_rows(mut s: State, move files: Vec<Completion>) {
     let menu = s.slash
     let selected = if menu.moved && menu.index < menu.rows.len() { menu.rows[menu.index].name.clone() } else { "" }
+    // The end position means no keyboard choice. Keep it while a pending
+    // file lookup finishes, until an arrow key or pointer picks a new row.
+    let session_pick = menu.moved && (menu.index >= menu.rows.len() || !menu.rows[menu.index].source_id.is_empty())
     let at = std.num.min(2u64, files.len())
     for item in matching_session_mentions(s, menu.query) {
         files.insert(at, item.clone()) catch { std.NotFound {} => break }
         at += 1
     }
     s.slash.rows = move files
-    s.slash.index = 0
-    s.slash.moved = false
+    s.slash.index = if session_pick { s.slash.rows.len() } else { 0 }
+    s.slash.moved = session_pick
     if selected.is_empty() { return }
     for i in 0..s.slash.rows.len() {
         if s.slash.rows[i].name == selected {
@@ -240,7 +244,7 @@ priv fn pick_mention(mut s: State, path: str, mut cmds: ui.Cmds<Msg>) {
     let source = for row in s.slash.rows { if row.name == path { break row.source_id.clone() } } else { return }
     if !source.is_empty() {
         let .Some(target) = find_mention_session(s, source) else { return }
-        if session_choice_key(target) != path { return }
+        if !references_enabled(s) || session_choice_key(target, s.reference_cycle) != path { return }
         let old = s.note.selected
         s.note.selected = ui.doc.Selection { anchor: start, caret: end }
         if !insert_draft_reference(mut s, target) { s.note.selected = old; return }

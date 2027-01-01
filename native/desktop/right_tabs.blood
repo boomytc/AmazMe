@@ -98,6 +98,7 @@ priv fn toggle_right_pane(mut s: State) {
 }
 
 priv fn set_right_pane(mut s: State, tab: str) {
+    if tab == "questions" && !turn_destination(s) { return }
     if !right_pane_available(s, s.conversation.viewport) || composing(s.note) || composing_peer(s) { return }
     if showing_task(s) { close_composer_popovers(mut s) }
     if s.book.right_pane == tab { return }
@@ -184,6 +185,7 @@ priv fn right_switch(mut v: ui.View<Msg>, t: bloodlineui.Theme, open: bool) {
 priv fn right_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let tabs = visible_tabs(s)
     let selected = s.book.right_pane
+    if !turns_enabled(s) { tabs.items.retain(|key: str| -> bool { key != "questions" }) }
     if !tabs.items.contains(selected) { tabs.items.push(selected.clone()) }
     let count = tabs.items.len()
     let at = for i in 0..count { if tabs.items[i] == selected { break i } } else { 0u64 }

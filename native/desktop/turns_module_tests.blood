@@ -1,0 +1,101 @@
+namespace desktop
+
+test "session navigation module owns the shortcut, bookmarks and branch lookup without losing the draft" {
+    let id = "amazme.session-navigation"
+    for width in [600.0f32, 824.0, 1120.0] {
+        let s = turn_demo(width)
+        let .Some(place) = turn_y(s.conversation.feed, 109) else { assert false; return }
+        act(mut s, chat(.Scroll { y: place + 2.0, bottom: false }))
+        let scene = ui.Scene.open<Msg>(8192, width, 640.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let note = ui.key("root").child("body").child("composer").child("note")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, note)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Key { key: .Char { ch: 'o' }, mods: ui.Mods { cmd: true, shift: true } })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert current_turns(s) && scene.focused() == turn_field(s)
+        turn_results(mut s)
+        turn_act(mut s, .Mark { seq: 121 })
+        turn_act(mut s, .Locate { seq: 93 })
+        let .Some(stale) = s.turns.pending.clone() else { assert false; return }
+        let ticket = s.turns.ticket
+        let selected = s.note.selected
+        act(mut s, control(.ToggleExtension { id: id.clone() }))
+        assert !turn_destination(s) && !inline_turns(s) && !s.side_search.focused && !current_turns(s)
+        assert s.turns.pending.is_none() && s.turns.ticket == 0 && !visible_tabs(s).items.contains("questions")
+        assert s.book.right_pane.is_empty() && s.conversation.panel.is_empty()
+        let rev = s.revision
+        chat_received(mut s, stale, rev, agent.Reply { status: "offline" }, 3)
+        assert s.online && s.conversation.history.at == 0
+        act(mut s, turn_msg(ticket, .Mark { seq: 121 }))
+        act(mut s, .SetRightPane { tab: "questions" })
+        act(mut s, chat(.Panel { name: "questions" }))
+        assert s.book.right_pane.is_empty() && s.conversation.panel.is_empty()
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        ui.dispatch(mut scene, mut s, Msg.Tick)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == note
+        scene.input(mut s, .Key { key: .Char { ch: 'o' }, mods: ui.Mods { cmd: true, shift: true } })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert !showing_turns(s) && branch_marks(s.book) == [121u64]
+        assert s.note.doc.text() == "保留草稿" && s.note.selected == selected && s.book.outgoing.is_none()
+        assert !s.conversation.tail && aligned(s.conversation.scroll, place + 2.0)
+        for choice in side_choices(s) { assert choice.key != "questions" }
+        act(mut s, control(.ToggleExtension { id: id.clone() }))
+        turn_act(mut s, .Open)
+        assert current_turns(s) && s.turns.ticket != ticket && branch_marks(s.book) == [121u64]
+    }
+}
+
+test "session navigation module is disabled before restored tabs can read previews" {
+    let s = turn_demo()
+    act(mut s, .SetRightPane { tab: "overview" })
+    turn_act(mut s, .Open)
+    let saved = std.json.decode<Book>(std.json.encode(s.book))?
+    let restored = loaded_state(move saved, Options {})
+    restored.conversation.viewport = 1120.0
+    let rev = restored.revision
+    chat_received(mut restored, agent.Request { op: "config" }, rev, agent.Reply { status: "ok", configured: true }, 1)
+    install_chat(mut restored, agent.Reply { status: "ok", view: s.conversation.view.clone() })
+    let _ = sync_turns(mut restored)
+    assert restored.turns.pending.is_none()
+    let toggle = "amazme.session-navigation"
+    act(mut s, control(.ToggleExtension { id: toggle.clone() }))
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    assert req.op == "set_prefs" && req.expected == "extensions" && req.text.contains(toggle)
+    control_rpc_received(mut restored, agent.Request { op: "prefs", text: "extensions" },
+        agent.Reply { status: "ok", content: req.text.clone() })
+    assert !turn_destination(restored) && restored.book.right_pane.is_empty()
+    assert visible_tabs(restored).items == ["overview"] && visible_tabs(restored).active == "overview"
+    assert !sync_turns(mut restored) && restored.turns.pending.is_none()
+    act(mut restored, .ToggleRightPane)
+    assert restored.book.right_pane == "overview"
+}
+
+test "session navigation module is listed by default and hidden shortcuts do not advertise disabled actions" {
+    let id = "amazme.session-navigation"
+    let listed = for item in providers.builtin_extensions() {
+        if item.id == id { break item.toggleable && item.default_enabled && item.category == "sessions" }
+    } else { false }
+    assert listed
+    let s = turn_demo()
+    act(mut s, control(.OpenShortcutsSettings))
+    s.controls.shortcuts_query = "问答"
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(8192, 1120.0, 640.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let initial = scene.a11y.curr.name_bytes()
+    assert std.bytes.find(initial, 0, initial.len(), std.bytes.of_str("浏览问答")) < initial.len()
+    act(mut s, control(.ToggleExtension { id: id.clone() }))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let hidden = scene.a11y.curr.name_bytes()
+    assert std.bytes.find(hidden, 0, hidden.len(), std.bytes.of_str("浏览问答")) == hidden.len()
+    assert std.bytes.find(hidden, 0, hidden.len(), std.bytes.of_str("切换书签")) == hidden.len()
+}
