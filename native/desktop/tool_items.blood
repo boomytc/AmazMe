@@ -247,15 +247,15 @@ priv fn tool_status_ink(status: ToolStatus, t: bloodlineui.Theme) -> u32 {
     }
 }
 
-priv fn tool_status_pill(mut v: ui.View<Msg>, ink: u32, text: str, dark: bool) {
+priv fn tool_status_pill(mut v: ui.View<Msg>, ink: u32, text: str, t: bloodlineui.Theme) {
     v.row("status-pill", ui.Box { w: .Hug, h: .Fixed { pt: 19.0 }, gap: 4.0, align: .Center,
         pad: ui.Insets.xy(7.0, 0.0), style: v.style(ui.Style {
-            radius: 999.0, bg: .Some(ui.Color.from_rgb(ink, if dark { 0.16 } else { 0.10 }))
+            radius: 999.0, bg: .Some(ui.Color.from_rgb(ink, if t.dark { 0.16 } else { 0.10 }))
         }) }) { mut v =>
-        dot(mut v, ink)
+        dot(mut v, if t.dark { status_tint(t, ink) } else { ink })
         v.text_box("state", text, .Hug, .Hug, v.style(ui.Style {
             font: ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM }
-            color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+            color: .Some(bloodlineui.color(status_caption(t, ink, true))), text_trim: .Cap
         }))
         v.decorative()
     }
@@ -290,7 +290,7 @@ priv fn tool_group_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodline
                 color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
             }))
             v.decorative()
-            tool_status_pill(mut v, tool_status_ink(status, t), state_label, t.dark)
+            tool_status_pill(mut v, tool_status_ink(status, t), state_label, t)
             icons.icon(mut v, "arrow", if open { .ChevronDown } else { .ChevronRight }, 13.5, t.muted)
         }
         let target = if open { expanded.clone() } else { row.key.clone() }
@@ -335,7 +335,7 @@ priv fn tool_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.The
                 }))
                 v.decorative()
             }
-            tool_status_pill(mut v, tool_status_ink(status, t), state_label, t.dark)
+            tool_status_pill(mut v, tool_status_ink(status, t), state_label, t)
             icons.icon(mut v, "arrow", if open { .ChevronDown } else { .ChevronRight }, 13.5, t.muted)
         }
         if open && is_child {

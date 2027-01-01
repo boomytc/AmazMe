@@ -1821,7 +1821,7 @@ priv fn review(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Ses
     }
     v.row("decision", ui.Box { gap: 10.0, align: .Center }) { mut v =>
         if unknown {
-            line(mut v, "hint", "记录结果后才能继续。", t.warning, 13.0, true)
+            line(mut v, "hint", "记录结果后才能继续。", status_caption(t, t.warning), 13.0, true)
             bloodlineui.action(mut v, "resolve", "填写核实结果", t, bloodlineui.Action { disabled }, chat(.Intent { name: "resolve" }))
             review_no_repeat(mut v)
         } else {

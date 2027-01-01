@@ -1,0 +1,118 @@
+namespace desktop
+
+priv fn caption_style(scene: ui.Scene<Msg>, id: ui.Id) -> ui.Style {
+    let d = scene.slab.v.decl
+    let .Some(i) = d.find(id) else { assert false; return ui.Style {} }
+    d.styles[d.style[i.to_u64()].to_u64()]
+}
+
+// The renderer composites linear colors. Use the actual row and badge
+// opacities, including pointer states, rather than the flat theme surface.
+priv fn over_luminance(c: ui.Color, base: f64) -> f64 {
+    let y = 0.2126 * c.r.to_f64() + 0.7152 * c.g.to_f64() + 0.0722 * c.b.to_f64()
+    base + (y - base) * c.a.to_f64()
+}
+
+priv fn caption_readable(scene: ui.Scene<Msg>, id: ui.Id, base: f64) -> bool {
+    let .Some(fg) = caption_style(scene, id).color else { return false }
+    let ink = over_luminance(fg, base)
+    (std.f64.max(ink, base) + 0.05) / (std.f64.min(ink, base) + 0.05) >= 4.5
+}
+
+test "tool captions stay legible on tinted rows at rest, hovered and pressed" {
+    let s = grouped_tools([agent.Call { id: "x", name: "edit", arguments: "{}" }], [])
+    let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let row = ui.key("root").child("body").child("dialogue").child("row:0").child("toggle")
+    let pill = row.child("status-pill")
+    let states: [ToolStatus; 5] = [.NeedsReview, .Settled(.Succeeded), .Settled(.Failed), .Running, .Settled(.Cancelled)]
+    for name in BUILTIN_PALETTES {
+        s.theme_studio.palette = name.clone()
+        for dark in [false, true] {
+            s.book.dark = dark
+            let panel = icon_luminance(theme_for(s).panel)
+            for status in states {
+                s.conversation.feed.rows[0].tool_status = status
+                scene.invalidate()
+                let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+                let card = caption_style(scene, row)
+                let .Some(fill) = caption_style(scene, pill).bg else { assert false; return }
+                for layer in [card.bg, card.hover_bg, card.pressed_bg] {
+                    let .Some(bg) = layer else { assert false; return }
+                    assert caption_readable(scene, pill.child("state"), over_luminance(fill, over_luminance(bg, panel)))
+                }
+            }
+        }
+    }
+}
+
+test "pending activity, verification guidance and stale editor warnings retain normal text contrast" {
+    let p = review_example()
+    let c = agent.Session { id: "s", folder: "/demo", phase: "unknown", seq: 2, run: "r", pending: .Some(p.clone()) }
+    let body = ui.key("root").child("body")
+    let status = body.child("status")
+    let file = ui.key("root").child("file-edit").child("actions")
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    for name in BUILTIN_PALETTES {
+        for dark in [false, true] {
+            let s = seeded_chat(c.clone())
+            s.theme_studio.palette = name.clone()
+            s.book.dark = dark
+            let panel = icon_luminance(theme_for(s).panel)
+            scene.invalidate()
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            let .Some(bg) = caption_style(scene, status).bg else { assert false; return }
+            assert caption_readable(scene, status.child("activity").child("phase"), over_luminance(bg, panel))
+            act(mut s, inspect_call(c, p))
+            scene.invalidate()
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            assert caption_readable(scene, body.child("decision").child("hint"), panel)
+            let editor = read_buffer("original")
+            editor.theme_studio.palette = name.clone()
+            editor.book.dark = dark
+            let epoch = begin_edit(mut editor)
+            editor.inspector.preview.version = "new"
+            scene.invalidate()
+            let _ = scene.step_outline(editor, mut sh, ui.OutlineText {})
+            assert caption_readable(scene, file.child("info"), panel)
+            act(mut editor, file_action(epoch, .Discard))
+            scene.invalidate()
+            let _ = scene.step_outline(editor, mut sh, ui.OutlineText {})
+            assert caption_readable(scene, file.child("confirm"), panel)
+        }
+    }
+}
+
+test "active and verified title badges keep their caption contrast on the navigation bar" {
+    let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let badge = ui.key("root").child("body").child("header").child("activity")
+    for phase in ["generating", "done"] {
+        let s = seeded_chat(agent.Session { id: "s", folder: "/demo", run: "r", seq: 2,
+            phase: phase.clone(), verified: phase == "done" })
+        for name in BUILTIN_PALETTES {
+            s.theme_studio.palette = name.clone()
+            for dark in [false, true] {
+                s.book.dark = dark
+                let t = theme_for(s)
+                let bar = over_luminance(main_nav_bar_color(s, t), icon_luminance(t.panel))
+                scene.invalidate()
+                let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+                let style = caption_style(scene, badge)
+                let .Some(bg) = style.bg else { assert false; return }
+                assert caption_readable(scene, badge.child("phase"), over_luminance(bg, bar))
+                if phase == "done" {
+                    let .Some(over) = style.hover_bg else { assert false; return }
+                    assert caption_readable(scene, badge.child("phase"), over_luminance(over, bar))
+                }
+            }
+        }
+    }
+}

@@ -109,7 +109,7 @@ priv fn file_page(s: State, b: FileBuffer, mut v: ui.View<Msg>, t: bloodlineui.T
         }) }) { mut v => buffer_field(b, mut v, t) }
         v.row("actions", ui.Box { align: .Center, gap: 10.0, h: .Fixed { pt: 46.0 } }) { mut v =>
             if b.confirm {
-                line(mut v, "confirm", "放弃本机草稿？原文件会保留。", t.warning, 14.0, true)
+                line(mut v, "confirm", "放弃本机草稿？原文件会保留。", status_caption(t, t.warning), 14.0, true)
                 bloodlineui.action(mut v, "keep", "保留草稿", t, bloodlineui.Action {}, file_action(epoch, .Keep))
                 bloodlineui.action(mut v, "confirm-discard", "确认放弃", t, bloodlineui.Action { disabled: waiting }, file_action(epoch, .Confirm))
             } else {
@@ -117,7 +117,7 @@ priv fn file_page(s: State, b: FileBuffer, mut v: ui.View<Msg>, t: bloodlineui.T
                 let line_number = 1u64
                 for byte in std.bytes.of_str(b.field.doc.text())[0..b.field.selected.caret] { if byte == 10 { line_number += 1 } }
                 let detail = if warning.is_empty() { "第 $line_number 行  ·  ${bytes.len()} 字节  ·  $ending" } else { warning.clone() }
-                line(mut v, "info", detail, if warning.is_empty() { t.muted } else { t.warning }, 13.0, false)
+                line(mut v, "info", detail, if warning.is_empty() { t.muted } else { status_caption(t, t.warning) }, 13.0, false)
                 bloodlineui.action(mut v, "forget", "放弃修改", t, bloodlineui.Action { disabled: waiting || !changed, kind: .Ghost },
                     file_action(epoch, .Discard))
                 bloodlineui.action(mut v, "preview", "预览修改", t, bloodlineui.Action { kind: .Primary, disabled: !can_send },

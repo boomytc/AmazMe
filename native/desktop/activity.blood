@@ -1,5 +1,20 @@
 namespace desktop
 
+// Move the semantic ink one fifth toward body text in sRGB. Keep the
+// original color for translucent fills and for the surrounding theme.
+priv fn status_tint(t: bloodlineui.Theme, ink: u32) -> u32 {
+    let rgb = 0u32
+    for unit in [65536u32, 256u32, 1u32] {
+        rgb += (4 * (ink / unit % 256) + (t.text / unit % 256) + 2) / 5 * unit
+    }
+    rgb
+}
+
+priv fn status_caption(t: bloodlineui.Theme, ink: u32, filled: bool = false) -> u32 {
+    if t.dark { return if filled { t.text } else { ink } }
+    if filled || ink == t.warning { status_tint(t, ink) } else { ink }
+}
+
 priv fn live_activity(c: agent.Session) -> bool {
     agent.active(c) && !agent.is_paused(c) && c.pause_id.is_empty() &&
         c.phase != "approval" && c.phase != "question"
@@ -24,6 +39,7 @@ priv fn phase_label(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agen
         else if thinking { thinking_accent(t) }
         else if c.phase == "question" { t.accent }
         else { chat_ink(c, t) }
+    let filled = verified || running_live || (needs_status(s, c) && ink != t.warning)
     let style = if verified {
         v.style(ui.Style {
             bg: .Some(ui.Color.from_rgb(t.success, if t.dark { 0.15 } else { 0.10 }))
@@ -49,7 +65,7 @@ priv fn phase_label(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agen
         else { dot(mut v, ink) }
         v.text_box("phase", title, .Hug, .Hug, v.style(ui.Style {
             font: ui.Font { size_pt: 12.0, face: if verified || running_live { ui.FACE_MEDIUM } else { ui.FACE_REGULAR } }
-            color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+            color: .Some(bloodlineui.color(status_caption(t, ink, filled))), text_trim: .Cap
         }))
         v.describe_live_polite()
     }
