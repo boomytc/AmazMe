@@ -1,0 +1,137 @@
+namespace desktop
+
+priv fn sent_album_state(width: f32) -> State {
+    let s = seeded_chat(agent.Session { id: "album", folder: "/demo", phase: "done", seq: 4 })
+    s.conversation.viewport = width
+    s.conversation.viewport_h = 520.0
+    s.conversation.messages = [
+        agent.Message { role: "user", text: "比较两张图", seq: 3, images: [draft_image_fixture("a"), draft_image_fixture("b")] }
+    ]
+    act(mut s, .Typed { value: "下一条" })
+    assert add_draft_image(mut s, draft_image_fixture("c"))
+    rebuild_feed(mut s, width)
+    s
+}
+
+test "sent images stay with their question and open read-only without disturbing the next draft" {
+    for width in [600.0f32, 1120.0] {
+        let s = sent_album_state(width)
+        let saved = std.json.encode(s.book)
+        let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let root = ui.key("root").child("body").child("dialogue")
+        let strip = root.child("images:3")
+        let first = strip.child("photo:0")
+        let second = strip.child("photo:1")
+        let bubble = root.child("row:1").child("bubble")
+        assert scene.rect_of(first).is_some() && scene.rect_of(second).is_some()
+        assert box(scene, first).x + box(scene, first).w < box(scene, second).x
+        assert aligned(box(scene, second).x + box(scene, second).w, box(scene, bubble).x + box(scene, bubble).w)
+        assert box(scene, strip).y + box(scene, strip).h <= box(scene, bubble).y + 0.1
+        click(mut scene, mut s, second)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert showing_gallery(s) && s.media_preview.lightbox_index == .Some(1)
+        assert scene.rect_of(gallery_id().child("foot").child("remove")).is_none()
+        let .Some(.Preview { item, large }) = next_preview(s.media_preview) else { assert false; return }
+        assert large && item == draft_image_fixture("b")
+        act(mut s, picture(s.media_preview, .Remove { hash: draft_image_fixture("c").hash }))
+        scene.input(mut s, .Key { key: .Right })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.media_preview.lightbox_index == .Some(0)
+        scene.input(mut s, .Key { key: .Escape })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert !showing_gallery(s) && scene.focused() == second
+        assert s.note.doc.text() == "下一条" && s.media_preview.items == [draft_image_fixture("c")]
+        assert std.json.encode(s.book) == saved && s.conversation.plan.is_none()
+    }
+}
+
+test "only nearby conversation thumbnails survive scrolling, and late history pixels cannot enter the next session" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, ui.WindowHost } {
+        std.test.with_temp_dir("am-sent-photos") { tmp =>
+            let home = pixel_instance(tmp)?
+            let pixels = image.png_encode(numbered_pixels())?
+            let image = prepare_image_bytes(home, pixels.view_of(), [])
+            let .Some(item) = image.item else { assert false; return }
+            let s = seeded_chat(agent.Session { id: "gallery", folder: "/demo", phase: "done", seq: 20 })
+            s.conversation.viewport = 600.0
+            s.conversation.viewport_h = 520.0
+            s.conversation.messages.push(agent.Message { seq: 1, role: "user", text: "第一张", images: [item.clone()] })
+            for seq in 2..20 { s.conversation.messages.push(agent.Message { seq, role: "user", text: "填充消息" }) }
+            s.conversation.messages.push(agent.Message { seq: 20, role: "user", text: "最近一张", images: [draft_image_fixture("b")] })
+            rebuild_feed(mut s, 600.0)
+            s.conversation.tail = false
+            s.conversation.scroll = 0.0
+            let win = ui.Window.open(600.0, 520.0, "Read", .Light, .Headless { scale: .Scale1x })
+            defer win.close()
+            let top = collect_sent_thumbs(s)
+            assert top.len() == 1 && top[0] == item
+            s.media_preview.visible_sent = move top
+            let .Some(job) = take_image_job(mut s) else { assert false; return }
+            receive_image(mut s, mut win, perform_image_job(home, move job))
+            assert image_texture(s.media_preview, item.hash, false) is .Some(tex) && !tex.id.is_none()
+            s.conversation.tail = true
+            let end = collect_sent_thumbs(s)
+            assert end.len() == 1 && end[0] == draft_image_fixture("b")
+            s.media_preview.visible_sent = move end
+            retire_textures(mut s.media_preview, mut win)
+            assert s.media_preview.work.textures.is_empty()
+            let .Some(late) = take_image_job(mut s) else { assert false; return }
+            navigate(mut s, "other", "/demo")
+            receive_image(mut s, mut win, perform_image_job(home, move late))
+            assert s.media_preview.work.textures.is_empty() && s.media_preview.visible_sent.is_empty()
+            assert s.media_preview.items.is_empty() && !showing_gallery(s) && s.conversation.plan.is_none()
+        }?
+    }
+}
+
+test "a large album exposes a bounded strip and resolves overflow against the original message" {
+    let s = sent_album_state(1120.0)
+    for value in ["d", "e", "f", "1", "2", "3", "4", "5", "6", "7"] {
+        s.conversation.messages[0].images.push(draft_image_fixture(value))
+    }
+    s.book.right_pane = "activity"
+    rebuild_feed(mut s, 1120.0)
+    let seen = collect_sent_thumbs(s)
+    assert seen.len() > 0 && seen.len() <= 3
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let row = ui.key("root").child("body").child("dialogue").child("images:3")
+    let overflow = row.child("photo:${seen.len()}")
+    let more = 12 - seen.len()
+    // Access.speak preserves ASCII bytes only.
+    assert scene.a11y.speak(overflow).contains(" $more ")
+    assert box(scene, row.child("photo:0")).x >= box(scene, row).x
+    click(mut scene, mut s, overflow)
+    assert showing_gallery(s) && s.media_preview.lightbox_index == .Some(seen.len())
+    let old = SentTarget { session: s.book.session.clone(), branch: s.book.branch.clone(), visit: s.revision,
+        seq: 3, index: 0, hash: draft_image_fixture("a").hash, origin: overflow }
+    act(mut s, picture(s.media_preview, .Close))
+    s.revision += 1
+    act(mut s, picture(s.media_preview, .Sent { target: old.clone() }))
+    assert !showing_gallery(s) && s.media_preview.album.is_none()
+    old.visit = s.revision
+    old.branch = "changed"
+    act(mut s, picture(s.media_preview, .Sent { target: old }))
+    assert !showing_gallery(s) && s.media_preview.album.is_none()
+}
+
+test "an unavailable historical photo never blocks the next draft image or reopens a removed album" {
+    let s = sent_album_state(600.0)
+    let visible = collect_sent_thumbs(s)
+    s.media_preview.visible_sent = move visible
+    let before = image_send_error(s)
+    s.media_preview.work.textures.push(MediaTexture { hash: draft_image_fixture("a").hash, error: "旧图缺失" })
+    assert image_send_error(s) == before
+    s.conversation.messages.clear()
+    let target = SentTarget { session: s.book.session.clone(), branch: s.book.branch.clone(), visit: s.revision,
+        seq: 3, index: 0, hash: draft_image_fixture("a").hash, origin: ui.Id.none() }
+    act(mut s, picture(s.media_preview, .Sent { target }))
+    assert !showing_gallery(s) && s.media_preview.album.is_none()
+}

@@ -1,0 +1,106 @@
+namespace desktop
+
+// The transcript stores row positions, never pixels. Load thumbnails only
+// for the visible messages and one row on either side of the viewport.
+@derive(Copy)
+priv struct SentStrip {
+    y: f32
+    index: u64
+    seq: u64
+}
+
+priv struct SentAlbum {
+    items: Vec<agent.ImageAttachment>
+    origin: ui.Id
+}
+
+priv struct SentTarget {
+    session: str
+    branch: str
+    visit: u64
+    seq: u64
+    index: u64
+    hash: str
+    origin: ui.Id
+}
+
+priv fn gallery_items(media: MediaPreviewState) -> view Vec<agent.ImageAttachment> from { media } {
+    if media.album is .Some(album) { return album.items }
+    media.items
+}
+
+priv fn sent_capacity(width: f32) -> u64 {
+    let fit = ((bubble_limit(width) + THUMB_GAP) / (THUMB_WIDTH + THUMB_GAP)).to_u64()
+    std.num.max(2u64, std.num.min(4u64, fit))
+}
+
+priv fn sent_thumbnails(count: u64, width: f32) -> u64 {
+    let capacity = sent_capacity(width)
+    if count <= capacity { count } else { capacity - 1 }
+}
+
+priv fn reading_sent_images(s: State) -> bool {
+    conversation_page(s) && !(s.nav && s.conversation.viewport < BREAKPOINT) &&
+        s.conversation.view is .Some(c) && c.id == s.book.session && c.branch == s.book.branch
+}
+
+priv fn collect_sent_thumbs(s: State) -> Vec<agent.ImageAttachment> {
+    let out = Vec.new<agent.ImageAttachment>()
+    let c = s.conversation
+    if c.feed.photos.is_empty() || !reading_sent_images(s) { return move out }
+    let width = content_width_for(s, c.viewport)
+    let height = transcript_height(s, c.viewport_h, c.viewport)
+    let last = std.f32.max(0.0, c.feed.total - height)
+    let offset = if c.tail { last } else { std.f32.min(c.scroll, last) }
+    for row in c.feed.photos {
+        if row.y > offset + height + MEDIA_HEIGHT { break }
+        if row.y + MEDIA_HEIGHT * 2.0 < offset || row.index >= c.messages.len() { continue }
+        let m = c.messages[row.index]
+        if m.seq != row.seq || m.role != "user" { continue }
+        for i in 0..sent_thumbnails(m.images.len(), width) { out.push(m.images[i].clone()) }
+    }
+    move out
+}
+
+priv fn open_sent_image(mut s: State, target: SentTarget) {
+    if target.visit != s.revision || target.session != s.book.session || target.branch != s.book.branch ||
+        !reading_sent_images(s) || composing(s.note) || s.media_preview.lightbox_index.is_some() { return }
+    for m in s.conversation.messages {
+        if m.seq != target.seq || m.role != "user" || target.index >= m.images.len() ||
+            m.images[target.index].hash != target.hash { continue }
+        s.media_preview.album = .Some(SentAlbum { items: m.images.clone(), origin: target.origin })
+        close_composer_popovers(mut s)
+        s.focus_on_open = false
+        s.note.clip = .None
+        open_lightbox(mut s.media_preview, target.index)
+        return
+    }
+}
+
+priv fn sent_image_row(s: State, mut v: ui.View<Msg>, row: Segment, t: bloodlineui.Theme, width: f32) {
+    let key = "images:${row.origin}"
+    if row.seq >= s.conversation.messages.len() || s.conversation.messages[row.seq].seq != row.origin {
+        v.spacer(key, .Fill, .Fixed { pt: row.height })
+        return
+    }
+    let items = s.conversation.messages[row.seq].images
+    let shown = sent_thumbnails(items.len(), width)
+    let slots = std.num.min(items.len(), sent_capacity(width))
+    v.row(key, ui.Box {
+        h: .Fixed { pt: row.height }, gap: THUMB_GAP, pad: ui.Insets { right: MESSAGE_INSET, bottom: 6.0 }
+    }) { mut v =>
+        v.spacer("space", .Fill, .Hug)
+        for i in 0..slots {
+            let item = items[i]
+            let tile = "photo:$i"
+            let owner = v.scope_id().child(tile)
+            let open = picture(s.media_preview, .Sent { target: SentTarget {
+                session: s.book.session.clone(), branch: s.book.branch.clone(), visit: s.revision
+                seq: row.origin, index: i, hash: item.hash.clone(), origin: owner
+            } })
+            let overflow = if i < shown { 0u64 } else { items.len() - i }
+            thumbnail_button(s.media_preview, item, tile, if overflow > 0 { "其余 $overflow 张图片" }
+                else { "已发送的图片 ${i + 1}，共 ${items.len()} 张" }, move open, overflow, mut v, t)
+        }
+    }
+}

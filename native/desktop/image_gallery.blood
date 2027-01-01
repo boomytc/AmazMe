@@ -47,12 +47,13 @@ priv fn gallery_viewer(media: MediaPreviewState, item: agent.ImageAttachment, si
 priv fn gallery_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let media = s.media_preview
     let .Some(i) = media.lightbox_index else { return }
-    if i >= media.items.len() { return }
-    let item = media.items[i]
+    let items = gallery_items(media)
+    if i >= items.len() { return }
+    let item = items[i]
     let width = std.f32.min(1460.0, v.width() - 56.0)
     let height = std.f32.min(1040.0, v.height() - 74.0)
     let size = ui.Size { w: width - 24.0, h: height - 102.0 }
-    let multiple = media.items.len() > 1
+    let multiple = items.len() > 1
     let button = bloodlineui.Action { kind: .Ghost, height: 30.0 }
     let close = picture(media, .Close)
     let prior = picture(media, .Step { delta: -1 })
@@ -86,7 +87,7 @@ priv fn gallery_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     if multiple {
                         icon_button(mut v, "prior", .ChevronLeft, "上一张", t, button, move prior, "←")
                     }
-                    bloodlineui.text(mut v, "index", "图片 ${i + 1} / ${media.items.len()}", t, bloodlineui.Text { size: 13.0, strong: true })
+                    bloodlineui.text(mut v, "index", "图片 ${i + 1} / ${items.len()}", t, bloodlineui.Text { size: 13.0, strong: true })
                     v.describe_heading()
                     if multiple { icon_button(mut v, "next", .ChevronRight, "下一张", t, button, move next, "→") }
                     v.spacer("flex", .Fill, .Hug)
@@ -107,7 +108,9 @@ priv fn gallery_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     if media.zoom_pct > 100 {
                         bloodlineui.text(mut v, "pan", "拖动查看", t, bloodlineui.Text { size: 12.0, muted: true })
                     }
-                    icon_pill(mut v, "remove", .Trash, "从草稿移除", t, button, picture(media, .Remove { hash: item.hash.clone() }))
+                    if media.album.is_none() {
+                        icon_pill(mut v, "remove", .Trash, "从草稿移除", t, button, picture(media, .Remove { hash: item.hash.clone() }))
+                    }
                 }
             }
         }

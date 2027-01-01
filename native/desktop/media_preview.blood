@@ -9,6 +9,8 @@ priv struct MediaPreviewState {
     origin_x: f32 = 0.0
     origin_y: f32 = 0.0
     items: Vec<agent.ImageAttachment> = []
+    visible_sent: Vec<agent.ImageAttachment> = []
+    album: Option<SentAlbum> = .None
     lightbox_index: Option<u64> = .None
     zoom_pct: u64 = 100
     picking_image: bool = false
@@ -51,13 +53,14 @@ priv fn reset_viewport(mut media: MediaPreviewState) {
 priv fn close_gallery(mut media: MediaPreviewState) {
     media.revision += 1
     media.lightbox_index = .None
+    media.album = .None
     reset_viewport(mut media)
 }
 
 priv fn open_lightbox(mut media: MediaPreviewState, index: u64) {
-    if index < media.items.len() {
+    if index < gallery_items(media).len() {
         media.revision += 1
-        media.first = index
+        if media.album.is_none() { media.first = index }
         media.lightbox_index = .Some(index)
         reset_viewport(mut media)
     }
@@ -83,6 +86,7 @@ priv const THUMB_GAP: f32 = 8.0
 
 priv enum PictureAction {
     Open { hash: str }
+    Sent { target: SentTarget }
     Remove { hash: str }
     Page { first: u64 }
     Close, Cancel, Fit, BeginPan
@@ -96,14 +100,17 @@ priv fn picture(media: MediaPreviewState, move action: PictureAction) -> Msg {
 }
 
 priv fn showing_gallery(s: State) -> bool {
-    s.media_preview.lightbox_index is .Some(i) && i < s.media_preview.items.len() &&
+    s.media_preview.lightbox_index is .Some(i) && i < gallery_items(s.media_preview).len() &&
         !s.safety.closing && !connection_alert(s) && s.confirm.is_none() && s.creation.is_none() &&
-        !has_plugin_dialog(s) && s.buffer.is_none() && s.book.intent == "send" && s.book.chat
+        !has_plugin_dialog(s) && s.buffer.is_none() && s.book.chat && (s.book.intent == "send" || s.media_preview.album.is_some())
 }
 
 priv fn picture_action(mut s: State, revision: u64, action: PictureAction) {
-    if revision != s.media_preview.revision || !s.book.chat || s.book.intent != "send" { return }
+    if revision != s.media_preview.revision || !s.book.chat { return }
+    if action is .Sent { target } { open_sent_image(mut s, target); return }
+    if s.book.intent != "send" && s.media_preview.album.is_none() { return }
     if action is .Remove { hash } {
+        if s.media_preview.album.is_some() { return }
         let open = showing_gallery(s)
         remove_draft_image(mut s, hash)
         if open && !showing_gallery(s) { s.focus_on_open = true }
@@ -131,13 +138,13 @@ priv fn picture_action(mut s: State, revision: u64, action: PictureAction) {
     }
     match action {
         .Close => {
+            s.focus_on_open = s.media_preview.album.is_none()
             close_gallery(mut s.media_preview)
-            s.focus_on_open = true
         }
         .Fit => reset_viewport(mut s.media_preview)
         .Zoom { delta } => step_lightbox_zoom(mut s.media_preview, delta)
         .Step { delta } => if s.media_preview.lightbox_index is .Some(cur) {
-            let n = s.media_preview.items.len().to_i64()
+            let n = gallery_items(s.media_preview).len().to_i64()
             let to = (cur.to_i64() + delta + n) % n
             open_lightbox(mut s.media_preview, to.to_u64())
         }
@@ -168,33 +175,41 @@ priv fn media_capacity(width: f32) -> u64 {
     std.num.max(1u64, (std.f32.max(0.0, width - 164.0) / (THUMB_WIDTH + THUMB_GAP)).to_u64())
 }
 
+priv fn thumbnail_button(media: MediaPreviewState, item: agent.ImageAttachment, key: str, name: str,
+    move open: Msg, overflow: u64, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let owner = v.scope_id().child(key)
+    let description = if overflow > 0 { "打开预览，使用方向键翻页" }
+        else { "${item.width} × ${item.height} · ${media_size_label(item.bytes)}" }
+    v.row(key, ui.Box {
+        w: .Fixed { pt: THUMB_WIDTH }, h: .Fixed { pt: MEDIA_HEIGHT - 6.0 }, align: .Center, justify: .Center
+        style: v.style(ui.Style {
+            radius: 10.0, clip_children: true, focus_for: owner, border_w: 1.0
+            bg: .Some(ui.Color.from_rgb(t.text, 0.04)), hover_bg: .Some(glass_hover_bg(t))
+            border: .Some(glass_hairline(t)), hover_border: .Some(glass_accent_border(t))
+        })
+    }) { mut v =>
+        if overflow > 0 {
+            bloodlineui.text(mut v, "more", "+$overflow", t, bloodlineui.Text { strong: true, size: 15.0 })
+        } else if image_texture(media, item.hash, false) is .Some(tex) {
+            if !tex.id.is_none() {
+                let fit = fit_image(item, ui.Size { w: THUMB_WIDTH - 2.0, h: MEDIA_HEIGHT - 8.0 })
+                v.image("pixels", fit, tex.id)
+                v.describe_image(name)
+            } else { icons.icon(mut v, "error", .AlertTriangle, 18.0, t.warning) }
+        } else { icons.icon(mut v, "wait", .Clock, 16.0, t.muted) }
+    }
+    v.on_click(move open)
+    v.describe_label(if overflow > 0 { "查看$name" } else { "预览$name" })
+    v.describe(0u8, description)
+    hint_target(mut v, owner, "$name · $description", "")
+}
+
 priv fn media_thumbnail(media: MediaPreviewState, index: u64, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let item = media.items[index]
     let name = "图片 ${index + 1}"
-    let description = "${item.width} × ${item.height} · ${media_size_label(item.bytes)}"
     let key = "thumb:${item.hash}"
-    let owner = v.scope_id().child(key).child("open")
     v.stack(key, ui.Box { w: .Fixed { pt: THUMB_WIDTH }, h: .Fixed { pt: MEDIA_HEIGHT - 6.0 } }) { mut v =>
-        v.row("open", ui.Box {
-            w: .Fill, h: .Fill, align: .Center, justify: .Center
-            style: v.style(ui.Style {
-                radius: 10.0, clip_children: true, focus_for: owner, border_w: 1.0
-                bg: .Some(ui.Color.from_rgb(t.text, 0.04)), hover_bg: .Some(glass_hover_bg(t))
-                border: .Some(glass_hairline(t)), hover_border: .Some(glass_accent_border(t))
-            })
-        }) { mut v =>
-            if image_texture(media, item.hash, false) is .Some(tex) {
-                if !tex.id.is_none() {
-                    let fit = fit_image(item, ui.Size { w: THUMB_WIDTH - 2.0, h: MEDIA_HEIGHT - 8.0 })
-                    v.image("pixels", fit, tex.id)
-                    v.describe_image(name)
-                } else { icons.icon(mut v, "error", .AlertTriangle, 18.0, t.warning) }
-            } else { icons.icon(mut v, "wait", .Clock, 16.0, t.muted) }
-        }
-        v.on_click(picture(media, .Open { hash: item.hash.clone() }))
-        v.describe_label("预览$name")
-        v.describe(0u8, description)
-        hint_target(mut v, owner, "$name · $description", "")
+        thumbnail_button(media, item, "open", name, picture(media, .Open { hash: item.hash.clone() }), 0, mut v, t)
         v.row("corner", ui.Box {
             w: .Fill, h: .Fill, align: .Start, justify: .End, pad: ui.Insets.all(2.0)
             style: v.style(ui.Style { blocks_input: false })

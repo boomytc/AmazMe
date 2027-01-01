@@ -115,9 +115,11 @@ priv fn image_texture(media: MediaPreviewState, hash: str, large: bool) -> Optio
 
 priv fn wants_image(media: MediaPreviewState, hash: str, large: bool) -> bool {
     if large {
-        return media.lightbox_index is .Some(i) && i < media.items.len() && media.items[i].hash == hash
+        let items = gallery_items(media)
+        return media.lightbox_index is .Some(i) && i < items.len() && items[i].hash == hash
     }
     for item in media.items { if item.hash == hash { return true } }
+    for item in media.visible_sent { if item.hash == hash { return true } }
     false
 }
 
@@ -173,12 +175,15 @@ priv fn receive_image(mut s: State, mut win: ui.Window, move completed: ImageRes
 }
 
 priv fn next_preview(media: MediaPreviewState) -> Option<ImageJob> {
-    if media.lightbox_index is .Some(i) && i < media.items.len() {
-        let current = media.items[i]
+    let gallery = gallery_items(media)
+    if media.lightbox_index is .Some(i) && i < gallery.len() {
+        let current = gallery[i]
         if image_texture(media, current.hash, true).is_none() { return .Some(.Preview { item: current.clone(), large: true }) }
     }
-    for item in media.items {
-        if image_texture(media, item.hash, false).is_none() { return .Some(.Preview { item: item.clone(), large: false }) }
+    for list in [media.items.view_of(), media.visible_sent.view_of()] {
+        for item in list {
+            if image_texture(media, item.hash, false).is_none() { return .Some(.Preview { item: item.clone(), large: false }) }
+        }
     }
     .None
 }
@@ -199,8 +204,13 @@ priv fn take_image_job(mut s: State) -> Option<ImageJob> {
 
 priv fn image_pump(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>,
     jobs: std.sync.Channel<ImageJob>, results: std.sync.Channel<ImageResult>) needs { ui.WindowHost } {
+    if !s.conversation.feed.photos.is_empty() || !s.media_preview.visible_sent.is_empty() {
+        let visible = collect_sent_thumbs(s)
+        s.media_preview.visible_sent = move visible
+    }
     if !s.media_preview.work.waiting && s.media_preview.work.pending.is_empty() &&
-        s.media_preview.work.textures.is_empty() && s.media_preview.items.is_empty() { return }
+        s.media_preview.work.textures.is_empty() && s.media_preview.items.is_empty() &&
+        s.media_preview.visible_sent.is_empty() && s.media_preview.album.is_none() { return }
     let changed = false
     let _ = runner.with_window(ui.app.MAIN) { mut win =>
         retire_textures(mut s.media_preview, mut win)

@@ -19,6 +19,7 @@ priv fn sync_draft_images(mut images: Vec<DraftImage>, items: [agent.ImageAttach
 priv fn clear_draft_images(mut s: State) {
     cancel_imports(mut s.media_preview)
     s.media_preview.items.clear()
+    s.media_preview.visible_sent.clear()
     s.media_preview.first = 0
     close_gallery(mut s.media_preview)
 }
@@ -79,7 +80,8 @@ priv fn image_send_error(s: State) -> str {
     if draft_command(s).is_some() { return "扩展命令只接收文字，请先移除图片。" }
     if s.media_preview.lightbox_index.is_some() { return "请先关闭图片预览。" }
     for tex in s.media_preview.work.textures {
-        if !tex.large && !tex.error.is_empty() && wants_image(s.media_preview, tex.hash, false) { return tex.error.clone() }
+        if tex.large || tex.error.is_empty() { continue }
+        for image in s.media_preview.items { if tex.hash == image.hash { return tex.error.clone() } }
     }
     if s.note.doc.text().trim().is_empty() { return "请添加文字说明后发送图片。" }
     if !s.conversation.config_known { return "正在确认本地服务是否支持图片。" }

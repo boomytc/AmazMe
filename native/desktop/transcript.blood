@@ -51,6 +51,7 @@ priv struct Segment {
 }
 
 priv struct Transcript {
+    photos: Vec<SentStrip> = []
     question_y: Option<f32> = .None
     files: FileActivity = FileActivity {}
     task_y: Option<f32> = .None
@@ -568,6 +569,10 @@ priv fn rebuild_feed(mut s: State, width: f32) {
                 let rkey = "reasoning:${m.seq}"
                 thinking_segments(mut feed, rkey, "思考过程", m.reasoning, available, chat.expanded == rkey, false)
             }
+            if m.role == "user" && !m.images.is_empty() {
+                feed.photos.push(SentStrip { y: feed.total, seq: m.seq, index: i })
+                segment(mut feed, Segment { kind: "sent-images", key: "images:${m.seq}", height: MEDIA_HEIGHT, seq: i })
+            }
             if !m.text.is_empty() {
                 if m.role == "user" { request_segment(mut feed, m, available, chat.expanded) }
                 else if m.role == "assistant" && i < chat.documents.len() {
@@ -993,6 +998,7 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
             let row = feed.rows[i]
             if row.kind == "steps" { progress_block(s, mut v, t, row, i, offset) }
             else if row.kind == "work" { work_row(s, mut v, t, row, i, offset) }
+            else if row.kind == "sent-images" { sent_image_row(s, mut v, row, t, col_w) }
             else if row.kind == "tasks" { reply_tasks_row(s, mut v, t, row, i) }
             else if row.kind == "turn-footer" || row.kind == "user-footer" {
                 turn_footer_row(s, mut v, "row:$i", row, t, fork, row.kind == "user-footer")
