@@ -4,11 +4,14 @@ Package {
     entry: "desktop.main"
     ffi: Ffi {
         symbols: ["amazme_icon_*", "amazme_display_*", "amazme_drop_*"]
-        macos: Link {
-            c_sources: ["icon_host.m", "display_host.m", "image_drop.m", "app_menu.m", "label_host.m"]
-            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AppKit", "CoreText"]
-        }
+        links: [
+            Link {
+                target: "macos"
+                c_sources: ["icon_host.m", "display_host.m", "image_drop.m", "app_menu.m", "label_host.m"]
+                c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
+                frameworks: ["AppKit", "CoreText"]
+            }
+        ]
     }
     caps: [.Env, .Fs, .Net, .Clock, .Random, .Stdio, .Scheduler, .Process]
     deps: [
@@ -30,6 +33,6 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "motion", source: .Blood }
         Dep { name: "ui.doc", source: .Blood }
-        Dep { name: "bloodlineui", source: .Git { url: "https://github.com/boomytc/BloodlineUI.git", rev: "a0a0a76957a969b543a4b62d9f5e464d1e0404cd", path: "packages/kit" } }
+        Dep { name: "bloodlineui", source: .Git { url: "https://github.com/boomytc/BloodlineUI.git", rev: "a0a0a76957a969b543a4b62d9f5e464d1e0404cd", path: "packages/kit" }, allow_ffi: true }
     ]
 }

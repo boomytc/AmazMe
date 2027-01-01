@@ -3,9 +3,9 @@
 set -euo pipefail
 umask 077
 native="$(cd "$(dirname "$0")/.." && pwd -P)"
-blood="${BLOOD:-$native/../.blood/toolchains/0.0.26/blood}"
+blood="${BLOOD:-$native/../.blood/toolchains/0.0.30/blood}"
 if [[ ! -x "$blood" ]]; then blood="$(command -v blood || true)"; fi
-[[ "$blood" = /* && -x "$blood" ]] || { echo 'Set BLOOD to the absolute path of Blood 0.0.26.' >&2; exit 2; }
+[[ "$blood" = /* && -x "$blood" ]] || { echo 'Set BLOOD to the absolute path of Blood 0.0.30.' >&2; exit 2; }
 tmp="$(mktemp -d /tmp/amazme-mcp-qa.XXXXXXXX)"
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
@@ -24,7 +24,7 @@ cd workspace
 mkdir agent mcp fixture proof
 cp "$native"/agent/*.blood agent/
 cp "$native"/mcp/*.blood mcp/
-printf '%s\n' 'Workspace { toolchain:"0.0.26", members:["agent","mcp","fixture","proof"] }' > workspace.blood
+printf '%s\n' 'Workspace { toolchain:"0.0.30", members:["agent","mcp","fixture","proof"] }' > workspace.blood
 
 cat > fixture/package.blood <<'EOF'
 Package { name:"fixture", version:"0.1.0", entry:"fixture.main", caps:[.Stdio,.Env,.Fs] }

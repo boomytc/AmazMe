@@ -29,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import struct
@@ -37,6 +38,8 @@ import sys
 import tempfile
 import threading
 import time
+
+from offline import build_env
 
 QA = Path(__file__).resolve().parent
 NATIVE = QA.parent
@@ -113,25 +116,22 @@ def stage_picompat(dest_dir: Path) -> Path:
     return dest_dir
 
 
-def ensure_binaries(bindir: Path):
-    needed = ("service", "executor", "runner", "scan")
-    if all((bindir / b).is_file() for b in needed):
-        return bindir
-    # Compile needed binaries into a private build dir if native/build is missing.
-    blood = os.environ.get("BLOOD")
-    if not blood:
-        cand = REPO / ".blood/toolchains/0.0.26/blood"
-        if cand.is_file():
-            blood = str(cand)
-        else:
-            blood = shutil.which("blood")
+def build_binaries(stage: Path, needed):
+    version = re.search(r'toolchain:\s*"([^"]+)"', (NATIVE / "workspace.blood").read_text())[1]
+    pinned = REPO / ".blood/toolchains" / version / "blood"
+    blood = shutil.which(os.environ.get("BLOOD", str(pinned))) or shutil.which("blood")
     if not blood:
         raise RuntimeError("Set BLOOD=/path/to/blood or pass compiled binary directory")
-    bindir.mkdir(parents=True, exist_ok=True)
+    env = build_env(stage, version, (NATIVE / "package.lock").read_text())
+    bindir = stage / "bin"
+    bindir.mkdir(mode=0o700)
+    subprocess.run([blood, "pkg", "fetch", "--offline", "--frozen"], cwd=NATIVE, env=env, check=True)
+    subprocess.run([blood, "load", ".", "--frozen"], cwd=NATIVE, env=env, check=True)
     for target in needed:
         subprocess.run(
             [blood, "build", f"{target}.main", "--offline", "--frozen", "-o", str(bindir / target)],
             cwd=NATIVE,
+            env=env,
             check=True,
         )
     return bindir
@@ -1957,10 +1957,13 @@ def main():
         bindir = Path(sys.argv[1]).resolve()
     else:
         bindir = NATIVE / "build"
-    ensure_binaries(bindir)
-    run_e2e(bindir)
-    run_idle_reap_e2e(bindir)
-    run_hardening_e2e(bindir)
+    needed = ("service", "executor", "runner", "scan", "model")
+    with tempfile.TemporaryDirectory(prefix="am-plugin-build-") as stage:
+        if not all((bindir / name).is_file() for name in needed):
+            bindir = build_binaries(Path(stage), needed)
+        run_e2e(bindir)
+        run_idle_reap_e2e(bindir)
+        run_hardening_e2e(bindir)
 
 
 if __name__ == "__main__":

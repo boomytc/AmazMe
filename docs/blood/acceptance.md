@@ -1,6 +1,15 @@
 # AmazMe 当前能力与验收边界
 
-本地构建面向 Apple Silicon Mac。使用 [Blood 0.0.26 工作区](../../native/workspace.blood)和[锁定的 BloodlineUI](../../native/package.lock)。[设计文档](architecture.md)和[计划](plan.md)保留演进目标。下面按使用结果说明哪些能力可以直接验证。
+本地构建面向 Apple Silicon Mac。使用 [Blood 0.0.30 工作区](../../native/workspace.blood)和[锁定的 BloodlineUI](../../native/package.lock)。[设计文档](architecture.md)和[计划](plan.md)保留演进目标。下面按使用结果说明哪些能力可以直接验证。
+
+## 2027 年 1 月 1 日工具链迭代（Blood 0.0.30）
+
+26 项第一方依赖锁定到 Blood 0.0.30 发布提交 `c28f09053cb2fdabfd3bd6ee6aa8222ad3614309`。BloodlineUI 继续使用公开提交 `a0a0a769` 的 `packages/kit`。四条根授权均限定为 `.Blood` 来源，只有桌面与终端对该组件库转发 UI FFI。命令、桌面和模型包通过 `Ffi.links` 声明 macOS 链接项，模型仍用系统 libcurl。
+
+- **存储**。新版 bsqlite 要求包声明 `.Random`，授权沿使用它的依赖传递。两个数据库仍在打开时设置并读回 WAL、FULL 同步、外键和 fullfsync。运行 `/usr/bin/python3 -B native/qa/durable_load.py` 可在独立工作区验证 1,000 轮合成写入、8 路流式任务中断、两次恢复、完整性和外键。
+- **进程身份**。普通请求和订阅共用 UID 与 PID 校验。内核未返回有效 PID 或 PID 与端点记录不符时，客户端在发送凭据前关闭连接。`profile_test.py` 使用同一用户的真实套接字核对错误 PID 收到零字节，并检查六路冷启动、强杀恢复和实例隔离。
+- **交互和插件**。滚动容器的 Hug 高度包含上下各 1 pt 边框。模型弹层在 600、1080 和 1320 pt 窗宽下均为 368 × 112 pt，测试覆盖触发器对齐、滑块边界、取消和松手提交。插件依赖遍历在每个根节点重置栈和访问集合，环路提前退出后不会影响无关插件。
+- **离线验收**。`./start.sh check --offline` 核验 27 项锁定依赖并执行检查与 lint。插件独立验收缺少二进制时，从项目缓存读取锁定依赖，在临时目录构建。传输验收只使用合成凭据与回环 TLS，不验证真实模型账号或余额。M0 历史复验保留 0.0.25。
 
 ## 2026 年 12 月 30 日阶段记录（全量接实与真机深度打磨收口）
 

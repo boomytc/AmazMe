@@ -11,6 +11,8 @@ Package {
             "curl_multi_remove_handle", "curl_multi_perform", "curl_multi_poll", "curl_multi_info_read",
             "memcpy", "memset_s", "strncasecmp", "strcspn", "amazme_receive"
         ]
-        macos: Link { libs: ["curl"] }
+        links: [
+            Link { target: "macos", libs: ["curl"] }
+        ]
     }
 }

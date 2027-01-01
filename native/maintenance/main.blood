@@ -166,6 +166,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdi
             std.os.Errno { .. } | std.sys.IoError { .. } => failure(op, .Unsafe)
             bsqlite.Error.Busy => failure(op, .Busy)
             bsqlite.Error.Unsupported => failure(op, .Schema)
+            bsqlite.Error.UnseededRandom => Report { action: op.clone(), status: "error", message: "数据库随机数生成器尚未初始化，无法完成维护。" }
             bsqlite.Error.Full | bsqlite.Error.ResourceLimit => failure(op, .Limit)
             bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader |
             bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous |

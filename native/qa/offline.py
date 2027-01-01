@@ -13,11 +13,11 @@ MANIFEST = """Package {{
     name: "{name}"
     version: "0.1.0"
     entry: "{name}.main"
-    caps: [.Env, .Fs, .Clock, .Stdio{random}]{ffi}
+    caps: [.Env, .Fs, .Clock, .Stdio, .Random]{ffi}
     deps: [
         Dep {{ name: "agent" }}
-        Dep {{ name: "agentdb", caps: [.Fs, .Clock, .Stdio] }}
-        Dep {{ name: "bsqlite", source: .Blood, caps: [.Fs, .Clock, .Stdio] }}{project}
+        Dep {{ name: "agentdb", caps: [.Fs, .Clock, .Stdio, .Random] }}
+        Dep {{ name: "bsqlite", source: .Blood, caps: [.Fs, .Clock, .Stdio, .Random] }}{project}
     ]
 }}
 """
@@ -103,7 +103,7 @@ def build(dest, kinds=("pause",)):
             shutil.copyfile(QA / (kind + "_seed.blood"), seed / "main.blood")
             review = kind == "review"
             manifest = MANIFEST.format(
-                name=target, random=", .Random" if review else "", ffi="\n    ffi: Ffi {}" if review else "",
+                name=target, ffi="\n    ffi: Ffi {}" if review else "",
                 project='\n        Dep { name: "project", caps: [.Env, .Fs, .Random], allow_ffi: true }' if review else "")
             (seed / "package.blood").write_text(manifest)
             targets.append(target)

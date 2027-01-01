@@ -116,6 +116,24 @@ test "parse_amazme_plugin_manifest validates unified manifest schema, defaults, 
     assert dep_issues.lookup("acme.a") is .Some(a_errs) && a_errs.len() == 2
 }
 
+test "plugin dependency traversal clears pending branches after a cycle" {
+    let a = PluginManifest {
+        id: "acme.a", version: "1.0.0"
+        dependencies: [
+            PluginRequirement { id: "acme.c", range: "^1.0.0" }
+            PluginRequirement { id: "acme.b", range: "^1.0.0" }
+        ]
+    }
+    let b = PluginManifest {
+        id: "acme.b", version: "1.0.0"
+        dependencies: [PluginRequirement { id: "acme.a", range: "^1.0.0" }]
+    }
+    let c = PluginManifest { id: "acme.c", version: "1.0.0" }
+    let issues = validate_plugin_dependencies([a, c, b])
+    assert issues.lookup("acme.a").is_some() && issues.lookup("acme.b").is_some()
+    assert issues.lookup("acme.c").is_none()
+}
+
 test "unified plugin registry routes versioned contracts and tracks Pi-style override and restore semantics" {
     let reg = builtin_plugin_registry()
     assert active_contribution_owner(reg, "tool", "read") == .Some("amazme.filesystem")

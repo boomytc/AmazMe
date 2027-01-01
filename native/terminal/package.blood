@@ -11,6 +11,6 @@ Package {
         Dep { name: "vt", source: .Blood }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.tokens", source: .Blood }
-        Dep { name: "bloodlineui", source: .Git { url: "https://github.com/boomytc/BloodlineUI.git", rev: "a0a0a76957a969b543a4b62d9f5e464d1e0404cd", path: "packages/kit" } }
+        Dep { name: "bloodlineui", source: .Git { url: "https://github.com/boomytc/BloodlineUI.git", rev: "a0a0a76957a969b543a4b62d9f5e464d1e0404cd", path: "packages/kit" }, allow_ffi: true }
     ]
 }

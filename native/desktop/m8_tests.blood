@@ -270,12 +270,16 @@ test "model picker tracks a drag without saving until release, cancels cleanly a
         let card = popover_anchor().child("model-picker")
         let rect = box(scene, card)
         assert aligned(rect.x, trigger.x) && aligned(rect.y + rect.h + 5.0, trigger.y)
-        assert rect.w == 368.0 && rect.h == 110.0
+        // The Hug scroll now includes its one-point border on both edges.
+        assert rect.w == 368.0 && rect.h == 112.0
+        assert rect.x >= 0.0 && rect.y >= 0.0 && rect.x + rect.w <= width && rect.y + rect.h <= 520.0
         let title = box(scene, card.child("header").child("open-catalog"))
         assert aligned(title.x + title.w / 2.0, rect.x + rect.w / 2.0)
         assert scene.rect_of(card.child("foot")).is_none()
         let slider = card.child("thinking-section").child("thinking-bar").child("slider")
         let track = box(scene, slider)
+        assert track.x >= rect.x && track.x + track.w <= rect.x + rect.w
+        assert track.y >= rect.y && track.y + track.h <= rect.y + rect.h
         let y = track.y + 19.0
         let x = track.x + track.w / 8.0
         scene.input(mut s, .Down { x, y })

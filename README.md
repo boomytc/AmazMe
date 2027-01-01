@@ -12,7 +12,7 @@
 open native/build/AmazMe.app
 ```
 
-首次构建需要 macOS 开发工具、[Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) 以及访问公开依赖的网络。可用 `BLOOD` 指定编译器。锁定的 [BloodlineUI](https://github.com/boomytc/BloodlineUI/tree/a0a0a76957a969b543a4b62d9f5e464d1e0404cd/packages/kit) 直接从公开源获取。有缓存时可用 `./start.sh build --offline`。应用在本地签名，可以独立于源码和编译器运行。
+首次构建需要 macOS 开发工具、[Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) 以及访问公开依赖的网络。可用 `BLOOD` 指定编译器。锁定的 [BloodlineUI](https://github.com/boomytc/BloodlineUI/tree/a0a0a76957a969b543a4b62d9f5e464d1e0404cd/packages/kit) 直接从公开源获取。有缓存时可用 `./start.sh build --offline`。应用在本地签名，可以独立于源码和编译器运行。
 
 构建同时生成 `native/build/AmazMe-macOS-arm64.zip` 和同名的 `.sha256` 校验文件。压缩包只含应用（含 `Contents/Resources/picompat/` 运行时清单与源码；如需内置 Pi 兼容生产依赖，可在打包前于 `native/picompat/` 执行 `npm ci --omit=dev --ignore-scripts`，或在联网打包时设置 `AMAZME_PICOMPAT_STAGE_DEPS=1`），解压后可从任意本地目录运行。当前使用本机临时签名，未做 Developer ID 签名和公证。替换运行中的版本前，先处理正在执行的操作，退出工作台并停止对应服务。关窗本身不会停止服务。
 

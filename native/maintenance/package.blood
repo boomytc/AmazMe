@@ -8,8 +8,8 @@ Package {
         Dep { name: "wire" }
         Dep { name: "agent" }
         Dep { name: "am" }
-        Dep { name: "journal", caps: [.Clock, .Fs, .Stdio] }
-        Dep { name: "agentdb", caps: [.Clock, .Fs, .Stdio] }
-        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "journal", caps: [.Clock, .Fs, .Stdio, .Random] }
+        Dep { name: "agentdb", caps: [.Clock, .Fs, .Stdio, .Random] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio, .Random] }
     ]
 }

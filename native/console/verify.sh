@@ -3,9 +3,9 @@
 set -euo pipefail
 umask 077
 native="$(cd "$(dirname "$0")/.." && pwd -P)"
-blood="${BLOOD:-$native/../.blood/toolchains/0.0.26/blood}"
+blood="${BLOOD:-$native/../.blood/toolchains/0.0.30/blood}"
 if [[ ! -x "$blood" ]]; then blood="$(command -v blood || true)"; fi
-[[ "$blood" = /* && -x "$blood" ]] || { echo 'Set BLOOD to the absolute path of Blood 0.0.26.' >&2; exit 2; }
+[[ "$blood" = /* && -x "$blood" ]] || { echo 'Set BLOOD to the absolute path of Blood 0.0.30.' >&2; exit 2; }
 tmp="$(mktemp -d /tmp/amazme-console-qa.XXXXXXXX)"
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
@@ -18,7 +18,7 @@ for name in agent am wire client console; do
     mkdir "$name"
     cp "$native/$name/"*.blood "$name/"
 done
-printf '%s\n' 'Workspace { toolchain:"0.0.26", members:["agent","am","wire","client","console"] }' > workspace.blood
+printf '%s\n' 'Workspace { toolchain:"0.0.30", members:["agent","am","wire","client","console"] }' > workspace.blood
 "$blood" load .
 "$blood" check --frozen
 "$blood" lint console

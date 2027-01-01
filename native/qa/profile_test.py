@@ -148,6 +148,22 @@ def exercise(bind, root):
         endpoint.write_text(json.dumps(dict(v=1, pid=os.getpid(), socket=str(foreign), token="a"*64)))
         assert call(custom(forged), "ctl", "status", code=3)["status"] == "offline"
         assert not select.select([server], [], [], 0)[0]
+    # Blood 0.0.27+ reports the connected macOS Unix peer PID. A valid path
+    # and owner must not be enough to send an endpoint token to a wrong peer.
+    wrong_peer = marked("wrong-peer")
+    with socket.socket(socket.AF_UNIX) as server:
+        peer_socket = wrong_peer / "am.sock"
+        server.bind(str(peer_socket))
+        peer_socket.chmod(0o600)
+        server.listen(1)
+        server.settimeout(2)
+        endpoint = wrong_peer / "endpoint.json"
+        endpoint.touch(mode=0o600)
+        endpoint.write_text(json.dumps(dict(v=1, pid=os.getppid(), socket=str(peer_socket), token="a"*64)))
+        assert call(custom(wrong_peer), "ctl", "status", code=3)["status"] == "offline"
+        with server.accept()[0] as connection:
+            connection.settimeout(2)
+            assert connection.recv(1) == b""
     replacement = marked("replacement")
     st = replacement.stat()
     replacement.rename(root / "saved")

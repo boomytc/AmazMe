@@ -95,14 +95,14 @@ class MultiHandler(BaseHTTPRequestHandler):
 
 
 def build_worker(base, env):
-    pinned = tls.NATIVE.parent / ".blood/toolchains/0.0.26/blood"
+    pinned = tls.NATIVE.parent / ".blood/toolchains/0.0.30/blood"
     compiler = shutil.which(os.environ.get("BLOOD", str(pinned))) or shutil.which("blood")
     assert compiler
     pkg = base / "model"
     pkg.mkdir()
     for p in (tls.NATIVE / "model").glob("*.blood"):
         shutil.copyfile(p, pkg / p.name)
-    (base / "workspace.blood").write_text('Workspace {\n toolchain: "0.0.26"\n members: ["model"]\n}\n')
+    (base / "workspace.blood").write_text('Workspace {\n toolchain: "0.0.30"\n members: ["model"]\n}\n')
     (base / "package.lock").write_text("Lock { deps: [] }\n")
     tp = pkg / "transport.blood"
     src = tp.read_text()

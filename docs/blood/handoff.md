@@ -5,7 +5,7 @@
 ## 下次从这里开始
 
 1. 先执行 `git status --short --branch -uall`、`git log -10 --oneline`、`git worktree list` 核对当前分支（主线 `main` 已合入 P0–P5 与 `/boost` 全部提交）。本阶段未推送远端。重构前参考点为 `3dca7d99`。旁边的 `AmazMe-before-blood` 保留原有未提交工作，禁止当作临时目录清掉。
-2. 检查 [workspace.blood](../../native/workspace.blood) 和 [package.lock](../../native/package.lock)。当前锁定 Blood `0.0.26` 和 BloodlineUI [`a0a0a769`](https://github.com/boomytc/BloodlineUI/commit/a0a0a76957a969b543a4b62d9f5e464d1e0404cd)。
+2. 检查 [workspace.blood](../../native/workspace.blood) 和 [package.lock](../../native/package.lock)。当前锁定 Blood `0.0.30` 和 BloodlineUI [`a0a0a769`](https://github.com/boomytc/BloodlineUI/commit/a0a0a76957a969b543a4b62d9f5e464d1e0404cd)。
 3. 现成产物在 `native/build/`，本地应用为 `AmazMe.app`（`YY.MMDD.R` 北京时间版本号，含 `Contents/Resources/picompat/`），ZIP 为 `AmazMe-macOS-arm64.zip`，另有 `.sha256`。在干净检出中先运行 `./start.sh build --offline`；如需把 `picompat` 生产依赖一并打入发行包，可先在 `native/picompat/` 运行 `npm ci --omit=dev --ignore-scripts` 或打包时设置 `AMAZME_PICOMPAT_STAGE_DEPS=1`（严禁打入 `devDependencies`、`test/`、`.DS_Store` 或本机路径）。
 4. 开发和验收使用临时实例。已有用户实例可能有排队任务和待确认写入，不要用它做故障注入、收费试验或清理。
 

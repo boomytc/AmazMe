@@ -668,6 +668,7 @@ pub fn validate_plugin_dependencies(manifests: [PluginManifest]) -> Map<str, Vec
         if !m.id.is_empty() { by_id.insert(m.id.clone(), m.clone()) }
     }
     let issues = Map.new<str, Vec<str>>()
+    let stack = Vec.new<str>()
     for m in manifests {
         let errs = Vec.new<str>()
         for req in m.dependencies {
@@ -681,7 +682,7 @@ pub fn validate_plugin_dependencies(manifests: [PluginManifest]) -> Map<str, Vec
         }
         // Detect dependency cycle starting from m.id via iterative DFS.
         let visited = Set.new<str>()
-        let stack = Vec.new<str>()
+        stack.clear()
         for req in m.dependencies { stack.push(req.id.clone()) }
         while !stack.is_empty() {
             let cur = stack.pop() catch { NotFound {} => break }

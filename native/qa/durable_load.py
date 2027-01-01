@@ -33,10 +33,11 @@ def build(temp):
         (temp / name).mkdir()
     source = temp / "source"
     (source / "workload").mkdir()
-    for name in ("agent", "policy", "agentcore", "agentdb"):
+    members = ("agent", "providers", "policy", "agentcore", "agentdb")
+    for name in members:
         shutil.copytree(NATIVE / name, source / name)
     (source / "workspace.blood").write_text(
-        'Workspace { toolchain: "' + version + '", members: ["agent","policy","agentcore","agentdb","workload"] }\n'
+        'Workspace { toolchain: "' + version + '", members: ' + json.dumps([*members, "workload"]) + ' }\n'
     )
     locked = re.search(r'LockedDep\s*\{\s*name:\s*"bsqlite".*?\n    \}', (NATIVE / "package.lock").read_text(), re.S)
     if not locked:
@@ -46,11 +47,11 @@ def build(temp):
     name: "workload"
     version: "0.1.0"
     entry: "workload.main"
-    caps: [.Fs, .Clock, .Stdio, .Env]
+    caps: [.Fs, .Clock, .Stdio, .Env, .Random]
     deps: [
         Dep { name: "agent" }
-        Dep { name: "agentdb", caps: [.Clock, .Fs, .Stdio] }
-        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "agentdb", caps: [.Clock, .Fs, .Stdio, .Random] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio, .Random] }
     ]
 }
 ''')

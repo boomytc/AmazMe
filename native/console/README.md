@@ -101,4 +101,4 @@ printf '/status\n/history\n' | ./start.sh chat --session SESSION_ID
 
 ## 离线验证
 
-运行 `./native/console/verify.sh`。如需指定编译器，请将 `BLOOD` 设为 Blood 0.0.26 的绝对路径。脚本编译真实终端程序，并用 macOS 自带 Python 的标准库建立隔离的 Unix 套接字和伪终端，验证流式输出、控制字符处理、审批过期和重放保护、恢复、分支、变更与停止。它不会连接真实服务、访问钥匙串或调用模型。退出时会清理临时目录。
+运行 `./native/console/verify.sh`。如需指定编译器，请将 `BLOOD` 设为 Blood 0.0.30 的绝对路径。脚本编译真实终端程序，并用 macOS 自带 Python 的标准库建立隔离的 Unix 套接字和伪终端，验证流式输出、控制字符处理、审批过期和重放保护、恢复、分支、变更与停止。它不会连接真实服务、访问钥匙串或调用模型。退出时会清理临时目录。

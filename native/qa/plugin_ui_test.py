@@ -25,7 +25,7 @@ def blood_bin() -> str:
     env_blood = os.environ.get("BLOOD", "")
     if env_blood and os.path.exists(env_blood):
         return env_blood
-    pinned = ROOT / ".blood/toolchains/0.0.26/blood"
+    pinned = ROOT / ".blood/toolchains/0.0.30/blood"
     if pinned.exists():
         return str(pinned)
     found = shutil.which("blood")
@@ -58,7 +58,7 @@ def check_canonical_provider_ids() -> None:
 
 def blood_env() -> dict[str, str]:
     env = os.environ.copy()
-    cache = Path(env.get("XDG_CACHE_HOME", str(Path.home() / "Library/Caches"))) / "AmazMe/native/blood-0.0.26"
+    cache = Path(env.get("XDG_CACHE_HOME", str(Path.home() / "Library/Caches"))) / "AmazMe/native/blood-0.0.30"
     cache.mkdir(parents=True, exist_ok=True)
     st = os.stat(NATIVE)
     env["BLOOD_DB"] = str(cache / f"store-{st.st_dev}-{st.st_ino}")

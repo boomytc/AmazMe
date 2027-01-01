@@ -5,10 +5,13 @@ Package {
     test_caps: [.Env]
     ffi: Ffi {
         symbols: ["fchdir", "getppid", "getpgrp", "kill", "amazme_rewind_metadata"]
-        macos: Link {
-            c_sources: ["rewind_metadata.c"]
-            c_flags: ["-std=c17", "-D_DARWIN_C_SOURCE", "-Wall", "-Wextra"]
-        }
+        links: [
+            Link {
+                target: "macos"
+                c_sources: ["rewind_metadata.c"]
+                c_flags: ["-std=c17", "-D_DARWIN_C_SOURCE", "-Wall", "-Wextra"]
+            }
+        ]
     }
     deps: [
         Dep { name: "projectfs", caps: [.Fs], allow_ffi: true }

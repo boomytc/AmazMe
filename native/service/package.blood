@@ -13,12 +13,12 @@ Package {
         Dep { name: "providers" }
         Dep { name: "plugins", caps: [.Env, .Fs, .Clock, .Process] }
         Dep { name: "prompt" }
-        Dep { name: "agentdb", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "agentdb", caps: [.Clock, .Fs, .Stdio, .Random] }
         Dep { name: "vault", caps: [.Process] }
         Dep { name: "am" }
         Dep { name: "wire" }
         Dep { name: "image", source: .Blood }
-        Dep { name: "journal", caps: [.Clock, .Fs, .Stdio] }
-        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "journal", caps: [.Clock, .Fs, .Stdio, .Random] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio, .Random] }
     ]
 }

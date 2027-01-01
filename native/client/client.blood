@@ -60,6 +60,23 @@ priv fn stopped(home: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
     false
 }
 
+priv fn matches_pid(observed: Option<i32>, expected: u32) -> bool {
+    observed is .Some(pid) && pid > 0 && pid.to_u32() == expected
+}
+
+priv fn service_peer(fd: std.os.Fd, expected: u32) -> bool needs { std.sys.Unix } {
+    let peer = std.sys.Unix.peer(fd) catch { std.sys.IoError { .. } => return false }
+    std.os.current_euid() == .Some(peer.uid()) && matches_pid(peer.pid(), expected)
+}
+
+test "service identity requires a positive kernel PID matching the endpoint" {
+    assert !matches_pid(.None, 42)
+    assert !matches_pid(.Some(0), 0)
+    assert !matches_pid(.Some(-1), 42)
+    assert !matches_pid(.Some(41), 42)
+    assert matches_pid(.Some(42), 42)
+}
+
 pub fn call(req: am.Request) -> am.Reply
     needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock } {
     call_as(req, "", "")
@@ -77,11 +94,7 @@ pub fn call_as(req: am.Request, principal: str, scope: str) -> am.Reply
     if ep.token.len() != 64 || !wire.valid_socket(root, ep.socket) { return offline() }
     let fd = std.sys.Unix.connect(ep.socket) catch { std.sys.IoError { .. } => return offline() }
     defer std.sys.Net.close_quiet(move fd)
-    let peer = std.sys.Unix.peer(fd) catch { std.sys.IoError { .. } => return offline() }
-    if std.os.current_euid() != .Some(peer.uid()) { return offline() }
-    if peer.pid() is .Some(pid) {
-        if pid <= 0 || pid.to_u32() != ep.pid { return offline() }
-    }
+    if !service_peer(fd, ep.pid) { return offline() }
     let packet = wire.encode(wire.Envelope {
         v: am.PROTOCOL, token: ep.token.clone(), request: req.clone()
         principal: principal.clone(), scope: scope.clone()
@@ -122,13 +135,7 @@ pub fn watch(after: u64 = 0, session: str = "") -> Option<Watcher>
     let ep = std.json.decode_bytes<wire.Endpoint>(data.view_of()) catch { std.json.Bad { .. } => return .None }
     if ep.v != am.PROTOCOL || ep.token.len() != 64 || !wire.valid_socket(root, ep.socket) { return .None }
     let fd = std.sys.Unix.connect(ep.socket) catch { std.sys.IoError { .. } => return .None }
-    let ok = true
-    let peer = std.sys.Unix.peer(fd) catch { std.sys.IoError { .. } => { ok = false; std.sys.Net.close_quiet(move fd); return .None } }
-    if std.os.current_euid() != .Some(peer.uid()) { ok = false }
-    if peer.pid() is .Some(pid) {
-        if pid <= 0 || pid.to_u32() != ep.pid { ok = false }
-    }
-    if !ok { std.sys.Net.close_quiet(move fd); return .None }
+    if !service_peer(fd, ep.pid) { std.sys.Net.close_quiet(move fd); return .None }
     let packet = wire.encode(wire.Envelope {
         v: am.PROTOCOL, token: ep.token.clone()
         request: am.Request { op: "watch", after, session: session.clone() }
