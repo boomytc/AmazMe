@@ -269,6 +269,7 @@ test "only the message action loads its file preview, without moving dialogue or
 test "inline choices submit the question call while approval has a single native review route" {
     let q = agent.Question { at: 4, call: "q-dock", text: "选择构建方式？", options: ["离线", "增量"] }
     let s = seeded_chat(agent.Session { id: "dk-1", folder: "/demo", phase: "question", run: "run-1", question: .Some(q) })
+    provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
     sync_controls_with_session(mut s, s.conversation.view ?? agent.Session {})
     act(mut s, .Typed { value: "保留用户输入草稿" })
 

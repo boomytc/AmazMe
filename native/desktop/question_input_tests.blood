@@ -14,6 +14,7 @@ test "a physical press cannot follow a reused answer slot to the next question" 
         let dock = ui.key("root").child("body").child("status").child("reply-dock")
         for next in [true, false] {
             let s = seeded_chat(prompt_fixture(false))
+            provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
             act(mut s, .Typed { value: "对话草稿" })
             let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
             defer scene.close()
@@ -28,6 +29,7 @@ test "a physical press cannot follow a reused answer slot to the next question" 
             let _ = scene.step_host(s, mut win)
             assert scene.focused() == old
             install_chat(mut s, agent.Reply { status: "ok", view: .Some(prompt_fixture(next)) })
+            provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
             scene.invalidate()
             let _ = scene.step_host(s, mut win)
             let fresh = dock.child(request_control(s, "opt:0"))
@@ -54,6 +56,7 @@ test "the reply dock ignores held Enter and Space while an explicit key still an
         let dock = ui.key("root").child("body").child("status").child("reply-dock")
         for code in [ui.engine.HOST_KEY_ENTER, ui.engine.HOST_KEY_SPACE] {
             let s = seeded_chat(prompt_fixture(false))
+            provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
             let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
             defer scene.close()
             scene.prefer(.Instant)
@@ -75,6 +78,7 @@ test "answer form fill and send preserve their hints and reject key repeats at b
         let win = ui.Window.open(600.0, 520.0, "Answer", .Light, .Headless { scale: .Scale1x })
         defer win.close()
         let s = seeded_chat(prompt_fixture(false))
+        provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
         let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
         defer scene.close()
         scene.prefer(.Instant)
@@ -109,6 +113,7 @@ test "a held activation cannot dismiss quick answers, leave the form or stop its
         let commands = body.child("composer").child("commands")
         for role in ["dismiss", "back", "stop"] {
             let s = seeded_chat(prompt_fixture(false))
+            provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
             let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
             defer scene.close()
             scene.prefer(.Instant)
@@ -138,6 +143,7 @@ test "a held activation cannot dismiss quick answers, leave the form or stop its
 
 test "the answer send button belongs to the exact draft pressed" {
     let s = seeded_chat(prompt_fixture(false))
+    provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
     let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
     defer scene.close()
     scene.prefer(.Instant)
@@ -176,6 +182,7 @@ test "pending action slots cannot open or dismiss a replacement at the same posi
             next = agent.Session { pending: .Some(agent.Call { seal: "two", ..move p }), seq: 6, ..c.clone() }
         }
         let s = seeded_chat(move c)
+        provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
         let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
         defer scene.close()
         scene.prefer(.Instant)
@@ -188,6 +195,7 @@ test "pending action slots cannot open or dismiss a replacement at the same posi
         let y = r.y + r.h / 2.0
         scene.input(mut s, .Down { x, y })
         install_chat(mut s, agent.Reply { status: "ok", view: .Some(move next) })
+        provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
         scene.invalidate()
         let _ = scene.step_outline(s, mut host, ui.OutlineText {})
         let fresh = parent.child(request_control(s, op))

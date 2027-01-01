@@ -5,9 +5,9 @@ Package {
     ffi: Ffi {
         symbols: ["amazme_icon_*", "amazme_display_*", "amazme_drop_*"]
         macos: Link {
-            c_sources: ["icon_host.m", "display_host.m", "image_drop.m", "app_menu.m"]
+            c_sources: ["icon_host.m", "display_host.m", "image_drop.m", "app_menu.m", "label_host.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["AppKit"]
+            frameworks: ["AppKit", "CoreText"]
         }
     }
     caps: [.Env, .Fs, .Net, .Clock, .Random, .Stdio, .Scheduler, .Process]

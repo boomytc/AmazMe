@@ -4,6 +4,7 @@ test "choosing an answer only fills its own draft, stale choices never answer a 
     let q = agent.Question { at: 8, call: "q", text: "格式？", options: ["CSV", "JSON"] }
     let c = agent.Session { id: "s", run: "r", seq: 8, phase: "question", question: .Some(q.clone()), folder: "/demo" }
     let s = seeded_chat(c.clone())
+    provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
     act(mut s, .Typed { value: "保留原来的话" })
     assert !can_post(s)
     let scene = ui.Scene.open<Msg>(2048, 824.0, 600.0)
@@ -45,6 +46,7 @@ test "question clicks cannot cross a session, branch, run, or visit with the sam
     let q = agent.Question { at: 5, call: "prompt", text: "格式？", options: ["CSV", "JSON"] }
     let a = agent.Session { id: "a", folder: "/demo", run: "r", phase: "question", seq: 5, question: .Some(q.clone()) }
     let s = seeded_chat(a.clone())
+    provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
     let open = question_message(s, a, q, .Open)
     let fill = question_message(s, a, q, .Fill { text: "JSON" })
     let send = question_message(s, a, q, .Send { text: "JSON" })
@@ -53,6 +55,7 @@ test "question clicks cannot cross a session, branch, run, or visit with the sam
         agent.Session { id: "b", ..a.clone() }, a.clone()] {
         if b.id != s.book.session { navigate(mut s, b.id, b.folder) }
         install_chat(mut s, agent.Reply { status: "ok", view: .Some(b.clone()) })
+        provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
         assert show_quick_replies(s, 600.0)
         act(mut s, hide)
         assert show_quick_replies(s, 600.0)
@@ -71,6 +74,7 @@ test "escape closes only the topmost pending action and keeps separate answer an
     let q = agent.Question { at: 4, call: "clarify", text: "如何处理？", options: ["保留", "重命名"] }
     let c = agent.Session { id: "s", run: "r", phase: "question", seq: 4, folder: "/demo", question: .Some(q) }
     let s = seeded_chat(move c)
+    provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
     act(mut s, .Typed { value: "对话草稿" })
     let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
     defer scene.close()
@@ -136,6 +140,7 @@ test "only distinct readable options fit for direct reply and their exact text c
         let ask = agent.Question { options: move options, ..q.clone() }
         let current = agent.Session { question: .Some(ask.clone()), ..c.clone() }
         let s = seeded_chat(current.clone())
+        provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
         s.conversation.viewport = 600.0
         assert !show_quick_replies(s, 600.0)
         let send = question_message(s, current, ask, .Send { text: labels[0].clone() })
@@ -146,6 +151,7 @@ test "only distinct readable options fit for direct reply and their exact text c
         assert answering(s, current)
     }
     let s = seeded_chat(c.clone())
+    provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
     s.conversation.viewport = 600.0
     let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
     defer scene.close()
@@ -166,6 +172,7 @@ test "a list refresh keeps the same question dismissed until the next question a
     let q = agent.Question { at: 5, call: "prompt", text: "格式？", options: ["CSV", "JSON"] }
     let c = agent.Session { id: "a", folder: "/demo", run: "r", phase: "question", seq: 5, question: .Some(q.clone()) }
     let s = seeded_chat(c.clone())
+    provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
     let dismiss = question_message(s, c, q, .Dismiss)
     act(mut s, dismiss)
     assert !show_quick_replies(s, 600.0)
@@ -174,10 +181,12 @@ test "a list refresh keeps the same question dismissed until the next question a
     act(mut s, chat(.SearchDone))
     assert !show_quick_replies(s, 600.0)
     install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()) })
+    provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
     assert !show_quick_replies(s, 600.0)
     let next = agent.Question { at: 6, call: "other", ..q.clone() }
     let updated = agent.Session { seq: 6, question: .Some(move next), ..c.clone() }
     install_chat(mut s, agent.Reply { status: "ok", view: .Some(move updated) })
+    provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
     assert show_quick_replies(s, 600.0)
 }
 
@@ -189,6 +198,7 @@ test "the active request sits next to the draft with a distinct inset action and
         for c in [agent.Session { phase: "question", question: .Some(q.clone()), ..base.clone() },
             agent.Session { phase: "approval", pending: .Some(call.clone()), ..base.clone() }] {
             let s = seeded_dialogue_chat(c.clone())
+            provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
             s.conversation.viewport = width
             s.book.right_pane = "new"
             let scene = ui.Scene.open<Msg>(4096, width, 520.0)
@@ -225,6 +235,7 @@ test "a short visible live question shares its status with the choices and keeps
         let q = agent.Question { at: 5, call: "q", text: "保留哪些示例？", options: ["全部", "常用"] }
         let c = agent.Session { id: "s", folder: "/demo", run: "r", phase: "question", seq: 5, question: .Some(q.clone()) }
         let s = seeded_dialogue_chat(c.clone())
+        provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
         s.conversation.viewport_h = 520.0
         act(mut s, .Typed { value: "保留草稿" })
         rebuild_feed(mut s, width)
@@ -256,6 +267,7 @@ test "compact replies never replace the summary outside a fully visible unqueued
     let q = agent.Question { at: 5, call: "format", text: "选择格式？", options: ["原始", "精简"] }
     let c = agent.Session { id: "s", folder: "/demo", phase: "question", seq: 5, run: "r", question: .Some(q) }
     let s = seeded_dialogue_chat(c.clone())
+    provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
     rebuild_feed(mut s, 600.0)
     assert compact_replies(s, 600.0)
     s.more = true

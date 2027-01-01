@@ -116,6 +116,7 @@ test "a dense question or approval leaves the first extension action and all fou
             c.pending = .Some(agent.Call { id: "w", name: "write", preview: "更新说明", seal: "test" })
         }
         s.conversation.view = .Some(move c)
+        provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
         let button = plugins.ViewNode { kind: "button", id: "create", label: "添加注释" }
         s.plugin_ui.views = [
             sample_extension_list("composer.below")

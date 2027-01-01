@@ -9,7 +9,17 @@ priv fn direct_answer_label(option: str) -> bool {
     for ch in std.text.chars(option) {
         if ch < 32 || (ch >= 0x7f && ch <= 0x9f) || (ch != ' ' && std.text.is_whitespace(ch)) ||
             (ch >= 0x202a && ch <= 0x202e) || (ch >= 0x2060 && ch <= 0x206f) ||
-            (ch >= 0x200b && ch <= 0x200f) || ch == 0xad || ch == 0x061c || ch == 0xfeff { return false }
+            (ch >= 0x200b && ch <= 0x200f && ch != 0x200d) || ch == 0xad || ch == 0x061c || ch == 0xfeff { return false }
+    }
+    // Preserve joined emoji, but never accept an isolated or dangling joiner.
+    if option.contains("\u{200d}") {
+        let at = 0u64
+        while at < option.len() {
+            let end = std.text.next_grapheme(option, at)
+            let cluster = option[at..end]
+            if cluster.starts_with("\u{200d}") || cluster.ends_with("\u{200d}") { return false }
+            at = end
+        }
     }
     true
 }
@@ -23,13 +33,16 @@ priv fn show_quick_replies(s: State, width: f32, reserve: f32 = 0.0) -> bool {
     let .Some(c) = s.conversation.view else { return false }
     if c.id != s.book.session || c.branch != s.book.branch || c.phase != "question" || c.readonly || c.archived { return false }
     let .Some(q) = c.question else { return false }
+    // Until these exact labels have been checked, leave the form available
+    // and reject direct activation, including callbacks from an older frame.
+    let labels = s.conversation.labels
+    if labels.options != q.options || labels.marks.len() != q.options.len() { return false }
     if q.call.is_empty() || q.options.is_empty() || q.options.len() > 4 ||
         s.dismissed_question is .Some(hidden) && hidden == question_target(c, q) { return false }
     let need = 118.0f32
     for i in 0..q.options.len() {
         let option = q.options[i]
-        if !direct_answer_label(option) { return false }
-        for j in 0..i { if q.options[j] == option { return false } }
+        if !labels.marks[i].detail.is_empty() || !direct_answer_label(option) { return false }
         // Reserve both quote glyphs, control insets and the inter-button gap.
         need += 54.0 + ui.tokens.str_width_with(option, .Unicode).to_f32() * std.f32.max(10.0, reading_unit(option))
     }

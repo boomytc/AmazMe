@@ -4,6 +4,7 @@ test "quick replies use only the active question and never consume an ordinary d
     let q = agent.Question { at: 5, call: "q1", text: "选择格式？", options: ["CSV", "JSON"] }
     let c = agent.Session { id: "s1", folder: "/demo", phase: "question", run: "r1", seq: 5, question: .Some(q.clone()) }
     let s = seeded_chat(c.clone())
+    provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
     act(mut s, .Typed { value: "保留原来的话" })
     assert show_quick_replies(s, 600.0)
     let target = question_target(c, q)
@@ -19,6 +20,7 @@ test "quick replies use only the active question and never consume an ordinary d
     let next = c.clone()
     next.question = .Some(agent.Question { at: 8, call: "q2", text: "继续？", options: ["是", "否"] })
     install_chat(mut s, agent.Reply { status: "ok", view: .Some(next.clone()) })
+    provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
     assert show_quick_replies(s, 600.0)
     act(mut s, pick)
     assert s.conversation.plan.is_none()
@@ -38,12 +40,14 @@ test "long answers, narrow option groups and disabled extension use the full for
     let q = agent.Question { at: 2, call: "q", text: "选一个", options: ["12345678901", "12345678902", "12345678903", "12345678904"] }
     let c = agent.Session { id: "s", folder: "/demo", phase: "question", run: "r", seq: 2, question: .Some(q) }
     let s = seeded_chat(c.clone())
+    provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
     assert !show_quick_replies(s, 600.0) && show_quick_replies(s, 1280.0)
     s.ext_manager.prefs.disabled_ids.push("amazme.reply-dock")
     assert !show_quick_replies(s, 1280.0)
     s.ext_manager.prefs.disabled_ids.clear()
     c.question = .Some(agent.Question { at: 3, call: "q2", text: "长选项", options: [std.text.repeat("abc", 15)] })
     install_chat(mut s, agent.Reply { status: "ok", view: .Some(c) })
+    provide { DisplayHost } { let _ = refresh_reply_labels(mut s) }
     assert !show_quick_replies(s, 1280.0)
 }
 

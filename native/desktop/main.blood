@@ -493,6 +493,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
                         dialog_origin(mut runner)
                     } else { ui.Id.none() }
                     live_chat_reply(mut s, request, revision, move reply, now)
+                    let _ = refresh_reply_labels(mut s)
                     if has_plugin_dialog(s) && !owner.is_none() { s.plugin_ui.dialog.origin = owner }
                 }
             }

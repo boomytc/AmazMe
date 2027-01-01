@@ -35,7 +35,7 @@ priv fn request_control(s: State, role: str) -> str {
     let .Some(c) = s.conversation.view else { return role.clone() }
     let owner = ui.key(role).index(s.revision).child(c.id).child(c.branch).child(c.run).child(c.phase)
     if c.phase == "question" && c.question is .Some(q) {
-        owner = owner.index(q.at).child(q.call)
+        owner = owner.index(q.at).child(q.call).index(s.conversation.labels.epoch)
         // Only the form submission consumes the current answer draft.
         if role == "start" { owner = owner.index(s.book.generation) }
     }
@@ -80,6 +80,9 @@ priv fn question_form(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: ag
             if !q.options.is_empty() {
                 for index in 0..q.options.len() {
                     let label = q.options[index]
+                    let mark = reply_mark(s.conversation.labels, q, index)
+                    let shown = if mark.blank { "无可见字符" } else { label.clone() }
+                    let order = if mark.detail.is_empty() { "" } else { "选项 ${index + 1}" }
                     let name = "choice:$index"
                     let disabled = !writable(s) || s.note.doc.len() > 0
                     let style = v.style(ui.Style {
@@ -90,16 +93,20 @@ priv fn question_form(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: ag
                     })
                     v.row(name, ui.Box { gap: bloodlineui.SPACE_MD, align: .Center, min_h: bloodlineui.ROW_HEIGHT,
                         pad: ui.Insets.xy(bloodlineui.CONTROL_INSET, bloodlineui.SPACE_SM), style }) { mut v =>
+                        if !order.is_empty() {
+                            bloodlineui.text(mut v, "order", order, t, bloodlineui.Text { muted: true, size: 12.0 })
+                        }
                         v.col("option", ui.Box {}) { mut v =>
-                            bloodlineui.text(mut v, "label", label, t, bloodlineui.Text { fill: true, muted: disabled })
+                            bloodlineui.text(mut v, "label", shown, t, bloodlineui.Text { fill: true, muted: disabled })
                         }
                         icons.icon(mut v, "use", .ArrowDown, 16.0, if disabled { t.muted } else { t.accent })
                     }
                     if !disabled { v.on_click(question_message(s, c, q, .Fill { text: label.clone() })) }
                     v.describe(if disabled { ui.DISABLED } else { 0u8 }, label)
+                    if !order.is_empty() { v.describe_label("$order，$shown，${mark.detail}") }
                     v.describe_click_label("填入回答，不发送")
-                    guarded_hint(mut v, v.scope_id().child(name),
-                        if disabled && s.note.doc.len() > 0 { "输入框已有内容，请先清空" } else { "填入回答，不发送" })
+                    let hint = if disabled && s.note.doc.len() > 0 { "输入框已有内容，请先清空" } else { "填入回答，不发送" }
+                    guarded_hint(mut v, v.scope_id().child(name), hint, mark.detail)
                 }
             }
             bloodlineui.text(mut v, "hint", "发送后继续运行，请勿填写密码或密钥。", t,

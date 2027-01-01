@@ -44,6 +44,7 @@ priv enum ChatCmd {
 }
 
 priv struct Conversation {
+    labels: ReplyLabels = ReplyLabels {}
     view: Option<agent.Session> = .None
     history: HistoryPages = HistoryPages {}
     glide: TurnGlide = TurnGlide {}
@@ -114,6 +115,7 @@ priv fn reset_conversation(mut s: State) {
     s.conversation.inbox = Inbox {}
     s.conversation.audit = Acceptance {}
     s.conversation.view = .None
+    s.conversation.labels = ReplyLabels {}
     s.conversation.waiting_on.clear()
     s.conversation.stamps.clear()
     s.conversation.work_open = ""

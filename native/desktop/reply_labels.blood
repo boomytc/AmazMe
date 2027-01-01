@@ -1,0 +1,72 @@
+namespace desktop
+
+priv struct ReplyMark {
+    detail: str = ""
+    blank: bool = false
+}
+
+// Presentation state only. The exact options stay in the request and are
+// always the source for filling, sending and validating the reply.
+priv struct ReplyLabels {
+    epoch: u64 = 0
+    options: Vec<str> = []
+    marks: Vec<ReplyMark> = []
+}
+
+priv fn compare_labels(a: str, b: str) -> i32 needs { DisplayHost } {
+    DisplayHost.same_ink(std.bytes.of_str(a), a.len(), std.bytes.of_str(b), b.len(), bloodlineui.CONTROL_FONT.size_pt)
+}
+
+// Resolve before presenting a new service result. Polls with unchanged
+// options, draft edits, scrolling and pointer events do no host shaping.
+priv fn refresh_reply_labels(mut s: State) -> bool needs { DisplayHost } {
+    let .Some(c) = s.conversation.view else { return false }
+    if c.phase != "question" || c.question.is_none() {
+        if s.conversation.labels.options.is_empty() { return false }
+        s.conversation.labels = ReplyLabels { epoch: s.conversation.labels.epoch + 1 }
+        return true
+    }
+    let .Some(q) = c.question else { return false }
+    if q.options == s.conversation.labels.options || q.options.len() > 6 { return false }
+    let quoted = Vec.new<str>()
+    for text in q.options {
+        if text.len() > 512 { return false }
+        quoted.push("「$text」")
+    }
+    let marks = Vec.new<ReplyMark>()
+    for i in 0..quoted.len() {
+        let empty = compare_labels(quoted[i], "「」")
+        marks.push(if empty == 0 { ReplyMark {} } else { ReplyMark { blank: empty == 1, detail: reply_difference(q.options[i], "") } })
+        for j in 0..i {
+            if compare_labels(quoted[i], quoted[j]) != 0 {
+                if marks[i].detail.is_empty() { marks[i].detail = reply_difference(q.options[i], q.options[j]) }
+                if marks[j].detail.is_empty() { marks[j].detail = reply_difference(q.options[j], q.options[i]) }
+            }
+        }
+    }
+    s.conversation.labels = ReplyLabels { epoch: s.conversation.labels.epoch + 1, options: q.options.clone(), marks }
+    true
+}
+
+priv fn reply_mark(labels: ReplyLabels, q: agent.Question, index: u64) -> ReplyMark {
+    if labels.options == q.options && index < labels.marks.len() { labels.marks[index].clone() } else { ReplyMark {} }
+}
+
+// Explain the differing grapheme, not an entire paragraph of code points.
+priv fn reply_difference(text: str, other: str) -> str {
+    let prefix = 0u64
+    while prefix < text.len() && prefix < other.len() && text.byte(prefix) == other.byte(prefix) { prefix += 1 }
+    let at = 0u64
+    let number = 1u64
+    while at < text.len() {
+        let end = std.text.next_grapheme(text, at)
+        if end > prefix || end == text.len() {
+            let detail = "原文第 $number 字"
+            for ch in text[at..end].chars() { detail.push(" U+${std.text.fmt_hex_u64_upper(ch.to_u64(), 4)}") }
+            return detail
+        }
+        number += 1
+        at = end
+    }
+    "原文为空"
+}

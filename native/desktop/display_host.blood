@@ -1,6 +1,7 @@
 namespace desktop
 
 priv extern service DisplayHost {
+    fn same_ink(@ptr a: [u8], an: u64, @ptr b: [u8], bn: u64, pt: f32) -> i32 = "amazme_display_same_ink"
     fn settings(enabled: u32) -> u32 = "amazme_display_settings"
     fn close_menu() = "amazme_display_close_menu"
     fn flags() -> u32 = "amazme_display_flags"
