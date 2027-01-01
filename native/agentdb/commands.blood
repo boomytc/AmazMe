@@ -84,6 +84,10 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
         return refusal("invalid")
     }
     let state = load(mut db, req.session)?
+    if req.side_chat is .Some(side) {
+        if root != side.root { return refusal("denied") }
+        if side_scope(mut db, req, side, state.view)? is .Some(error) { return move error }
+    }
     let before = state.view.seq
     let parent = state.view.branch.clone()
     if req.op == "retry" && state.reference_start != 0 {
@@ -134,7 +138,8 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
         if !reason.is_empty() { return agent.Reply { status: "invalid", message: reason.clone() } }
     }
     if decision != "ok" { return refusal(decision) }
-    if expansion.is_some() {
+    // A side-pane transform is ordinary plugin text, never a file expansion.
+    if expansion.is_some() && req.side_chat.is_none() {
         for message in mut out { if message.role == "user" { message.reference_hidden = .Some(true) } }
     }
     if bound_model is .Some(previous) && (state.view.model != previous.model ||
@@ -192,7 +197,8 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
     persist(mut db, before, state, req.op, out, link, event_at)?
     if req.op == "stop" { deliver(mut db, state, out)? }
     let reply = agent.Reply {
-        status: "ok", seq: state.view.seq, run: state.view.run.clone(), view: .Some(state.view.clone())
+        status: "ok", seq: state.view.seq, run: state.view.run.clone()
+        view: .Some(if req.side_chat.is_some() { side_view(state.view) } else { state.view.clone() })
     }
     if req.op == "plan" || req.op == "cancel_task" {
         reply.graph = read_graph(mut db, req.session, state.view.run)?
@@ -243,7 +249,7 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
     title_candidate: str = "")
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if !valid_request_bounds(req) { return refusal("invalid") }
-    if !req.references.is_empty() { return refusal("denied") }
+    if req.side_chat.is_some() || !req.references.is_empty() { return refusal("denied") }
     if !req.images.is_empty() && req.op != "send" { return refusal("invalid") }
     if req.op == "session_preview" { return preview_session(mut store.db, req)? }
     if req.op == "usage" { return usage(mut store.db, req, now)? }

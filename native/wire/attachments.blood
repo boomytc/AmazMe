@@ -4,8 +4,10 @@ namespace wire
 // containing images even if the service changed after capability discovery.
 pub const IMAGE_SEND: str = "agent_images"
 pub const REFERENCE_SEND: str = "agent_references"
+pub const SIDE_CHAT: str = "agent_side_chat"
 
 pub fn agent_operation(req: agent.Request) -> str {
+    if req.side_chat.is_some() { return SIDE_CHAT }
     if !req.references.is_empty() { return REFERENCE_SEND }
     if !req.images.is_empty() { IMAGE_SEND } else { "agent" }
 }

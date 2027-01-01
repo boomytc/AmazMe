@@ -812,8 +812,18 @@ priv fn restore_checkpoint(mut a: Assistant, req: agent.Request) -> agent.Reply
     }
 }
 
-priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .None, reference_send: bool = false) -> agent.Reply
+priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .None,
+    reference_send: bool = false, local_side: bool = false) -> agent.Reply
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, command.RewindMetadata } fails { bsqlite.Error } {
+    // This synchronous dispatch includes plugin initialization and nested
+    // callbacks. Never carry the restriction into a later primary command.
+    let blocked = a.plugins.sup.host.block_turn_callbacks
+    if local_side { a.plugins.sup.host.block_turn_callbacks = true }
+    defer { a.plugins.sup.host.block_turn_callbacks = blocked }
+    if req.side_chat is .Some(side) {
+        if !local_side || expansion.is_some() { return agent.Reply { status: "denied", message: SIDE_CHAT_ERROR } }
+        if check_side_chat(mut a, req, side)? is .Some(reply) { return move reply }
+    }
     if req.op == "checkpoint_diff" { return checkpoint_diff(mut a, req)? }
     if req.op == "turn_index" || req.op == "turn_locate" { return agentdb.request(mut a.db, req, wall())? }
     let reference_model = Option.None<agent.ModelSelection>
@@ -869,7 +879,7 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
             vault.read_provider(prov).is_some() || vault.read_oauth(prov).is_some()
         }
         return agent.Reply {
-            status: "ok", configured: ready, image_inputs: true, session_references: true
+            status: "ok", configured: ready, image_inputs: true, session_references: true, side_chat: true
             message: if ready { if prov == "deepseek" { agent.MODEL } else { prov } } else { "请先在设置中配置供应商凭据（或运行 ./start.sh auth）。" }
         }
     }
@@ -981,12 +991,13 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
             return agent.Reply { status: "conflict", message: "插件接管或更改了消息，未发送会话引用。请检查插件设置。" }
         }
         if action == "handled" {
+            if local_side { return agent.Reply { status: "conflict", message: "插件已接管输入，未向侧边会话发送消息。" } }
             if !req.images.is_empty() { return agent.Reply { status: "conflict", message: "插件已处理文字，图片未发送。请检查插件设置。" } }
             return agent.Reply { status: "ok", message: "handled_by_plugin" }
         }
         if action == "transform" {
-            if req.images.is_empty() { effective_req.text = next_text.clone() }
-            if effective_exp.is_some() || !req.images.is_empty() { effective_exp = .Some(next_text) }
+            if req.images.is_empty() && !local_side { effective_req.text = next_text.clone() }
+            if local_side || effective_exp.is_some() || !req.images.is_empty() { effective_exp = .Some(next_text) }
         }
     }
     if req.op == "switch" && !req.session.is_empty() {
@@ -1014,7 +1025,10 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
     }
     // Never derive a title from a plugin rewrite or a template's expansion.
     let title = if req.op == "send" && req.text.len() <= 32_768 { providers.sanitize_title(req.text) } else { "" }
-    let reply = if reference_model is .Some(selection) {
+    let reply = if req.side_chat is .Some(side) {
+        let root = project.authorize(side.folder, a.home)
+        agentdb.commit_side_chat(mut a.db, req, wall(), root, effective_exp, title)?
+    } else if reference_model is .Some(selection) {
         agentdb.send_references(mut a.db, req, selection, wall(), title)?
     } else if effective_req.op == "rewind" { restore_checkpoint(mut a, effective_req)? } else {
         let root = if effective_req.op != "create" { "" }

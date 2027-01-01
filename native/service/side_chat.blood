@@ -1,0 +1,38 @@
+namespace service
+
+priv const SIDE_CHAT_ERROR: str = "侧边聊天仅支持本机工作台的同项目普通会话。"
+
+// A show never resolves credentials or starts an input hook. Returning an
+// existing receipt must also avoid both, even after the directory moved.
+priv fn check_side_chat(mut a: Assistant, req: agent.Request, side: agent.SideChat) -> Option<agent.Reply>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
+    let checked = agentdb.prepare_side_chat(mut a.db, req)?
+    if checked is .Some(r) && (req.op != "show" || (r.status != "ok" && r.status != "unchanged")) {
+        return move checked
+    }
+    if project.authorize(side.folder, a.home) != side.root {
+        return .Some(agent.Reply { status: "denied", message: "项目目录已变化，请重新打开项目。" })
+    }
+    if req.op == "show" { return move checked }
+    ensure_enabled_service_plugins(mut a)?
+    let (reg, _) = build_provider_registry(mut a)?
+    let choice = side.selection
+    let id = providers.canonical_provider_id(choice.provider)
+    let .Some(c) = providers.lookup_provider_contract(reg, id) else {
+        return .Some(agent.Reply { status: "conflict", message: "模型供应商不可用，请在主区重新选择模型。" })
+    }
+    let filter = c.model_filter
+    let selectable = for m in c.models {
+        if m.id == choice.model { break !(choice.zdr || c.request_params.zdr_required) || m.zdr_supported }
+    } else { false }
+    if !selectable || !filter.enabled || filter.disabled_models.contains(choice.model) ||
+        (!filter.enabled_models.is_empty() && !filter.enabled_models.contains(choice.model)) {
+        return .Some(agent.Reply { status: "conflict", message: "当前模型或数据保留设置不可用，请在主区核对模型。" })
+    }
+    let local = c.info.auth_kind == "none_local" || providers.is_local_provider(id) ||
+        providers.is_loopback_http_url(c.info.default_base_url)
+    if !local && !resolve_provider_auth(c).ok {
+        return .Some(agent.Reply { status: "denied", message: "请先在设置中为当前模型配置供应商凭据。" })
+    }
+    .None
+}

@@ -750,7 +750,29 @@ for line in sys.stdin:
         conflict = dict(name="session_read", label="Duplicate", description="Duplicate",
                         parameters={"type": "object", "properties": {}}, overridesBuiltin=True)
         result = dict(tools=[conflict] if sid == "ref-conflict" else [], commands=[], shortcuts=[],
-                      hooks=["context"], messageRenderers=[], providers=[])
+                      hooks=["input"] if sid in ("side-peer", "side-hook") else ["context"],
+                      messageRenderers=[], providers=[])
+    elif method == "session.hook" and p.get("hook") == "input" and sid == "side-hook":
+        text = p["event"]["text"]
+        user = text.endswith("user")
+        name = "session.send_user_message" if user else "session.send_message"
+        params = dict(sessionId=sid)
+        if user:
+            params["content"] = "plugin-user"
+        else:
+            params.update(message=dict(customType="note", content="plugin-note"),
+                          options=dict(triggerTurn=not text.endswith("note")))
+        print(json.dumps(dict(jsonrpc="2.0", id="callback", method=name, params=params)), flush=True)
+        answer = json.loads(sys.stdin.readline())
+        with open(sys.argv[1] + ".turns", "a") as log:
+            print(answer.get("error", {}).get("code", 0), file=log)
+        result = {"action": "handled" if text.startswith("main") or user else "continue"}
+    elif method == "session.hook" and p.get("hook") == "input":
+        text = p["event"]["text"]
+        with open(sys.argv[1] + ".side", "a") as log:
+            print(text, file=log)
+        result = {"action": "handled"} if text == "接管" else {
+            "action": "transform", "text": "/skill:example" if text == "改为指令" else "整理后 " + text}
     elif method == "session.hook" and p.get("hook") == "context":
         result = {"messages": p["event"]["messages"]}
     else:
@@ -761,7 +783,7 @@ for line in sys.stdin:
         break
 """)
     manifest = dict(schemaVersion=1, id="qa.references", title="Reference Probe", version="1.0.0",
-                    engines={"amazme": ">=0.1.0"}, data_owner="qa.references", capabilities=["session:read"],
+                    engines={"amazme": ">=0.1.0"}, data_owner="qa.references", capabilities=["session:read", "session:write"],
                     facets={"session": {"command": sys.executable, "args": ["-u", str(script), str(log)]}})
     (plugin / "amazme-plugin.json").write_text(json.dumps(manifest))
     install = dict(op="packages_install", id="probe", text=json.dumps({"source": str(plugin), "confirm": True}))
@@ -869,6 +891,117 @@ def reference_scenario(lab, server):
     assert len(server.ref_records) == 2
 
 
+def side_chat_scenario(lab, server):
+    """The side pane is a local peer, never the host's queue, branch or approval surface."""
+    server.scenario_mode = "references"
+    server.ref_records, server.ref_steps = [], [None, None]
+    hook_log = lab.root / "reference-probe.log.side"
+    folder = lab.root / "side-project"
+    folder.mkdir()
+
+    def ordinary(**flow):
+        return lab.ask("agent", flow=flow)["flow"]
+
+    def side(flow):
+        return lab.ask("agent_side_chat", flow=flow)["flow"]
+
+    def remote(flow, op="agent_side_chat"):
+        return raw_rpc(lab, dict(op=op, flow=flow), principal="web:viewer", scope="approve_and_send")["flow"]
+
+    def model(view):
+        return {key: view[key] for key in ("provider", "model", "thinking", "fast_mode", "zdr")}
+
+    host = ordinary(op="create", session="side-host", id="host", folder=str(folder),
+                    initial_model=dict(provider="deepseek", model="deepseek-flash", thinking="high"))["view"]
+    peer = ordinary(op="create", session="side-peer", id="peer", folder=str(folder))["view"]
+    ordinary(op="create", session="side-outside", id="elsewhere", folder=str(lab.folder))
+    bind = dict(host=host["id"], host_branch=host["branch"], folder=str(folder), root=host["root"])
+    show = dict(op="show", session=peer["id"], call="ticket", side_chat=bind)
+    assert ordinary(op="config")["side_chat"] and not remote(dict(op="config"), "agent")["side_chat"]
+    assert remote(show)["status"] == "denied" and ordinary(**show)["status"] == "invalid"
+    assert side(dict(show, session=host["id"]))["status"] != "ok"
+    assert side(dict(show, session="side-outside"))["status"] == "denied"
+    current = side(show)
+    assert current["status"] == "ok" and current["view"]["id"] == peer["id"]
+    assert side(dict(show, after=current["seq"]))["status"] == "invalid"
+    assert side(dict(show, at=current["view"]["updated"], after=current["seq"]))["status"] == "unchanged"
+
+    def send(v, text):
+        return dict(op="send", session=v["id"], branch=v["branch"], id="once", at=v["updated"], text=text,
+                    side_chat=dict(bind, seq=v["seq"], selection=model(v)))
+
+    first = send(current["view"], "普通消息")
+    assert remote(first)["status"] == "denied" and ordinary(**first)["status"] == "invalid"
+    missing = ordinary(op="create", session="side-unavailable", id="unavailable", folder=str(folder),
+                       initial_model=dict(provider="qa-missing", model="unavailable"))["view"]
+    assert side(send(missing, "模型不可用"))["status"] == "conflict"
+    assert side(dict(first, at=first["at"] - 1))["status"] == "conflict"
+    assert side(dict(first, text="/skill:test"))["status"] == "invalid"
+    assert side(dict(first, op="followup"))["status"] == "invalid"
+    assert side(dict(first, side_chat=dict(first["side_chat"], selection=model(host))))["status"] == "conflict"
+    saved = folder.rename(lab.root / "side-original")
+    folder.mkdir()
+    assert side(show)["status"] == side(first)["status"] == "denied"
+    folder.rmdir()
+    saved.rename(folder)
+    assert not hook_log.exists() and not server.ref_records
+    assert side(dict(first, text="接管"))["status"] == "conflict"
+    assert side(dict(first, text="改为指令"))["status"] == "conflict"
+    assert not ordinary(op="show", session=peer["id"])["messages"] and not server.ref_records
+    ack = side(first)
+    assert ack["status"] == "ok", ack["message"]
+    assert lab.agent("watch", peer["id"])["view"]["phase"] == "done"
+    assert side(first) == ack and len(server.ref_records) == 1
+    assert server.ref_records[0]["messages"][-1]["content"] == "整理后 普通消息"
+    assert [m["text"] for m in side(show)["messages"]] == ["整理后 普通消息", "已完成"]
+    assert side(dict(first, id="stale"))["status"] == "conflict"
+    assert side(dict(first, text="同号异文"))["status"] == "conflict"
+    assert hook_log.read_text().splitlines() == ["接管", "改为指令", "普通消息"]
+
+    choice = model(host)
+    create = dict(op="create", session="side-new", id="open", expected=host["root"], folder=str(folder),
+                  initial_model=choice, side_chat=dict(bind, selection=choice))
+    assert ordinary(**create)["status"] == "invalid"
+    assert side(dict(create, initial_model=model(peer)))["status"] == "invalid"
+    made = side(create)
+    assert made["status"] == "ok" and side(create) == made and len(server.ref_records) == 1
+    v = made["view"]
+    assert v["seq"] > 0 and v["branch"] == "main" and model(v) == choice and v["phase"] == "idle"
+    second = send(v, "新会话")
+    accepted = side(second)
+    assert accepted["status"] == "ok" and lab.agent("watch", v["id"])["view"]["phase"] == "done"
+    assert not ordinary(op="show", session=host["id"])["messages"]
+    lab.stop()
+    lab.start()
+    assert side(first) == ack and side(create) == made and side(second) == accepted
+    assert len(server.ref_records) == 2 and not server.ref_steps and len(hook_log.read_text().splitlines()) == 3
+
+    # A synchronous input callback may annotate the session but must not start an
+    # extra turn. Normal commands retain this ability after a rejection or success.
+    server.ref_records, server.ref_steps = [], [None] * 4
+    turns = lab.root / "reference-probe.log.turns"
+    sid = "side-hook"
+    view = ordinary(op="create", session=sid, id="hook", folder=str(folder))["view"]
+    for text, code, expected in [("side-user", -32001, None), ("main-user", 0, "plugin-user"),
+                                 ("side-trigger", -32001, "side-trigger"), ("main-trigger", 0, "plugin-note"),
+                                 ("side-note", 0, "side-note")]:
+        if text.startswith("side"):
+            reply = side(dict(send(view, text), id=text))
+        else:
+            reply = ordinary(op="send", session=sid, id=text, text=text)
+        if expected is None:
+            assert reply["status"] == "conflict"
+            now = ordinary(op="show", session=sid)
+            assert not now["messages"] and now["view"] == view, [m["text"] for m in now["messages"]]
+        else:
+            assert reply["status"] == "ok", reply["message"]
+            view = lab.agent("watch", sid)["view"]
+            assert view["phase"] == "done"
+            assert server.ref_records[-1]["messages"][-1]["content"] == expected
+        assert int(turns.read_text().splitlines()[-1]) == code
+    assert len(server.ref_records) == 4 and not server.ref_steps
+
+
 def check():
     if not __debug__:
         raise SystemExit("Assertions must be enabled for offline tests")
@@ -902,12 +1035,13 @@ def check():
                     scenario(lab, server)
                     image_scenario(lab, server)
                     reference_scenario(lab, server)
+                    side_chat_scenario(lab, server)
             finally:
                 server.release.set()
                 server.shutdown()
                 thread.join(3)
                 assert not thread.is_alive()
-    print("ok • loopback TLS multi-protocol tools & images (DeepSeek/OpenAI/Anthropic/Gemini), session references, auto git rewind, live runner, swarm dispatch/rework & cron auto-wake")
+    print("ok • loopback TLS multi-protocol tools & images (DeepSeek/OpenAI/Anthropic/Gemini), session references, side chat, auto git rewind, live runner, swarm dispatch/rework & cron auto-wake")
 
 
 if __name__ == "__main__":

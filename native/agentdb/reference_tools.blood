@@ -56,7 +56,7 @@ priv fn authorize_references(mut db: bsqlite.Database, v: agent.Session, model: 
 pub fn send_references(mut store: Store, req: agent.Request, model: agent.ModelSelection, now: u64,
     title_candidate: str = "")
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
-    if req.op != "send" || req.references.is_empty() || !valid_request_bounds(req) { return refusal("invalid") }
+    if req.side_chat.is_some() || req.op != "send" || req.references.is_empty() || !valid_request_bounds(req) { return refusal("invalid") }
     store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
         submit(mut db, req, now, "", .None, .Some(model.clone()), title_candidate)?
     })?

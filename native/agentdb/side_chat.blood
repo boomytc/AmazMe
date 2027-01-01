@@ -1,0 +1,129 @@
+namespace agentdb
+
+// A side pane cannot enqueue work, run a directive, or import a capability
+// (approval, file snapshot, attachment, reference) from the host editor.
+priv fn side_text(text: str) -> bool {
+    let body = text.trim()
+    text.len() <= 32_768 && !body.is_empty() && !body.starts_with("/") && !body.starts_with("!") && !body.contains("\0")
+}
+
+priv fn side_shape(req: agent.Request, side: agent.SideChat) -> bool {
+    if !valid_request_bounds(req) || !agentcore.identifier(side.host) || !agentcore.identifier(side.host_branch) ||
+        !agentcore.identifier(req.session) || req.session == side.host || !agent.project_root(side.folder) ||
+        side.root.is_empty() || side.root == "invalid" || side.root == agent.CHAT_ONLY || side.root.len() > 128 { return false }
+    // An allowlist also closes the path for fields added to ordinary requests later.
+    let plain = agent.Request { op: req.op.clone(), session: req.session.clone(), side_chat: .Some(side.clone()) }
+    if req.op == "show" {
+        if req.call.len() > 128 || (req.offset != 0 && req.after == 0) || (req.at == 0) != (req.after == 0) { return false }
+        plain.call = req.call.clone()
+        plain.at = req.at
+        plain.after = req.after
+        plain.offset = req.offset
+    } else {
+        if !agentcore.identifier(req.id) { return false }
+        plain.id = req.id.clone()
+        if req.op == "create" {
+            if side.seq != 0 || req.session.starts_with("am-author-") || req.session.starts_with("member-") { return false }
+            plain.folder = side.folder.clone()
+            plain.expected = side.root.clone()
+            plain.initial_model = .Some(side.selection.clone())
+        } else if req.op == "send" {
+            if side.seq == 0 || req.at == 0 || !agentcore.identifier(req.branch) || !side_text(req.text) { return false }
+            plain.at = req.at
+            plain.branch = req.branch.clone()
+            plain.text = req.text.clone()
+        } else { return false }
+    }
+    plain == req
+}
+
+priv fn side_peer(v: agent.Session, side: agent.SideChat) -> bool {
+    v.seq != 0 && agent.reference_session(v) && v.folder == side.folder && v.root == side.root
+}
+
+// Checked before any input hook and once more in submit's write transaction.
+// Host streaming may advance its sequence without changing where we send.
+priv fn side_scope(mut db: bsqlite.Database, req: agent.Request, side: agent.SideChat, target: agent.Session)
+    -> Option<agent.Reply> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let host = load(mut db, side.host)?.view
+    if !side_peer(host, side) || host.branch != side.host_branch ||
+        (req.op != "create" && !side_peer(target, side)) {
+        return .Some(agent.Reply { status: "denied", message: "会话或项目已变化，请重新选择同项目的会话。" })
+    }
+    if req.op == "show" { return .None }
+    if req.op == "create" {
+        if target.seq != 0 || agent.session_model(host) != side.selection { return .Some(refusal("conflict")) }
+    } else if target.seq != side.seq || target.updated != req.at || target.branch != req.branch ||
+        agent.session_model(target) != side.selection {
+        return .Some(agent.Reply { status: "conflict", message: "侧边会话、分支或模型已变化，请核对后重新发送。" })
+    } else if agent.active(target) || target.phase == "unknown" || target.pending.is_some() ||
+        target.question.is_some() || !target.pause_id.is_empty() || target.queued != 0 {
+        return .Some(agent.Reply { status: "conflict", message: "请等待任务结束，或在主区打开会话处理待办。" })
+    }
+    .None
+}
+
+// Only comparison data crosses this boundary. In particular, no approval
+// seals, questions, pending drafts, tool payloads, or historical controls.
+priv fn side_view(v: agent.Session) -> agent.Session {
+    agent.Session {
+        id: v.id.clone(), folder: v.folder.clone(), root: v.root.clone(), branch: v.branch.clone()
+        title: v.title.clone(), phase: v.phase.clone(), seq: v.seq, updated: v.updated
+        provider: v.provider.clone(), model: v.model.clone(), thinking: v.thinking.clone()
+        fast_mode: v.fast_mode, zdr: v.zdr
+    }
+}
+
+priv fn side_page(mut db: bsqlite.Database, req: agent.Request, v: agent.Session)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    // Sequence numbers restart when a user re-creates a deleted session.
+    if req.after > v.seq || req.at > v.updated || (req.after == v.seq && req.at != v.updated) ||
+        (req.offset != 0 && req.after != v.seq) { return refusal("conflict") }
+    if req.offset == 0 && req.after == v.seq { return agent.Reply { status: "unchanged", seq: v.seq } }
+    let r = agent.Reply { status: "ok", seq: v.seq, view: .Some(side_view(v)) }
+    let rows = history(mut db, v.id, v.branch, req.offset)?
+    let n = 0u64
+    let bytes = 0u64
+    while n < std.num.min(rows.len(), agent.PAGE) {
+        bytes += cell(rows, n, 0)?.len() + 1
+        if n > 0 && bytes > 7_000_000 { break }
+        n += 1
+    }
+    // Cursors advance over hidden rows too. An all-tool page can be empty.
+    r.next = req.offset + n
+    r.more = rows.len() > n
+    for i in 0..n {
+        let m = decode<agent.Message>(cell(rows, n - 1 - i, 0)?)?
+        if m.role != "user" && m.role != "assistant" { continue }
+        let text = turn_text(m)
+        if !text.is_empty() { r.messages.push(agent.Message { seq: m.seq, role: m.role.clone(), text: move text }) }
+    }
+    move r
+}
+
+// Return prior receipts before evaluating any mutable preconditions or
+// running input hooks. A fresh write alone returns None.
+pub fn prepare_side_chat(mut store: Store, req: agent.Request) -> Option<agent.Reply>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let .Some(side) = req.side_chat else { return .Some(refusal("denied")) }
+    if !side_shape(req, side) {
+        return .Some(agent.Reply { status: "invalid", message: "侧边聊天仅支持普通文字，请在主区使用命令或附件。" })
+    }
+    if req.op != "show" && replay(mut store.db, req)? is .Some(prior) { return .Some(move prior) }
+    let target = load(mut store.db, req.session)?.view
+    if side_scope(mut store.db, req, side, target)? is .Some(error) { return .Some(move error) }
+    if req.op == "show" { return .Some(side_page(mut store.db, req, target)?) }
+    .None
+}
+
+pub fn commit_side_chat(mut store: Store, req: agent.Request, now: u64, root: str, expansion: Option<str> = .None,
+    title_candidate: str = "") -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let .Some(side) = req.side_chat else { return refusal("denied") }
+    if req.op == "show" || !side_shape(req, side) { return refusal("invalid") }
+    if expansion is .Some(body) && (req.op != "send" || !side_text(body)) {
+        return agent.Reply { status: "conflict", message: "插件改写后已不是普通文字，请检查插件设置。" }
+    }
+    store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+        submit(mut db, req, now, root, expansion, .None, title_candidate)?
+    })?
+}

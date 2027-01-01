@@ -134,7 +134,7 @@ priv fn remote_read_allowed(req: agent.Request) -> bool {
 }
 
 priv fn remote_op_allowed(scope: str, req: agent.Request) -> bool {
-    if !req.images.is_empty() || !req.references.is_empty() || req.op == "session_preview" { return false }
+    if req.side_chat.is_some() || !req.images.is_empty() || !req.references.is_empty() || req.op == "session_preview" { return false }
     if remote_read_allowed(req) { return true }
     if scope == "readonly" { return false }
     match req.op {
@@ -161,7 +161,7 @@ priv fn execute(body: str, endpoint: wire.Endpoint, mut control: Control, mut db
     if remote && req.op == "shutdown" {
         return am.Reply { status: "denied", message: "远程设备禁止关闭本地核心服务。" }
     }
-    if (req.op == "agent" || req.op == wire.IMAGE_SEND || req.op == wire.REFERENCE_SEND) && req.flow is .Some(query) {
+    if (req.op == "agent" || req.op == wire.IMAGE_SEND || req.op == wire.REFERENCE_SEND || req.op == wire.SIDE_CHAT) && req.flow is .Some(query) {
         let local_retry = remote && query.op == "retry" &&
             agentdb.image_target(mut a.db, query.session)? is .Some((_, images)) && !images.is_empty()
         if remote && (local_retry || !remote_op_allowed(e.scope, query)) {
@@ -174,21 +174,24 @@ priv fn execute(body: str, endpoint: wire.Endpoint, mut control: Control, mut db
             return am.Reply { status: "denied", message: denied.message.clone(), flow: .Some(move denied) }
         }
         let reference_send = req.op == wire.REFERENCE_SEND
+        let side = req.op == wire.SIDE_CHAT
         if req.op != wire.agent_operation(query) ||
-            (req.op != "agent" && (query.op != "send" || project.directive(query.text))) {
-            let message = if reference_send || !query.references.is_empty() { REFERENCE_COMMAND_ERROR } else { IMAGE_COMMAND_ERROR }
+            (!side && req.op != "agent" && (query.op != "send" || project.directive(query.text))) {
+            let message = if side || query.side_chat.is_some() { SIDE_CHAT_ERROR }
+                else if reference_send || !query.references.is_empty() { REFERENCE_COMMAND_ERROR } else { IMAGE_COMMAND_ERROR }
             return am.Reply { status: "invalid", message: message.clone(),
                 flow: .Some(agent.Reply { status: "invalid", message }) }
         }
-        let reading = query.op == "inspect" || query.op == "resources" || query.op == "expand" ||
+        let reading = !side && (query.op == "inspect" || query.op == "resources" || query.op == "expand" ||
             query.op == "verify_artifact" || query.op == "verify_review" ||
             query.op == "test_provider" || query.op == "fetch_balance" ||
-            (query.op == "send" && project.directive(query.text))
+            (query.op == "send" && project.directive(query.text)))
         let answer = if reading { begin_read(mut a, query, mut p.reader)? }
-            else { command(mut a, query, .None, reference_send && !remote)? }
+            else { command(mut a, query, .None, reference_send && !remote, side && !remote)? }
         if remote {
             answer.image_inputs = false
             answer.session_references = false
+            answer.side_chat = false
             for msg in mut answer.messages {
                 msg.images.clear()
                 msg.references.clear()

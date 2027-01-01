@@ -126,6 +126,7 @@ pub struct SessionActiveToolsMutation {
 
 @derive(Eq)
 pub struct SessionMessageMutation {
+    pub trigger_turn: bool
     pub method: str = ""
     pub params_json: str = ""
 }
@@ -275,6 +276,7 @@ pub struct HostRuntime {
     pub session_models: Map<str, str> = Map.new()
     pub session_thinking_levels: Map<str, str> = Map.new()
     pub session_messages: Vec<str> = []
+    pub block_turn_callbacks: bool = false
     pub dialog_responses: Map<str, UiDialogResult> = Map.new()
     pub dynamic_providers: Map<str, str> = Map.new()
     pub unregistered_providers: Vec<str> = []
@@ -388,9 +390,17 @@ pub fn HostRuntime.dispatch_callback(
         "session.set_label" => rt.handle_session_set_label(doc)
         "session.set_name" => rt.handle_session_set_name(doc)
         "session.send_message" | "session.send_user_message" => {
+            // Decide once, before either queue can retain a callback.
+            let trigger_turn = if method == "session.send_user_message" { true }
+                else if (try doc.get_field("options")) is .Ok(.Some(opts)) {
+                    (try opts.bool_or("triggerTurn", false)).ok() ?? false
+                } else { false }
+            if trigger_turn && rt.block_turn_callbacks {
+                return .Err((ERR_CAPABILITY_DENIED, "侧边聊天的插件回调不能发起额外对话。"))
+            }
             rt.session_messages.push(params_json.clone())
             rt.dirty_session_messages.push(SessionMessageMutation {
-                method: method.clone(), params_json: params_json.clone()
+                trigger_turn, method: method.clone(), params_json: params_json.clone()
             })
             .Ok("{\"ok\":true}")
         }

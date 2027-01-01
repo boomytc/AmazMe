@@ -354,10 +354,7 @@ priv fn flush_plugin_host_mutations(mut a: Assistant)
                 id: "pmsg-$now-$seq", sid: sid.clone(), custom_type: ctype, data: raw_data, created: now
             }, now)?
             if !touched_sessions.contains(sid) { touched_sessions.push(sid.clone()) }
-            let trigger_turn = if (try doc.get_field("options")) is .Ok(.Some(opt_c)) {
-                (try opt_c.bool_or("triggerTurn", false)).ok() ?? false
-            } else { false }
-            if trigger_turn && !text.trim().is_empty() {
+            if dm.trigger_turn && !text.trim().is_empty() {
                 let seq2 = a.plugins.next_msg_seq
                 a.plugins.next_msg_seq += 1
                 let rep = agentdb.request(mut a.db, agent.Request {

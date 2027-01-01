@@ -1,0 +1,35 @@
+namespace service
+
+test "side chat is opt-in, never falls back and is unavailable to gateway scopes" {
+    let prior = std.json.decode<agent.Request>("{\"op\":\"send\",\"session\":\"peer\",\"id\":\"once\",\"text\":\"你好\"}")?
+    assert prior.side_chat.is_none() && !std.json.encode(prior).contains("side_chat")
+    assert wire.agent_operation(prior) == "agent"
+    let q = prior.clone()
+    q.side_chat = .Some(agent.SideChat {
+        host: "host", host_branch: "main", folder: "/demo", root: "1:123"
+        selection: agent.ModelSelection {}, seq: 1
+    })
+    for op in ["show", "create", "send", "approve", "plugin_command_run"] {
+        q.op = op.clone()
+        assert wire.agent_operation(q) == wire.SIDE_CHAT
+        for scope in ["readonly", "approve", "approve_and_send"] { assert !remote_op_allowed(scope, q) }
+    }
+    assert std.json.decode<agent.Request>(std.json.encode(q))? == q
+}
+
+test "side chat rejects turn callbacks before queuing while keeping previous and non-triggering entries" {
+    provide { std.sys.SystemProcess } {
+        let host = plugins.HostRuntime.new("/demo")
+        let send = "session.send_user_message"
+        let note = "session.send_message"
+        let turn = "{\"options\":{\"triggerTurn\":true}}"
+        let caps: Vec<str> = ["session:write"]
+        assert host.dispatch_callback("p", "o", "k", caps, note, turn, "s") is .Ok(_)
+        host.block_turn_callbacks = true
+        assert host.dispatch_callback("p", "o", "k", caps, send, "{}", "s") is .Err((plugins.ERR_CAPABILITY_DENIED, _))
+        assert host.dispatch_callback("p", "o", "k", caps, note, turn, "s") is .Err((plugins.ERR_CAPABILITY_DENIED, _))
+        assert host.dispatch_callback("p", "o", "k", caps, note, "{}", "s") is .Ok(_)
+        assert host.session_messages.len() == 2 && host.dirty_session_messages.len() == 2
+        assert host.dirty_session_messages[0].trigger_turn && !host.dirty_session_messages[1].trigger_turn
+    }
+}

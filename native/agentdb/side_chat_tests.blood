@@ -1,0 +1,193 @@
+namespace agentdb
+
+priv fn side_binding() -> agent.SideChat {
+    agent.SideChat { host: "host", host_branch: "main", folder: "/demo", root: "1:123", selection: agent.ModelSelection {} }
+}
+
+test "side chat rejects internal dispatch, including ordinary plugins, without writing or scheduling" {
+    provide { std.sys.MemFs } {
+        let d = open("/side-forged.db")?
+        defer close(move d)
+        start_session(mut d, "host")?
+        start_session(mut d, "peer")?
+        let v = show_one(mut d, "peer")?
+        let bind = side_binding()
+        bind.seq = v.seq
+        let req = agent.Request {
+            op: "send", session: "peer", branch: "main", at: v.updated, text: "消息", id: "once", side_chat: .Some(move bind)
+        }
+        assert request(mut d, req, 4)?.status == "denied"
+        assert show_one(mut d, "peer")? == v && claim(mut d, 5)?.is_none()
+        req.op = "show"
+        assert request(mut d, req, 6)?.status == "denied"
+    }
+}
+
+priv fn peer_send(v: agent.Session) -> agent.Request {
+    let side = side_binding()
+    side.seq = v.seq
+    side.selection = agent.session_model(v)
+    agent.Request { op: "send", session: v.id.clone(), branch: v.branch.clone(), at: v.updated, text: "检查边界", id: "once", side_chat: .Some(move side) }
+}
+
+test "side chat commits create and send once, including retries after the model or host moved" {
+    provide { std.sys.MemFs } {
+        let d = open("/side-write.db")?
+        defer close(move d)
+        start_session(mut d, "host")?
+        let side = side_binding()
+        let create = agent.Request {
+            op: "create", session: "peer", id: "new", folder: "/demo", expected: "1:123"
+            initial_model: .Some(side.selection.clone()), side_chat: .Some(side.clone())
+        }
+        assert prepare_side_chat(mut d, create)?.is_none()
+        assert commit_side_chat(mut d, create, 2, "other")?.status == "denied"
+        let created = commit_side_chat(mut d, create, 3, side.root)?
+        let .Some(view) = created.view else { assert false; return }
+        assert view.branch == "main" && view.seq != 0 && agent.session_model(view) == side.selection
+        assert claim(mut d, 4)?.is_none()
+        let req = peer_send(view)
+        assert prepare_side_chat(mut d, req)?.is_none()
+        assert commit_side_chat(mut d, req, 5, side.root, .Some("  !cmd"))?.status == "conflict"
+        assert commit_side_chat(mut d, req, 5, "other")?.status == "denied"
+        let saved = commit_side_chat(mut d, req, 6, side.root, .Some("插件整理后的文字"), "原始标题")?
+        assert saved.status == "ok" && saved.view is .Some(v) && v.phase == "queued" && v.title == "原始标题"
+        let w = take(mut d, "model")?
+        assert w.session == "peer" && w.messages.len() == 1 && w.messages[0].text == "插件整理后的文字"
+        let busy = peer_send(show_one(mut d, "peer")?)
+        busy.id = "again"
+        assert prepare_side_chat(mut d, busy)? is .Some(blocked) && blocked.status == "conflict"
+        assert complete(mut d, w, answer("已核对"), 8)?
+        assert request(mut d, agent.Request { op: "fork", id: "branch", session: "host", branch: "new" }, 9)?.status == "ok"
+        assert prepare_side_chat(mut d, create)? == .Some(created.clone())
+        assert prepare_side_chat(mut d, req)? == .Some(saved.clone())
+        assert commit_side_chat(mut d, create, 10, "moved")? == created
+        assert commit_side_chat(mut d, req, 11, "moved")? == saved
+        req.text = "同号不同消息"
+        assert prepare_side_chat(mut d, req)? is .Some(error) && error.status == "conflict"
+        assert claim(mut d, 12)?.is_none()
+    }
+}
+
+test "side chat checks both participants, target version and write scope inside the transaction" {
+    provide { std.sys.MemFs } {
+        let d = open("/side-scope.db")?
+        defer close(move d)
+        start_session(mut d, "host")?
+        start_session(mut d, "peer")?
+        start_session(mut d, "other", "/demo", "1:456")?
+        let peer = show_one(mut d, "peer")?
+        let req = peer_send(peer)
+        assert prepare_side_chat(mut d, req)?.is_none()
+        let forged = req.clone()
+        forged.session = "other"
+        assert commit_side_chat(mut d, forged, 2, "1:123")?.status == "denied"
+        forged.session = "host"
+        assert commit_side_chat(mut d, forged, 2, "1:123")?.status != "ok"
+        for body in ["", "!date", " /skill:task", "/swarm status"] {
+            forged = req.clone()
+            forged.text = body.clone()
+            assert commit_side_chat(mut d, forged, 3, "1:123")?.status == "invalid"
+        }
+        forged = req.clone()
+        forged.goal = "不能继承主区目标"
+        assert commit_side_chat(mut d, forged, 3, "1:123")?.status == "invalid"
+        forged = req.clone()
+        forged.branch = ""
+        assert commit_side_chat(mut d, forged, 3, "1:123")?.status == "invalid"
+        let bind = side_binding()
+        bind.seq = peer.seq
+        bind.selection.fast_mode = true
+        forged = req.clone()
+        forged.side_chat = .Some(bind.clone())
+        assert commit_side_chat(mut d, forged, 4, "1:123")?.status == "conflict"
+        assert request(mut d, agent.Request { op: "fork", id: "branch", session: "peer", branch: "new" }, 5)?.status == "ok"
+        assert commit_side_chat(mut d, req, 6, "1:123")?.status == "conflict"
+        assert request(mut d, agent.Request { op: "switch", id: "restore", session: "peer", branch: "main" }, 7)?.status == "ok"
+        assert commit_side_chat(mut d, req, 8, "1:123")?.status == "conflict"
+        let current = show_one(mut d, "peer")?
+        assert request(mut d, agent.Request { op: "archive", id: "close", session: "peer" }, 9)?.status == "ok"
+        assert commit_side_chat(mut d, peer_send(current), 10, "1:123")?.status == "denied"
+        assert claim(mut d, 11)?.is_none()
+    }
+}
+
+test "side chat shows approval phase and visible text without credentials or control leakage" {
+    provide { std.sys.MemFs } {
+        let d = open("/side-read.db")?
+        defer close(move d)
+        start_session(mut d, "host")?
+        start_session(mut d, "peer")?
+        let _ = send(mut d, "peer", "r", "报告\n文件快照  机密")?
+        let w = take(mut d, "model")?
+        let call = tool_request("write", "private")
+        call.reasoning = "private reasoning"
+        assert complete(mut d, w, call, 5)?
+        let p = take(mut d, "prepare")?
+        assert complete(mut d, p, agent.Result { seal: "new:abc", preview: "private", snapshot: .Some(fixture_new()) }, 6)?
+        let target = show_one(mut d, "peer")?
+        assert target.pending.is_some()
+        let q = agent.Request { op: "show", session: "peer", call: "123", side_chat: .Some(side_binding()) }
+        let .Some(r) = prepare_side_chat(mut d, q)? else { assert false; return }
+        assert r.status == "ok" && r.view is .Some(v) && v.phase == "approval" && v.pending.is_none()
+        assert r.messages.len() == 1 && r.messages[0].text == "报告" && !std.json.encode(r).contains("private")
+        assert !std.json.encode(r).contains("机密") && r.next > r.messages.len()
+        q.after = r.seq
+        q.at = target.updated
+        assert prepare_side_chat(mut d, q)? is .Some(same) && same.status == "unchanged" && same.view.is_none()
+        q.branch = "old"
+        assert prepare_side_chat(mut d, q)? is .Some(stale) && stale.status == "invalid"
+        assert commit_side_chat(mut d, peer_send(target), 7, "1:123")?.status == "conflict"
+        assert show_one(mut d, "peer")? == target && claim(mut d, 8)?.is_none()
+    }
+}
+
+test "side chat pages only the current branch and rejects stale offsets" {
+    provide { std.sys.MemFs } {
+        let d = open("/side-pages.db")?
+        defer close(move d)
+        start_session(mut d, "host")?
+        start_session(mut d, "peer")?
+        for i in 0..18 {
+            let _ = send(mut d, "peer", "r$i", "问题 $i")?
+            let w = take(mut d, "model")?
+            assert complete(mut d, w, answer("回答 $i"), 10 + i)?
+        }
+        let q = agent.Request { op: "show", session: "peer", side_chat: .Some(side_binding()) }
+        let .Some(r) = prepare_side_chat(mut d, q)? else { assert false; return }
+        assert r.more && r.next == agent.PAGE && r.messages.len() == agent.PAGE
+        assert r.messages[0].text == "问题 2" && r.messages[31].text == "回答 17"
+        q.after = r.seq
+        q.at = show_one(mut d, "peer")?.updated
+        q.offset = r.next
+        let .Some(earlier) = prepare_side_chat(mut d, q)? else { assert false; return }
+        assert !earlier.more && earlier.messages.len() == 4 && earlier.messages[0].text == "问题 0"
+        assert request(mut d, agent.Request { op: "fork", id: "branch", session: "peer", branch: "new" }, 30)?.status == "ok"
+        assert prepare_side_chat(mut d, q)? is .Some(conflict) && conflict.status == "conflict"
+        q.offset = 0
+        let .Some(latest) = prepare_side_chat(mut d, q)? else { assert false; return }
+        assert latest.view is .Some(v) && v.branch == "new" && latest.seq > r.seq
+    }
+}
+
+test "side chat rejects an old view after a peer with the same id and sequence was recreated" {
+    provide { std.sys.MemFs } {
+        let d = open("/side-recreated.db")?
+        defer close(move d)
+        start_session(mut d, "host")?
+        start_session(mut d, "peer")?
+        let old = show_one(mut d, "peer")?
+        let req = peer_send(old)
+        assert request(mut d, agent.Request { op: "delete", id: "gone", session: "peer" }, 2)?.status == "ok"
+        let open = agent.Request { op: "create", id: "open", session: "peer", folder: "/demo" }
+        assert request(mut d, open, 3, "1:123")?.status == "ok"
+        let fresh = show_one(mut d, "peer")?
+        assert fresh.seq == old.seq && fresh.updated != old.updated
+        assert commit_side_chat(mut d, req, 4, "1:123")?.status == "conflict"
+        let poll = agent.Request {
+            op: "show", session: "peer", at: old.updated, after: old.seq, side_chat: .Some(side_binding())
+        }
+        assert prepare_side_chat(mut d, poll)? is .Some(stale) && stale.status == "conflict"
+        assert claim(mut d, 5)?.is_none()
+    }
+}

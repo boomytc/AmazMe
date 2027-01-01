@@ -32,8 +32,21 @@ pub fn copy_model(mut target: Session, source: Session) {
     target.zdr = source.zdr
 }
 
+// A local side pane is a peer of its host, never its child. Writes bind
+// the exact model shown in the pane and the target's current sequence.
+@derive(std.Json, Eq)
+pub struct SideChat {
+    pub host: str
+    pub host_branch: str
+    pub folder: str
+    pub root: str
+    pub seq: u64 = 0
+    pub selection: ModelSelection = ModelSelection { provider: "", model: "" }
+}
+
 @derive(std.Json, Eq)
 pub struct Request {
+    @std.Json(omit_empty) pub side_chat: Option<SideChat> = .None
     /// Only create may carry an initial selection. Older requests use the session defaults.
     pub initial_model: Option<ModelSelection> = .None
     /// The desktop sends references by digest without source paths or image data.
@@ -180,6 +193,7 @@ pub struct ReplyStamp {
 
 @derive(std.Json, Eq)
 pub struct Reply {
+    pub side_chat: bool = false
     pub image_inputs: bool = false
     pub session_references: bool = false
     pub stamps: Vec<ReplyStamp> = []
