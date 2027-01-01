@@ -78,6 +78,31 @@ pub fn checkpoint_target(mut store: Store, w: agent.Work) -> (u64, str)
     (last + 1, "")
 }
 
+/// Recheck the exact automatic checkpoint before reading anything from Git.
+/// The reply intentionally carries neither a restore token nor a new timestamp.
+pub fn review_file(mut store: Store, req: agent.Request) -> Option<(str, str, agent.TurnFileChange)>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if req.op != "checkpoint_diff" || !agentcore.identifier(req.session) || !agentcore.identifier(req.id) ||
+        req.at == 0 || req.at > std.i64.MAX.to_u64() || req.branch.is_empty() || req.call.is_empty() ||
+        !agent.relative_source(req.text) || req.change == 0 || req.seal == req.expected { return .None }
+    let state = load(mut store.db, req.session)?
+    let v = state.view
+    if v.seq == 0 || v.archived || v.readonly || v.branch != req.branch || v.root.is_empty() || v.root == "invalid" ||
+        !agent.project_path(v.folder, req.text) { return .None }
+    let rows = store.db.query_params("""
+        SELECT summary FROM checkpoints
+        WHERE sid=? AND turn=? AND branch=? AND start_tree=? AND end_tree=? AND backup_tree=''
+        """, [text(req.session), num(req.at), text(req.branch), text(req.seal), text(req.expected)])?
+    if rows.len() != 1 { return .None }
+    let cp = decode<agent.Checkpoint>(cell(rows, 0, 0)?)?
+    if cp.ref_name != "refs/amazme-rewind/${req.session}/${req.at}" || !cp.backup_tree.is_empty() ||
+        req != agent.checkpoint_diff(cp, req.text, req.id) { return .None }
+    for file in cp.files {
+        if file.path == req.text && !file.binary { return .Some((v.folder.clone(), v.root.clone(), file.clone())) }
+    }
+    .None
+}
+
 pub enum RewindPlan {
     Done { reply: agent.Reply }
     Ready { folder: str, root: str, checkpoint: agent.Checkpoint }
@@ -125,6 +150,7 @@ pub fn prepare_rewind(mut store: Store, req: agent.Request, now: u64) -> RewindP
 
 pub fn finish_rewind(mut store: Store, req: agent.Request, checkpoint: agent.Checkpoint, backup: str)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    invalidate_restores(mut store.restores, req.session)
     store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
         if replay(mut db, req)? is .Some(prior) { return prior.clone() }
         if backup.is_empty() { return refusal("invalid") }
@@ -147,9 +173,9 @@ pub fn record_auto_checkpoint(mut store: Store, cp: agent.Checkpoint, now: u64)
     if cp.sid.is_empty() || cp.turn == 0 || cp.start_tree.is_empty() || cp.end_tree.is_empty() { return }
     let ref_name = if cp.ref_name.is_empty() { "refs/amazme-rewind/${cp.sid}/${cp.turn}" } else { cp.ref_name.clone() }
     if !valid_rewind_ref_name(ref_name) { return }
-    store.db.transaction_immediate(|mut db: bsqlite.Database| {
+    let changed = store.db.transaction_immediate(|mut db: bsqlite.Database| -> bool {
         let state = load(mut db, cp.sid)?
-        if state.view.seq == 0 || restored_turn(mut db, cp.sid, cp.turn)? { return }
+        if state.view.seq == 0 || restored_turn(mut db, cp.sid, cp.turn)? { return false }
         let item = cp.clone()
         item.ref_name = ref_name.clone()
         if item.branch.is_empty() { item.branch = state.view.branch.clone() }
@@ -159,7 +185,9 @@ pub fn record_auto_checkpoint(mut store: Store, cp: agent.Checkpoint, now: u64)
             text(item.sid), num(item.turn), text(item.branch), text(item.start_tree), text(item.end_tree),
             text(item.ref_name), text(item.backup_tree), text(std.json.encode(item)), num(item.created)
         ])?
+        true
     })?
+    if changed { recorded_restore(mut store.restores, cp) }
 }
 
 priv fn list_checkpoints(mut db: bsqlite.Database, req: agent.Request, now: u64)

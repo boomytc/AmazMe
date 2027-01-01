@@ -1,0 +1,85 @@
+namespace service
+
+test "file review is local, read only and limited to an exact immutable checkpoint" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, command.RewindMetadata } {
+        std.test.with_temp_dir("am-review-file") { base =>
+            let repo = "$base/work"
+            let home = "$base/home"
+            std.os.mkdir(repo, 0o700)?
+            std.os.mkdir(home, 0o700)?
+            let root = project.authorize(repo, home)
+            assert root != "invalid"
+            let git = std.sys.command("/usr/bin/git")
+            git.cwd = repo.clone()
+            git.env = .Some(["HOME=/var/empty", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"])
+            git.args = ["init", "-q"]
+            assert std.sys.Process.run_status(git)?.status is .Code { code: 0 }
+            let a = Assistant {
+                db: agentdb.open("$home/session.db")?, plugins: new_plugin_manager(home)
+                home: home.clone(), bin: "", steps: Vec.new<Attempt>(), wake: false
+            }
+            defer close_assistant(move a)
+            let setup = agent.Request { op: "create", id: "open", session: "s", folder: repo.clone() }
+            assert agentdb.request(mut a.db, setup, 1, root)?.status == "ok"
+            let w = agent.Work { kind: "tool", session: "s", branch: "main", run: "one", folder: repo.clone(),
+                attempt: 1, turn: 1, call: .Some(agent.Call { id: "write1", name: "write", arguments: "{}" }) }
+            let path = "工作台 \"[ab]\".txt"
+            std.sys.write_text("$repo/$path", "original\n")?
+            std.sys.write_text("$repo/plain", "unchanged\n")?
+            let first = capture_before_tree(mut a, w)?
+            assert !first.is_empty()
+            std.sys.write_text("$repo/a", std.text.repeat("more than 256 KB\n", 20_000))?
+            std.sys.write_text("$repo/other", "binary\0file")?
+            std.sys.write_text("$repo/$path", "review\n")?
+            std.sys.write_text("$repo/工作台 \"a\".txt", "other change\n")?
+            record_after_tree_checkpoint(mut a, w, first, 10)?
+            let list = agent.Request { op: "checkpoints", session: "s" }
+            let preview = agentdb.request(mut a.db, list, 11)?
+            let checkpoints = std.json.decode<Vec<agent.Checkpoint>>(preview.content)?
+            assert checkpoints.len() == 1 && checkpoints[0].diff_truncated
+            assert checkpoints[0].files.len() == 4 && !checkpoints[0].diff_preview.contains("review")
+            let cp = checkpoints[0]
+            let req = agent.checkpoint_diff(cp, path, "file")
+            assert !agent.request_mutates(req) && wire.agent_operation(req) == "agent"
+            for scope in ["readonly", "approve", "approve_and_send"] { assert !remote_op_allowed(scope, req) }
+            std.sys.write_text("$repo/$path", "staged\n")?
+            git.args = ["add", "--", path.clone()]
+            assert std.sys.Process.run_status(git)?.status is .Code { code: 0 }
+            git.args = ["write-tree"]
+            let staged = std.sys.Process.run_status(git)?.stdout.clone()
+            std.sys.write_text("$repo/$path", "new edit\n")?
+            let result = command(mut a, req)?
+            assert result.status == "ok" && !result.more
+            assert result.content.contains("-original\n+review\n") && !result.content.contains("other change")
+            assert !result.content.contains("staged") && !result.content.contains("new edit")
+            assert std.sys.Process.run_status(git)?.stdout == staged && std.sys.Fs.read_text("$repo/$path")? == "new edit\n"
+            let large = command(mut a, agent.checkpoint_diff(cp, "a", "large"))?
+            assert large.status == "ok" && large.more && large.content.len() <= agent.REWIND_MAX_DIFF_BYTES
+            assert large.content.ends_with("+more than 256 KB\n")
+            assert a.steps.is_empty() && !a.wake && a.notices.is_empty() && a.plugins.sup.list_running_keys().is_empty()
+            assert agentdb.request(mut a.db, list, 11)?.content == preview.content
+            for wrong in ["", ".", "../work/a", "plain", "other", "*", ":(glob)*", ".git/config"] {
+                let bad = command(mut a, agent.checkpoint_diff(cp, wrong, "bad"))?
+                assert bad.status != "ok" && bad.content.is_empty()
+            }
+            for bad in [
+                agent.Request { branch: "another", ..req.clone() }, agent.Request { call: "other", ..req.clone() },
+                agent.Request { expected: first.clone(), ..req.clone() }, agent.Request { at: 2, ..req.clone() },
+                agent.Request { change: 11, ..req.clone() }, agent.Request { after: 11, ..req.clone() },
+                agent.Request { folder: repo.clone(), ..req.clone() }, agent.Request { id: "", ..req.clone() }
+            ] {
+                let denied = command(mut a, bad)?
+                assert denied.status != "ok" && denied.content.is_empty()
+            }
+            std.os.rename(repo, "$base/renamed")?
+            std.os.mkdir(repo, 0o700)?
+            assert command(mut a, req)?.status == "conflict"
+            std.os.rename(repo, "$base/empty")?
+            std.os.rename("$base/renamed", repo)?
+            assert command(mut a, req)?.status == "ok"
+            git.args = ["update-ref", "refs/amazme-rewind/s/1", first.clone()]
+            assert std.sys.Process.run_status(git)?.status is .Code { code: 0 }
+            assert command(mut a, req)?.status == "missing"
+        }?
+    }
+}

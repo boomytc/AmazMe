@@ -3,7 +3,7 @@ namespace service
 priv fn wall() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
 
 priv fn run_loop(listener: std.os.Fd, ep: wire.Endpoint, mut db: journal.Store, mut a: Assistant, worker: str, home: str)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc, command.RewindMetadata }
     fails { std.sys.IoError, std.os.Errno, bsqlite.Error } {
     let jobs = Vec.new<Job>()
     defer stop_all(move jobs)
@@ -106,7 +106,7 @@ priv fn publish(path: str, ep: wire.Endpoint) needs { std.sys.Fs } fails { std.s
 
 priv fn serve(root: wire.Instance, worker: str) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Clock,
-        std.sys.Stdio, std.os.Libc } fails { std.sys.IoError, std.os.Errno, bsqlite.Error } {
+        std.sys.Stdio, std.os.Libc, command.RewindMetadata } fails { std.sys.IoError, std.os.Errno, bsqlite.Error } {
     let home = root.home
     if !private_dir(home) {
         std.sys.Stdio.eprintln("服务目录必须由当前用户独占，权限为 0700。")
@@ -158,7 +158,7 @@ priv fn serve(root: wire.Instance, worker: str) -> u8
 
 pub fn main() -> u8 {
     provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess,
-        std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Random.Live, std.os.Libc } {
+        std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Random.Live, std.os.Libc, command.RewindMetadata } {
         let args = std.os.args()
         if args.len() != 1 || !args[0].starts_with("/") || std.sys.Env.var_non_empty("AMAZME_NATIVE_HOME").is_none() { return 2 }
         let id = std.sys.Env.var_strict("AMAZME_NATIVE_BINDING") catch { std.Malformed { .. } => return 2 }

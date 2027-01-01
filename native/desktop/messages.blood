@@ -430,6 +430,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     }
     // Only a query belonging to the still-open palette can change connectivity.
     if req.op == "checkpoints" && !current_checkpoints(s, req) { return }
+    if req.op == "checkpoint_diff" && !current_file_diff(s, req) { return }
     let side = req.op == "inspect" && req.expected == "side"
     if side && (revision != s.revision || !side_search_target(s, req) || !(s.side_search.pending is .Some(p) && req == p)) { return }
     let names = !side && req.op == "inspect" && req.call == "find" && req.after != 0

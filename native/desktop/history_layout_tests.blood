@@ -1,0 +1,125 @@
+namespace desktop
+
+priv fn opened_history_preview(width: f32, raw: str, artifact: bool = false) -> State {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", seq: 12, phase: "done" })
+    s.conversation.viewport = width
+    s.conversation.viewport_h = 650.0
+    if width >= RIGHT_BREAKPOINT { set_right_pane(mut s, "changes") }
+    let record = agent.Change { after_size: raw.len(), ..output_fixture() }
+    act(mut s, browse(.Open { tab: if artifact { "artifacts" } else { "changes" } }))
+    inspected_reply(mut s, agent.Reply { status: "ok", changes: [record.clone()], seq: 12 })
+    if artifact {
+        act(mut s, delivery(.Show { id: record.id }))
+        inspected_reply(mut s, agent.Reply { status: "ok", changes: [record.clone()], content: raw.clone(), next: raw.len() })
+    } else {
+        act(mut s, browse(.Change { id: record.id }))
+        inspected_reply(mut s, agent.Reply { status: "ok", changes: [record.clone()], patch: raw.clone() })
+    }
+    move s
+}
+
+priv fn check_preview_width(win: ui.Window, scene: ui.Scene<Msg>, s: State) needs { ui.WindowHost } {
+    let id = ui.key("root").child("body").child("source")
+    let source = box(scene, id)
+    let text = box(scene, id.child("line:0").child("source"))
+    let p = s.inspector.preview
+    assert aligned(source.w, p.column_width) && !p.rows.is_empty()
+    for row in p.rows {
+        assert win.measure_text(row.text, 13.0, ui.FACE_MONO, "") <= text.w + 0.5
+    }
+}
+
+test "first opening a historical patch uses the file column with either sidebar and keeps every source byte" {
+    let path = "packages/workspace/client/desktop/features/integration/settings/parts/权限与来源/verification/审查流程/ReviewerPanel.tsx"
+    let old = "const example = applyWorkspaceOverride({parent: project.path, current: pending.target, allow: false});\n"
+    let next = "const key = "
+    next.push(std.text.repeat("x", 257))
+    let patch = agent.diff(agent.Snapshot { path, previous: std.text.repeat("1", 64), before: old, after: next }, std.text.repeat("2", 64))
+    provide { ui.WindowHost } {
+        for width in [600.0f32, 824.0, 1120.0] {
+            let win = ui.Window.open(width, 650.0, "Change history", .Light, .Headless { scale: .Scale1x })
+            defer win.close()
+            let s = opened_history_preview(width, patch)
+            let scene = ui.Scene.open<Msg>(4096, width, 650.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let _ = scene.step_host(s, mut win)
+            check_preview_width(win, scene, s)
+            let title = ui.key("root").child("body").child("file-title")
+            click(mut scene, mut s, title.child("copy"))
+            assert s.copy == patch && s.conversation.plan.is_none()
+        }
+    }
+}
+
+test "an artifact wraps indented multilingual lines in the same preview and copies the original tabs" {
+    provide { ui.WindowHost } {
+        let win = ui.Window.open(824.0, 650.0, "Recorded file", .Dark, .Headless { scale: .Scale1x })
+        defer win.close()
+        let text = std.text.repeat("\t\t中文与 ASCII 互操作 ", 15)
+        text.push("\nconst aligned")
+        text.push(std.text.repeat("\t", 24))
+        text.push("= 1\n")
+        text.push(std.text.repeat("m", 237))
+        let s = opened_history_preview(824.0, text, true)
+        let scene = ui.Scene.open<Msg>(4096, 824.0, 650.0)
+        defer scene.close()
+        let _ = scene.step_host(s, mut win)
+        check_preview_width(win, scene, s)
+        act(mut s, browse(.CopyContents))
+        assert s.copy == text && s.conversation.plan.is_none()
+    }
+}
+
+priv fn top_code_range(p: Preview) -> (u64, u64, f32) {
+    let index = (p.offset / CODE_HEIGHT).to_u64()
+    let at = 0u64
+    for i in 0..index {
+        at += p.rows[i].text.len()
+        if !p.rows[i+1].continuation { at += 1 }
+    }
+    (at, at + p.rows[index].text.len(), p.offset - index.to_f32() * CODE_HEIGHT)
+}
+
+test "resizing a patch follows the same source byte until a new wheel or page gesture" {
+    let text = std.text.repeat("+ 1 │ \t中英文对照 long_label ", 5)
+    text.push(std.text.repeat("m", 139))
+    text.push("\n")
+    let s = opened_history_preview(824.0, std.text.repeat(text, 60))
+    act(mut s, browse(.Scroll { preview: true, offset: 32.0 * CODE_HEIGHT + 5.5 }))
+    let (wanted, _, inset) = top_code_range(s.inspector.preview)
+    for width in [1120.0f32, 600.0, 824.0, 1350.0, 824.0] {
+        rebuild_feed(mut s, width)
+        let (first, end, y) = top_code_range(s.inspector.preview)
+        assert first <= wanted && wanted < end && aligned(y, inset)
+    }
+    let scene = ui.Scene.open<Msg>(4096, 824.0, 650.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .PageDown })
+    let (page, _, _) = top_code_range(s.inspector.preview)
+    assert page > wanted
+    act(mut s, .ToggleSidebar)
+    let (a, b, _) = top_code_range(s.inspector.preview)
+    assert a <= page && page < b
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Home })
+    assert s.inspector.preview.offset == 0.0
+    scene.input(mut s, .Key { key: .End })
+    let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+    let last = s.inspector.preview.rows.len() - 1
+    let source = ui.key("root").child("body").child("source")
+    let bottom = box(scene, source.child("line:$last"))
+    let frame = box(scene, source)
+    assert bottom.y + bottom.h <= frame.y + frame.h + 0.5
+    let before = s.inspector.preview.offset
+    scene.input(mut s, .Key { key: .PageUp })
+    assert s.inspector.preview.offset < before
+    scene.input(mut s, .Key { key: .Up, mods: ui.Mods { cmd: true } })
+    assert s.inspector.preview.offset == 0.0
+    scene.input(mut s, .Key { key: .Down, mods: ui.Mods { cmd: true } })
+    assert s.inspector.preview.offset == before && s.conversation.plan.is_none()
+}

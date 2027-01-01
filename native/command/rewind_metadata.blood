@@ -1,0 +1,22 @@
+namespace command
+
+pub extern service RewindMetadata {
+    fn inspect(fd: i32) -> i32 = "amazme_rewind_metadata"
+}
+
+priv const REWIND_FILE_INHERIT: i32 = 2
+priv const REWIND_PROVENANCE: i32 = 4
+
+// The system attaches com.apple.provenance even to freshly created files.
+// Only an empty result or that tag alone is eligible for replacement.
+priv fn plain_rewind_metadata(fd: i32) -> bool needs { RewindMetadata } {
+    let flags = RewindMetadata.inspect(fd)
+    flags == 0 || flags == REWIND_PROVENANCE
+}
+
+// A retained directory's own attributes and non-inheritable ACL do not
+// affect the permissions of files Git creates inside it.
+priv fn safe_rewind_inheritance(dir: std.os.DirFd) -> bool needs { RewindMetadata } {
+    let flags = RewindMetadata.inspect(dir.raw_fd())
+    flags >= 0 && flags & REWIND_FILE_INHERIT == 0
+}

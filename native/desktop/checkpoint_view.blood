@@ -1,0 +1,162 @@
+namespace desktop
+
+priv fn change_kind(file: agent.TurnFileChange) -> str {
+    match file.status {
+        "A" => "新增"
+        "D" => "删除"
+        "T" => "类型变化"
+        _ => "修改"
+    }
+}
+
+priv fn change_counts(file: agent.TurnFileChange) -> str {
+    if file.binary { return "二进制" }
+    if file.added == 0 && file.removed == 0 { return "" }
+    let plus = if file.added > 0 { "+${file.added}" } else { "" }
+    let minus = if file.removed > 0 { "−${file.removed}" } else { "" }
+    if plus.is_empty() { minus } else if minus.is_empty() { plus } else { "$plus  $minus" }
+}
+
+priv fn checkpoint_file_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, rw: RewindTimelineState,
+    file: agent.TurnFileChange, index: u64, interactive: bool, count: u64) {
+    let key = "file:$index"
+    let label = visible_name(file.path)
+    let file_name = visible_name(project(file.path))
+    let parent = std.path.parent(file.path) ?? ""
+    let action = change_kind(file)
+    let folder = if parent == "." || parent.is_empty() { action.clone() } else { "$action · ${visible_name(parent)}" }
+    let counts = change_counts(file)
+    let font = ui.Font { size_pt: 11.5, face: ui.FACE_MONO }
+    let space = if counts.is_empty() { 0.0f32 } else { v.measure_text(counts, font) + 8.0 }
+    let room = RIGHT_SIDEBAR_WIDTH - 24.0 - 16.0 - 24.0 - (if interactive { 20.0f32 } else { 0.0f32 }) - space
+    let detail = nav_label(mut v, folder, room, ui.Font { size_pt: 11.5 })
+    let title = nav_label(mut v, file_name, room, ui.Font { size_pt: 13.0 })
+    let style = if interactive { ui.Style { radius: 8.0, hover_bg: .Some(glass_hover_bg(t)),
+        pressed_bg: .Some(glass_pressed_bg(t)), focus_for: v.scope_id().child(key) } } else { ui.Style {} }
+    v.col(key, ui.Box { h: .Fixed { pt: CHECKPOINT_FILE_H }, pad: ui.Insets.all(3.5) }) { mut v =>
+        v.row("content", ui.Box { h: .Fill, align: .Center, gap: 8.0,
+            pad: ui.Insets.xy(4.5, 0.0), style: v.style(style) }) { mut v =>
+            icons.icon(mut v, "kind", if file.binary { .File } else { .FileDiff }, 16.0, t.muted)
+            v.col("path", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                line(mut v, "name", title, t.text, 13.0, false)
+                line(mut v, "parent", detail, t.muted, 11.5, false)
+            }
+            if !counts.is_empty() {
+                let ink = if file.binary { t.muted } else if file.removed == 0 { t.success }
+                    else if file.added == 0 { t.danger } else { t.muted }
+                v.text_box("counts", counts.clone(), .Hug, .Hug, v.style(ui.Style { font, color: .Some(bloodlineui.color(ink)), text_trim: .Cap }))
+            }
+            if interactive { icons.icon(mut v, "next", .ChevronRight, 12.0, t.muted) }
+        }
+    }
+    if interactive {
+        let ticket = rw.reader.visit
+        v.on_click(checkpoint_msg(ticket, .Inspect { index }))
+        v.on_key(.Up, ui.Mods {}, checkpoint_msg(ticket, .Pick { index: index.saturating_sub(1) }))
+        v.on_key(.Down, ui.Mods {}, checkpoint_msg(ticket, .Pick { index: std.num.min(count - 1, index + 1) }))
+        v.on_key(.Home, ui.Mods {}, checkpoint_msg(ticket, .Pick { index: 0 }))
+        v.on_key(.End, ui.Mods {}, checkpoint_msg(ticket, .Pick { index: count - 1 }))
+        v.on_key(.Right, ui.Mods {}, checkpoint_msg(ticket, .Inspect { index }))
+    }
+    v.describe_label("$action $label  $counts")
+    if title != file_name || detail != folder { hint_for(mut v, label, t, key) }
+}
+
+priv fn checkpoint_wheel(mut v: ui.View<Msg>, ticket: str, offset: f32, limit: f32) {
+    v.on_input { move ev =>
+        if ev.kind is .Wheel { dy, .. } {
+            return .Send(checkpoint_msg(ticket, .Move { offset: std.f32.min(limit, std.f32.max(0.0, offset + dy)) }))
+        }
+        .Pass
+    }
+}
+
+priv fn checkpoint_rows(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, cp: agent.Checkpoint) {
+    let count = std.num.min(cp.files.len(), agent.REWIND_MAX_FILES)
+    let room = checkpoint_room(s, v.width(), v.height(), false)
+    let limit = std.f32.max(0.0, count.to_f32() * CHECKPOINT_FILE_H - room)
+    let offset = std.f32.min(s.rewind.reader.offset, limit)
+    let at = visible_rows(count, offset, CHECKPOINT_FILE_H, room)
+    v.list("preview:${cp.turn}", ui.Box { h: .Fill }, at) { mut v =>
+        for i in at.first..at.end { checkpoint_file_row(mut v, t, s.rewind, cp.files[i], i, true, count) }
+    }
+    checkpoint_wheel(mut v, s.rewind.reader.visit, offset, limit)
+}
+
+priv fn checkpoint_content(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, cp: agent.Checkpoint) {
+    let rw = s.rewind
+    let reader = rw.reader
+    let file = cp.files[reader.cursor]
+    let diff = reader.diff
+    let room = checkpoint_room(s, v.width(), v.height(), true)
+    let limit = std.f32.max(0.0, diff.rows.len().to_f32() * CODE_HEIGHT - room)
+    let offset = std.f32.min(diff.offset, limit)
+    let at = visible_rows(diff.rows.len(), offset, CODE_HEIGHT, room)
+    let ticket = reader.visit
+    let page = std.f32.max(CODE_HEIGHT, room - CODE_HEIGHT)
+    v.col("preview:${cp.turn}", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        checkpoint_file_row(mut v, t, rw, file, reader.cursor, false, 1)
+        if diff.rows.is_empty() {
+            let info = if !reader.pending.is_empty() { "正在读取差异…" }
+                else if file.binary { "二进制文件无法显示文本差异" }
+                else if !reader.error.is_empty() { reader.error.clone() }
+                else { "没有可显示的差异" }
+            v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+                bloodlineui.text(mut v, "info", info, t, bloodlineui.Text { size: 12.5, muted: true })
+                v.describe_live_polite()
+                if !reader.error.is_empty() {
+                    icon_pill(mut v, "retry", .Refresh, "重试", t, bloodlineui.Action { height: 28.0 }, checkpoint_msg(ticket, .Retry))
+                }
+            }
+        } else {
+            v.list("diff", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(bloodlineui.color(t.page)) }) }, at) { mut v =>
+                for i in at.first..at.end { source_row(mut v, t, diff.rows[i], i, false, true, checkpoint_columns()) }
+            }
+            checkpoint_wheel(mut v, ticket, offset, limit)
+        }
+    }
+    if limit > 0.0 {
+        v.key(.Home, ui.Mods {}, checkpoint_msg(ticket, .Move { offset: 0.0 }))
+        v.key(.End, ui.Mods {}, checkpoint_msg(ticket, .Move { offset: limit }))
+        v.key(.PageUp, ui.Mods {}, checkpoint_msg(ticket, .Move { offset: std.f32.max(0.0, offset - page) }))
+        v.key(.PageDown, ui.Mods {}, checkpoint_msg(ticket, .Move { offset: std.f32.min(limit, offset + page) }))
+        v.key(.Up, ui.Mods {}, checkpoint_msg(ticket, .Move { offset: std.f32.max(0.0, offset - CODE_HEIGHT) }))
+        v.key(.Down, ui.Mods {}, checkpoint_msg(ticket, .Move { offset: std.f32.min(limit, offset + CODE_HEIGHT) }))
+    }
+}
+
+priv fn checkpoint_tools(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, cp: agent.Checkpoint) {
+    let reader = s.rewind.reader
+    let reading = reviewing_file(s.rewind)
+    let action = bloodlineui.Action { kind: .Ghost, height: 26.0 }
+    if reading {
+        icon_pill(mut v, "back", .ChevronLeft, "返回文件列表", t, action, checkpoint_msg(reader.visit, .Overview))
+        line(mut v, "title", "${reader.cursor + 1} / ${cp.files.len()}", t.text, 13.5, true)
+        if !reader.diff.raw.is_empty() {
+            icon_button(mut v, "copy", .Copy, if reader.diff.partial { "复制当前文件差异预览" } else { "复制当前文件差异" }, t, action,
+                Msg.Copy { value: reader.diff.raw.clone() })
+        }
+    } else {
+        line(mut v, "title", "回退文件更改 · ${cp.files.len()} 个文件", t.text, 13.5, true)
+        if !cp.diff_preview.is_empty() {
+            icon_button(mut v, "copy", .Copy, if cp.diff_truncated { "复制部分差异预览" } else { "复制差异预览" }, t, action,
+                Msg.Copy { value: cp.diff_preview.clone() })
+        }
+    }
+}
+
+priv fn checkpoint_nav(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, count: u64) {
+    let reader = s.rewind.reader
+    let limit = std.num.min(count, agent.REWIND_MAX_FILES)
+    let has_next = reader.cursor + 1 < limit
+    let has_prev = reader.cursor > 0
+    let partial = reader.diff.partial
+    line(mut v, "scope", if partial { "仅显示前 256 KiB 内的完整行" } else { "仅查看本轮文件差异" },
+        if partial { t.warning } else { t.muted }, 12.0, false)
+    icon_button(mut v, "prev", .ChevronLeft, "上一个文件", t, bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: !has_prev },
+        checkpoint_msg(reader.visit, .Step { forward: false }), "←")
+    icon_button(mut v, "next", .ChevronRight, "下一个文件", t, bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: !has_next },
+        checkpoint_msg(reader.visit, .Step { forward: true }), "→")
+    if has_prev { v.key(.Left, ui.Mods {}, checkpoint_msg(reader.visit, .Step { forward: false })) }
+    if has_next { v.key(.Right, ui.Mods {}, checkpoint_msg(reader.visit, .Step { forward: true })) }
+}

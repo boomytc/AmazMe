@@ -1,0 +1,57 @@
+namespace command
+
+test "checkpoint statistics preserve quoted filenames, header-like edits and binary changes" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc } {
+        std.test.with_temp_dir("am-delta-paths") { repo =>
+            let _ = fixture_git(repo, ["init", "-q"])?
+            let quoted = "中文 \"[bo]\".txt"
+            std.sys.write_text("$repo/file b", "-- previous\n第二段\n")?
+            std.sys.write_text("$repo/other", "top\n")?
+            let before = guard_tree(repo, "1-pre")
+            std.sys.write_text("$repo/file b", "++ changed\n第二段\n")?
+            std.sys.write_text("$repo/$quoted", "more\n")?
+            std.sys.write_text("$repo/binary", "hi\0hey")?
+            std.os.unlink("$repo/other")?
+            let after = guard_tree(repo, "1")
+            let .Some(delta) = rewind_delta(repo, before, after) else { assert false; return }
+            let files = delta.files
+            let preview = delta.preview
+            assert files.len() == 4
+            assert files[0].path == "binary" && files[0].status == "A" && files[0].binary
+            assert files[1].path == "file b" && files[1].status == "M" && files[1].added == 1 && files[1].removed == 1
+            assert files[2].path == "other" && files[2].status == "D" && files[2].removed == 1
+            assert files[3].path == quoted && files[3].status == "A" && files[3].added == 1
+            assert preview.contains("+++ changed\n") && !std.sys.Fs.exists("$repo/.git/index")?
+        }?
+    }
+}
+
+test "a clipped patch retains complete lines and accurate metadata for later files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc } {
+        std.test.with_temp_dir("am-delta-cap") { repo =>
+            let _ = fixture_git(repo, ["init", "-q"])?
+            std.sys.write_text("$repo/after", "original\n")?
+            let before = guard_tree(repo, "1-pre")
+            std.sys.write_text("$repo/a-first", std.text.repeat("镜头和光圈变化\n", 30_000))?
+            std.sys.write_text("$repo/after", "later\n")?
+            let after = guard_tree(repo, "1")
+            let .Some(delta) = rewind_delta(repo, before, after) else { assert false; return }
+            assert delta.files.len() == 2 && delta.files[0].added == 30_000
+            assert delta.files[1].path == "after" && delta.files[1].added == 1 && delta.files[1].removed == 1
+            assert delta.truncated && delta.preview.len() <= agent.REWIND_MAX_DIFF_BYTES
+            assert !delta.preview.contains("later") && delta.preview.ends_with("+镜头和光圈变化\n")
+            assert !std.sys.Fs.exists("$repo/.git/index")?
+            assert rewind_delta(repo, after, after) is .Some(item) && item.files.is_empty() && !item.truncated
+        }?
+    }
+}
+
+test "metadata and statistics must agree on the complete literal path" {
+    let meta = ":000000 100644 source target A"
+    let raw = "$meta\0a\tb\0"
+    assert delta_files("${raw}1\t0\ta\tb") is .Some(items) && items.len() == 1 && items[0].path == "a\tb"
+    assert delta_files("${raw}1\t0\ta").is_none()
+    assert delta_files("${raw}1\t-\ta\tb").is_none()
+    assert delta_files("${raw}1\t0\ta\tb\0").is_none()
+    assert delta_files("").is_none()
+}

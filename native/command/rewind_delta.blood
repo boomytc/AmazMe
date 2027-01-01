@@ -1,0 +1,119 @@
+namespace command
+
+pub struct RewindDelta {
+    pub files: Vec<agent.TurnFileChange> = []
+    pub preview: str = ""
+    pub truncated: bool = false
+}
+
+// Two paths of up to 4096 bytes per row plus both sets of Git metadata.
+// The safety limit applies to restoration. Large reviews remain read-only.
+priv const MAX_DELTA_TABLE: u64 = (2 * 4096 + 256) * agent.REWIND_MAX_FILES
+
+// --raw -z --numstat -z --no-renames emits N pairs of (metadata, path)
+// followed by N rows of (additions, deletions, path). No path quoting or
+// patch syntax is involved, including tabs, spaces and lines like "+++ ...".
+priv fn delta_files(raw: str) -> Option<Vec<agent.TurnFileChange>> {
+    let fields = raw.split("\0")
+    if fields.is_empty() || fields.len() % 3 != 0 { return .None }
+    let count = fields.len() / 3
+    let files = Vec.new<agent.TurnFileChange>()
+    for i in 0..count {
+        let meta = fields[i * 2].split_whitespace()
+        let path = fields[i * 2 + 1]
+        let stats = fields[count * 2 + i].splitn("\t", 3)
+        if meta.len() != 5 || !meta[0].starts_with(":") || meta[4].len() != 1 || path.is_empty() ||
+            stats.len() != 3 || stats[2] != path { return .None }
+        let binary = stats[0] == "-" && stats[1] == "-"
+        let file = agent.TurnFileChange { path: path.clone(), status: meta[4].clone(), binary }
+        if !binary {
+            file.added = std.num.parse_u64(stats[0]) catch { std.Overflow {} | std.Malformed { .. } => return .None }
+            file.removed = std.num.parse_u64(stats[1]) catch { std.Overflow {} | std.Malformed { .. } => return .None }
+        }
+        files.push(move file)
+    }
+    .Some(move files)
+}
+
+// Keep the whole file list even if a large first file uses the preview.
+// Never allocate the rest of the patch or expose half a line at the cutoff.
+priv fn read_delta(mut child: std.sys.IoChild, timeout: u64) -> Option<RewindDelta>
+    needs { std.sys.Clock } {
+    let clock = std.time.Timer.start()
+    let output = std.bytes.Bytes.new()
+    let start = 0u64
+    let limit = agent.REWIND_MAX_DIFF_BYTES
+    loop {
+        let remaining = timeout.saturating_sub(clock.elapsed_ns())
+        if remaining == 0 { return .None }
+        let before = output.len()
+        let n = child.read_stdout_within(mut output, remaining) catch { std.sys.IoError { .. } => return .None }
+        if start == 0 {
+            let pos = std.bytes.find(output.view_of(), before.saturating_sub(1), output.len(), b"\0\0")
+            if pos > MAX_DELTA_TABLE { return .None }
+            if pos < output.len() { start = pos + 2 }
+        }
+        if start != 0 && output.len() > start + limit { break }
+        if n == 0 {
+            let wait = timeout.saturating_sub(clock.elapsed_ns())
+            if wait == 0 { return .None }
+            let status = child.wait_within(wait) catch { std.sys.IoError { .. } => return .None }
+            if !(status is .Some(.Code(0))) { return .None }
+            break
+        }
+    }
+    if start < 3 || start >= output.len() { return .None }
+    let raw = output.to_str_range(0, start - 2) catch { std.Malformed { .. } => return .None }
+    let .Some(files) = delta_files(raw) else { return .None }
+    let truncated = output.len() > start + limit
+    let end = if truncated {
+        let .Some(last) = std.bytes.rfind_byte(output.view_range(start, start + limit), '\n') else { return .None }
+        start + last + 1
+    } else { output.len() }
+    let preview = output.to_str_range(start, end) catch { std.Malformed { .. } => return .None }
+    if !preview.starts_with("diff --git ") || preview.contains("\0") { return .None }
+    .Some(RewindDelta { files: move files, preview: move preview, truncated })
+}
+
+pub fn rewind_delta(repo: str, from: str, to: str) -> Option<RewindDelta>
+    needs { std.sys.Clock, std.sys.Process } {
+    tree_delta(repo, from, to, .None)
+}
+
+priv fn tree_delta(repo: str, from: str, to: str, only: Option<str>) -> Option<RewindDelta>
+    needs { std.sys.Clock, std.sys.Process } {
+    if !valid_sha1_hex(from) || !valid_sha1_hex(to) { return .None }
+    if from == to { return .Some(RewindDelta {}) }
+    let cmd = std.sys.command("/usr/bin/git")
+    cmd.cwd = repo.clone()
+    cmd.timeout_ns = 4_000_000_000
+    cmd.env = .Some(["LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+        "GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_ATTR_NOSYSTEM=1"])
+    cmd.args = ["--literal-pathspecs", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+        "-c", "core.quotePath=false", "-c", "core.attributesFile=/dev/null",
+        "diff-tree", "-r", "--raw", "--numstat", "-z", "-p", "--no-color", "--no-renames",
+        "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", from.clone(), to.clone(), "--"]
+    if only is .Some(path) { cmd.args.push(path.clone()) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
+    }) catch { std.sys.IoError { .. } => return .None }
+    defer std.sys.IoChild.abort(move child)
+    read_delta(mut child, cmd.timeout_ns)
+}
+
+pub fn file_delta(repo: str, req: agent.Request, file: agent.TurnFileChange) -> Option<RewindDelta>
+    needs { std.sys.Clock, std.sys.Process } {
+    let path = req.text
+    if !safe_rewind_target(repo, file) || !agent.relative_source(path) || path != file.path || file.binary ||
+        req.at == 0 || req.seal == req.expected || !valid_sha1_hex(req.seal) || !valid_sha1_hex(req.expected) { return .None }
+    let pin = "refs/amazme-rewind/${req.session}/${req.at}"
+    if !valid_rewind_ref(pin) { return .None }
+    let .Some(refs) = rewind_git(repo, ["rev-parse", "--revs-only", "${pin}-pre^{tree}", "${pin}^{tree}"]) else { return .None }
+    if refs != "${req.seal}\n${req.expected}\n" { return .None }
+    let .Some(delta) = tree_delta(repo, req.seal, req.expected, .Some(path.clone())) else { return .None }
+    // A pathspec may still refer to a directory. Never return its descendants.
+    if delta.files.len() != 1 || delta.files[0].path != path || delta.files[0].status != file.status || delta.files[0].binary {
+        return .None
+    }
+    .Some(move delta)
+}

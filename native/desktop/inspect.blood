@@ -58,6 +58,7 @@ priv enum Browse {
     Turn { forward: bool }
     Highlight { line: u64 }
     Change { id: u64 }
+    FocusChange { id: u64 }
     Delivery { choice: DeliveryAction }
     Resource { name: str }, UseResource { name: str }
     ResourceFilter { query: str }, ResourceOffset { offset: f32 }
@@ -252,9 +253,11 @@ priv fn inspect_action(mut s: State, action: Browse, mut cmds: ui.Cmds<Msg>) {
                 s.inspector.pending = .None
                 s.inspector.failure = ""
             } else if viewing(s.inspector) {
+                let prior = s.inspector.history.showing
                 s.inspector.preview = Preview {}
                 s.inspector.pending = .None
                 s.inspector.failure = ""
+                if prior != 0 { focus_change(mut s, prior, mut cmds) }
             } else { close_inspector(mut s) }
         }
         .Refresh => {
@@ -292,6 +295,7 @@ priv fn inspect_action(mut s: State, action: Browse, mut cmds: ui.Cmds<Msg>) {
         .ResourceFilter { query } => catalog_query(mut s, query)
         .ResourceOffset { offset } => s.inspector.resources.position = offset
         .Change { id } => show_patch(mut s, id)
+        .FocusChange { id } => focus_change(mut s, id, mut cmds)
         .ChangePage { offset } => history_query(mut s, offset)
         .Undo { session, change, version } => request_restore(mut s, session, change, version)
         .Attach { key, path, version, first, selected } => attach(mut s, key, path, version, first, selected)
@@ -307,7 +311,10 @@ priv fn inspect_action(mut s: State, action: Browse, mut cmds: ui.Cmds<Msg>) {
             load_listing(mut s)
         }
         .Scroll { offset, preview } => {
-            if preview { s.inspector.preview.offset = offset } else { s.inspector.offset = offset }
+            if preview {
+                s.inspector.preview.offset = offset
+                s.inspector.preview.anchor = .None
+            } else { s.inspector.offset = offset }
         }
     }
     if inspecting(s) && searching(s.inspector.tab) && (action is .Open { .. } | .Select { .. }) {
@@ -343,8 +350,7 @@ priv fn inspected(mut s: State, req: agent.Request, revision: u64, move reply: a
     if req.op == "resources" || req.op == "expand" { resource_response(mut s, req, move reply); return }
     if req.op == "changes" || req.op == "preview" { history_received(mut s, req, move reply); return }
     if req.call == "read" || req.call == "git_diff" {
-        let column = content_width_for(s, s.conversation.viewport)
-        receive_preview(mut s.inspector.preview, move reply, column)
+        receive_workspace_preview(mut s, move reply)
         return
     }
     if s.inspector.expanded.is_empty() { s.inspector.partial = reply.more }

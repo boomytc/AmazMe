@@ -3,11 +3,22 @@ namespace desktop
 priv const FILE_BATCH: u64 = 160
 priv const CODE_HEIGHT: f32 = 21.0
 
+@derive(Copy)
+priv struct SourceColumns {
+    margin: f32 = 10.0
+    gutter: f32 = 52.0
+    gap: f32 = 12.0
+    font: f32 = 13.0
+    digits: f32 = 12.0
+    cell: f32 = 8.2
+}
+
 priv struct CodeLine {
     text: str
     number: u64
     tone: str
     continuation: bool
+    at: u64
 }
 
 priv struct Preview {
@@ -27,6 +38,7 @@ priv struct Preview {
     rows: Vec<CodeLine> = []
     column_width: f32 = 0.0
     offset: f32 = 0.0
+    anchor: Option<u64> = .None
 }
 
 priv fn preview_arguments(p: Preview) -> str {
@@ -64,6 +76,7 @@ priv fn turn_preview(mut s: State, forward: bool) {
         }
     }
     s.inspector.preview.offset = 0.0
+    s.inspector.preview.anchor = .None
     s.inspector.preview.highlight = 0
     load_preview(mut s)
 }
@@ -76,8 +89,17 @@ priv fn hunk_start(token: str) -> u64 {
 
 /// Split a unified diff into visual rows without changing the bytes used by Copy.
 /// A removed line uses the old line number. An inserted line uses the new one.
-priv fn layout_preview(mut p: Preview, column_width: f32) {
-    let cols = std.f32.max(12.0, (column_width - 88.0) / 8.2).to_u64()
+priv fn layout_preview(mut p: Preview, column_width: f32, fit: SourceColumns = SourceColumns {}) {
+    let inner = column_width - 2.0 * fit.margin - fit.gutter - fit.gap - 4.0
+    let cols = std.f32.max(12.0, inner / fit.cell).to_u64()
+    // Keep the same byte in the tab-expanded text across successive resizes.
+    // Re-anchoring to each soft wrap would drift toward the start of the line.
+    let top = (p.offset / CODE_HEIGHT).floor()
+    let inset = p.offset - top * CODE_HEIGHT
+    if p.anchor.is_none() && p.offset > 0.0 && top.to_u64() < p.rows.len() {
+        p.anchor = .Some(p.rows[top.to_u64()].at)
+    }
+    let base = 0u64
     p.column_width = column_width
     p.rows.clear()
     let old_line = 0u64
@@ -124,12 +146,23 @@ priv fn layout_preview(mut p: Preview, column_width: f32) {
         let start = 0u64
         loop {
             let split = ui.tokens.wrap_break(text, start, text.len(), cols)
-            let next = if split.next > start && split.next < text.len() { split.next } else { text.len() }
-            p.rows.push(CodeLine { text: text[start..next].clone(), number, tone: tone.clone(), continuation: start != 0 })
+            // wrap_break skips separators after a break. Code keeps them, so
+            // carry any excess indentation onto the following visual line.
+            let consumed = std.num.min(split.next, split.end + cols.saturating_sub(split.cols))
+            let next = if consumed > start { consumed } else { text.len() }
+            let at = base + start
+            if p.anchor is .Some(anchor) && at <= anchor { p.offset = p.rows.len().to_f32() * CODE_HEIGHT + inset }
+            p.rows.push(CodeLine { text: text[start..next].clone(), number, tone: tone.clone(), continuation: start != 0, at })
             if next >= text.len() { break }
             start = next
         }
+        base += text.len() + 1
     }
+}
+
+priv fn receive_workspace_preview(mut s: State, move page: agent.Reply) {
+    let width = content_width_for(s, s.conversation.viewport)
+    receive_preview(mut s.inspector.preview, move page, width)
 }
 
 priv fn receive_preview(mut p: Preview, move reply: agent.Reply, column_width: f32) {
@@ -142,10 +175,12 @@ priv fn receive_preview(mut p: Preview, move reply: agent.Reply, column_width: f
     p.raw = move reply.message
     prepare_excerpt(mut p)
     p.offset = 0.0
+    p.anchor = .None
     layout_preview(mut p, column_width)
 }
 
-priv fn source_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: CodeLine, index: u64, select: bool, gutter: bool) {
+priv fn source_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: CodeLine, index: u64, select: bool, gutter: bool,
+    fit: SourceColumns = SourceColumns {}) {
     let ink = match row.tone {
         "add" => t.success
         "remove" => t.danger
@@ -155,11 +190,11 @@ priv fn source_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: CodeLine, ind
         _ => t.text
     }
     let background = if row.tone == "target" { t.accent_soft } else if row.tone == "hunk" { t.raised } else { t.page }
-    v.row("line:$index", ui.Box { h: .Fixed { pt: CODE_HEIGHT }, gap: 12.0, pad: ui.Insets.xy(10.0, 0.0),
+    v.row("line:$index", ui.Box { h: .Fixed { pt: CODE_HEIGHT }, gap: fit.gap, pad: ui.Insets.xy(fit.margin, 0.0),
         align: .Center, style: v.style(ui.Style { bg: .Some(bloodlineui.color(background)) }) }) { mut v =>
         let number = if row.continuation || row.number == 0 { "" } else { "${row.number}" }
-        if gutter { bloodlineui.number(mut v, "number", number, 12.0, t.muted, .Fixed { pt: 52.0 }) }
-        v.text_box("source", row.text, .Fill, .Hug, v.style(ui.Style { font: ui.Font { size_pt: 13.0, face: ui.FACE_MONO },
+        if gutter { bloodlineui.number(mut v, "number", number, fit.digits, t.muted, .Fixed { pt: fit.gutter }) }
+        v.text_box("source", row.text, .Fill, .Hug, v.style(ui.Style { font: ui.Font { size_pt: fit.font, face: ui.FACE_MONO },
             color: .Some(bloodlineui.color(ink)), text_trim: .Cap }))
     }
     if select && row.number > 0 {
@@ -188,10 +223,14 @@ priv fn source_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         icon_button(mut v, "back", .Back, "返回列表", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Back))
         let title = if !p.path.is_empty() { p.path.clone() } else if p.staged { "已暂存的变更" } else { "未暂存的变更" }
         let columns = std.f32.max(12.0, (content_width_for(s, v.width()) - 285.0) / 8.0).to_u64()
-        line(mut v, "label", ui.tokens.fit(title, columns, .Middle), t.text, 14.0, true)
+        let display = if p.op == "preview" {
+            nav_label(mut v, visible_name(title), content_width_for(s, v.width()) - 150.0, ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD })
+        } else { ui.tokens.fit(title, columns, .Middle) }
+        line(mut v, "label", display, t.text, 14.0, true)
         if !p.path.is_empty() {
             v.on_click(Msg.Copy { value: p.path.clone() })
             v.describe(ui.SELECTABLE, "复制路径  $title")
+            if p.op == "preview" { hint_for(mut v, "复制路径\n${visible_name(title)}", t, "label") }
         }
         if p.op != "artifact" && !p.deleted && !p.path.is_empty() && can_reference(s) && !loading && s.inspector.failure.is_empty() {
             icon_button(mut v, "insert", .Link, if p.highlight > 0 { "引用行号" } else { "插入路径" }, t, bloodlineui.Action { kind: .Ghost, height: 30.0 },

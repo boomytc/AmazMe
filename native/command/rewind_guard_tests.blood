@@ -12,21 +12,21 @@ priv fn guard_tree(repo: str, pin: str) -> str needs { std.sys.Fs, std.sys.Proce
     move tree
 }
 
-priv fn guard_checkpoint(repo: str, start: str) -> agent.Checkpoint needs { std.sys.Fs, std.sys.Process } {
+priv fn guard_checkpoint(repo: str, start: str) -> agent.Checkpoint needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let end = guard_tree(repo, "1")
-    let diff = rewind_tree_diff(repo, start, end) ?? ""
-    let files = parse_diff_files(diff)
+    let delta = rewind_delta(repo, start, end) ?? RewindDelta {}
+    let files = move delta.files
     assert !files.is_empty()
     agent.Checkpoint { start_tree: start.clone(), end_tree: move end, files: move files }
 }
 
 priv fn guard_prepare(repo: str, cp: agent.Checkpoint) -> Option<PreparedRestore>
-    needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, RewindMetadata } {
     prepare_rewind_backup(repo, "$repo/.git/guard-index", "refs/amazme-rewind/s/1-backup", cp)
 }
 
 test "rewind guard preserves ordinary private, readable and executable modes across a mixed restore" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, RewindMetadata } {
         std.test.with_temp_dir("rewind-mixed") { root =>
             let _ = fixture_git(root, ["init", "-q", "-b", "main"])?
             let _ = fixture_git(root, ["config", "core.filemode", "true"])?
@@ -60,7 +60,7 @@ test "rewind guard preserves ordinary private, readable and executable modes acr
 }
 
 test "rewind guard rejects raw CRLF normalized by Git, permissions and special or linked files" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, RewindMetadata } {
         std.test.with_temp_dir("rewind-raw") { root =>
             let _ = fixture_git(root, ["init", "-q"])?
             let file = "$root/app.txt"
@@ -100,7 +100,7 @@ test "rewind guard rejects raw CRLF normalized by Git, permissions and special o
 }
 
 test "rewind guard rechecks head, file identity, mode and bytes immediately before writing" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, RewindMetadata } {
         std.test.with_temp_dir("rewind-live") { root =>
             let _ = fixture_git(root, ["init", "-q", "-b", "main"])?
             std.sys.write_text("$root/app.txt", "old\n")?
@@ -128,7 +128,7 @@ test "rewind guard rechecks head, file identity, mode and bytes immediately befo
 }
 
 test "rewind guard refuses deleted paths that reappear, are ignored or lose their parent" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, RewindMetadata } {
         std.test.with_temp_dir("rewind-delete") { root =>
             let _ = fixture_git(root, ["init", "-q"])?
             std.sys.Fs.make_dir_all("$root/dir")?
@@ -158,7 +158,7 @@ test "rewind guard refuses deleted paths that reappear, are ignored or lose thei
 }
 
 test "rewind guard removes only exact additions and preserves a mode-only restore" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, RewindMetadata } {
         std.test.with_temp_dir("rewind-added") { root =>
             let _ = fixture_git(root, ["init", "-q"])?
             let _ = fixture_git(root, ["config", "core.filemode", "true"])?
@@ -185,8 +185,8 @@ test "rewind guard removes only exact additions and preserves a mode-only restor
     }
 }
 
-test "rewind refuses ignore rule changes without removing newly visible files" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+test "rewind keeps ignore rule changes reviewable without removing newly visible files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, RewindMetadata } {
         std.test.with_temp_dir("rewind-unignore") { root =>
             let _ = fixture_git(root, ["init", "-q"])?
             std.sys.Fs.make_dir_all("$root/sub")?
@@ -203,6 +203,8 @@ test "rewind refuses ignore rule changes without removing newly visible files" {
                 cp.previewed_at = 1
                 assert cp.files.len() == 2 && cp.files[0].path == rules && cp.files[0].status == "M"
                 assert cp.files[1].path == old && cp.files[1].status == "A"
+                let req = agent.checkpoint_diff(cp, rules, "review")
+                assert file_delta(root, req, cp.files[0]) is .Some(diff) && diff.preview.contains("-local.txt")
                 assert guard_prepare(root, cp).is_none()
                 assert !agent.validate_code_restore(cp, 1).ok
                 assert std.sys.Fs.read_text("$root/$old")? == "original\n"
@@ -212,7 +214,7 @@ test "rewind refuses ignore rule changes without removing newly visible files" {
 }
 
 test "rewind rejects incomplete start, end and backup trees" {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, RewindMetadata } {
         std.test.with_temp_dir("rewind-unreadable") { root =>
             let _ = fixture_git(root, ["init", "-q"])?
             let _ = fixture_git(root, ["config", "add.ignoreErrors", "true"])?

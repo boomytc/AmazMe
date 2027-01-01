@@ -109,7 +109,7 @@ priv fn delivery_received(mut s: State, req: agent.Request, move r: agent.Reply)
     if r.next != req.offset + r.content.len() || r.next > c.after_size || r.more != (r.next < c.after_size) ||
         (r.more && r.content.is_empty()) { s.inspector.failure = "版本内容不完整，请重新读取。"; return }
     let page = agent.Reply { message: move r.content, run: c.version.clone(), seq: r.next, more: r.more }
-    receive_preview(mut s.inspector.preview, move page, s.conversation.viewport)
+    receive_workspace_preview(mut s, move page)
 }
 
 priv fn artifact_status(outputs: Deliveries) -> str {

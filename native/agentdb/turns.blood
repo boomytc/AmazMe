@@ -10,7 +10,7 @@ priv const TURN_SCAN: u64 = 128
 // is needed for these extra keys, never a transcript of tool payloads.
 priv const TURN_KEY_LIMIT: u64 = TURN_SCAN + 128 * 33
 
-priv fn turn_navigation(mut db: bsqlite.Database, req: agent.Request)
+priv fn turn_navigation(mut db: bsqlite.Database, mut restores: RestoreHints, req: agent.Request)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if !agentcore.identifier(req.branch) || req.text.len() > 16_384 || req.offset != 0 ||
         !req.expected.is_empty() || req.after != 0 { return refusal("invalid") }
@@ -24,7 +24,7 @@ priv fn turn_navigation(mut db: bsqlite.Database, req: agent.Request)
     if v.branch != req.branch || !exists(mut db, v.id, req.branch)? { return refusal("conflict") }
     if req.op == "turn_locate" {
         if req.at == 0 || !req.text.is_empty() { return refusal("invalid") }
-        return locate_turn(mut db, v, req.at)?
+        return locate_turn(mut db, mut restores, v, req.at)?
     }
     if req.at != 0 { return refusal("invalid") }
     let q = std.json.decode<agent.TurnQuery>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
@@ -181,7 +181,7 @@ priv fn turn_index(mut db: bsqlite.Database, v: agent.Session, q: agent.TurnQuer
 
 // Pick a message anchor, never an estimated page offset. Let show construct
 // the current controls, stamps, older-page flag and actual head for watch.
-priv fn locate_turn(mut db: bsqlite.Database, v: agent.Session, target: u64)
+priv fn locate_turn(mut db: bsqlite.Database, mut restores: RestoreHints, v: agent.Session, target: u64)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     let rows = db.query_params("""
         SELECT h.seq,length(CAST(m.body AS BLOB)) FROM (
@@ -201,10 +201,10 @@ priv fn locate_turn(mut db: bsqlite.Database, v: agent.Session, target: u64)
         anchor = integer(rows, i, 0)?
     }
     let req = agent.Request { op: "show", session: v.id.clone(), branch: v.branch.clone(), at: anchor }
-    let page = show(mut db, req)?
+    let page = show(mut db, mut restores, req)?
     if page.status != "ok" { return move page }
     for item in page.messages { if item.seq == target { return move page } }
     // An unusually large live session view can further shorten a page.
     req.at = target
-    show(mut db, req)?
+    show(mut db, mut restores, req)?
 }

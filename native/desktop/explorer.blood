@@ -9,6 +9,7 @@ priv fn can_reference(s: State) -> bool {
 priv fn workspace_room(s: State, height: f32, preview: bool) -> f32 {
     let gap = body_gap(height)
     let extra = if preview && s.inspector.preview.op == "artifact" && s.inspector.outputs.confirm == 0 { 60.0f32 + 2.0 * gap }
+        else if preview && s.inspector.preview.op == "preview" { CHANGE_ACTION_HEIGHT + gap }
         else if preview { 30.0f32 + gap } else if searching(s.inspector.tab) || s.inspector.tab == "resources" { 34.0f32 + gap } else { 0.0f32 }
     std.f32.max(60.0, body_room(s, height) - 32.0 - 30.0 - 2.0 * gap - extra)
 }
@@ -35,8 +36,16 @@ priv fn scroll_rows(mut v: ui.View<Msg>, scroll: f32, count: u64, height: f32, p
     }
     v.key(.PageDown, ui.Mods {}, browse(.Scroll { offset: std.f32.min(end, offset + room - height), preview }))
     v.key(.PageUp, ui.Mods {}, browse(.Scroll { offset: std.f32.max(0.0, offset - room + height), preview }))
-    v.key(.Home, ui.Mods { cmd: true }, browse(.Scroll { offset: 0.0, preview }))
-    v.key(.End, ui.Mods { cmd: true }, browse(.Scroll { offset: end, preview }))
+    let first = browse(.Scroll { offset: 0.0, preview })
+    let last = browse(.Scroll { offset: end, preview })
+    v.key(.Home, ui.Mods { cmd: true }, first.clone())
+    v.key(.End, ui.Mods { cmd: true }, last.clone())
+    if preview {
+        v.key(.Home, ui.Mods {}, first.clone())
+        v.key(.End, ui.Mods {}, last.clone())
+        v.key(.Up, ui.Mods { cmd: true }, move first)
+        v.key(.Down, ui.Mods { cmd: true }, move last)
+    }
 }
 
 priv fn inspection_note(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, empty: str) {
@@ -78,6 +87,9 @@ priv fn explorer_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             mode(mut v, i, t, "grep", "代码")
             mode(mut v, i, t, "git_status", "Git 变更")
             mode(mut v, i, t, "changes", "历史")
+            if i.tab == "changes" && !viewing(i) && !i.history.records.is_empty() {
+                v.on_key(.Down, ui.Mods {}, browse(.FocusChange { id: i.history.records[0].id }))
+            }
             mode(mut v, i, t, "artifacts", "成果")
             mode(mut v, i, t, "resources", "技能")
         }

@@ -136,6 +136,7 @@ def acceptance(clients):
     import plan_test
     import queue_test
     import review_test
+    import rewind_window_test
     import sent_images_test
     import turn_window_test
 
@@ -151,6 +152,7 @@ def acceptance(clients):
         model_window_test.window(fixture, clients)
         sent_images_test.window(fixture, clients)
         turn_window_test.window(fixture, clients)
+        rewind_window_test.window(fixture, clients)
         plan_test.window(fixture, clients)
         history_search_test.check(fixture, clients, True)
         review_test.check(fixture, clients)

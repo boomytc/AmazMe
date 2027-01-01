@@ -31,6 +31,7 @@ pub struct Checkpoint {
     pub backup_tree: str = ""
     pub files: Vec<TurnFileChange> = []
     pub diff_preview: str = ""
+    pub diff_truncated: bool = false
     pub created: u64 = 0
     pub previewed_at: u64 = 0
 }
@@ -56,6 +57,16 @@ pub fn rewind_request(cp: Checkpoint, id: str = "") -> Request {
     Request {
         op: "rewind", id: id.clone(), session: cp.sid.clone(), branch: cp.branch.clone(),
         text: "code_only", at: cp.turn, after: cp.previewed_at, change: cp.created,
+        seal: cp.start_tree.clone(), expected: cp.end_tree.clone()
+    }
+}
+
+/// A read is tied to one file and a particular pair of trees. It does not
+/// renew a restore preview or convey authority to write the working tree.
+pub fn checkpoint_diff(cp: Checkpoint, path: str, id: str) -> Request {
+    Request {
+        op: "checkpoint_diff", id: id.clone(), session: cp.sid.clone(), branch: cp.branch.clone(),
+        text: path.clone(), at: cp.turn, call: cp.run.clone(), change: cp.created,
         seal: cp.start_tree.clone(), expected: cp.end_tree.clone()
     }
 }
@@ -123,12 +134,6 @@ pub fn collapsed_paths(files: [TurnFileChange]) -> Vec<str> {
     let limit = std.num.min(files.len, 3)
     for i in 0..limit { out.push(files[i].path.clone()) }
     move out
-}
-
-pub fn clamp_diff_preview(raw: str) -> str {
-    if raw.len() <= REWIND_MAX_DIFF_BYTES { return raw.clone() }
-    let cut = raw.floor_char_boundary(REWIND_MAX_DIFF_BYTES)
-    "${raw[0..cut]}\n[差异超过 256 KiB 已截断]"
 }
 
 test "rewind validation enforces preview expiry, 300-file cap, external edits, hardlinks, ACLs and excerpt limits" {

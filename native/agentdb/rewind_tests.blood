@@ -72,9 +72,9 @@ test "message restore follows a single run across tool rounds and never reuses a
             agent.Message { seq: 2, role: "assistant", run: "first", text: "done" }
             agent.Message { seq: 3, role: "assistant", run: "second", text: "done" }
         ]
-        let stamps = stamp_replies(mut store.db, "s", "main", messages)?
+        let stamps = stamp_replies(mut store.db, mut store.restores, "s", "main", messages)?
         assert stamps[0].checkpoint == 0 && stamps[1].checkpoint == first && stamps[2].checkpoint == next
-        let fork = stamp_replies(mut store.db, "s", "other", messages)?
+        let fork = stamp_replies(mut store.db, mut store.restores, "s", "other", messages)?
         assert fork[1].checkpoint == 0 && fork[2].checkpoint == 0
         let q = agent.Request { op: "checkpoints", session: "s", call: "first", at: first, branch: "main" }
         let response = request(mut store, q, 1003)?
@@ -96,13 +96,13 @@ test "returning to the original content retires every restore entry but keeps th
         let old = agent.rewind_request(cp, "old")
         let inspect = agent.Request { op: "checkpoints", session: "s", at: 1, branch: "main", call: "first" }
         assert request(mut store, inspect, 1002)?.content.contains("note.txt")
-        assert stamp_replies(mut store.db, "s", "main", m)?[0].checkpoint == 1
+        assert stamp_replies(mut store.db, mut store.restores, "s", "main", m)?[0].checkpoint == 1
         cp.end_tree = "a"
         cp.files.clear()
         record_auto_checkpoint(mut store, cp, 1003)?
         assert request(mut store, inspect, 1004)?.content == "[]"
         assert request(mut store, agent.Request { op: "checkpoints", session: "s" }, 1004)?.content == "[]"
-        assert stamp_replies(mut store.db, "s", "main", m)?[0].checkpoint == 0
+        assert stamp_replies(mut store.db, mut store.restores, "s", "main", m)?[0].checkpoint == 0
         assert prepare_rewind(mut store, old, 1005)? is .Done { reply } && reply.status == "conflict"
         let w = agent.Work { session: "s", branch: "main", run: "first" }
         let (same, start) = checkpoint_target(mut store, w)?
@@ -136,5 +136,79 @@ test "a completed file restore replays its receipt but another id cannot replace
         record_auto_checkpoint(mut d, cp, 16)?
         let list = request(mut d, agent.Request { op: "checkpoints", session: "s" }, 17)?
         assert std.json.decode<Vec<agent.Checkpoint>>(list.content)?[0].backup_tree == "safety"
+    }
+}
+
+test "an older reply retains its own restore command beyond the checkpoint menu, even across a restart" {
+    provide { std.sys.MemFs } {
+        {
+            let d = open("/long-restore.db", 1)?
+            defer close(move d)
+            let _ = request(mut d, agent.Request { op: "create", id: "new", session: "s", folder: "/proj" }, 1, "root")?
+            for i in 1..=70u64 {
+                record_auto_checkpoint(mut d, agent.Checkpoint {
+                    sid: "s", turn: i, run: "r$i", branch: "main", start_tree: "a", end_tree: "b"
+                    files: [agent.TurnFileChange { path: "demo.txt" }]
+                }, 100 + i)?
+            }
+        }
+        let d = open("/long-restore.db", 200)?
+        defer close(move d)
+        let menu = request(mut d, agent.Request { op: "checkpoints", session: "s" }, 200)?
+        assert std.json.decode<Vec<agent.Checkpoint>>(menu.content)?.len() == 64
+        let messages: Vec<agent.Message> = [
+            agent.Message { seq: 2, role: "assistant", text: "第一轮", run: "r1" }
+            agent.Message { seq: 3, role: "assistant", text: "第二轮", run: "r2" }
+            agent.Message { seq: 4, role: "assistant", text: "最近的回复", run: "r70" }
+        ]
+        let first = stamp_replies(mut d.db, mut d.restores, "s", "main", messages)?
+        assert first[0].checkpoint == 1 && first[1].checkpoint == 2 && first[2].checkpoint == 70
+        let other = stamp_replies(mut d.db, mut d.restores, "s", "other", messages)?
+        assert other[0].checkpoint == 0 && other[2].checkpoint == 0
+        let cp = agent.Checkpoint { sid: "s", branch: "main", run: "r1", turn: 1, start_tree: "a", end_tree: "b",
+            files: [agent.TurnFileChange { path: "demo.txt" }], created: 101, previewed_at: 201 }
+        let _ = stamp_replies(mut d.db, mut d.restores, "s", "main", messages)?
+        assert finish_rewind(mut d, agent.rewind_request(cp, "restore"), cp, "backup")?.status == "ok"
+        let restored = stamp_replies(mut d.db, mut d.restores, "s", "main", messages)?
+        assert restored[0].checkpoint == 0 && restored[1].checkpoint == 2
+        let replace = cp.clone()
+        replace.run = "r2"
+        replace.turn = 2
+        replace.branch = "other"
+        let save = agent.Request { op: "save_checkpoint", id: "update", session: "s", text: std.json.encode(replace) }
+        assert request(mut d, save, 210)?.status == "ok"
+        assert stamp_replies(mut d.db, mut d.restores, "s", "main", messages)?[1].checkpoint == 0
+        assert stamp_replies(mut d.db, mut d.restores, "s", "other", messages)?[1].checkpoint == 2
+    }
+}
+
+test "appending and amending a live restore does not forget previous runs or retain a retired entry" {
+    provide { std.sys.MemFs } {
+        let d = open("/restore-index.db", 10)?
+        defer close(move d)
+        let _ = request(mut d, agent.Request { op: "create", id: "new", session: "s", folder: "/proj" }, 10, "root")?
+        let messages: Vec<agent.Message> = [
+            agent.Message { seq: 1, role: "assistant", run: "first", text: "准备" }
+            agent.Message { seq: 2, role: "assistant", run: "first", text: "最终答复" }
+            agent.Message { seq: 3, role: "assistant", run: "second", text: "下一轮" }
+        ]
+        let initial = stamp_replies(mut d.db, mut d.restores, "s", "main", messages)?
+        assert initial[1].checkpoint == 0
+        let cp = agent.Checkpoint { sid: "s", turn: 1, branch: "main", run: "first", start_tree: "a", end_tree: "b" }
+        record_auto_checkpoint(mut d, cp, 11)?
+        cp.end_tree = "c"
+        record_auto_checkpoint(mut d, cp, 12)?
+        cp.turn = 2
+        cp.run = "second"
+        record_auto_checkpoint(mut d, cp, 13)?
+        assert d.restores.session == "s" && d.restores.latest == 2
+        let fresh = stamp_replies(mut d.db, mut d.restores, "s", "main", messages)?
+        assert fresh[0].checkpoint == 0 && fresh[1].checkpoint == 1 && fresh[2].checkpoint == 2
+        cp.end_tree = cp.start_tree.clone()
+        record_auto_checkpoint(mut d, cp, 14)?
+        let retired = stamp_replies(mut d.db, mut d.restores, "s", "main", messages)?
+        assert retired[1].checkpoint == 1 && retired[2].checkpoint == 0
+        let _ = request(mut d, agent.Request { op: "delete", id: "close", session: "s" }, 15)?
+        assert d.restores.session.is_empty()
     }
 }

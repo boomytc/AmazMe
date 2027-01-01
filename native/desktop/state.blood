@@ -86,6 +86,7 @@ priv enum Msg {
     Complete { name: str, generation: u64 }
     Usage { period: str }
     ContextFocus { target: ContextTarget }
+    Checkpoint { visit: str, action: CheckpointAction }
     Lookup { action: LookupAction }
     Keychain { action: KeyAction }
     Navigate { item: Destination }
@@ -646,6 +647,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
         .Usage { period } => load_usage(mut s, period)
         .ContextFocus { target } => focus_context(s.context_monitor, target, mut cmds)
+        .Checkpoint { visit, action } => checkpoint_action(mut s, visit, action, mut cmds)
         .EditFile { target, version } => open_buffer(mut s, target, version, mut cmds)
         .FileAction { .. } => {}
         .Turns { ticket, action } => turn_action(mut s, ticket, action, mut cmds)
@@ -681,6 +683,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .Focus => {
+            s.rewind.reader.focused = false
             s.note.focused = true
             s.plugin_ui.focused_ansi_key = ""
             s.focus_on_open = false
@@ -794,6 +797,10 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         (was_answer && msg is .Chat { cmd: .Question { action: .Fill { .. }, .. } } && rev != s.note.doc.rev())) {
         cmds.focus(ui.key("root").child("body").child("composer").child("note"))
     }
+    if msg is .Control { action: .ReviewRestore { .. } } && s.confirm is .Some(prompt) && prompt.kind == "rewind" {
+        cmds.focus(ui.key("root").child("confirm-host").child("confirm").child("card").child("actions").child("cancel"))
+    }
+    if msg is .Tick | .Control { action: .RewindEscape } { checkpoint_focus(mut s, mut cmds) }
     if s.context_monitor.open && (!context_open || msg is .Control { action: .SelectContextScope { .. } }) {
         s.focus_on_open = false
         focus_context(s.context_monitor, .Selected, mut cmds)

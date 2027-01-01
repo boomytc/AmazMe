@@ -113,7 +113,7 @@ test "service usage follows desktop focus while warm sessions retain independent
 }
 
 test "bounded context snapshots clear on archive, deletion and session ID reuse" {
-    provide { std.sys.SystemEnv, std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc } {
+    provide { std.sys.SystemEnv, std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, command.RewindMetadata } {
         let a = Assistant {
             db: agentdb.open("/usage-lifetime.db")?, plugins: new_plugin_manager("/demo")
             home: "/demo", bin: "", steps: Vec.new<Attempt>()

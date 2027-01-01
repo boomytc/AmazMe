@@ -83,7 +83,7 @@ priv fn bounded_rewind_source(repo: str, tree: str, files: [RewindFile]) -> bool
 // Read only through held parents. Git compares normalized content and one
 // executable bit; the restore must also see the exact bytes and permissions.
 priv fn rewind_target(root: std.os.DirFd, mut f: RewindFile, mut total: u64, restored: bool)
-    needs { std.os.Libc } fails { std.os.Errno } {
+    needs { std.os.Libc, RewindMetadata } fails { std.os.Errno } {
     let parts = f.path.split("/")
     let leaf = parts[parts.len()-1]
     let dir = root.open_dir_at_nofollow(".")?
@@ -96,9 +96,13 @@ priv fn rewind_target(root: std.os.DirFd, mut f: RewindFile, mut total: u64, res
         std.os.DirFd.close_quiet(move dir)
         dir = move next
         if projectfs.instance_dir(dir) { fail unsafe_tree() }
+        // Removing a turn's last addition can also remove its empty ancestors.
+        if !restored && f.before == "000000" &&
+            (std.sys.stat_flags(dir.borrow().fstat()?) != 0 || !plain_rewind_metadata(dir.raw_fd())) { fail unsafe_tree() }
     }
     let parent = held(dir)?
     if restored && f.parent != parent { fail unsafe_tree() }
+    if !restored && f.before != "000000" && !safe_rewind_inheritance(dir) { fail unsafe_tree() }
     f.parent = parent
     let mode = if restored { f.before.clone() } else { f.after.clone() }
     let raw = dir.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW) catch {
@@ -112,6 +116,9 @@ priv fn rewind_target(root: std.os.DirFd, mut f: RewindFile, mut total: u64, res
         std.os.current_euid() != .Some(std.sys.stat_uid(raw)) ||
         std.sys.stat_gid(raw) != std.sys.stat_gid(dir.borrow().fstat()?) { fail unsafe_tree() }
     total += st.len
+    let fd = dir.open_at_bytes(leaf, std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow() | std.os.O_NONBLOCK, 0)?
+    defer std.os.close_quiet(move fd)
+    if std.sys.stat_meta(fd.fstat()?) != st || !plain_rewind_metadata(fd.borrow().raw_fd()) { fail unsafe_tree() }
     let data = verified_bytes(dir, leaf, st.len, mode)?
     let blob = if restored { f.start.clone() } else { f.end.clone() }
     if !matches_git_blob(data, blob) || std.sys.stat_meta(dir.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW)?) != st {
@@ -123,9 +130,7 @@ priv fn rewind_target(root: std.os.DirFd, mut f: RewindFile, mut total: u64, res
         else { if shared { 0o644u16 } else { 0o600u16 } }
     if access == wanted { return }
     if !shared { fail unsafe_tree() }
-    let fd = dir.open_at_bytes(leaf, std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow() | std.os.O_NONBLOCK, 0)?
-    defer std.os.close_quiet(move fd)
-    if std.sys.stat_meta(fd.fstat()?) != st { fail unsafe_tree() }
+    if std.sys.stat_meta(fd.fstat()?) != st || !plain_rewind_metadata(fd.borrow().raw_fd()) { fail unsafe_tree() }
     std.os.fchmod(fd.borrow().raw_fd(), wanted.to_u32())?
     let actual = std.sys.stat_meta(fd.fstat()?)
     if actual.mode & 0o7777 != wanted || std.sys.stat_meta(dir.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW)?) != actual {
@@ -133,7 +138,7 @@ priv fn rewind_target(root: std.os.DirFd, mut f: RewindFile, mut total: u64, res
     }
 }
 
-priv fn check_rewind(repo: str, move files: Vec<RewindFile>) -> Option<RewindGuard> needs { std.sys.Process, std.os.Libc } {
+priv fn check_rewind(repo: str, move files: Vec<RewindFile>) -> Option<RewindGuard> needs { std.sys.Process, std.os.Libc, RewindMetadata } {
     let dir = root_dir(repo) catch { std.os.Errno { .. } => return .None }
     defer std.os.DirFd.close_quiet(move dir)
     let root = held(dir) catch { std.os.Errno { .. } => return .None }
@@ -144,7 +149,7 @@ priv fn check_rewind(repo: str, move files: Vec<RewindFile>) -> Option<RewindGua
     .Some(RewindGuard { root, head, files: move files })
 }
 
-priv fn finish_rewind_files(repo: str, move guard: RewindGuard) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+priv fn finish_rewind_files(repo: str, move guard: RewindGuard) -> bool needs { std.os.Libc, RewindMetadata } fails { std.os.Errno } {
     let dir = root_dir(repo)?
     defer std.os.DirFd.close_quiet(move dir)
     if held(dir)? != guard.root { return false }

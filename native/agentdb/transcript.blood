@@ -73,7 +73,7 @@ priv fn history(mut db: bsqlite.Database, id: str, branch: str, offset: u64, bef
         """, [text(id),text(branch),num(last),num(agent.PAGE + 1),num(offset)])?
 }
 
-priv fn show(mut db: bsqlite.Database, req: agent.Request)
+priv fn show(mut db: bsqlite.Database, mut restores: RestoreHints, req: agent.Request)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     let state = load(mut db, req.session)?
     let v = state.view
@@ -152,32 +152,26 @@ priv fn show(mut db: bsqlite.Database, req: agent.Request)
         if v.review && message.role == "user" { message.text = "独立验收的内部指令已隐藏，请在父会话查看验收记录。" }
         reply.messages.push(move message)
     }
-    reply.stamps = stamp_replies(mut db, v.id, branch, reply.messages)?
+    reply.stamps = stamp_replies(mut db, mut restores, v.id, branch, reply.messages)?
     move reply
 }
 
 // Message sequence numbers precede the event that committed them. An event
 // can commit several messages, and a page can start in the middle of a run.
-priv fn stamp_replies(mut db: bsqlite.Database, sid: str, branch: str, messages: Vec<agent.Message>) -> Vec<agent.ReplyStamp>
+priv fn stamp_replies(mut db: bsqlite.Database, mut restores: RestoreHints, sid: str, branch: str, messages: Vec<agent.Message>) -> Vec<agent.ReplyStamp>
     needs { std.sys.Fs } fails { bsqlite.Error } {
     let stamps: Vec<agent.ReplyStamp> = []
     for m in messages { stamps.push(agent.ReplyStamp { seq: m.seq }) }
     if messages.is_empty() { return move stamps }
-    let restores = db.query_params("""
-        SELECT turn, COALESCE(json_extract(summary,'$.run'),'') FROM
-        (SELECT turn,summary FROM checkpoints WHERE sid=? AND branch=? AND backup_tree='' AND start_tree<>end_tree ORDER BY turn DESC LIMIT 64)
-        """, [text(sid),text(branch)])?
-    for n in 0..restores.len() {
-        let run = cell(restores, n, 1)?
-        if run.is_empty() { continue }
-        let idx = messages.len()
-        while idx > 0 {
-            idx -= 1
-            let m = messages[idx]
-            if m.run != run || m.role != "assistant" || m.text.is_empty() || !m.calls.is_empty() { continue }
-            if stamps[idx].checkpoint == 0 { stamps[idx].checkpoint = integer(restores, n, 0)? }
-            break
-        }
+    let final = Set.new<str>()
+    let i = messages.len()
+    while i > 0 {
+        i -= 1
+        let m = messages[i]
+        if m.role != "assistant" || m.text.is_empty() || !m.calls.is_empty() || m.run.is_empty() ||
+            !final.insert(m.run.clone()) { continue }
+        load_restores(mut db, mut restores, sid, branch)?
+        stamps[i].checkpoint = restores.turns.lookup(m.run) ?? 0
     }
     let seen = Set.new<str>()
     for i in 0..messages.len() {

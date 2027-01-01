@@ -1,0 +1,155 @@
+namespace desktop
+
+priv fn checkpoint_many(count: u64) -> State {
+    let s = checkpoint_demo()
+    let .Some(req) = next_control_rpc(s) else { assert false; return move s }
+    let files = Vec.new<agent.TurnFileChange>()
+    for i in 0..count {
+        files.push(agent.TurnFileChange { path: "Sources/Tasks/$i/Window.swift", status: if i == 2 { "A" } else { "M" },
+            added: 5, removed: 1, binary: i == 2 })
+    }
+    let items: Vec<agent.Checkpoint> = [agent.Checkpoint { sid: req.session.clone(), branch: req.branch.clone(),
+        run: req.call.clone(), turn: req.at, start_tree: "aaa", end_tree: "bbb", created: 10, previewed_at: 20,
+        files, diff_preview: "Merge preview" }]
+    control_rpc_received(mut s, req, agent.Reply { status: "ok", content: std.json.encode(items) })
+    move s
+}
+
+test "file review binds a late reply to the selected file and never changes the restore scope" {
+    let s = checkpoint_many(4)
+    let cp = s.rewind.checkpoints[0].clone()
+    let ticket = s.rewind.reader.visit.clone()
+    let restore = agent.rewind_request(cp)
+    assert !ticket.is_empty() && current_restore(s, restore)
+    act(mut s, checkpoint_msg(ticket, .Inspect { index: 0 }))
+    let .Some(a) = next_control_rpc(s) else { assert false; return }
+    assert a == agent.checkpoint_diff(cp, cp.files[0].path, a.id)
+    assert !current_restore(s, restore)
+    act(mut s, control(.ReviewRestore { request: restore.clone() }))
+    assert s.confirm.is_none()
+    act(mut s, checkpoint_msg(ticket, .Step { forward: true }))
+    let .Some(b) = next_control_rpc(s) else { assert false; return }
+    assert b.text == cp.files[1].path && b.id != a.id && s.controls.pending_rpc.len() == 1
+    act(mut s, checkpoint_msg(ticket, .Step { forward: false }))
+    let .Some(again) = next_control_rpc(s) else { assert false; return }
+    assert again.text == a.text && again.id != a.id
+    chat_received(mut s, a, s.revision, agent.Reply { status: "offline" }, 1)
+    control_rpc_received(mut s, b, agent.Reply { status: "ok", content: "+wrong\n" })
+    assert s.online && next_control_rpc(s) == .Some(again.clone()) && s.rewind.reader.diff.raw.is_empty()
+    let content = "diff --git a/x b/x\nindex 000..012\n--- a/x\n+++ b/x\n@@ -10 +10 @@\n--- removed\n+++ added\n"
+    chat_received(mut s, again, s.revision, agent.Reply { status: "ok", content: content.clone(), more: true }, 2)
+    let view = s.rewind.reader.diff.clone()
+    assert view.partial && view.raw == content && view.rows.len() == 3
+    assert view.rows[0].tone == "hunk" && view.rows[1].tone == "remove" && view.rows[2].tone == "add"
+    assert view.rows[1].number == 10 && view.rows[2].number == 10 && next_control_rpc(s).is_none()
+    act(mut s, control(.RewindEscape))
+    assert s.rewind.open && !reviewing_file(s.rewind) && current_restore(s, restore)
+    act(mut s, checkpoint_msg(ticket, .Inspect { index: 2 }))
+    assert reviewing_file(s.rewind) && s.rewind.reader.diff.raw.is_empty() && next_control_rpc(s).is_none()
+    act(mut s, checkpoint_msg(ticket, .Overview))
+    act(mut s, control(.ReviewRestore { request: restore.clone() }))
+    assert s.confirm is .Some(card) && card.detail.contains("3 个文件") && card.detail.contains("新增的 1 个文件")
+    act(mut s, .Confirm { action: .Cancel })
+    assert s.confirm.is_none() && s.controls.pending_rpc.is_empty()
+}
+
+test "failed file reads can retry and closing a read cannot resurrect the old list or submit a command" {
+    let s = checkpoint_many(3)
+    let ticket = s.rewind.reader.visit.clone()
+    act(mut s, checkpoint_msg(ticket, .Inspect { index: 1 }))
+    let .Some(first) = next_control_rpc(s) else { assert false; return }
+    control_rpc_received(mut s, first, agent.Reply { status: "conflict" })
+    assert !s.rewind.reader.error.is_empty() && s.rewind.reader.pending.is_empty()
+    act(mut s, checkpoint_msg(ticket, .Retry))
+    let .Some(next) = next_control_rpc(s) else { assert false; return }
+    assert first.id != next.id && next.text == first.text
+    act(mut s, control(.ClosePopovers))
+    assert !s.rewind.open && s.controls.pending_rpc.is_empty()
+    act(mut s, control(.OpenRewind { turn: 2 }))
+    let _ = drain_rpc(mut s)
+    assert s.rewind.reader.visit != ticket && !s.rewind.reader.diff.raw.is_empty()
+    act(mut s, checkpoint_msg(ticket, .Inspect { index: 0 }))
+    chat_received(mut s, next, s.revision, agent.Reply { status: "offline" }, 1)
+    assert s.online && !reviewing_file(s.rewind) && next_control_rpc(s).is_none()
+    assert s.conversation.plan.is_none() && s.book.outgoing.is_none()
+}
+
+test "a 300 file review and a large patch expose the last item at both window sizes" {
+    for width in [600.0f32,1120.0f32] {
+        let s = checkpoint_many(300)
+        s.conversation.viewport = width
+        s.conversation.viewport_h = 520.0
+        let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let root = checkpoint_panel_id(s)
+        let list = root.child("preview:2")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let cmd = ui.Cmds.new<Msg>()
+        dispatch(mut s, .Tick, mut cmd)
+        let .Some(.Focus { key }) = cmd.pop() else { assert false; return }
+        assert key == list.child("file:0")
+        assert cmd.is_empty()
+        scene.input(mut s, .Focus { id: key })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert aligned(box(scene, list).h, checkpoint_room(s, width, 520.0, false))
+        assert scene.focused() == list.child("file:0") && scene.rect_of(list.child("file:299")).is_none()
+        scene.input(mut s, .Key { key: .End })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.rewind.reader.cursor == 299 && scene.focused() == list.child("file:299")
+        assert scene.rect_of(list.child("file:299")).is_some()
+        let last = box(scene, list.child("file:299"))
+        assert last.y + last.h <= box(scene, list).y + box(scene, list).h + 0.5
+        scene.input(mut s, .Key { key: .Enter })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(root.child("actions").child("restore")).is_none()
+        let .Some(pending) = next_control_rpc(s) else { assert false; return }
+        assert pending.text.contains("/299/")
+        let data = "@@ -1,1 +1,2000 @@\n-old\n"
+        data.push(std.text.repeat("+new\n", 2000))
+        control_rpc_received(mut s, pending, agent.Reply { status: "ok", content: data.clone() })
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let diff = list.child("diff")
+        assert !s.rewind.reader.diff.raw.is_empty() && reviewing_file(s.rewind)
+        assert scene.rect_of(diff).is_some()
+        assert aligned(box(scene, diff).h, checkpoint_room(s, width, 520.0, true))
+        scene.input(mut s, .Key { key: .End })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let len = s.rewind.reader.diff.rows.len()
+        assert len == 2002 && s.rewind.reader.diff.raw == data
+        assert s.rewind.reader.diff.offset > 0.0
+        assert scene.rect_of(diff.child("line:2001")).is_some()
+        let line = box(scene, diff.child("line:${len - 1}"))
+        assert line.y + line.h <= box(scene, diff).y + box(scene, diff).h + 0.5
+        scene.input(mut s, .Key { key: .Left })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert next_control_rpc(s) is .Some(other) && other.text.contains("/298/")
+        scene.input(mut s, .Key { key: .Escape })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == list.child("file:298") && next_control_rpc(s).is_none()
+        scene.input(mut s, .Key { key: .Escape })
+        assert !s.rewind.open && s.confirm.is_none() && s.conversation.plan.is_none()
+    }
+}
+
+test "a dismissed file confirmation cannot activate a fresh review of the same checkpoint" {
+    let s = checkpoint_many(4)
+    let request = agent.rewind_request(s.rewind.checkpoints[0])
+    act(mut s, control(.ReviewRestore { request: request.clone() }))
+    let .Some(first) = s.confirm.clone() else { assert false; return }
+    let .Some(prior) = first.request else { assert false; return }
+    assert !prior.id.is_empty() && confirm_title(first.kind, first.name) == "回退本轮文件更改？"
+    act(mut s, .Confirm { action: .Cancel })
+    act(mut s, control(.ReviewRestore { request: request.clone() }))
+    act(mut s, .Confirm { action: .RestoreFiles { ticket: prior.id.clone() } })
+    act(mut s, .Confirm { action: .Accept })
+    let .Some(next) = s.confirm else { assert false; return }
+    let .Some(review) = next.request.clone() else { assert false; return }
+    assert next_control_rpc(s).is_none() && review.id != prior.id
+    act(mut s, .Confirm { action: .RestoreFiles { ticket: review.id.clone() } })
+    let .Some(q) = next_control_rpc(s) else { assert false; return }
+    assert q.op == "rewind" && q.session == request.session && q.expected == request.expected && q.seal == request.seal
+    assert q.id != review.id && s.confirm.is_none() && !s.rewind.open
+}

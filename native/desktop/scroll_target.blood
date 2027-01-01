@@ -5,21 +5,26 @@ priv struct ScrollTarget {
     viewport: ui.Id
     target: ui.Id
     start: bool = false
+    focus: bool = false
+    revealed_at: Option<f32> = .None
 }
 
-// A clipped control can receive pending focus but the desktop host does not
-// reveal it. Scroll the requested ancestor only, leaving field focus alone.
-priv fn reveal_scroll_target(mut scene: ui.Scene<Msg>, request: ScrollTarget) -> bool {
-    let .Some(range) = scene.scroll_range_of(request.viewport) else { return false }
-    let .Some(view) = scene.rect_of(request.viewport) else { return false }
-    let .Some(item) = scene.rect_of(request.target) else { return false }
-    if view.h <= 0.0 || item.h <= 0.0 { return false }
-    let .Some(index) = scene.slab.v.decl.find(request.target) else { return false }
+priv fn scroll_item(scene: ui.Scene<Msg>, request: ScrollTarget) -> Option<(ui.Rect, ui.Rect)> {
+    let .Some(view) = scene.rect_of(request.viewport) else { return .None }
+    let .Some(item) = scene.rect_of(request.target) else { return .None }
+    if view.h <= 0.0 || item.h <= 0.0 { return .None }
+    let .Some(index) = scene.slab.v.decl.find(request.target) else { return .None }
     let parent = scene.slab.v.decl.parent[index.to_u64()]
     while parent != ui.NO_NODE && scene.slab.v.decl.id[parent.to_u64()] != request.viewport {
         parent = scene.slab.v.decl.parent[parent.to_u64()]
     }
-    if parent == ui.NO_NODE { return false }
+    if parent == ui.NO_NODE { return .None }
+    .Some((view, item))
+}
+
+priv fn reveal_scroll_target(mut scene: ui.Scene<Msg>, request: ScrollTarget) -> bool {
+    let .Some(range) = scene.scroll_range_of(request.viewport) else { return false }
+    let .Some((view, item)) = scroll_item(scene, request) else { return false }
     if request.start {
         let offset = scene.scroll_of(request.viewport)
         return offset > 0.0 && scene.eph.scroll_by(request.viewport, -offset, range.most, scene.now_ns)
@@ -31,14 +36,30 @@ priv fn reveal_scroll_target(mut scene: ui.Scene<Msg>, request: ScrollTarget) ->
     scene.eph.scroll_by(request.viewport, dy, range.most, scene.now_ns)
 }
 
-// Consume once per navigation request. Wheel input after that belongs to the user.
-priv fn reveal_pending(mut pending: Option<ScrollTarget>, mut runner: ui.app.Runner<ui.app.Main, Msg>) {
-    let .Some(request) = pending else { return }
-    pending = .None
+// A fully clipped button can lose pending focus before it is presented.
+// Retry once after the scroll frame, never after another focus or wheel move.
+priv fn apply_reveal(mut scene: ui.Scene<Msg>, mut s: State, request: ScrollTarget) -> bool {
+    if request.focus && !scene.focused().is_none() && scene.focused() != request.target { return false }
+    if request.revealed_at is .Some(offset) {
+        if !request.focus || !scene.focused().is_none() || scene.scroll_of(request.viewport) != offset { return false }
+        let .Some((view, item)) = scroll_item(scene, request) else { return false }
+        if item.y >= view.y + view.h || item.y + item.h <= view.y { return false }
+        scene.input(mut s, .Focus { id: request.target })
+        return scene.focused() == request.target
+    }
+    if !reveal_scroll_target(mut scene, request) { return false }
+    if request.focus && scene.focused().is_none() {
+        s.pending_reveal = .Some(ScrollTarget { revealed_at: .Some(scene.scroll_of(request.viewport)), ..request })
+    }
+    true
+}
+
+priv fn reveal_pending(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>) {
+    let .Some(request) = s.pending_reveal.take() else { return }
     let .Some(ix) = runner.find_slot(ui.app.MAIN) else { return }
     let slot = runner.take_slot(ix)
     if move slot is .Some(win) {
         defer runner.restore_slot(ix, move win)
-        if reveal_scroll_target(mut win.session.scene, request) { win.session.invalidate() }
+        if apply_reveal(mut win.session.scene, mut s, request) { win.session.invalidate() }
     }
 }

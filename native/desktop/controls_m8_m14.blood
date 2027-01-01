@@ -467,7 +467,7 @@ priv fn is_control_rpc_op(op: str) -> bool {
         "set_model" | "set_prefs" | "prefs" | "usage_detail" | "attach_image" |
         "providers_status" | "test_provider" | "fetch_balance" | "extensions_list" |
         "policy" | "policy_audit" | "set_policy" | "revoke_policy" |
-        "checkpoints" | "rewind" |
+        "checkpoints" | "checkpoint_diff" | "rewind" |
         "bg_jobs" | "bg_read" | "bg_write" | "bg_stop" |
         "swarm_list" | "swarm_show" | "swarm_board" | "swarm_cancel" |
         "schedules" | "schedule_save" | "schedule_delete" |
@@ -771,6 +771,10 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
     if req.op == "bg_jobs" && reply.status != "ok" && s.bg_terminals.reader.open {
         s.bg_terminals.reader.error = "未能刷新任务列表"
     }
+    if req.op == "checkpoint_diff" {
+        receive_file_diff(mut s, req, move reply)
+        return
+    }
     if req.op == "checkpoints" {
         if !current_checkpoints(s, req) { return }
         s.rewind.pending = ""
@@ -1012,7 +1016,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             if decode_opt<Vec<agent.Checkpoint>>(reply.content) is .Some(cps) && cps.len() == 1 &&
                 cps[0].sid == req.session && cps[0].turn == req.at && cps[0].branch == req.branch && cps[0].run == req.call {
                 s.rewind.error = ""
-                s.rewind.checkpoints = move cps
+                install_checkpoint(mut s, move cps)
             } else {
                 s.rewind.error = "无法读取检查点，请刷新后重试。"
                 s.rewind.checkpoints.clear()
@@ -2224,6 +2228,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             if s.controls.policy_open { s.controls.policy_open = false; s.focus_on_open = true; return }
             if s.controls.running_tasks_open { s.controls.running_tasks_open = false; s.focus_on_open = true; return }
             if !s.child_preview.swarm.is_empty() { s.child_preview = ChildPreview {}; return }
+            if reviewing_file(s.rewind) { back_to_checkpoints(mut s); return }
             if showing_task(s) { close_composer_popovers(mut s); s.focus_on_open = true; return }
             if s.conversation.panel == "review" { chat_action(mut s, .Panel { name: "" }); return }
             if s.conversation.panel.is_empty() && s.book.intent == "answer" && !blocked(s) {

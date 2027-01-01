@@ -1,5 +1,7 @@
 namespace desktop
 
+priv const CHANGE_ACTION_HEIGHT: f32 = 32.0
+
 priv struct ChangeHistory {
     records: Vec<agent.Change> = []
     offset: u64 = 0
@@ -42,7 +44,7 @@ priv fn history_received(mut s: State, req: agent.Request, move reply: agent.Rep
     }
     s.inspector.history.change = .Some(reply.changes[0].clone())
     let page = agent.Reply { status: "ok", message: move reply.patch }
-    receive_preview(mut s.inspector.preview, move page, s.conversation.viewport)
+    receive_workspace_preview(mut s, move page)
 }
 
 /// A restore request only starts a service-side proposal. File identity,
@@ -78,8 +80,21 @@ priv fn change_buttons(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     v.row("restore", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
         line(mut v, "scope", hint, t.muted, 13.0, false)
         bloodlineui.action(mut v, "apply", if redo { "申请重做" } else { "申请撤销" }, t,
-            bloodlineui.Action { disabled: !reason.is_empty(), height: 32.0 },
+            bloodlineui.Action { disabled: !reason.is_empty(), height: CHANGE_ACTION_HEIGHT },
             browse(.Undo { session: change.session.clone(), change: change.id, version: change.version.clone() }))
+    }
+}
+
+priv fn focus_change(mut s: State, id: u64, mut cmds: ui.Cmds<Msg>) {
+    let inspector = s.inspector
+    if inspector.tab != "changes" || viewing(inspector) || inspector.pending.is_some() || !inspector.failure.is_empty() { return }
+    for item in inspector.history.records {
+        if item.id != id || item.session != s.book.session { continue }
+        let viewport = ui.key("root").child("body").child("changes:${inspector.history.offset}")
+        let target = viewport.child("version:$id")
+        cmds.focus(target)
+        s.pending_reveal = .Some(ScrollTarget { viewport, target, focus: true })
+        return
     }
 }
 
@@ -98,25 +113,65 @@ priv fn change_history(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 browse(.ChangePage { offset: history.offset + agent.PAGE }))
         }
     }
-    v.scroll("changes:${history.offset}", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
-        for change in history.records {
+    v.scroll("changes:${history.offset}", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets.all(3.0) }) { mut v =>
+        let width = content_width_for(s, v.width())
+        let last = history.records.len() - 1
+        for index in 0..history.records.len() {
+            let change = history.records[index]
             let key = "version:${change.id}"
             let action = if change.created { "新增" } else if change.reverses != 0 { "恢复" } else { "修改" }
+            let path = visible_name(change.path)
+            let file = visible_name(project(change.path))
+            let parent = visible_name(std.path.parent(change.path) ?? "")
+            let branch = visible_name(change.branch)
+            let before = size_text(change.before_size)
+            let after = size_text(change.after_size)
+            let version = "#${change.id}  ·  ${short(change.version, 12)}"
+            let size = tabular_font(12.0)
+            let small = ui.Font { size_pt: 12.0 }
+            let strong = ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD }
+            let size_width = v.measure_text(before, size) + v.measure_text(after, size) + 26.0
+            let room = width - 80.0 - std.f32.max(size_width, v.measure_text(version, small))
+            let name = nav_label(mut v, file, room, strong)
+            let nested = !parent.is_empty() && parent != "."
+            let ref = nav_label(mut v, branch, if nested { room * 0.38 } else { room }, small)
+            let detail = if nested {
+                let prefix = "$ref  ·  "
+                let directory = nav_label(mut v, parent, room - v.measure_text(prefix, small), small)
+                "$prefix$directory"
+            } else { ref.clone() }
             let st = v.style(ui.Style { hover_bg: .Some(bloodlineui.color(t.page)), pressed_bg: .Some(bloodlineui.color(t.raised)),
                 radius: 8.0, focus_for: v.scope_id().child(key) })
-            v.row(key, ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 8.0), style: st }) { mut v =>
-                bloodlineui.text(mut v, "verb", action, t, bloodlineui.Text { ink: .Some(if change.created { t.success } else { t.accent }), strong: true })
+            v.row(key, ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(9.0, 8.0), style: st }) { mut v =>
+                v.text_box("verb", action, .Fixed { pt: 32.0 }, .Hug, v.style(ui.Style {
+                    font: strong, color: .Some(bloodlineui.color(if change.created { t.success } else { t.accent })), text_trim: .Cap
+                }))
                 v.col("name", ui.Box { gap: 5.0 }) { mut v =>
-                    line(mut v, "path", change.path, t.text, 14.0, true)
-                    line(mut v, "branch", "${change.branch}    ·    #${change.id}    ·    ${short(change.version, 12)}", t.muted, 13.0, false)
+                    line(mut v, "path", name, t.text, 14.0, true)
+                    line(mut v, "parent", detail, t.muted, 12.0, false)
                 }
-                let size = bloodlineui.Text { mono: true, muted: true, size: 13.0 }
-                bloodlineui.text(mut v, "before", size_text(change.before_size), t, size)
-                icons.icon(mut v, "to", .Forward, 15.0, t.muted)
-                bloodlineui.text(mut v, "after", size_text(change.after_size), t, size)
+                v.col("metadata", ui.Box { w: .Hug, gap: 5.0, align: .End }) { mut v =>
+                    v.row("sizes", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                        let style = v.style(ui.Style { font: size, color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap })
+                        v.text_box("before", before, .Hug, .Hug, style)
+                        icons.icon(mut v, "to", .Forward, 14.0, t.muted)
+                        v.text_box("after", after, .Hug, .Hug, style)
+                    }
+                    v.text_box("version", version, .Hug, .Hug, v.style(ui.Style {
+                        font: small, color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                    }))
+                }
             }
             v.on_click(browse(.Change { id: change.id }))
-            v.describe(ui.SELECTABLE, "$action  ${change.path}  ${change.branch}")
+            v.describe_label("$action · $path")
+            v.describe(ui.SELECTABLE, "$branch · $version · $before → $after")
+            v.describe_click_label("查看变更差异")
+            v.on_key(.Up, ui.Mods {}, browse(.FocusChange { id: history.records[index.saturating_sub(1)].id }))
+            v.on_key(.Down, ui.Mods {}, browse(.FocusChange { id: history.records[std.num.min(index+1, last)].id }))
+            v.on_key(.Home, ui.Mods {}, browse(.FocusChange { id: history.records[0].id }))
+            v.on_key(.End, ui.Mods {}, browse(.FocusChange { id: history.records[last].id }))
+            if ref != branch { hint_for(mut v, "$path\n分支 $branch", t, key) }
+            else if file != path || name != file { hint_for(mut v, path, t, key) }
         }
     }
 }

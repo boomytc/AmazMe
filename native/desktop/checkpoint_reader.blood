@@ -1,0 +1,182 @@
+namespace desktop
+
+priv struct CheckpointReader {
+    visit: str = ""
+    focused: bool = false
+    cursor: u64 = 0
+    offset: f32 = 0.0
+    path: str = ""
+    pending: str = ""
+    error: str = ""
+    diff: Preview = Preview {}
+}
+
+@derive(Copy)
+priv enum CheckpointAction {
+    Inspect { index: u64 }
+    Pick { index: u64 }
+    Step { forward: bool }
+    Move { offset: f32 }
+    Overview
+    Retry
+}
+
+priv const CHECKPOINT_FILE_H: f32 = 48.0
+
+priv fn reviewing_file(rw: RewindTimelineState) -> bool { !rw.reader.path.is_empty() }
+
+priv fn checkpoint_msg(visit: str, move action: CheckpointAction) -> Msg {
+    .Checkpoint { visit: visit.clone(), action: move action }
+}
+
+priv fn checkpoint_panel_id(s: State) -> ui.Id {
+    if right_pane_shown(s, s.conversation.viewport) { return ui.key("root").child("right-pane").child("rewind-panel") }
+    ui.key("root").child("popover-host").child("backdrop").child("anchor").child("rewind-panel")
+}
+
+priv fn checkpoint_room(s: State, width: f32, height: f32, diff: bool) -> f32 {
+    let outer = if right_pane_shown(s, width) {
+        if s.book.right_pane.is_empty() { 0.0f32 } else { NAV_BAR_HEIGHT + 1.0 }
+    } else { NAV_BAR_HEIGHT + 20.0 }
+    // 12pt insets, 28pt heading, 30pt footer and one hairline with 8pt gaps.
+    let extra = if diff { CHECKPOINT_FILE_H + 8.0 } else { 0.0f32 }
+    std.f32.max(64.0, height - outer - 24.0 - 28.0 - 30.0 - 1.0 - 24.0 - extra)
+}
+
+priv fn checkpoint_focus(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if !s.rewind.open || !s.rewind.reader.focused || s.confirm.is_some() || !s.rewind.pending.is_empty() { return }
+    s.rewind.reader.focused = false
+    if !conversation_page(s) || composing(s.note) { return }
+    let base = checkpoint_panel_id(s)
+    let i = s.rewind.reader.cursor
+    let .Some(at) = checkpoint_index(s.rewind, s.rewind.selected_turn) else { cmds.focus(base.child("head").child("close")); return }
+    let cp = s.rewind.checkpoints[at]
+    let preview = base.child("preview:${cp.turn}")
+    s.focus_on_open = false
+    if reviewing_file(s.rewind) { cmds.focus(base.child("head").child("back")) }
+    else if cp.files.len() > 1 && i < cp.files.len() { cmds.focus(preview.child("file:$i")) }
+    else { cmds.focus(base.child("head").child("close")) }
+}
+
+priv fn discard_file_request(mut s: State) {
+    if s.rewind.reader.pending.is_empty() { return }
+    let id = s.rewind.reader.pending.clone()
+    s.controls.pending_rpc.retain(|q: agent.Request| -> bool { q.op != "checkpoint_diff" || q.id != id })
+    s.rewind.reader.pending = ""
+}
+
+priv fn checkpoint_columns() -> SourceColumns {
+    SourceColumns { margin: 6.0, gutter: 39.0, gap: 7.0, font: 12.0, digits: 10.5, cell: 7.6 }
+}
+
+// Only hide Git's repeated paths for ordinary text edits. Keep mode changes
+// and the exact untrimmed patch for Copy, including the trailing newline.
+priv fn checkpoint_preview(move patch: str, clipped: bool) -> Preview {
+    let start = 0u64
+    if patch.starts_with("diff --git ") {
+        let hunk = patch.find("\n@@ ") catch { std.NotFound {} => patch.len() }
+        if hunk < patch.len() && !patch[0..hunk].contains(" mode ") { start = hunk + 1 }
+    }
+    let diff = Preview { op: "git_diff", partial: clipped, raw: patch[start..patch.len()].clone() }
+    layout_preview(mut diff, RIGHT_SIDEBAR_WIDTH - 24.0, checkpoint_columns())
+    diff.raw = move patch
+    move diff
+}
+
+priv fn install_checkpoint(mut s: State, move checkpoints: Vec<agent.Checkpoint>) {
+    s.rewind.reader = CheckpointReader { visit: s.rewind.reader.visit.clone(), focused: s.rewind.reader.focused }
+    s.rewind.checkpoints = move checkpoints
+    let .Some(i) = checkpoint_index(s.rewind, s.rewind.selected_turn) else { return }
+    let cp = s.rewind.checkpoints[i]
+    if cp.files.len() == 1 {
+        s.rewind.reader.diff = checkpoint_preview(cp.diff_preview.clone(), cp.diff_truncated)
+    }
+}
+
+priv fn current_file_diff(s: State, req: agent.Request) -> bool {
+    let rw = s.rewind
+    if !rw.open || rw.reader.pending.is_empty() || rw.reader.pending != req.id ||
+        req.session != s.book.session || req.branch != s.book.branch || !reviewing_file(rw) { return false }
+    let .Some(at) = checkpoint_index(rw, rw.selected_turn) else { return false }
+    let cp = rw.checkpoints[at]
+    rw.reader.cursor < cp.files.len() && cp.files[rw.reader.cursor].path == rw.reader.path &&
+        req == agent.checkpoint_diff(cp, rw.reader.path, rw.reader.pending)
+}
+
+priv fn receive_file_diff(mut s: State, req: agent.Request, move reply: agent.Reply) {
+    if !current_file_diff(s, req) { return }
+    s.rewind.reader.pending = ""
+    if reply.status != "ok" || reply.content.is_empty() || reply.content.len() > agent.REWIND_MAX_DIFF_BYTES {
+        s.rewind.reader.error = if reply.status == "conflict" { "检查点已变化，请返回列表刷新。" }
+            else if reply.status == "offline" { "服务已断开，请连接后重试。" }
+            else { "暂时无法读取这个文件的差异。" }
+        return
+    }
+    s.rewind.reader.diff = checkpoint_preview(move reply.content, reply.more)
+}
+
+priv fn checkpoint_cursor(mut s: State, index: u64, count: u64) {
+    let h = checkpoint_room(s, s.conversation.viewport, s.conversation.viewport_h, false)
+    let y = index.to_f32() * CHECKPOINT_FILE_H
+    let end = std.f32.max(0.0, count.to_f32() * CHECKPOINT_FILE_H - h)
+    let offset = std.f32.min(end, s.rewind.reader.offset)
+    s.rewind.reader.offset = std.f32.max(y + CHECKPOINT_FILE_H - h, std.f32.min(offset, y))
+    s.rewind.reader.cursor = index
+}
+
+priv fn inspect_checkpoint_file(mut s: State, at: u64, index: u64) {
+    let cp = s.rewind.checkpoints[at]
+    let count = std.num.min(cp.files.len(), agent.REWIND_MAX_FILES)
+    if count <= 1 || index >= count { return }
+    let file = cp.files[index]
+    let req = agent.checkpoint_diff(cp, file.path, "")
+    let binary = file.binary
+    discard_file_request(mut s)
+    checkpoint_cursor(mut s, index, count)
+    s.rewind.reader.path = req.text.clone()
+    s.rewind.reader.error = ""
+    s.rewind.reader.diff = Preview {}
+    if binary { return }
+    if !s.online || s.conversation.stale || s.controls.pending_rpc.len() >= CONTROL_QUEUE_LIMIT {
+        s.rewind.reader.error = "暂时无法读取，请稍后重试。"
+        return
+    }
+    req.id = next_control_id(mut s, "file-diff")
+    s.rewind.reader.pending = req.id.clone()
+    enqueue_control_rpc(mut s, move req)
+}
+
+priv fn back_to_checkpoints(mut s: State) {
+    discard_file_request(mut s)
+    s.rewind.reader.path = ""
+    s.rewind.reader.error = ""
+    s.rewind.reader.diff = Preview {}
+    s.rewind.reader.focused = true
+}
+
+priv fn checkpoint_action(mut s: State, visit: str, action: CheckpointAction, mut cmds: ui.Cmds<Msg>) {
+    let rw = s.rewind
+    if !rw.open || visit.is_empty() || rw.reader.visit != visit || !rw.pending.is_empty() || s.confirm.is_some() { return }
+    let .Some(at) = checkpoint_index(rw, rw.selected_turn) else { return }
+    let cp = rw.checkpoints[at]
+    if cp.sid != s.book.session || cp.branch != s.book.branch || cp.run != rw.run { return }
+    let count = std.num.min(cp.files.len(), agent.REWIND_MAX_FILES)
+    let reading = reviewing_file(rw)
+    let i = rw.reader.cursor
+    match action {
+        .Move { offset } => {
+            if count == 1 || reading { s.rewind.reader.diff.offset = offset }
+            else { s.rewind.reader.offset = offset }
+            return
+        }
+        .Overview => if reading { back_to_checkpoints(mut s) }
+        .Pick { index } => if !reading && index < count { checkpoint_cursor(mut s, index, count) }
+        .Inspect { index } => if !reading { inspect_checkpoint_file(mut s, at, index) }
+        .Step { forward } => if reading && ((forward && i + 1 < count) || (!forward && i > 0)) {
+            inspect_checkpoint_file(mut s, at, if forward { i + 1 } else { i - 1 })
+        }
+        .Retry => if reading && !rw.reader.error.is_empty() { inspect_checkpoint_file(mut s, at, i) }
+    }
+    s.rewind.reader.focused = true
+    checkpoint_focus(mut s, mut cmds)
+}

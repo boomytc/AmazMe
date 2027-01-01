@@ -1,6 +1,7 @@
 namespace desktop
 
 priv enum ConfirmAction {
+    RestoreFiles { ticket: str }
     StopSwarm { ticket: str }
     Open { target: ConfirmTarget }
     Cancel
@@ -32,7 +33,7 @@ priv fn confirm_title(kind: str, raw_name: str) -> str {
         }
     }
     match kind {
-        "rewind" => "恢复本轮文件？"
+        "rewind" => "回退本轮文件更改？"
         "archive" => "归档此会话？"
         "clear_goal" => "清除当前目标？"
         "clear_draft" => "清空当前草稿？"
@@ -48,7 +49,15 @@ priv fn confirm_open(target: ConfirmTarget) -> Msg {
 priv fn handle_confirm(mut s: State, action: ConfirmAction, mut cmds: ui.Cmds<Msg>) {
     match action {
         .StopSwarm { ticket } => accept_swarm_stop(mut s, ticket)
-        .Accept if s.confirm is .Some(target) && target.kind == "swarm_cancel" => {}
+        .RestoreFiles { ticket } => {
+            let .Some(target) = s.confirm else { return }
+            let .Some(req) = target.request.clone() else { return }
+            if target.kind != "rewind" || ticket.is_empty() || req.id != ticket { return }
+            s.confirm = .None
+            req.id = ""
+            accept_restore(mut s, req)
+        }
+        .Accept if s.confirm is .Some(target) && (target.kind == "swarm_cancel" || target.kind == "rewind") => {}
         .Open { target } => {
             if blocked(s) || composing(s.note) { return }
             s.confirm = .Some(target.clone())
@@ -69,8 +78,7 @@ priv fn handle_confirm(mut s: State, action: ConfirmAction, mut cmds: ui.Cmds<Ms
             s.confirm = .None
             if !target.cancel_focus.is_none() { s.focus_on_open = true }
             if target.request is .Some(req) {
-                if target.kind == "rewind" { accept_restore(mut s, req) }
-                else { chat_action(mut s, .Command { request: req }) }
+                chat_action(mut s, .Command { request: req })
             }
         }
     }
@@ -104,6 +112,12 @@ priv fn confirm_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     v.spacer("space", .Fill, .Hug)
                     bloodlineui.action(mut v, "cancel", "取消", t, bloodlineui.Action { kind: .Ghost }, .Confirm { action: .Cancel })
                     if !target.cancel_focus.is_none() { ignore_activation_repeat(mut v) }
+                    if target.kind == "rewind" && target.request is .Some(req) {
+                        bloodlineui.action(mut v, "accept", target.confirm_label, t, bloodlineui.Action { kind: .Primary },
+                            .Confirm { action: .RestoreFiles { ticket: req.id.clone() } })
+                        ignore_activation_repeat(mut v)
+                        return
+                    }
                     if target.kind == "swarm_cancel" && target.request is .Some(req) {
                         bloodlineui.action(mut v, "accept", target.confirm_label, t, bloodlineui.Action { kind: .Primary },
                             .Confirm { action: .StopSwarm { ticket: req.id.clone() } })

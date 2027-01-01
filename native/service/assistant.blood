@@ -771,8 +771,25 @@ priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Re
     agent.Reply { status: "ok", content: std.json.encode(out), message: move mcp_path }
 }
 
-priv fn restore_checkpoint(mut a: Assistant, req: agent.Request) -> agent.Reply
+priv fn checkpoint_diff(mut a: Assistant, req: agent.Request) -> agent.Reply
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
+    let .Some((folder, root, file)) = agentdb.review_file(mut a.db, req)? else {
+        return agent.Reply { status: "conflict", message: "此文件的检查点已变化，请刷新列表。" }
+    }
+    if project.authorize(folder, a.home) != root {
+        return agent.Reply { status: "conflict", message: "工作区已改变，请重新打开项目。" }
+    }
+    let .Some(delta) = command.file_delta(folder, req, file) else {
+        return agent.Reply { status: "missing", message: "无法读取这个文件的历史差异。" }
+    }
+    if project.authorize(folder, a.home) != root {
+        return agent.Reply { status: "conflict", message: "工作区已改变，请重新打开项目。" }
+    }
+    agent.Reply { status: "ok", content: move delta.preview, more: delta.truncated }
+}
+
+priv fn restore_checkpoint(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, command.RewindMetadata } fails { bsqlite.Error } {
     match move agentdb.prepare_rewind(mut a.db, req, wall())? {
         .Done { reply } => move reply
         .Ready { folder, root, checkpoint } => {
@@ -782,7 +799,7 @@ priv fn restore_checkpoint(mut a: Assistant, req: agent.Request) -> agent.Reply
             let index = "${a.home}/rewind-${req.session}-${req.at}"
             let backup_ref = "refs/amazme-rewind/${req.session}/${req.at}-backup"
             let .Some(plan) = command.prepare_rewind_backup(folder, "$index-backup", backup_ref, checkpoint) else {
-                return agent.Reply { status: "conflict", message: "文件已改变、检查点不匹配或无法备份，未恢复文件。" }
+                return agent.Reply { status: "conflict", message: "未恢复文件。请核对检查点、文件权限和扩展属性，并确认可以备份。" }
             }
             let check = agent.validate_code_restore(checkpoint, wall())
             if !check.ok { return agent.Reply { status: "conflict", message: check.reason } }
@@ -796,7 +813,8 @@ priv fn restore_checkpoint(mut a: Assistant, req: agent.Request) -> agent.Reply
 }
 
 priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .None, reference_send: bool = false) -> agent.Reply
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, command.RewindMetadata } fails { bsqlite.Error } {
+    if req.op == "checkpoint_diff" { return checkpoint_diff(mut a, req)? }
     if req.op == "turn_index" || req.op == "turn_locate" { return agentdb.request(mut a.db, req, wall())? }
     let reference_model = Option.None<agent.ModelSelection>
     if !req.references.is_empty() {
@@ -1384,7 +1402,7 @@ priv fn capture_before_tree(mut a: Assistant, w: agent.Work) -> str
 }
 
 priv fn record_after_tree_checkpoint(mut a: Assistant, w: agent.Work, before_tree: str, now_ms: u64)
-    needs { std.sys.Fs, std.sys.Process } fails { bsqlite.Error }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
 {
     if before_tree.is_empty() { return }
     let (turn_n, prior) = agentdb.checkpoint_target(mut a.db, w)?
@@ -1394,13 +1412,11 @@ priv fn record_after_tree_checkpoint(mut a: Assistant, w: agent.Work, before_tre
         let start_tree = if prior.is_empty() { before_tree.clone() } else { prior.clone() }
         // An inverse edit retires the previous diff. Keep the run's slot
         // and baseline for later writes without offering a no-op restore.
-        let diff_raw = if end_tree == start_tree { "" }
-            else { command.rewind_tree_diff(w.folder, start_tree, end_tree) ?? "" }
-        let files = command.parse_diff_files(diff_raw)
-        let diff_preview = agent.clamp_diff_preview(diff_raw)
+        let delta = command.rewind_delta(w.folder, start_tree, end_tree) ?? command.RewindDelta {}
         agentdb.record_auto_checkpoint(mut a.db, agent.Checkpoint {
             sid: w.session.clone(), turn: turn_n, branch: w.branch.clone(), run: w.run.clone()
-            start_tree, end_tree, ref_name: ref_post, files, diff_preview
+            start_tree, end_tree, ref_name: ref_post, files: move delta.files
+            diff_preview: move delta.preview, diff_truncated: delta.truncated
             created: now_ms, previewed_at: now_ms
         }, now_ms)?
     }

@@ -10,7 +10,7 @@ test "turn navigation stays local and read-only under every remote scope" {
 }
 
 test "local turn navigation never starts a worker or sends plugin and session notifications" {
-    provide { std.sys.SystemEnv, std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc } {
+    provide { std.sys.SystemEnv, std.sys.MemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, command.RewindMetadata } {
         let a = Assistant {
             db: agentdb.open("/turn-service.db")?, plugins: new_plugin_manager("/demo")
             home: "/demo", bin: "", steps: Vec.new<Attempt>(), wake: false

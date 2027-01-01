@@ -411,7 +411,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         dialog_clipboard(mut s.plugin_ui.dialog, mut runner)
         key_pump(mut s, mut runner, writes, saved)
         refresh_pick(mut s, mut runner)
-        reveal_pending(mut s.pending_reveal, mut runner)
+        reveal_pending(mut s, mut runner)
         take_actions(file, mut s, mut runner)
         image_pump(mut s, mut runner, images, pixels)
         if runner.window(ui.app.MAIN) is .Some(info) {

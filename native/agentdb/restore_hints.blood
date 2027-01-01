@@ -1,0 +1,46 @@
+namespace agentdb
+
+// The service is the single writer. Keep only run → checkpoint numbers for
+// the branch the user is reading. The full preview, both trees and restore
+// eligibility are always loaded again from the database on explicit review.
+priv struct RestoreHints {
+    session: str = ""
+    branch: str = ""
+    latest: u64 = 0
+    turns: Map<str, u64> = Map.new()
+}
+
+priv fn invalidate_restores(mut hints: RestoreHints, sid: str) {
+    if hints.session == sid { hints = RestoreHints {} }
+}
+
+// Ordinary automatic writes append a turn or update its two tree ids.
+// Only a changed association needs a fresh projection, e.g. an inverse
+// edit that retired a previously displayed diff.
+priv fn recorded_restore(mut hints: RestoreHints, cp: agent.Checkpoint) {
+    if hints.session != cp.sid { return }
+    if cp.branch.is_empty() || cp.run.is_empty() { invalidate_restores(mut hints, cp.sid); return }
+    let visible = hints.branch == cp.branch && cp.backup_tree.is_empty() && cp.start_tree != cp.end_tree
+    if cp.turn <= hints.latest {
+        if !visible || hints.turns.lookup(cp.run) != .Some(cp.turn) { invalidate_restores(mut hints, cp.sid) }
+    } else if visible {
+        hints.latest = cp.turn
+        hints.turns.insert(cp.run.clone(), cp.turn)
+    }
+}
+
+priv fn load_restores(mut db: bsqlite.Database, mut hints: RestoreHints, sid: str, branch: str)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if hints.session == sid && hints.branch == branch { return }
+    let next = RestoreHints { session: sid.clone(), branch: branch.clone() }
+    let rows = db.query_params("""
+        SELECT turn, COALESCE(json_extract(summary,'$.run'),'') FROM checkpoints
+        WHERE sid=? AND branch=? AND backup_tree='' AND start_tree<>end_tree ORDER BY turn
+        """, [text(sid), text(branch)])?
+    for i in 0..rows.len() {
+        let run = cell(rows, i, 1)?
+        next.latest = integer(rows, i, 0)?
+        if !run.is_empty() { next.turns.insert(run, next.latest) }
+    }
+    hints = move next
+}

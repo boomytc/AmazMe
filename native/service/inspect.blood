@@ -417,7 +417,7 @@ priv fn start_reader(a: Assistant, q: agent.Request, w: agent.Work, mut reader: 
 }
 
 priv fn end_read(mut a: Assistant, mut reader: Vec<Attempt>) -> Option<agent.Reply>
-    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock, command.RewindMetadata } fails { bsqlite.Error } {
     let state = transfer(mut reader[0])
     let is_net = reader[0].work.kind == "probe" || reader[0].work.kind == "balance"
     let limit_ns = if is_net { 16_000_000_000u64 } else { 4_000_000_000u64 }

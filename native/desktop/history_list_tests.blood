@@ -1,0 +1,130 @@
+namespace desktop
+
+priv fn listed_versions(width: f32) -> State {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", seq: 4, phase: "done" })
+    s.conversation.viewport = width
+    s.conversation.viewport_h = 520.0
+    let records = Vec.new<agent.Change>()
+    for n in 0..16u64 {
+        let path = "packages/workspace/components/integration/settings/权限与来源/verification/平台$n/Reviewer.tsx"
+        let branch = if n == 2 { "feature/history-preview/review-layout/multiple-directories/审批" } else { "feature/审查" }
+        records.push(agent.Change { id: 20 - n, session: "s", branch, path,
+            previous: "original", version: std.text.repeat("a", 64), before_size: 4096, after_size: 4291 })
+    }
+    act(mut s, browse(.Open { tab: "changes" }))
+    inspected_reply(mut s, agent.Reply { status: "ok", changes: move records, seq: 4 })
+    move s
+}
+
+priv fn history_line(scene: ui.Scene<Msg>, id: ui.Id) -> str {
+    let decl = scene.slab.v.decl
+    let .Some(ix) = decl.find(id) else { return "" }
+    let start = decl.text_at[ix.to_u64()].to_u64()
+    decl.bytes.to_str_range(start, start + decl.text_len[ix.to_u64()].to_u64()) ?? ""
+}
+
+test "version rows distinguish equal names by the last directory and preserve the complete path" {
+    provide { ui.WindowHost } {
+        for width in [600.0f32, 824.0, 1120.0] {
+            let win = ui.Window.open(width, 520.0, "File history", .Light, .Headless { scale: .Scale1x })
+            defer win.close()
+            let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let s = listed_versions(width)
+            let _ = scene.step_host(s, mut win)
+            let list = ui.key("root").child("body").child("changes:0")
+            for i in 0..3u64 {
+                let path = s.inspector.history.records[i].path.clone()
+                let item = list.child("version:${20 - i}")
+                let label = item.child("name").child("path")
+                let detail = item.child("name").child("parent")
+                assert history_line(scene, label) == "Reviewer.tsx"
+                let value = history_line(scene, detail)
+                assert value.contains(" · ") && value.ends_with("平台$i")
+                assert win.measure_text(value, 12.0, ui.FACE_REGULAR, "") <= box(scene, detail).w
+                assert sidebar_button(scene, item, "修改 · $path")
+                let title = box(scene, label)
+                scene.input(mut s, .Move { x: title.x + 8.0, y: title.y + 4.0 })
+                let _ = scene.step_host(s, mut win)
+                assert s.hint.owner == item && s.hint.text.contains(path)
+                if i == 2 { assert s.hint.text.contains(s.inspector.history.records[i].branch) }
+                assert box(scene, label) == title
+            }
+        }
+    }
+}
+
+test "history keys reveal a focused record and Escape restores it without requesting an undo" {
+    let s = listed_versions(600.0)
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let body = ui.key("root").child("body")
+    let list = body.child("changes:0")
+    scene.input(mut s, .Focus { id: body.child("file-tabs").child("changes") })
+    for (key, id) in [(ui.KeyIn.Down, 20u64), (.Down, 19), (.Up, 20), (.End, 5), (.Home, 20), (.End, 5)] {
+        scene.input(mut s, .Key { key })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let .Some(request) = s.pending_reveal.take() else { assert false; return }
+        if apply_reveal(mut scene, mut s, request) { scene.invalidate() }
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        if s.pending_reveal.take() is .Some(retry) {
+            if apply_reveal(mut scene, mut s, retry) { scene.invalidate() }
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        }
+        assert request.target == list.child("version:$id") && scene.focused() == request.target
+        let item = box(scene, scene.focused())
+        let window = box(scene, list)
+        assert item.y >= window.y && item.y + item.h <= window.y + window.h + 0.1
+    }
+    let record = s.inspector.history.records[15].clone()
+    scene.input(mut s, .Key { key: .Enter })
+    assert s.inspector.pending is .Some(req) && req.op == "preview" && req.change == record.id
+    inspected_reply(mut s, agent.Reply { status: "ok", changes: [record.clone()], patch: "原文" })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("file-title").child("label"))
+    assert s.copy == record.path
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == list.child("version:5") && !viewing(s.inspector)
+    assert s.conversation.plan.is_none() && s.book.outgoing.is_none()
+}
+
+test "a deferred focus never overrides a wheel, a different control or a replaced list" {
+    for interruption in ["wheel", "focus", "list"] {
+        let s = listed_versions(600.0)
+        let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let body = ui.key("root").child("body")
+        let list = body.child("changes:0")
+        scene.input(mut s, .Focus { id: list.child("version:20") })
+        scene.input(mut s, .Key { key: .End })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let .Some(request) = s.pending_reveal.take() else { assert false; return }
+        assert apply_reveal(mut scene, mut s, request)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let .Some(retry) = s.pending_reveal.take() else { assert false; return }
+        if interruption == "wheel" {
+            let r = box(scene, list)
+            scene.input(mut s, .Wheel { x: r.x + 20.0, y: r.y + 40.0, dy: -12.0 })
+        } else if interruption == "focus" {
+            scene.input(mut s, .Focus { id: body.child("file-tabs").child("changes") })
+        } else {
+            s.inspector.history.records.clear()
+            scene.invalidate()
+        }
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let before = scene.focused()
+        let offset = scene.scroll_of(list)
+        assert !apply_reveal(mut scene, mut s, retry) && s.pending_reveal.is_none()
+        assert scene.focused() == before && scene.scroll_of(list) == offset
+    }
+}

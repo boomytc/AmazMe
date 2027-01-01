@@ -1,0 +1,92 @@
+namespace command
+
+priv fn metadata_fixture(path: str, attr: str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let acl = attr == "acl" || attr == "inherit"
+    let cmd = std.sys.command(if acl { "/bin/chmod" } else { "/usr/bin/xattr" })
+    cmd.env = .Some(["PATH=/usr/bin:/bin", "HOME=/var/empty"])
+    cmd.args = if acl {
+        ["+a", if attr == "inherit" { "everyone allow read,file_inherit" } else { "everyone allow read" }, path.clone()]
+    } else {
+        ["-w", attr.clone(), "fixture", path.clone()]
+    }
+    assert std.sys.Process.run_status(cmd)?.status is .Code { code: 0 }
+}
+
+test "rewind metadata blocks file ACLs, arbitrary attributes and resource forks before backup" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, RewindMetadata } {
+        std.test.with_temp_dir("rewind-attrs") { root =>
+            let _ = fixture_git(root, ["init", "-q"])?
+            let file = "$root/example"
+            std.sys.write_text(file, "before")?
+            let start = guard_tree(root, "1-pre")
+            std.sys.write_text(file, "after")?
+            let cp = guard_checkpoint(root, start)
+            for attr in ["test.restore", "com.apple.ResourceFork", "acl"] {
+                std.os.unlink(file)?
+                std.sys.write_text(file, "after")?
+                metadata_fixture(file, attr)?
+                assert guard_prepare(root, cp).is_none()
+                assert std.sys.Fs.read_text(file)? == "after"
+            }
+        }?
+    }
+}
+
+test "rewind metadata rechecks inheritable ACLs on the parent of a missing file" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, RewindMetadata } {
+        std.test.with_temp_dir("rewind-inherit") { root =>
+            let _ = fixture_git(root, ["init", "-q"])?
+            let dir = "$root/sub"
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/item", "restore")?
+            let start = guard_tree(root, "1-pre")
+            std.os.unlink("$dir/item")?
+            let cp = guard_checkpoint(root, start)
+            metadata_fixture(dir, "acl")?
+            metadata_fixture(dir, "test.keep")?
+            let .Some(plan) = guard_prepare(root, cp) else { assert false; return }
+            metadata_fixture(dir, "inherit")?
+            assert !restore_rewind_files(move plan, "$root/.git/restore-index")
+            assert !std.sys.Fs.exists("$dir/item")?
+        }?
+    }
+}
+
+test "rewind metadata protects ancestor directories Git can remove with a last added file" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, RewindMetadata } {
+        std.test.with_temp_dir("rewind-dir-attrs") { root =>
+            let _ = fixture_git(root, ["init", "-q"])?
+            let start = guard_tree(root, "1-pre")
+            std.sys.Fs.make_dir_all("$root/docs/sub")?
+            std.sys.write_text("$root/docs/sub/only", "added")?
+            let cp = guard_checkpoint(root, start)
+            let .Some(plan) = guard_prepare(root, cp) else { assert false; return }
+            metadata_fixture("$root/docs", "test.keep")?
+            assert !restore_rewind_files(move plan, "$root/.git/restore-index")
+            assert std.sys.Fs.read_text("$root/docs/sub/only")? == "added"
+        }?
+    }
+}
+
+test "rewind metadata distinguishes an unreadable descriptor and a retained parent with its own metadata" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, RewindMetadata } {
+        assert !plain_rewind_metadata(-1)
+        std.test.with_temp_dir("rewind-preserve") { root =>
+            let _ = fixture_git(root, ["init", "-q"])?
+            let dir = "$root/docs"
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/item", "before")?
+            let start = guard_tree(root, "1-pre")
+            std.sys.write_text("$dir/item", "after")?
+            let cp = guard_checkpoint(root, start)
+            metadata_fixture(dir, "acl")?
+            metadata_fixture(dir, "test.keep")?
+            let .Some(plan) = guard_prepare(root, cp) else { assert false; return }
+            assert restore_rewind_files(move plan, "$root/.git/restore-index")
+            assert std.sys.Fs.read_text("$dir/item")? == "before"
+            let parent = root_dir(dir)?
+            defer std.os.DirFd.close_quiet(move parent)
+            assert !plain_rewind_metadata(parent.raw_fd()) && safe_rewind_inheritance(parent)
+        }?
+    }
+}
