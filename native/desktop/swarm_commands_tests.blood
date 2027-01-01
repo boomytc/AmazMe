@@ -1,0 +1,184 @@
+namespace desktop
+
+priv fn swarm_list_reply(runs: Vec<agent.SwarmRun>) -> agent.Reply {
+    agent.Reply { status: "ok", content: std.json.encode(runs) }
+}
+
+priv fn swarm_snapshot(status: str = "running") -> agent.SwarmRun {
+    agent.SwarmRun { swarm_id: "layout", sid: "s", goal_id: "核对布局", status: status.clone(), updated: 14,
+        members: [agent.SwarmMember { name: "ui" }, agent.SwarmMember { name: "review" }] }
+}
+
+test "swarm command status reads the current group without a model, a queued prompt or a new conversation" {
+    for phase in ["done", "generating"] {
+        let s = seeded_chat(agent.Session { id: "s", folder: "/demo", seq: 3, phase: phase.clone(), run: "r", budget: 2000 })
+        s.conversation.configured = false
+        s.book.goal_mode = true
+        act(mut s, .Typed { value: "/swarm status" })
+        if phase == "generating" {
+            for steer in [true, false] { act(mut s, chat(.Queue { run: "r", steer })) }
+            assert s.conversation.plan.is_none()
+        }
+        act(mut s, .Return { mods: ui.Mods {}, stamp: 1 })
+        act(mut s, .Start)
+        assert s.conversation.plan.is_none() && s.book.outgoing.is_none() && s.controls.pending_rpc.len() == 1
+        let .Some(req) = next_control_rpc(s) else { assert false; return }
+        assert req.op == "swarm_list" && req.session == "s" && !req.id.is_empty() && req.text.is_empty()
+        control_rpc_received(mut s, req, swarm_list_reply([swarm_snapshot()]))
+        assert s.swarm_panel.selected == "layout" && s.confirm.is_none() && s.note.doc.text().is_empty()
+        assert next_control_rpc(s) is .Some(board) && board.op == "swarm_board" && board.call == "layout"
+    }
+    let fresh = chat_demo()
+    act(mut fresh, .Typed { value: "/swarm cancel" })
+    act(mut fresh, .Start)
+    assert !blocked(fresh) && fresh.controls.pending_rpc.is_empty() && !swarm_command_error(fresh).is_empty()
+    assert draft_for(fresh.book) == "/swarm cancel"
+}
+
+test "swarm command lookup does not fall through or outlive a changed draft, branch or disabled module" {
+    for failure in ["disabled", "empty", "denied", "edit", "branch", "offline", "escape", "navigate", "disabled_late"] {
+        let s = slash_state()
+        if failure == "disabled" { s.ext_manager.prefs.disabled_ids.push("amazme.swarm") }
+        act(mut s, .Typed { value: "/swarm cancel" })
+        act(mut s, .Start)
+        assert !blocked(s)
+        if failure != "disabled" {
+            let .Some(req) = next_control_rpc(s) else { assert false; return }
+            let rev = s.revision
+            if failure == "edit" { act(mut s, .Typed { value: " later" }) }
+            if failure == "navigate" { navigate(mut s, "other", "/demo"); navigate(mut s, "s", "/demo") }
+            if failure == "disabled_late" { s.ext_manager.prefs.disabled_ids.push("amazme.swarm"); sync_extension_runtime(mut s) }
+            if failure == "branch" { s.book.branch = "another" }
+            if failure == "escape" { act(mut s, .Edit { key: .Escape, mods: ui.Mods {} }) }
+            let status = if failure == "denied" || failure == "offline" { failure.clone() } else { "ok" }
+            let content = if failure == "empty" { "[]" } else { swarm_list_reply([swarm_snapshot()]).content }
+            chat_received(mut s, req, rev, agent.Reply { status, content }, 0)
+        }
+        assert s.confirm.is_none() && s.swarm_panel.selected.is_empty() && s.controls.pending_rpc.is_empty()
+        if failure == "empty" || failure == "denied" { assert s.swarm_panel.response.is_some() && s.notice.is_empty() }
+        assert !blocked(s) && s.note.doc.text().starts_with("/swarm cancel")
+    }
+}
+
+test "swarm command completion and plugin binding keep ordinary swarm tasks intact" {
+    let s = slash_state()
+    act(mut s, .Typed { value: "/swarm" })
+    slash_resource(mut s)
+    assert s.slash.rows[0].name == "/swarm status" && s.slash.rows[1].name == "/swarm cancel"
+    act(mut s, .Typed { value: " st" })
+    assert completing(s) && s.slash.rows.len() == 1 && s.slash.rows[0].name == "/swarm status"
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.note.doc.text().trim() == "/swarm status" && !blocked(s) && s.controls.pending_rpc.is_empty()
+    for goal in ["/swarm 调整布局", "/swarm status report", "/swarm cancel\n补充条件"] {
+        let normal = slash_state()
+        act(mut normal, .Typed { value: goal.clone() })
+        act(mut normal, .Start)
+        assert normal.conversation.plan is .Some(q) && q.op == "send" && q.text == goal
+    }
+    let ext = slash_state()
+    ext.plugin_ui.commands = [plugins.CommandChoice { name: "swarm", source: "explicit" }]
+    act(mut ext, .Typed { value: "/swarm" })
+    slash_resource(mut ext)
+    assert ext.slash.rows[0].source == "explicit"
+    act(mut ext, .Edit { key: .Tab, mods: ui.Mods {} })
+    act(mut ext, .Typed { value: "status" })
+    assert ext.note.doc.text() == "/swarm status" && draft_command(ext).is_some()
+    act(mut ext, .Start)
+    assert next_control_rpc(ext) is .Some(q) && q.op == "plugin_command_run" && q.seal == "explicit"
+}
+
+test "swarm command cancellation names one group and defaults to cancel until explicit keyboard confirmation" {
+    for width in [600.0f32, 1120.0f32] {
+        let s = seeded_dialogue_chat(agent.Session { id: "s", folder: "/demo", phase: "done", seq: 3 })
+        let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let actions = ui.key("root").child("confirm-host").child("confirm").child("card").child("actions")
+        let field = ui.key("root").child("body").child("composer").child("note")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, field)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Commit { text: "/swarm ca", composed: false })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Key { key: .Tab })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.note.doc.text() == "/swarm cancel" && scene.focused() == field
+        scene.input(mut s, .Key { key: .Enter })
+        let .Some(req) = next_control_rpc(s) else { assert false; return }
+        control_rpc_received(mut s, req, swarm_list_reply([swarm_snapshot()]))
+        let .Some(board) = next_control_rpc(s) else { assert false; return }
+        assert board.op == "swarm_board"
+        control_rpc_received(mut s, board, agent.Reply { status: "ok", content: "[]" })
+        assert s.confirm is .Some(prompt) && prompt.detail.contains("layout") && prompt.detail.contains("2 名成员")
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        ui.dispatch(mut scene, mut s, Msg.Tick)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == actions.child("cancel") && s.controls.pending_rpc.is_empty()
+        scene.input(mut s, .Key { key: .Escape })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.confirm.is_none() && s.controls.pending_rpc.is_empty()
+        act(mut s, control(.CancelSwarm { swarm_id: "layout" }))
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        ui.dispatch(mut scene, mut s, Msg.Tick)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Key { key: .Tab })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == actions.child("accept")
+        scene.input(mut s, .Key { key: .Enter })
+        let .Some(stop) = next_control_rpc(s) else { assert false; return }
+        assert stop.op == "swarm_cancel" && stop.call == "layout" && stop.expected == "running" && stop.after == 14
+        assert s.confirm.is_none() && s.controls.pending_rpc.len() == 1 && s.conversation.plan.is_none()
+    }
+}
+
+test "swarm command never picks an ambiguous stop target or submits a changed group" {
+    let s = slash_state()
+    act(mut s, .Typed { value: "/swarm cancel" })
+    act(mut s, .Start)
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    let other = swarm_snapshot()
+    other.swarm_id = "second"
+    s.bg_terminals.jobs = [agent.BgJob { job_id: "unrelated", sid: "s", status: "running", cmd: "local" }]
+    control_rpc_received(mut s, req, swarm_list_reply([swarm_snapshot(), other]))
+    assert s.controls.running_tasks_open && s.confirm.is_none() && s.controls.pending_rpc.is_empty()
+    let scene = ui.Scene.open<Msg>(4096, 824.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let rows = popover_anchor().child("running-tasks-popover").child("tasks")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    ui.dispatch(mut scene, mut s, Msg.Tick)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == rows.child("sw:layout") && scene.rect_of(rows.child("background")).is_none()
+    scene.input(mut s, .Key { key: .Enter })
+    let .Some(board) = next_control_rpc(s) else { assert false; return }
+    assert board.op == "swarm_board" && board.call == "layout"
+    control_rpc_received(mut s, board, agent.Reply { status: "ok", content: "[]" })
+    let .Some(prompt) = s.confirm.clone() else { assert false; return }
+    let .Some(stop) = prompt.request else { assert false; return }
+    act(mut s, .Confirm { action: .Accept })
+    assert s.confirm.is_some() && s.controls.pending_rpc.is_empty()
+    s.swarm_panel.runs[0].updated += 1
+    act(mut s, .Confirm { action: .StopSwarm { ticket: stop.id.clone() } })
+    assert s.confirm.is_none() && s.controls.pending_rpc.is_empty() && s.notice.contains("刷新")
+}
+
+test "swarm command reports inactive groups in place and reopens the latest paused board without offering a stop" {
+    let s = slash_state()
+    act(mut s, .Typed { value: "/swarm cancel" })
+    act(mut s, .Start)
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    control_rpc_received(mut s, req, swarm_list_reply([swarm_snapshot("paused")]))
+    assert s.confirm.is_none() && s.controls.pending_rpc.is_empty() && s.swarm_panel.response.is_some()
+    assert draft_for(s.book) == "/swarm cancel" && s.notice.is_empty()
+    s.note.selected = ui.doc.Selection { anchor: 0, caret: s.note.doc.len() }
+    act(mut s, .Typed { value: "/swarm status" })
+    act(mut s, .Start)
+    let .Some(query) = next_control_rpc(s) else { assert false; return }
+    control_rpc_received(mut s, query, swarm_list_reply([swarm_snapshot("paused")]))
+    assert s.swarm_panel.selected == "layout" && s.swarm_panel.response.is_none()
+    assert current_swarm_target(s, "layout").is_none() && s.conversation.plan.is_none()
+}

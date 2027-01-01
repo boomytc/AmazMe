@@ -1,0 +1,158 @@
+namespace desktop
+
+priv const SWARM_STATUS: str = "/swarm status"
+priv const SWARM_CANCEL: str = "/swarm cancel"
+
+priv fn swarm_completion(text: str) -> bool {
+    text == SWARM_STATUS || text == SWARM_CANCEL
+}
+
+priv fn partial_swarm_command(text: str) -> bool {
+    text.starts_with("/swarm ") && text != "/swarm " && !swarm_completion(text) &&
+        (SWARM_STATUS.starts_with(text) || SWARM_CANCEL.starts_with(text))
+}
+
+// Only two complete controls are local. Other goals and explicitly
+// selected extensions keep their original routes.
+priv fn swarm_command(s: State) -> str {
+    if !s.book.chat || s.book.intent != "send" { return "" }
+    let text = s.note.doc.text().trim()
+    if !text.starts_with("/swarm ") && !text.starts_with("/swarm\t") { return "" }
+    let args = text[6..text.len()].trim()
+    if (args != "status" && args != "cancel") || text.contains("\n") || text.contains("\r") || draft_command(s).is_some() { return "" }
+    args.clone()
+}
+
+priv struct SwarmLookup {
+    ticket: str
+    revision: u64
+    generation: u64
+}
+
+priv fn swarm_command_error(s: State) -> str {
+    if s.book.session.is_empty() { return "请先打开已有会话" }
+    if s.conversation.view is .Some(c) && (c.review || !c.parent.is_empty()) { return "请在主会话中查看协作组" }
+    if !ext_enabled(s, "amazme.swarm") { return "请在扩展管理中启用协作组" }
+    if has_draft_images(s.media_preview) || !s.note.references.is_empty() || attached(s) > 0 {
+        return "请先移除附件或会话引用"
+    }
+    if s.swarm_panel.lookup.is_some() { return "正在查询协作进度…" }
+    if s.controls.pending_rpc.len() >= CONTROL_QUEUE_LIMIT { return "本地服务正忙，请稍后重试" }
+    ""
+}
+
+priv fn lookup_swarm(mut s: State) {
+    let id = next_control_id(mut s, "swarm")
+    s.swarm_panel.response = .None
+    s.swarm_panel.lookup = .Some(SwarmLookup { ticket: id.clone(), revision: s.revision, generation: s.book.generation })
+    enqueue_control_rpc(mut s, agent.Request { op: "swarm_list", id, session: s.book.session.clone(), branch: s.book.branch.clone() })
+}
+
+priv fn swarm_command_reply(mut s: State, req: agent.Request, reply: agent.Reply) {
+    let .Some(query) = s.swarm_panel.lookup.clone() else { return }
+    if query.ticket != req.id { return }
+    s.swarm_panel.lookup = .None
+    if query.generation != s.book.generation || query.revision != s.revision || req.session != s.book.session ||
+        req.branch != s.book.branch || s.confirm.is_some() || s.switcher.open || has_plugin_dialog(s) ||
+        s.bg_terminals.reader.open || !s.conversation.panel.is_empty() { return }
+    let command = swarm_command(s)
+    if command.is_empty() || !can_post(s) { return }
+    if reply.status != "ok" { s.swarm_panel.response = .Some((query.generation, "查询未完成，请重试")); return }
+    let .Some(runs) = decode_opt<Vec<agent.SwarmRun>>(reply.content) else {
+        s.swarm_panel.response = .Some((query.generation, "无法读取协作进度，请重试"))
+        return
+    }
+    runs.retain(|r: agent.SwarmRun| -> bool { r.sid == req.session && !r.swarm_id.is_empty() })
+    let live = 0u64
+    let first = 0u64
+    for i in 0..runs.len() {
+        if runs[i].status != "running" { continue }
+        if live == 0 { first = i }
+        live += 1
+    }
+    let stop = command == "cancel"
+    if runs.is_empty() || (stop && live == 0) {
+        let message = if runs.is_empty() { "当前会话暂无协作组" } else { "最近没有运行中的协作组" }
+        s.swarm_panel.response = .Some((query.generation, message))
+        s.swarm_panel.runs = move runs
+        if swarm_index(s.swarm_panel, s.swarm_panel.selected).is_none() { close_swarm(mut s.swarm_panel) }
+        reconcile_swarm_preview(mut s)
+        return
+    }
+    let id = runs[first].swarm_id.clone()
+    // A full page may omit an older active group. Never pick a destructive
+    // target on behalf of the user when the choice is ambiguous.
+    let choose = live > 1 || (stop && (reply.more || runs.len() >= 16))
+    if stop && !choose && (s.controls.pending_rpc.len() + 1 >= CONTROL_QUEUE_LIMIT || control_request_pending(s, "swarm_cancel", id)) {
+        s.swarm_panel.response = .Some((query.generation, "请等待上一个操作完成"))
+        return
+    }
+    let focused = s.note.focused
+    s.note = editor("")
+    s.note.focused = focused
+    s.slash = Slash {}
+    remember(mut s)
+    s.swarm_panel.runs = move runs
+    if choose {
+        close_composer_popovers(mut s)
+        s.controls.running_tasks_open = true
+        s.swarm_panel.chooser = move command
+        s.focus_on_open = true
+        return
+    }
+    control_action(mut s, .OpenSwarm { id: id.clone() })
+    if stop { confirm_swarm_stop(mut s, id) }
+}
+
+priv fn focus_swarm_prompt(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
+    if !s.focus_on_open { return false }
+    if s.confirm is .Some(target) && target.kind == "swarm_cancel" {
+        cmds.focus(ui.key("root").child("confirm-host").child("confirm").child("card").child("actions").child("cancel"))
+    } else if !s.swarm_panel.chooser.is_empty() && s.controls.running_tasks_open && has_open_popover(s) {
+        let list = ui.key("root").child("popover-host").child("backdrop").child("anchor").child("running-tasks-popover").child("tasks")
+        for run in s.swarm_panel.runs {
+            if run.status == "running" { cmds.focus(list.child("sw:${run.swarm_id}")); break }
+        }
+    } else { return false }
+    s.focus_on_open = false
+    true
+}
+
+priv fn current_swarm_target(s: State, id: str) -> Option<u64> {
+    if s.swarm_panel.selected != id || !ext_enabled(s, "amazme.swarm") || blocked(s) || composing(s.note) ||
+        !can_stop_task(s, "swarm_cancel", id) || s.conversation.stale { return .None }
+    let .Some(c) = s.conversation.view else { return .None }
+    if c.id != s.book.session || c.branch != s.book.branch || c.archived || c.readonly || c.review || !c.parent.is_empty() { return .None }
+    let .Some(i) = swarm_index(s.swarm_panel, id) else { return .None }
+    let run = s.swarm_panel.runs[i]
+    if run.sid == c.id && run.status == "running" { .Some(i) } else { .None }
+}
+
+priv fn confirm_swarm_stop(mut s: State, id: str) {
+    if s.confirm.is_some() { return }
+    let .Some(i) = current_swarm_target(s, id) else { return }
+    let run = s.swarm_panel.runs[i]
+    let goal = if run.goal_id.is_empty() || run.goal_id == id { "" } else { "${visible_name(short(run.goal_id, 60))} · " }
+    let detail = "$goal$id\n将停止本组全部 ${run.members.len()} 名成员。已执行的操作和文件更改不会撤销。"
+    let updated = run.updated
+    let ticket = next_control_id(mut s, "swcancel")
+    s.confirm = .Some(ConfirmTarget {
+        kind: "swarm_cancel", name: id.clone(), detail, confirm_label: "停止协作组"
+        cancel_focus: ui.key("root").child("body").child("composer").child("note")
+        request: .Some(agent.Request { op: "swarm_cancel", id: move ticket, session: s.book.session.clone(),
+            branch: s.book.branch.clone(), call: id.clone(), expected: "running", after: updated })
+    })
+    s.focus_on_open = true
+}
+
+priv fn accept_swarm_stop(mut s: State, ticket: str) {
+    let .Some(target) = s.confirm.clone() else { return }
+    let .Some(req) = target.request else { return }
+    if target.kind != "swarm_cancel" || req.id != ticket { return }
+    s.confirm = .None
+    s.focus_on_open = true
+    if req.session == s.book.session && req.branch == s.book.branch &&
+        current_swarm_target(s, req.call) is .Some(i) && s.swarm_panel.runs[i].updated == req.after {
+        enqueue_control_rpc(mut s, move req)
+    } else { s.notice = "协作状态已变化，请刷新后再停止。" }
+}

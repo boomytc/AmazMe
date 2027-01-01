@@ -7,6 +7,24 @@ pub const SWARM_BOARD_MAX: u64 = 120
 pub const SWARM_BOARD_PAGE: u64 = 20
 pub const SWARM_PATROL_IDLE_MS: u64 = 120_000
 
+// A stopped or unavailable check is never an instruction to start another run.
+pub fn swarm_pause_reason(status: str) -> str {
+    match status {
+        "review_stopped" => "复核已停止，未发起返工。"
+        "review_failed" => "复核未完成，未发起返工。"
+        "review_invalid" => "未收到带理由的有效复核结论。"
+        "review_unavailable" => "无法确认当前版本的复核会话。"
+        "review_note_missing" => "未找到本次退回的复核意见。"
+        "paused_repair_cap" => "已达 3 次返工上限，请人工核对。"
+        "invalid_graph" => "协作成员或依赖关系无效。"
+        "dispatch_conflict" => "子会话标识冲突，未派发任务。"
+        "member_unavailable" => "无法确认当前版本的执行会话。"
+        "blocked" => "前置任务未完成，无法继续。"
+        "denied" => "没有可用的工作目录或执行权限。"
+        _ => ""
+    }
+}
+
 @derive(std.Json, Eq)
 pub struct SwarmMember {
     pub name: str = ""
@@ -19,6 +37,9 @@ pub struct SwarmMember {
     pub status: str = "idle"
     pub task_version: u64 = 1
     pub repairs: u64 = 0
+    // Set only after a child actually starts. A display name is not a link.
+    pub task_session: str = ""
+    pub review_session: str = ""
     pub last_active_ms: u64 = 0
     pub modified_files: Vec<str> = []
     pub merged: bool = false
@@ -52,6 +73,10 @@ pub struct MergePlan {
     pub files: Vec<str> = []
     pub conflicts: Vec<str> = []
     pub reason: str = ""
+}
+
+pub fn swarm_session_id(group: str, name: str, version: u64, review: bool = false) -> str {
+    if review { "swarm-$group-rev-$name-v$version" } else { "swarm-$group-$name-v$version" }
 }
 
 // Dispatch, cascade cancellation and the task list must agree on membership.

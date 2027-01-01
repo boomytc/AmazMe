@@ -1,9 +1,13 @@
 namespace desktop
 
 priv struct SwarmPanelState {
+    lookup: Option<SwarmLookup> = .None
+    response: Option<(u64, str)> = .None
+    chooser: str = ""
     runs: Vec<agent.SwarmRun> = []
     selected: str = ""
     posts: Vec<agent.SwarmPost> = []
+    expanded: u64 = 0
 }
 
 priv fn swarm_index(panel: SwarmPanelState, id: str) -> Option<u64> {
@@ -17,6 +21,11 @@ priv fn swarm_index(panel: SwarmPanelState, id: str) -> Option<u64> {
 priv fn close_swarm(mut panel: SwarmPanelState) {
     panel.selected = ""
     panel.posts.clear()
+    panel.expanded = 0
+}
+
+priv fn swarm_cursor(panel: SwarmPanelState) -> u64 {
+    if panel.posts.is_empty() { 0 } else { panel.posts[panel.posts.len() - 1].id }
 }
 
 priv fn swarm_status_label(status: str) -> str {
@@ -38,24 +47,202 @@ priv fn swarm_status_label(status: str) -> str {
         "stale" => "待更新"
         "interrupted" => "已中断"
         "limited" => "已达上限"
-        _ => status.clone()
+        "review_stopped" => "复核停止"
+        "review_failed" => "复核失败"
+        "review_invalid" => "结论无效"
+        "review_unavailable" => "无法复核"
+        "review_note_missing" => "意见缺失"
+        "paused_repair_cap" => "已达上限"
+        "invalid_graph" => "依赖异常"
+        "member_unavailable" => "会话失效"
+        "dispatch_conflict" => "派发冲突"
+        "blocked" => "受阻"
+        "unknown" => "待核实"
+        _ => "状态未知"
     }
 }
 
-priv fn swarm_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, run: agent.SwarmRun) {
+priv struct SwarmLink {
+    title: str
+    mark: str
+    readonly: bool
+    review: bool
+}
+
+// A new version gets a new child session, but keeps the same person.
+priv fn swarm_mark(run: agent.SwarmRun, name: str) -> str {
+    let letters = "ABCDEFGH"
+    for i in 0..std.num.min(run.members.len(), letters.len()) {
+        if run.members[i].name == name { return letters[i..i + 1].clone() }
+    }
+    ""
+}
+
+// The service persists a link only after successful dispatch. Names, posts
+// and earlier versions of a member are never enough to open a session.
+priv fn swarm_link(run: agent.SwarmRun, id: str) -> Option<SwarmLink> {
+    if id.is_empty() { return .None }
+    for m in run.members {
+        if m.role == "reviewer" { continue }
+        if m.task_session == id && agent.swarm_session_id(run.swarm_id, m.name, m.task_version) == id {
+            return .Some(SwarmLink { title: "${m.name} · 第 ${m.task_version} 版", mark: swarm_mark(run, m.name),
+                readonly: !m.writes, review: false })
+        }
+        if m.writes && m.review_session == id && agent.swarm_session_id(run.swarm_id, m.name, m.task_version, true) == id {
+            return .Some(SwarmLink { title: "${m.reviewer} · 复核 ${m.name}", mark: swarm_mark(run, m.reviewer),
+                readonly: true, review: true })
+        }
+    }
+    .None
+}
+
+priv fn matching_swarm_session(link: SwarmLink, c: agent.Session) -> bool {
+    !c.archived && c.branch == "main" && c.run == c.id && c.seq > 0 && c.review == link.review && c.readonly == link.readonly
+}
+
+priv fn selected_swarm_link(s: State, group: str, session: str) -> Option<SwarmLink> {
+    if group != s.swarm_panel.selected || s.book.session.is_empty() || !ext_enabled(s, "amazme.swarm") { return .None }
+    let .Some(index) = swarm_index(s.swarm_panel, group) else { return .None }
+    let run = s.swarm_panel.runs[index]
+    if run.sid != s.book.session { return .None }
+    swarm_link(run, session)
+}
+
+priv fn preview_swarm_member(mut s: State, group: str, session: str) {
+    if !s.online || s.conversation.stale || blocked(s) || composing(s.note) { return }
+    let .Some(link) = selected_swarm_link(s, group, session) else { return }
+    s.side_ticket += 1
+    s.child_preview = ChildPreview {
+        swarm: group.clone(), id: session.clone(), ticket: "${s.side_ticket}", mark: link.mark.clone()
+        title: link.title.clone(), phase: "正在读取…"
+    }
+}
+
+priv fn reconcile_swarm_preview(mut s: State) {
+    let child = s.child_preview
+    if !child.swarm.is_empty() && selected_swarm_link(s, child.swarm, child.id).is_none() {
+        s.child_preview = ChildPreview {}
+    }
+}
+
+// Only the scheduler's matching receipt can replace raw reviewer output.
+priv fn swarm_review_summary(s: State, id: str) -> Option<(str, str)> {
+    let .Some(index) = swarm_index(s.swarm_panel, s.child_preview.swarm) else { return .None }
+    let run = s.swarm_panel.runs[index]
+    if run.sid != s.book.session || run.swarm_id != s.swarm_panel.selected { return .None }
+    for owner in run.members {
+        if owner.review_session != id || id.is_empty() { continue }
+        let kind = if owner.status == "approved" { "approved" } else if owner.status == "paused_repair_cap" { "changes" } else { "" }
+        if kind.is_empty() { return .None }
+        for post in s.swarm_panel.posts {
+            if post.swarm_id == run.swarm_id && post.sender == owner.reviewer && post.channel == "@${owner.name}" &&
+                post.task_version == owner.task_version && post.kind == kind && !post.body.trim().is_empty() {
+                return .Some((kind, post.body.clone()))
+            }
+        }
+    }
+    .None
+}
+
+priv fn swarm_member_phase(m: agent.SwarmMember, review: bool) -> str {
+    if !review { return swarm_status_label(m.status) }
+    match m.status {
+        "awaiting_review" => if m.review_session.is_empty() { "等待复核" } else { "复核中" }
+        "approved" => "已通过"
+        "changes_requested" | "paused_repair_cap" => "已退回"
+        "failed" | "denied" | "blocked" | "member_unavailable" | "dispatch_conflict" => "未派发"
+        "review_invalid" | "review_unavailable" | "review_failed" | "review_stopped" | "cancelled" => swarm_status_label(m.status)
+        _ => "等待作者"
+    }
+}
+
+priv fn swarm_member_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme,
+    run: agent.SwarmRun, m: agent.SwarmMember, review: bool) {
+    let key = if review { "review:${m.name}" } else { "member:${m.name}" }
+    let name = if review { m.reviewer.clone() } else { m.name.clone() }
+    let role = if review { "只读复核 · ${m.name}" } else if m.writes { "作者" } else { "只读执行" }
+    let session = if review { m.review_session.clone() } else { m.task_session.clone() }
+    let linked = swarm_link(run, session)
+    let can_open = linked.is_some() && s.online && !blocked(s) && !s.conversation.stale
+    let status = swarm_member_phase(m, review)
+    let ink = if m.status == "approved" || m.status == "done" { t.success }
+        else if !agent.swarm_pause_reason(m.status).is_empty() || m.status == "failed" { t.warning }
+        else if (!review && swarm_member_active(m.status)) || (review && m.status == "awaiting_review") { t.accent }
+        else { t.muted }
+    if linked is .Some(link) && find_sidebar_session(s, session) is .Some(c) && c.parent == run.sid &&
+        matching_swarm_session(link, c) && (agent.active(c) || c.phase == "unknown") {
+        status = if review && c.phase == "generating" { "复核中" } else { chat_phase(c) }
+        ink = chat_ink(c, t)
+    }
+    let repairs = if !review && m.repairs > 0 { " · 返工 ${std.num.min(m.repairs, agent.SWARM_MAX_REPAIRS)}/${agent.SWARM_MAX_REPAIRS}" } else { "" }
+    let detail = "$role · 第 ${m.task_version} 版$repairs"
+    v.row(key, ui.Box { h: .Fixed { pt: 46.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(6.0, 0.0)
+        style: v.style(if can_open { ui.Style { radius: 7.0, hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t)) } }
+            else { ui.Style {} })
+    }) { mut v =>
+        child_badge(mut v, t, swarm_mark(run, name))
+        v.col("identity", ui.Box { gap: 3.0, justify: .Center }) { mut v =>
+            line(mut v, "name", name, t.text, 13.0, true)
+            line(mut v, "role", detail, t.muted, 11.5, false)
+        }
+        v.row("phase", ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            icons.icon(mut v, "dot", .FilledDot, 5.0, ink)
+            bloodlineui.text(mut v, "text", status, t, bloodlineui.Text { size: 11.5, muted: true })
+        }
+        if can_open { icons.icon(mut v, "next", .ChevronRight, 12.0, t.muted) }
+    }
+    if can_open {
+        v.on_click(control(.InspectSwarmMember { group: run.swarm_id.clone(), session: session.clone() }))
+        v.describe_label("查看 $name 的子会话")
+        v.describe(0u8, "$detail，$status")
+    }
+    hint_for(mut v, "$name · $detail · $status", t, key)
+}
+
+priv fn swarm_post_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, post: agent.SwarmPost, open: bool) {
+    if post.sender == "coordinator" && post.kind == "dispatch" {
+        v.row("post:${post.id}", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            line(mut v, "body", visible_name(short(post.body, 160)), t.muted, 11.5, false)
+        }
+        hint_for(mut v, short(post.body, 1024), t, "post:${post.id}")
+        return
+    }
+    let author = if post.sender == "coordinator" { "协调者" } else { visible_name(post.sender) }
+    let channel = visible_name(short(post.channel, 96))
+    let target = if channel.starts_with("@") { channel[1..channel.len()].clone() } else { channel.clone() }
+    let label = if post.kind == "changes" { "$author 退回 $target 第 ${post.task_version} 版" }
+        else if post.kind == "approved" { "$author 通过 $target 第 ${post.task_version} 版" }
+        else { "$author → $channel" }
+    v.col("post:${post.id}", ui.Box { gap: 5.0, pad: ui.Insets.xy(6.0, 6.0),
+        style: v.style(ui.Style { radius: 7.0, hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t)) })
+    }) { mut v =>
+        v.row("line", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            line(mut v, "summary", if open { label } else { "$label  ${visible_name(short(post.body, 160))}" }, t.muted, 12.0, false)
+            icons.icon(mut v, "expand", if open { .ChevronUp } else { .ChevronDown }, 12.0, t.muted)
+        }
+        if open { bloodlineui.text(mut v, "body", short(post.body, 4096), t, bloodlineui.Text { size: 13.0, fill: true }) }
+    }
+    v.on_click(control(.SwarmPost { group: post.swarm_id.clone(), post: post.id }))
+    v.describe_label(if open { "收起 $label" } else { "展开 $label" })
+}
+
+priv fn swarm_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, run: agent.SwarmRun, chooser: str = "") {
     let label = if run.goal_id.is_empty() { run.swarm_id.clone() } else { run.goal_id.clone() }
     let status = swarm_status_label(run.status)
+    let meta = if chooser.is_empty() { "${run.members.len()} 人 · $status" } else { short(run.swarm_id, 18) }
     v.row("sw:${run.swarm_id}", ui.Box {
         h: .Fixed { pt: 34.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(6.0, 0.0)
         style: v.style(ui.Style { radius: 7.0, hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t)) })
     }) { mut v =>
         icons.icon(mut v, "team", .Team, 14.0, t.muted)
         line(mut v, "name", label, t.text, 12.5, true)
-        bloodlineui.text(mut v, "meta", "${run.members.len()} 人 · $status", t, bloodlineui.Text { size: 11.5, muted: true })
+        bloodlineui.text(mut v, "meta", meta, t, bloodlineui.Text { size: 11.5, muted: true })
         icons.icon(mut v, "next", .ChevronRight, 12.0, t.muted)
     }
     v.on_click(control(.OpenSwarm { id: run.swarm_id.clone() }))
-    v.describe_label("查看协作组 $label，${run.members.len()} 名成员，$status")
+    if !chooser.is_empty() { ignore_activation_repeat(mut v) }
+    let target = if chooser.is_empty() { label.clone() } else { "$label，${run.swarm_id}" }
+    v.describe_label("查看协作组 $target，${run.members.len()} 名成员，$status")
 }
 
 priv fn swarm_panel_view(s: State, panel: SwarmPanelState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
@@ -69,42 +256,47 @@ priv fn swarm_panel_view(s: State, panel: SwarmPanelState, mut v: ui.View<Msg>, 
         v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
         v.row("header", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             icons.icon(mut v, "icon", .Team, 15.0, t.muted)
-            line(mut v, "title", "协作组 · ${run.swarm_id}", t.text, 14.0, true)
+            let goal = if run.goal_id.is_empty() { "协作组 · ${run.swarm_id}" } else { visible_name(run.goal_id) }
+            line(mut v, "title", goal, t.text, 14.0, true)
+            hint_for(mut v, "$goal · 协作组 ${run.swarm_id}", t)
             icon_button(mut v, "refresh", .Refresh, "刷新协作状态", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RefreshSwarm))
             icon_button(mut v, "close", .Close, "关闭", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
         }
-        v.scroll("board", ui.Box { h: .Fill }) { mut v =>
-            for m in run.members {
-                let perm = if m.writes { "独立工作树" } else { "只读" }
-                let rep = if m.repairs > 0 { " · 返工 ${m.repairs}/${agent.SWARM_MAX_REPAIRS}" } else { "" }
-                let active = swarm_member_active(m.status)
-                v.row("member:${m.name}", ui.Box {
-                    h: .Fixed { pt: 30.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(6.0, 0.0)
-                }) { mut v =>
-                    dot(mut v, if active { t.accent } else { t.muted })
-                    line(mut v, "text", "${m.name} · $perm$rep", if active { t.text } else { t.muted }, 12.5, false)
-                    bloodlineui.text(mut v, "st", swarm_status_label(m.status), t, bloodlineui.Text { size: 11.5, muted: true })
+        v.scroll("board", ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
+            if run.status == "paused" {
+                let detail = for owner in run.members {
+                    let reason = agent.swarm_pause_reason(owner.status)
+                    if !reason.is_empty() && owner.status != "blocked" { break "${owner.name} · $reason" }
+                } else { "协作已暂停，请打开成员会话核对原因。" }
+                v.row("pause-reason", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
+                    icons.icon(mut v, "warning", .AlertTriangle, 14.0, t.warning)
+                    bloodlineui.text(mut v, "text", detail, t, bloodlineui.Text { size: 12.0, fill: true })
                 }
             }
-            for post in panel.posts {
-                v.row("post:${post.id}", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-                    line(mut v, "body", "${post.sender} → ${post.channel}  ${post.body}", t.muted, 12.0, false)
+            for m in run.members {
+                if m.role != "reviewer" { swarm_member_row(s, mut v, t, run, m, false); continue }
+                for owner in run.members {
+                    if owner.writes && owner.reviewer == m.name { swarm_member_row(s, mut v, t, run, owner, true) }
                 }
-                hint_for(mut v, post.body, t, "post:${post.id}")
+            }
+            if !panel.posts.is_empty() { bloodlineui.divider(mut v, "updates", t, false) }
+            for post in panel.posts {
+                if post.swarm_id == run.swarm_id { swarm_post_row(mut v, t, post, post.id == panel.expanded) }
             }
         }
         bloodlineui.divider(mut v, "edge", t, false)
         v.row("ops", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-            if s.conversation.view is .Some(c) && !c.readonly {
+            let authors = for m in run.members { if m.writes { break true } } else { false }
+            if authors && s.conversation.view is .Some(c) && !c.readonly {
                 icon_pill(mut v, "integrate", .Merge, "隔离开发", t,
                     bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: blocked(s) }, control(.OpenSwarmIntegrate))
             }
             v.spacer("flex", .Fill, .Hug)
             if run.status == "running" {
                 icon_pill(mut v, "cancel", .Stop, "停止整个协作组", bloodlineui.Theme { text: t.danger, ..t },
-                    bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: !can_stop_task(s, "swarm_cancel", run.swarm_id) },
+                    bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: current_swarm_target(s, run.swarm_id).is_none() },
                     control(.CancelSwarm { swarm_id: run.swarm_id.clone() }))
             } else {
                 bloodlineui.text(mut v, "status", swarm_status_label(run.status), t, bloodlineui.Text { size: 12.0, muted: true })

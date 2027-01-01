@@ -208,6 +208,7 @@ priv fn can_post(s: State) -> bool {
     if finding_text(s) || completing(s) || !s.plugin_ui.focused_ansi_key.is_empty() ||
         compact_panels_shown(s, s.conversation.viewport) { return false }
     if !writable(s) || std.text.trim(s.note.doc.text()).is_empty() { return false }
+    if !swarm_command(s).is_empty() { return swarm_command_error(s).is_empty() }
     if !image_send_error(s).is_empty() || !reference_send_error(s).is_empty() { return false }
     if s.book.intent == "answer" { return s.conversation.view is .Some(c) && answering(s, c) }
     if s.book.intent == "resolve" {
@@ -230,7 +231,7 @@ priv fn start_input(mut s: State) {
         return
     }
     if !can_post(s) {
-        if writable(s) {
+        if writable(s) && swarm_command(s).is_empty() {
             let error = image_send_error(s)
             if error.is_empty() { error = reference_send_error(s) }
             if !error.is_empty() { s.notice = move error }
@@ -238,6 +239,7 @@ priv fn start_input(mut s: State) {
         return
     }
     if draft_command(s) is .Some(choice) { submit_plugin_command(mut s, choice); return }
+    if !swarm_command(s).is_empty() { lookup_swarm(mut s); return }
     let text = s.note.doc.to_str()
     let session = s.book.session.clone()
     if s.book.intent == "rename" && text.len() > 512 { s.notice = "会话名称最多 512 字节。"; return }
@@ -441,6 +443,7 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
             }
         }
         .Queue { run, steer } => {
+            if !swarm_command(s).is_empty() { return }
             if draft_command(s).is_some() { return }
             if !writable(s) || voice_holds_draft(s.voice) || s.book.intent != "send" || std.text.trim(s.note.doc.text()).is_empty() { return }
             if has_draft_images(s.media_preview) {

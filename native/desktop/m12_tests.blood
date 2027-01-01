@@ -1,5 +1,151 @@
 namespace desktop
 
+priv fn member_demo() -> State {
+    let s = seeded_dialogue_chat(agent.Session { id: "parent", folder: "/demo", title: "分页检查", phase: "done", seq: 2 })
+    s.due_view = 600
+    act(mut s, .Typed { value: "保留父会话草稿" })
+    s.swarm_panel.selected = "g"
+    s.swarm_panel.runs = [agent.SwarmRun { swarm_id: "g", sid: "parent", goal_id: "检查分页边界", members: [
+        agent.SwarmMember { name: "ui", writes: true, worktree: "/demo/worktree", reviewer: "check", status: "awaiting_review",
+            repairs: 1, task_version: 2, task_session: "swarm-g-ui-v2", review_session: "swarm-g-rev-ui-v2" }
+        agent.SwarmMember { name: "check", role: "reviewer" }
+    ] }]
+    s.swarm_panel.posts = [agent.SwarmPost { id: 1, swarm_id: "g", sender: "check", channel: "@ui", kind: "changes",
+        body: "请补充空页的边界测试，核查最大页码。", task_version: 1 }]
+    move s
+}
+
+test "swarm member click previews a bound child without moving the parent and preserves the board on return" {
+    for width in [600.0f32, 1120.0f32] {
+        let s = member_demo()
+        let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let holder = if width < RIGHT_BREAKPOINT { popover_anchor() } else { ui.key("root").child("right-pane") }
+        let board = holder.child("swarm-panel").child("board")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, board.child("member:ui"))
+        assert s.child_preview.id == "swarm-g-ui-v2" && s.swarm_panel.selected == "g" && s.child_preview.mark == "A"
+        let .Some(req) = chat_request(s, 1) else { assert false; return }
+        assert req.op == "show" && req.expected == "side-child" && req.session == s.child_preview.id
+        let row = agent.Session { id: req.session.clone(), parent: "parent", run: req.session.clone(), seq: 4,
+            phase: "done", folder: "/demo/worktree", title: "Swarm ui v2" }
+        chat_received(mut s, req, s.revision, agent.Reply { status: "ok", view: .Some(row.clone()),
+            messages: [agent.Message { role: "assistant", text: "已处理空页" }] }, 2)
+        assert s.child_preview.body == "已处理空页" && s.child_preview.folder == row.folder
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, holder.child("child-preview").child("bar").child("back"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.child_preview.id.is_empty() && s.swarm_panel.selected == "g"
+        click(mut scene, mut s, board.child("review:ui"))
+        assert s.child_preview.id == "swarm-g-rev-ui-v2" && s.child_preview.mark == "B"
+        let .Some(review) = chat_request(s, 3) else { assert false; return }
+        assert review.op == "show" && review.call != req.call
+        // Same parent but a writable task cannot stand in for a readonly review.
+        let wrong = agent.Session { id: review.session.clone(), run: review.session.clone(), preview: "不应泄露", ..row.clone() }
+        chat_received(mut s, review, s.revision, agent.Reply { status: "ok", view: .Some(move wrong) }, 4)
+        assert !s.child_preview.body.contains("不应泄露") && s.child_preview.seq == 0
+        act(mut s, control(.RewindEscape))
+        assert s.child_preview.id.is_empty() && s.swarm_panel.selected == "g"
+        assert s.book.session == "parent" && s.note.doc.text() == "保留父会话草稿" && s.conversation.plan.is_none()
+        assert s.swarm_panel.posts.len() == 1 && s.controls.pending_rpc.is_empty()
+    }
+}
+
+test "swarm members without verified links stay inert and the repair limit uses a readable reason" {
+    let s = member_demo()
+    s.swarm_panel.runs[0].status = "paused"
+    s.swarm_panel.runs[0].members[0].status = "paused_repair_cap"
+    s.swarm_panel.runs[0].members[0].task_session = "swarm-g-ui-v1"
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let board = popover_anchor().child("swarm-panel").child("board")
+    click(mut scene, mut s, board.child("member:ui"))
+    assert s.child_preview.id.is_empty() && s.controls.pending_rpc.is_empty()
+    assert !swarm_status_label("paused_repair_cap").contains("_")
+    assert scene.rect_of(board.child("pause-reason")).is_some()
+    click(mut scene, mut s, board.child("post:1"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(board.child("post:1").child("body")).is_some()
+}
+
+test "swarm member preview rejects a stale dispatch or late content after the group advances" {
+    let s = member_demo()
+    let old = control(.InspectSwarmMember { group: "g", session: "swarm-g-ui-v2" })
+    act(mut s, old)
+    let .Some(req) = chat_request(s, 1) else { assert false; return }
+    let advanced = s.swarm_panel.runs.clone()
+    advanced[0].members[0].task_version = 3
+    advanced[0].members[0].task_session = "swarm-g-ui-v3"
+    advanced[0].members[0].review_session = ""
+    control_rpc_received(mut s, agent.Request { op: "swarm_list", session: "parent" },
+        agent.Reply { status: "ok", content: std.json.encode(advanced) })
+    assert s.child_preview.id.is_empty() && s.swarm_panel.selected == "g"
+    act(mut s, old)
+    let stale = agent.Session { id: req.session.clone(), parent: "parent", run: req.session.clone(), seq: 3, preview: "旧结果" }
+    chat_received(mut s, req, s.revision, agent.Reply { status: "ok", view: .Some(move stale) }, 2)
+    assert s.child_preview.id.is_empty() && s.child_preview.body.is_empty() && s.book.session == "parent"
+    act(mut s, control(.InspectSwarmMember { group: "other", session: "swarm-g-ui-v3" }))
+    assert s.child_preview.id.is_empty()
+    act(mut s, control(.InspectSwarmMember { group: "g", session: "swarm-g-ui-v3" }))
+    assert s.child_preview.mark == "A"
+}
+
+test "swarm member approvals stay in their verified child session until an explicit visit" {
+    let s = member_demo()
+    act(mut s, control(.InspectSwarmMember { group: "g", session: "swarm-g-ui-v2" }))
+    let .Some(req) = chat_request(s, 1) else { assert false; return }
+    act(mut s, control(.VisitSwarmMember { ticket: req.call.clone() }))
+    assert s.book.session == "parent"
+    let c = agent.Session { id: req.session.clone(), parent: "parent", run: req.session.clone(), seq: 4, phase: "approval",
+        folder: "/demo/worktree", pending: .Some(agent.Call { id: "w", name: "write", seal: "private" }) }
+    chat_received(mut s, req, s.revision, agent.Reply { status: "ok", view: .Some(c.clone()) }, 2)
+    assert s.child_preview.phase_code == "approval" && s.conversation.plan.is_none()
+    assert s.conversation.view is .Some(p) && p.pending.is_none() && p.id == "parent"
+    act(mut s, control(.VisitSwarmMember { ticket: "stale" }))
+    assert s.book.session == "parent"
+    act(mut s, control(.VisitSwarmMember { ticket: req.call.clone() }))
+    assert s.book.session == c.id && s.book.folder == c.folder && s.book.outgoing.is_none()
+    navigate(mut s, "parent", "/demo")
+    assert s.note.doc.text() == "保留父会话草稿"
+}
+
+test "swarm member review preview uses only the matching version and recipient receipt" {
+    let s = member_demo()
+    s.swarm_panel.runs[0].members[0].status = "approved"
+    s.swarm_panel.posts.push(agent.SwarmPost { id: 2, swarm_id: "g", sender: "check", channel: "@other",
+        kind: "approved", body: "其他成员的结论", task_version: 2 })
+    s.swarm_panel.posts.push(agent.SwarmPost { id: 3, swarm_id: "g", sender: "check", channel: "@ui",
+        kind: "approved", body: "已核对空页与尾页", task_version: 2 })
+    act(mut s, control(.InspectSwarmMember { group: "g", session: "swarm-g-rev-ui-v2" }))
+    let .Some(req) = chat_request(s, 1) else { assert false; return }
+    let c = agent.Session { id: req.session.clone(), run: req.session.clone(), parent: "parent", review: true, readonly: true,
+        folder: "/demo/worktree", seq: 5, phase: "done" }
+    chat_received(mut s, req, s.revision, agent.Reply { status: "ok", view: .Some(move c),
+        messages: [agent.Message { role: "assistant", text: "{\"pass\":true,\"reason\":\"已核对空页与尾页\"}" }] }, 2)
+    assert s.child_preview.phase == "已通过" && s.child_preview.body == "已核对空页与尾页"
+}
+
+test "a preview can open only its matching task in the current readonly plan" {
+    let c = agent.Session { id: "parent", folder: "/demo", phase: "waiting", seq: 3, plan: "run", run: "run", children: ["child"] }
+    let s = seeded_dialogue_chat(c.clone())
+    s.conversation.sessions = [agent.Session { id: "child", parent: "parent", folder: "/demo", readonly: true, run: "child", phase: "queued" }]
+    s.conversation.board.graph = .Some(agent.Graph { run: "run", branch: c.branch.clone(), phase: "waiting", nodes: [
+        agent.Node { key: "a", title: "检查接口", phase: "queued", session: "child" }
+    ] })
+    open_child_preview(mut s, "child")
+    let ticket = s.child_preview.ticket.clone()
+    act(mut s, control(.PreviewPlan { ticket: "stale" }))
+    assert !showing_graph(s)
+    act(mut s, control(.PreviewPlan { ticket }))
+    assert showing_graph(s) && s.conversation.board.selected == "a" && s.child_preview.id.is_empty()
+    assert s.book.session == "parent" && s.book.outgoing.is_none()
+}
+
 test "swarm panel renders one group action, heterogeneous members, repair counts and board replay" {
     let s = seeded_chat(agent.Session { id: "sw-s1", folder: "/demo", title: "多智能体协作", phase: "done", seq: 2 })
     s.swarm_panel.selected = "sw1"
@@ -58,6 +204,14 @@ test "the group board follows the service cursor and stays inside a short window
         })
     }
     assert s.swarm_panel.posts.len() == 40 && next_control_rpc(s).is_none()
+    act(mut s, control(.SwarmPost { group: "run", post: 32 }))
+    let current = std.json.encode(s.swarm_panel.runs)
+    control_rpc_received(mut s, agent.Request { op: "swarm_list", session: "board" },
+        agent.Reply { status: "ok", content: current })
+    let .Some(refresh) = next_control_rpc(s) else { assert false; return }
+    assert refresh.op == "swarm_board" && refresh.after == 40
+    control_rpc_received(mut s, refresh, agent.Reply { status: "ok", content: "[]" })
+    assert s.swarm_panel.posts.len() == 40 && s.swarm_panel.expanded == 32
     let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
     defer scene.close()
     scene.prefer(.Instant)

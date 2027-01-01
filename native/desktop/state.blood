@@ -541,6 +541,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         return
     }
     if msg is .Confirm { action } { handle_confirm(mut s, action, mut cmds); return }
+    if msg is .Tick && focus_swarm_prompt(mut s, mut cmds) { return }
     if s.confirm.is_some() && !finishing_input(msg) { return }
     if msg is .CreateProject { action } { handle_creation(mut s, action, mut cmds); return }
     if s.creation.is_some() && !(msg is .Blur | .CancelMark | .Release) { return }
@@ -751,6 +752,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if slash_key(mut s, key, mods, mut cmds) { return }
             if key is .Escape && !composing(s.note) && s.book.chat && !inspecting(s) && !finding_text(s) &&
                 !in_settings(s) && s.buffer.is_none() && !connection_alert(s) && !s.safety.closing && s.confirm.is_none() {
+                s.swarm_panel.lookup = .None
                 control_action(mut s, .RewindEscape)
                 return
             }

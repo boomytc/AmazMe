@@ -72,13 +72,14 @@ priv fn slash_pick(mut s: State, generation: u64, name: str, mut cmds: ui.Cmds<M
         open_inspector(mut s, "resources")
         return
     }
-    let resource = !source.is_empty() || name.starts_with("/skill:") || name.starts_with("/prompt:")
+    let swarm = swarm_completion(name)
+    let resource = swarm || !source.is_empty() || name.starts_with("/skill:") || name.starts_with("/prompt:")
     let end = s.slash.caret
     let text = s.note.doc.text()
     // A resource command belongs at byte zero. Replace the existing prefix
     // in a single undoable edit, retaining the complete preceding prose.
     let prefix = if resource {
-        let sep = if s.slash.start == 0 && end < text.len() { "" } else { " " }
+        let sep = if swarm || (s.slash.start == 0 && end < text.len()) { "" } else { " " }
         "$name$sep${text[0..s.slash.start]}"
     } else { "" }
     if text.len() - end + prefix.len() > PROMPT_BYTES {

@@ -1230,6 +1230,29 @@ echo '{"kind":"final","ok":true,"engine":"test","text":"口述草稿"}'
     print("ok • synthetic voice, single finish, Escape, transcribed draft and private capture cleanup")
 
 
+def seed_running_team(lab):
+    """Only this disposable instance gets synthetic waiting children. Never enqueue model work."""
+    members = []
+    for name in ("review", "verify"):
+        sid = f"swarm-review-team-{name}-v1"
+        child = lab.ask("agent", flow=dict(op="create", id=f"seed-{name}", session=sid,
+                                           folder=str(lab.folder), title=name))["flow"]
+        assert child["status"] == "ok", child
+        members.append(dict(name=name, role="reader", status="running", task_session=sid))
+    lab.stop()
+    with closing(sqlite3.connect(lab.home / "conversations.sqlite")) as db, db:
+        for member in members:
+            sid = member["task_session"]
+            state = json.loads(db.execute("SELECT state FROM sessions WHERE sid=?", (sid,)).fetchone()[0])
+            state["owner_run"] = "swarm:review-team"
+            state["view"].update(parent="project", readonly=True, run=sid, phase="waiting")
+            db.execute("UPDATE sessions SET state=? WHERE sid=?", (json.dumps(state), sid))
+        db.execute("INSERT INTO swarm_runs(swarm_id,sid,goal_id,status,members,updated) VALUES(?,?,?,?,?,?)",
+                   ("review-team", "project", "review-team", "running", json.dumps(members), 1))
+    lab.start()
+    return members
+
+
 def task_controls(bindir):
     """Only the group can cascade-stop. Reading one job must not open a different log."""
     with Lab(bindir) as lab:
@@ -1240,9 +1263,7 @@ def task_controls(bindir):
 
         flow("create", id="create", folder=str(lab.folder), title="工作区检查")
         (lab.folder / "sample.txt").write_text("preview marker\n")
-        # Mark synthetic members running so no model work is dispatched.
-        members = [{"name": name, "role": "reader", "status": "running"} for name in ("review", "verify")]
-        flow("swarm_create", id="group", text=json.dumps(dict(swarm_id="review-team", members=members)))
+        members = seed_running_team(lab)
         for index in (1, 2):
             job = dict(job_id=f"bg-{index}", cmd=f"check-{index}", status="stopped", exit_code=0, log_tail=f"output-{index}")
             flow("bg_save", id=f"saved-{index}", text=json.dumps(job))
@@ -1309,8 +1330,14 @@ def task_controls(bindir):
             ui.visible("停止整个协作组")
             assert not any(label.startswith(("停止成员", "停止子智能体", "全部停止")) for label in ui.labels())
             ui.act("press", "停止整个协作组")
+            ui.visible("停止协作组")
+            assert json.loads(flow("swarm_show", call="review-team")["content"])["status"] == "running"
+            ui.act("press", "停止协作组")
             until(lambda: json.loads(flow("swarm_show", call="review-team")["content"])["status"] == "cancelled",
                   "group stop acknowledged by service")
+            for member in members:
+                child = lab.ask("agent", flow=dict(op="show", session=member["task_session"]))["flow"]
+                assert child["status"] == "ok" and child["view"]["phase"] == "stopped", child
             until(lambda: "停止整个协作组" not in ui.labels(), "group action removed after cancellation")
             ui.act("escape")
             assert "1 个协作任务运行中" not in ui.labels()

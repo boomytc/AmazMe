@@ -1,6 +1,7 @@
 namespace desktop
 
 priv enum ConfirmAction {
+    StopSwarm { ticket: str }
     Open { target: ConfirmTarget }
     Cancel
     Accept
@@ -22,6 +23,7 @@ priv fn confirm_title(kind: str, raw_name: str) -> str {
     let clean = if trimmed.is_empty() { "" } else { visible_name(short(trimmed, 64)) }
     if !clean.is_empty() {
         return match kind {
+            "swarm_cancel" => "停止整个协作组？"
             "rewind" => "恢复${clean}的文件？"
             "archive" => "归档会话「$clean」？"
             "clear_goal" => "清除目标「$clean」？"
@@ -45,6 +47,8 @@ priv fn confirm_open(target: ConfirmTarget) -> Msg {
 
 priv fn handle_confirm(mut s: State, action: ConfirmAction, mut cmds: ui.Cmds<Msg>) {
     match action {
+        .StopSwarm { ticket } => accept_swarm_stop(mut s, ticket)
+        .Accept if s.confirm is .Some(target) && target.kind == "swarm_cancel" => {}
         .Open { target } => {
             if blocked(s) || composing(s.note) { return }
             s.confirm = .Some(target.clone())
@@ -100,6 +104,12 @@ priv fn confirm_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     v.spacer("space", .Fill, .Hug)
                     bloodlineui.action(mut v, "cancel", "取消", t, bloodlineui.Action { kind: .Ghost }, .Confirm { action: .Cancel })
                     if !target.cancel_focus.is_none() { ignore_activation_repeat(mut v) }
+                    if target.kind == "swarm_cancel" && target.request is .Some(req) {
+                        bloodlineui.action(mut v, "accept", target.confirm_label, t, bloodlineui.Action { kind: .Primary },
+                            .Confirm { action: .StopSwarm { ticket: req.id.clone() } })
+                        ignore_activation_repeat(mut v)
+                        return
+                    }
                     // Reserve Danger red strictly for irreversible deletion; reversible actions use Primary.
                     bloodlineui.action(mut v, "accept", target.confirm_label, t,
                         bloodlineui.Action { kind: if is_delete { .Danger } else { .Primary } },

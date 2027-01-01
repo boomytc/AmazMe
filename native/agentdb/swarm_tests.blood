@@ -1,5 +1,236 @@
 namespace agentdb
 
+test "swarm stop confirmation checks the current branch, running status and observed version inside the transaction" {
+    provide { std.sys.MemFs } {
+        let d = open("/swarm-confirm.db")?
+        defer close(move d)
+        start_session(mut d, "p")?
+        let run = agent.SwarmRun { swarm_id: "g", sid: "p", goal_id: "检查",
+            members: [agent.SwarmMember { name: "one" }, agent.SwarmMember { name: "two" }] }
+        assert request(mut d, agent.Request { op: "swarm_create", id: "c", session: "p", text: std.json.encode(run) }, 2)?.status == "ok"
+        let _ = schedule_swarms(mut d, 3)?
+        let .Some(live) = load_swarm(mut d.db, "g")? else { assert false; return }
+        let cmd = agent.Request { op: "swarm_cancel", id: "stale", session: "p", call: "g",
+            branch: "main", expected: "running", after: live.updated + 1 }
+        assert request(mut d, cmd, 4)?.status == "conflict"
+        cmd.id = "other"
+        cmd.after = live.updated
+        cmd.branch = "other"
+        assert request(mut d, cmd, 5)?.status == "conflict"
+        for m in live.members { assert show_one(mut d, m.task_session)?.phase == "queued" }
+        cmd.id = "stop"
+        cmd.branch = "main"
+        let ack = request(mut d, cmd, 6)?
+        assert ack.status == "ok"
+        let again = request(mut d, cmd, 7)?
+        assert again.status == "ok" && again.content == ack.content
+        for m in live.members { assert show_one(mut d, m.task_session)?.phase == "stopped" }
+        assert claim(mut d, 8)?.is_none()
+    }
+}
+
+test "swarm graph refuses forged initial results and never completes a reviewer-only legacy group" {
+    provide { std.sys.MemFs } {
+        let d = open("/graph.db")?
+        defer close(move d)
+        start_session(mut d, "p")?
+        let run = agent.SwarmRun { swarm_id: "g", sid: "p", goal_id: "检查",
+            members: [agent.SwarmMember { name: "one", role: "worker" }, agent.SwarmMember { name: "two", role: "worker" }] }
+        let fake = run.clone()
+        fake.members[0].status = "done"
+        let cmd = agent.Request { op: "swarm_create", id: "c", session: "p", text: std.json.encode(fake) }
+        assert request(mut d, cmd, 2)?.status == "invalid"
+        run.members[0].role = "reviewer"
+        run.members[1].role = "reviewer"
+        save_swarm_row(mut d.db, run)?
+        let _ = schedule_swarms(mut d, 3)?
+        let .Some(stalled) = load_swarm(mut d.db, "g")? else { assert false; return }
+        assert stalled.status == "paused" && stalled.members[0].status == "invalid_graph"
+        assert claim(mut d, 4)?.is_none()
+    }
+}
+
+test "swarm graph pauses if dispatch collides and cannot adopt or stop an unrelated session" {
+    provide { std.sys.MemFs } {
+        let d = open("/swarm-conflict.db")?
+        defer close(move d)
+        start_session(mut d, "p")?
+        start_session(mut d, "swarm-g-first-v1")?
+        let run = agent.SwarmRun { swarm_id: "g", sid: "p", goal_id: "检查",
+            members: [
+                agent.SwarmMember { name: "first", role: "worker" }
+                agent.SwarmMember { name: "second", role: "worker", depends_on: ["first"] }
+            ] }
+        let cmd = agent.Request { op: "swarm_create", id: "c", session: "p", text: std.json.encode(run) }
+        assert request(mut d, cmd, 2)?.status == "ok"
+        let _ = schedule_swarms(mut d, 3)?
+        let .Some(stalled) = load_swarm(mut d.db, "g")? else { assert false; return }
+        assert stalled.status == "paused" && stalled.members[0].status == "dispatch_conflict"
+        assert claim(mut d, 4)?.is_none()
+        assert request(mut d, agent.Request { op: "swarm_cancel", id: "stop", session: "p", call: "g" }, 5)?.status == "ok"
+        assert show_one(mut d, "swarm-g-first-v1")?.phase == "idle"
+    }
+}
+
+priv fn swarm_roots() -> Map<str, str> {
+    let roots = Map.new<str, str>()
+    roots.insert("/demo/worktree", "1:456")
+    move roots
+}
+
+test "swarm graph resolves real readonly tasks and isolates a colliding group under the same parent" {
+    provide { std.sys.MemFs } {
+        let d = open("/readonly-group.db")?
+        defer close(move d)
+        start_session(mut d, "p")?
+        for pair in [("g", "one-two"), ("g-one", "two")] {
+            let run = agent.SwarmRun { swarm_id: pair.0.clone(), sid: "p", goal_id: "检查",
+                members: [
+                    agent.SwarmMember { name: pair.1.clone(), role: "worker" }
+                    agent.SwarmMember { name: "final", role: "worker", depends_on: [pair.1.clone()] }
+                ] }
+            let cmd = agent.Request { op: "swarm_create", id: pair.0.clone(), session: "p", text: std.json.encode(run) }
+            assert request(mut d, cmd, 2)?.status == "ok"
+            let _ = schedule_swarms(mut d, 3)?
+        }
+        let .Some(conflict) = load_swarm(mut d.db, "g-one")? else { assert false; return }
+        assert conflict.status == "paused" && conflict.members[0].task_session.is_empty()
+        assert request(mut d, agent.Request { op: "swarm_cancel", id: "stop", session: "p", call: "g-one" }, 4)?.status == "ok"
+        let first = take(mut d, "model")?
+        assert first.session == "swarm-g-one-two-v1" && first.readonly && !first.review
+        assert complete(mut d, first, answer("第一项结果"), 5)?
+        let _ = schedule_swarms(mut d, 6)?
+        let second = take(mut d, "model")?
+        assert second.session == "swarm-g-final-v1" && second.readonly
+        assert complete(mut d, second, answer("第二项结果"), 7)?
+        let _ = schedule_swarms(mut d, 8)?
+        let .Some(done) = load_swarm(mut d.db, "g")? else { assert false; return }
+        assert done.status == "completed" && done.members[0].task_session == first.session
+        assert done.members[1].task_session == second.session && claim(mut d, 9)?.is_none()
+        let late = agent.Request { op: "swarm_cancel", id: "late", session: "p", call: "g",
+            branch: "main", expected: "running", after: done.updated }
+        assert request(mut d, late, 10)?.status == "conflict"
+        assert load_swarm(mut d.db, "g")? == .Some(done.clone())
+    }
+}
+
+test "swarm graph cannot fall back to the main project if a review worktree changes" {
+    provide { std.sys.MemFs } {
+        let d = open("/changed-root.db")?
+        defer close(move d)
+        let review = pending_swarm_review(mut d)?
+        let .Some(before) = load_swarm(mut d.db, "g")? else { assert false; return }
+        assert before.members[0].review_session == review.session
+        assert complete(mut d, review, answer("{\"pass\":true,\"reason\":\"通过\"}"), 6)?
+        let _ = schedule_swarms(mut d, 7)?
+        let .Some(after) = load_swarm(mut d.db, "g")? else { assert false; return }
+        assert after.status == "paused" && after.members[0].status == "review_unavailable"
+        assert claim(mut d, 8)?.is_none()
+    }
+}
+
+priv fn pending_swarm_review(mut d: Store) -> agent.Work needs { std.sys.Fs } fails { bsqlite.Error } {
+    start_session(mut d, "p")?
+    let run = agent.SwarmRun {
+        swarm_id: "g", sid: "p", goal_id: "核对分页"
+        members: [
+            agent.SwarmMember { name: "author", writes: true, worktree: "/demo/worktree", reviewer: "checker" }
+            agent.SwarmMember { name: "checker", role: "reviewer" }
+        ]
+    }
+    let cmd = agent.Request { op: "swarm_create", id: "create", session: "p", text: std.json.encode(run) }
+    assert request(mut d, cmd, 2)?.status == "ok"
+    let _ = schedule_swarms(mut d, 3, swarm_roots())?
+    let writer = take(mut d, "model")?
+    assert writer.session == "swarm-g-author-v1" && !writer.readonly
+    assert complete(mut d, writer, answer("交付分页逻辑"), 4)?
+    let _ = schedule_swarms(mut d, 5, swarm_roots())?
+    let reviewer = take(mut d, "model")?
+    assert reviewer.session == "swarm-g-rev-author-v1" && reviewer.readonly && reviewer.review
+    move reviewer
+}
+
+test "swarm review gate pauses on a stopped, failed or ambiguous review without queuing repairs" {
+    provide { std.sys.MemFs } {
+        let cases = [("stop", "review_stopped"), ("failed", "review_failed"), ("未通过", "review_invalid"),
+            ("无法读取文件", "review_invalid"), ("{\"pass\":true}", "review_invalid"),
+            ("{\"pass\":false,\"reason\":\" \"}", "review_invalid"),
+            ("{\"pass\":false,\"pass\":true,\"reason\":\"重复\"}", "review_invalid"),
+            ("{\"pass\":true,\"reason\":\"遗漏\"}但已中断", "review_invalid"),
+            ("{\"pass\":true,\"verdict\":\"changes\",\"reason\":\"冲突\"}", "review_invalid")]
+        for i in 0..cases.len() {
+            let pair = cases[i]
+            let d = open("/review-$i.db")?
+            defer close(move d)
+            let review = pending_swarm_review(mut d)?
+            if pair.0 == "stop" {
+                let stop = agent.Request { op: "stop", id: "stop", session: review.session.clone(), expected: review.run.clone() }
+                assert request(mut d, stop, 6)?.status == "ok"
+            } else if pair.0 == "failed" {
+                assert complete(mut d, review, agent.Result { failed: true, detail: "未完成复核" }, 6)?
+            } else { assert complete(mut d, review, answer(pair.0), 6)? }
+            let _ = schedule_swarms(mut d, 7, swarm_roots())?
+            let .Some(run) = load_swarm(mut d.db, "g")? else { assert false; return }
+            assert run.status == "paused" && run.members[0].status == pair.1
+            assert run.members[0].repairs == 0 && run.members[0].task_version == 1
+            let board = request(mut d, agent.Request { op: "swarm_board", session: "p", call: "g" }, 7)?
+            let reason = agent.swarm_pause_reason(pair.1)
+            assert !reason.is_empty() && board.content.contains(reason)
+            assert schedule_swarms(mut d, 8, swarm_roots())?.is_empty() && claim(mut d, 9)?.is_none()
+            let late = agent.Request { op: "swarm_review", id: "late", session: "p",
+                text: "{\"swarm_id\":\"g\",\"reviewer\":\"checker\",\"target\":\"author\",\"version\":1,\"verdict\":\"approved\",\"note\":\"迟到\"}" }
+            assert request(mut d, late, 10)?.status == "conflict"
+            assert request(mut d, agent.Request { op: "swarm_cancel", id: "cancel", session: "p", call: "g" }, 11)?.status == "ok"
+        }
+    }
+}
+
+test "swarm review gate only an explicit rejection starts the next version with its own evidence" {
+    provide { std.sys.MemFs } {
+        let d = open("/review.db")?
+        defer close(move d)
+        let review = pending_swarm_review(mut d)?
+        let forged = agent.SwarmPost { swarm_id: "g", sender: "checker", channel: "@author", kind: "changes", body: "留言" }
+        let fake = agent.Request { op: "swarm_post", id: "note", session: "p", text: std.json.encode(forged) }
+        assert request(mut d, fake, 6)?.status == "denied"
+        assert complete(mut d, review, answer("{\"pass\":false,\"reason\":\"遗漏空页\"}"), 6)?
+        let _ = schedule_swarms(mut d, 7, swarm_roots())?
+        let writer = take(mut d, "model")?
+        assert writer.session == "swarm-g-author-v2" && writer.messages[0].text.contains("遗漏空页")
+        assert complete(mut d, writer, answer("已补空页"), 8)?
+        let _ = schedule_swarms(mut d, 9, swarm_roots())?
+        let next = take(mut d, "model")?
+        assert complete(mut d, next, answer("```json\n{\"pass\":true,\"reason\":\"空页符合预期\"}\n```"), 10)?
+        let _ = schedule_swarms(mut d, 11, swarm_roots())?
+        let .Some(run) = load_swarm(mut d.db, "g")? else { assert false; return }
+        assert run.status == "completed" && run.members[0].status == "approved"
+        assert run.members[0].repairs == 1 && run.members[0].task_version == 2
+        assert claim(mut d, 12)?.is_none()
+    }
+}
+
+test "swarm review gate stops after three real repairs without queuing version five" {
+    provide { std.sys.MemFs } {
+        let d = open("/cap.db")?
+        defer close(move d)
+        let review = pending_swarm_review(mut d)?
+        for i in 1..5 {
+            assert complete(mut d, review, answer("{\"pass\":false,\"reason\":\"核查第 $i 版\"}"), 4*i + 2)?
+            let _ = schedule_swarms(mut d, 4*i + 3, swarm_roots())?
+            if i == 4 { break }
+            let writer = take(mut d, "model")?
+            assert writer.messages[0].text.contains("核查第 $i 版")
+            assert complete(mut d, writer, answer("再次交付"), 4*i + 4)?
+            let _ = schedule_swarms(mut d, 4*i + 5, swarm_roots())?
+            review = take(mut d, "model")?
+        }
+        let .Some(run) = load_swarm(mut d.db, "g")? else { assert false; return }
+        assert run.status == "paused" && run.members[0].status == "paused_repair_cap"
+        assert run.members[0].task_version == 4 && run.members[0].repairs == 3
+        assert schedule_swarms(mut d, 20, swarm_roots())?.is_empty() && claim(mut d, 21)?.is_none()
+    }
+}
+
 test "v12 schema persists dynamic swarm runs, paginated message board, auto-repair cap and migrates cleanly from v11" {
     provide { std.sys.MemFs } {
         {

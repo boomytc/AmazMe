@@ -17,6 +17,7 @@ priv struct Slash {
     partial: bool = false
     failure: bool = false
     extensions: bool = false
+    swarm: bool = false
     commands: Vec<plugins.CommandChoice> = []
     catalog: Vec<agent.Inspection> = []
     rows: Vec<Completion> = []
@@ -121,6 +122,10 @@ priv fn candidates(mut menu: Slash, bound: bool) {
             list.push(Completion { name: "/files", label: "浏览项目文件" })
             list.push(Completion { name: "/changes", label: "查看文件更改" })
             list.push(Completion { name: "/delegate", label: "填写只读子任务" })
+            if menu.swarm {
+                list.push(Completion { name: SWARM_STATUS, label: "查看本会话协作进度", kind: "本地" })
+                list.push(Completion { name: SWARM_CANCEL, label: "确认后停止整个协作组", kind: "本地" })
+            }
             list.push(Completion { name: "/branches", label: "查看分支", shortcut: "⌘B" })
             list.push(Completion { name: "/compact", label: "填写上下文摘要" })
             list.push(Completion { name: "/archive", label: "归档当前会话" })
@@ -156,6 +161,8 @@ priv fn candidates(mut menu: Slash, bound: bool) {
     menu.rows.clear()
     for row in list {
         let score = relevance(menu.query, row)
+        // A plain /swarm prefix should prefer status, after any exact extension match.
+        if row.name == SWARM_CANCEL && score == 5 && "swarm".starts_with(menu.query) { score = 4 }
         if score != 0 { menu.rows.push(Completion { rank: score, ..row.clone() }) }
     }
     if !menu.query.is_empty() {
@@ -174,8 +181,16 @@ priv fn refresh_slash(mut s: State, edit_at: u64) {
     }
     if s.book.folder.is_empty() { refresh_mention(mut s, edit_at); return }
     let caret = s.note.selected.caret
-    let .Some((start, query)) = word_before(s.note.doc.text(), caret) else { refresh_mention(mut s, edit_at); return }
     let bound = !s.book.session.is_empty()
+    let text = s.note.doc.text()
+    let swarm = bound && caret == text.len() && ext_enabled(s, "amazme.swarm") && draft_command(s).is_none()
+    if swarm && partial_swarm_command(text) {
+        s.slash = Slash { swarm: true, ticket: s.book.generation, key: draft_key(s.book), folder: s.book.folder.clone(),
+            revision: s.revision, generation: s.book.generation, caret, query: search_key(text[1..caret]) }
+        candidates(mut s.slash, true)
+        return
+    }
+    let .Some((start, query)) = word_before(text, caret) else { refresh_mention(mut s, edit_at); return }
     let discover = bound || draft_project_bound(s.book)
     if start > 0 && !discover { s.slash = Slash {}; return }
     if s.slash.mention || !same_composer(s) || s.slash.start != start {
@@ -187,6 +202,7 @@ priv fn refresh_slash(mut s: State, edit_at: u64) {
         }
     }
     s.slash.generation = s.book.generation
+    s.slash.swarm = swarm
     s.slash.caret = caret
     s.slash.query = query.clone()
     candidates(mut s.slash, bound)

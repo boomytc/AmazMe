@@ -2,6 +2,7 @@ namespace desktop
 
 // A child preview never enters the parent's history, draft or reading state.
 priv struct ChildPreview {
+    swarm: str = ""
     id: str = ""
     folder: str = ""
     title: str = ""
@@ -33,10 +34,13 @@ priv fn child_received(mut s: State, req: agent.Request, move reply: agent.Reply
     if req.session != s.child_preview.id || req.call != s.child_preview.ticket || req.after != s.child_preview.seq { return }
     s.child_preview.due = now + 1_500_000_000
     if reply.status == "unchanged" { return }
-    if reply.status == "ok" && reply.view is .Some(c) && c.id == req.session && c.parent == s.book.session {
+    let group = s.child_preview.swarm.clone()
+    if reply.status == "ok" && reply.view is .Some(c) && c.id == req.session && c.parent == s.book.session &&
+        (group.is_empty() || (selected_swarm_link(s, group, c.id) is .Some(link) && matching_swarm_session(link, c))) {
         s.child_preview.phase = child_status(c)
         s.child_preview.phase_code = c.phase.clone()
-        if !c.title.trim().is_empty() { s.child_preview.title = visible_name(c.title.trim()) }
+        if !group.is_empty() { s.child_preview.folder = c.folder.clone() }
+        else if !c.title.trim().is_empty() { s.child_preview.title = visible_name(c.title.trim()) }
         s.child_preview.seq = c.seq
         s.child_preview.finished = !agent.active(c) && c.phase != "unknown"
         let body = c.preview.clone()
@@ -45,13 +49,32 @@ priv fn child_received(mut s: State, req: agent.Request, move reply: agent.Reply
                 if msg.role == "assistant" && !msg.text.trim().is_empty() { body = msg.text.clone() }
             }
         }
+        if c.review && c.phase == "done" && !group.is_empty() && swarm_review_summary(s, c.id) is .Some((kind, reason)) {
+            s.child_preview.phase = if kind == "approved" { "已通过" } else { "已退回" }
+            if kind == "changes" { s.child_preview.phase_code = "changes" }
+            body = reason.clone()
+        }
         s.child_preview.body = if body.trim().is_empty() { c.detail.clone() } else { move body }
         return
     }
     s.child_preview.finished = true
+    if !group.is_empty() { s.child_preview.seq = 0; s.child_preview.folder = "" }
     s.child_preview.phase = "读取失败"
     s.child_preview.phase_code = "failed"
     s.child_preview.body = if reply.status == "ok" { "子任务已不可用" } else { problem(reply) }
+}
+
+priv fn preview_plan_task(s: State) -> Option<(str, str)> {
+    if s.child_preview.id.is_empty() || !s.child_preview.swarm.is_empty() || s.conversation.stale || progress_size(s) == 0 {
+        return .None
+    }
+    let .Some(c) = s.conversation.view else { return .None }
+    let .Some(graph) = s.conversation.board.graph else { return .None }
+    if !live_graph(c, graph) { return .None }
+    for node in graph.nodes {
+        if node.session == s.child_preview.id { return .Some((graph.run.clone(), node.key.clone())) }
+    }
+    .None
 }
 
 priv fn showing_task(s: State) -> bool {
@@ -61,23 +84,31 @@ priv fn showing_task(s: State) -> bool {
 priv fn task_detail(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if s.rewind.open { rewind_panel_view(s, mut v, t); return }
     if !s.bg_terminals.selected.is_empty() { bg_terminal_view(s, s.bg_terminals, mut v, t); return }
-    if !s.swarm_panel.selected.is_empty() { swarm_panel_view(s, s.swarm_panel, mut v, t); return }
+    if !s.swarm_panel.selected.is_empty() && s.child_preview.swarm.is_empty() {
+        swarm_panel_view(s, s.swarm_panel, mut v, t)
+        return
+    }
     let child = s.child_preview
+    let member = !child.swarm.is_empty()
     let title = if child.title.is_empty() { "子任务" } else { child.title.clone() }
     v.col("child-preview", ui.Box {
         w: .Fixed { pt: RIGHT_SIDEBAR_WIDTH }, h: .Fill, gap: 10.0, pad: ui.Insets.all(14.0)
         style: v.style(task_detail_style(s, t, v.width()))
     }) { mut v =>
-        v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
+        v.key(.Escape, ui.Mods {}, if member { control(.BackToSwarm) } else { control(.ClosePopovers) })
         v.row("bar", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            if member {
+                icon_button(mut v, "back", .Back, "返回协作组", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.BackToSwarm))
+            }
             child_badge(mut v, t, child.mark)
-            line(mut v, "title", nav_label(mut v, title, 222.0, ui.Font { size_pt: 14.0 }, true), t.text, 13.5, true)
+            line(mut v, "title", nav_label(mut v, title, if member { 186.0 } else { 222.0 }, ui.Font { size_pt: 14.0 }, true), t.text, 13.5, true)
             v.describe(0u8, "助手 ${child.mark}")
             hint_for(mut v, title, t, "title")
             icon_button(mut v, "close", .Close, "关闭子任务预览", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
         }
-        child_status_line(mut v, t, child.phase, chat_ink(agent.Session { phase: child.phase_code.clone() }, t))
+        let ink = if child.phase_code == "changes" { t.warning } else { chat_ink(agent.Session { phase: child.phase_code.clone() }, t) }
+        child_status_line(mut v, t, child.phase, ink)
         v.scroll("reply:${child.id}", ui.Box { h: .Fill }) { mut v =>
             let at = 0u64
             let i = 0u64
@@ -91,9 +122,21 @@ priv fn task_detail(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             if at < child.body.len() { body_text(mut v, "more", "打开子会话可查看完整回复", t) }
             if i == 0 { body_text(mut v, "empty", if child.finished { "暂无回复" } else { "等待回复…" }, t) }
         }
-        icon_pill(mut v, "visit", .Expand, "打开子会话", t,
-            bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: blocked(s) },
-            Msg.Visit { session: child.id.clone(), folder: child.folder.clone() })
+        if member {
+            let label = if child.phase_code == "approval" { "前往子会话确认" } else { "打开子会话" }
+            icon_pill(mut v, "visit", .Expand, label, t,
+                bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: !s.online || child.seq == 0 || blocked(s) },
+                control(.VisitSwarmMember { ticket: child.ticket.clone() }))
+        } else {
+            if preview_plan_task(s).is_some() {
+                icon_pill(mut v, "plan", .Graph, "在任务图中查看", t,
+                    bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: blocked(s) },
+                    control(.PreviewPlan { ticket: child.ticket.clone() }))
+            }
+            icon_pill(mut v, "visit", .Expand, "打开子会话", t,
+                bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: blocked(s) },
+                Msg.Visit { session: child.id.clone(), folder: child.folder.clone() })
+        }
     }
 }
 

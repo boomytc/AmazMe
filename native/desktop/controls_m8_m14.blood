@@ -124,6 +124,11 @@ priv enum ControlAction {
     StopBgJob { job_id: str, start_ns: u64 }
     // M12 Swarm Board & Multi-File Integration Controls
     OpenSwarm { id: str }
+    InspectSwarmMember { group: str, session: str }
+    SwarmPost { group: str, post: u64 }
+    BackToSwarm
+    VisitSwarmMember { ticket: str }
+    PreviewPlan { ticket: str }
     RefreshSwarm
     CancelSwarm { swarm_id: str }
     OpenSwarmIntegrate
@@ -402,6 +407,8 @@ priv fn close_composer_popovers(mut s: State) {
     s.rewind.selected_turn = 0
     s.child_preview = ChildPreview {}
     s.bg_terminals.selected = ""
+    s.swarm_panel.lookup = .None
+    s.swarm_panel.chooser = ""
     close_swarm(mut s.swarm_panel)
 }
 
@@ -524,7 +531,10 @@ priv fn sync_extension_runtime(mut s: State) {
             s.focus_on_open = true
         }
     }
-    if !ext_enabled(s, "amazme.swarm") && !s.swarm_panel.selected.is_empty() {
+    if !ext_enabled(s, "amazme.swarm") {
+        if !s.swarm_panel.chooser.is_empty() { s.controls.running_tasks_open = false }
+        s.swarm_panel.chooser = ""
+        s.swarm_panel.lookup = .None
         close_swarm(mut s.swarm_panel)
     }
 }
@@ -711,7 +721,7 @@ priv fn reset_controls_for_session(mut s: State) {
     resolve_draft_model(mut s)
     clear_usage_detail(mut s.context_monitor, active_model_spec(s.model_picker).context_window)
     s.rewind = RewindTimelineState {}
-    if s.confirm is .Some(target) && target.kind == "rewind" { s.confirm = .None }
+    if s.confirm is .Some(target) && (target.kind == "rewind" || target.kind == "swarm_cancel") { s.confirm = .None }
     if s.bg_terminals.reader.open { discard_log_read(mut s) }
     s.bg_terminals = BgTerminalPanel {}
     s.swarm_panel = SwarmPanelState {}
@@ -726,6 +736,12 @@ priv fn pending_model_switch(s: State) -> bool {
 }
 
 priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent.Reply) {
+    if req.op == "swarm_list" && req.id.starts_with("ctl-swarm-") {
+        if !s.controls.pending_rpc.contains(req) { return }
+        pop_matching_rpc(mut s, req)
+        swarm_command_reply(mut s, req, reply)
+        return
+    }
     if ui_save(req) {
         if !s.controls.pending_rpc.contains(req) { return }
         s.controls.ui_save_failed = reply.status != "ok"
@@ -748,6 +764,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         return
     }
     if !req.session.is_empty() && req.session != s.book.session { return }
+    if req.op == "swarm_cancel" && !req.branch.is_empty() && req.branch != s.book.branch { return }
     if req.op == "bg_read" && !req.expected.is_empty() {
         log_received(mut s, req, reply)
         return
@@ -766,7 +783,9 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             s.notice = if reply.message.is_empty() { "文件恢复未完成，请检查工作区。" } else { reply.message.clone() }
         }
         if req.op == "bg_read" { s.notice = "暂时无法读取后台进程日志。" }
-        if req.op == "swarm_cancel" || req.op == "bg_stop" {
+        if req.op == "swarm_cancel" && (reply.status == "offline" || reply.status == "version") {
+            s.notice = "未确认协作组是否停止，请重新查询进度。"
+        } else if req.op == "swarm_cancel" || req.op == "bg_stop" {
             s.notice = "停止请求未成功，请刷新任务状态后重试。"
         }
         if req.op == "set_model" {
@@ -1047,11 +1066,17 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         }
         "swarm_list" => {
             if decode_opt<Vec<agent.SwarmRun>>(reply.content) is .Some(runs) {
+                runs.retain(|r: agent.SwarmRun| -> bool { r.sid == s.book.session })
                 s.swarm_panel.runs = move runs
+                if !s.swarm_panel.chooser.is_empty() && running_groups(s) == 0 { close_composer_popovers(mut s) }
                 let id = s.swarm_panel.selected.clone()
                 if swarm_index(s.swarm_panel, id).is_some() {
-                    enqueue_control_rpc(mut s, agent.Request { op: "swarm_board", session: s.book.session.clone(), call: move id })
+                    let after = swarm_cursor(s.swarm_panel)
+                    if s.swarm_panel.posts.len() < agent.SWARM_BOARD_MAX {
+                        enqueue_control_rpc(mut s, agent.Request { op: "swarm_board", session: s.book.session.clone(), call: move id, after })
+                    }
                 } else { close_swarm(mut s.swarm_panel) }
+                reconcile_swarm_preview(mut s)
                 if running_tasks_count(s) == 0 { s.controls.running_tasks_open = false }
             }
         }
@@ -1059,17 +1084,19 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             if decode_opt<agent.SwarmRun>(reply.content) is .Some(run) && run.swarm_id == req.call &&
                 run.sid == s.book.session && swarm_index(s.swarm_panel, req.call) is .Some(index) {
                 s.swarm_panel.runs[index] = move run
+                reconcile_swarm_preview(mut s)
                 if running_tasks_count(s) == 0 { s.controls.running_tasks_open = false }
             }
         }
         "swarm_board" => {
-            if req.call == s.swarm_panel.selected && !req.call.is_empty() &&
+            if req.call == s.swarm_panel.selected && !req.call.is_empty() && req.after == swarm_cursor(s.swarm_panel) &&
                 decode_opt<Vec<agent.SwarmPost>>(reply.content) is .Some(posts) {
-                if req.after == 0 { s.swarm_panel.posts.clear() }
                 for post in posts {
-                    if post.swarm_id == req.call && post.id > req.after { s.swarm_panel.posts.push(post.clone()) }
+                    if post.swarm_id == req.call && post.id > swarm_cursor(s.swarm_panel) &&
+                        s.swarm_panel.posts.len() < agent.SWARM_BOARD_MAX { s.swarm_panel.posts.push(post.clone()) }
                 }
-                if reply.more && reply.next > req.after && s.swarm_panel.posts.len() < agent.SWARM_BOARD_MAX {
+                if reply.more && reply.next > req.after && reply.next == swarm_cursor(s.swarm_panel) &&
+                    s.swarm_panel.posts.len() < agent.SWARM_BOARD_MAX {
                     enqueue_control_rpc(mut s, agent.Request {
                         op: "swarm_board", session: req.session.clone(), call: req.call.clone(), after: reply.next
                     })
@@ -2195,6 +2222,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             if s.context_monitor.open { toggle_context_monitor(mut s.context_monitor); s.focus_on_open = true; return }
             if s.controls.policy_open { s.controls.policy_open = false; s.focus_on_open = true; return }
             if s.controls.running_tasks_open { s.controls.running_tasks_open = false; s.focus_on_open = true; return }
+            if !s.child_preview.swarm.is_empty() { s.child_preview = ChildPreview {}; return }
             if showing_task(s) { close_composer_popovers(mut s); s.focus_on_open = true; return }
             if s.conversation.panel == "review" { chat_action(mut s, .Panel { name: "" }); return }
             if s.conversation.panel.is_empty() && s.book.intent == "answer" && !blocked(s) {
@@ -2227,25 +2255,44 @@ priv fn control_action(mut s: State, action: ControlAction) {
             }
         }
         .OpenSwarm { id } => {
-            if !ext_enabled(s, "amazme.swarm") || s.book.session.is_empty() || swarm_index(s.swarm_panel, id).is_none() { return }
+            let .Some(index) = swarm_index(s.swarm_panel, id) else { return }
+            if !ext_enabled(s, "amazme.swarm") || s.book.session.is_empty() || s.swarm_panel.runs[index].sid != s.book.session { return }
+            let stop = s.swarm_panel.chooser == "cancel"
             close_composer_popovers(mut s)
             s.swarm_panel.selected = id.clone()
             enqueue_control_rpc(mut s, agent.Request { op: "swarm_board", session: s.book.session.clone(), call: id.clone() })
+            if stop { confirm_swarm_stop(mut s, id) }
+        }
+        .InspectSwarmMember { group, session } => preview_swarm_member(mut s, group, session)
+        .SwarmPost { group, post } => {
+            if group != s.swarm_panel.selected || post == 0 { return }
+            for item in s.swarm_panel.posts {
+                if item.swarm_id == group && item.id == post {
+                    s.swarm_panel.expanded = if s.swarm_panel.expanded == post { 0 } else { post }
+                    return
+                }
+            }
+        }
+        .BackToSwarm => if !s.child_preview.swarm.is_empty() { s.child_preview = ChildPreview {} }
+        .VisitSwarmMember { ticket } => {
+            let child = s.child_preview.clone()
+            if ticket == child.ticket && child.seq > 0 && s.online && !blocked(s) && !composing(s.note) &&
+                selected_swarm_link(s, child.swarm, child.id).is_some() {
+                navigate(mut s, child.id, child.folder)
+            }
+        }
+        .PreviewPlan { ticket } => {
+            if ticket == s.child_preview.ticket && preview_plan_task(s) is .Some((run, key)) {
+                open_task(mut s, run, key)
+                if showing_graph(s) { close_composer_popovers(mut s) }
+            }
         }
         .RefreshSwarm => {
             if !s.book.session.is_empty() {
                 enqueue_control_rpc(mut s, agent.Request { op: "swarm_list", session: s.book.session.clone() })
             }
         }
-        .CancelSwarm { swarm_id } => {
-            if s.swarm_panel.selected != swarm_id || !can_stop_task(s, "swarm_cancel", swarm_id) { return }
-            let .Some(index) = swarm_index(s.swarm_panel, swarm_id) else { return }
-            if s.swarm_panel.runs[index].status != "running" { return }
-            let id = next_control_id(mut s, "swcancel")
-            enqueue_control_rpc(mut s, agent.Request {
-                op: "swarm_cancel", id, session: s.book.session.clone(), call: swarm_id.clone()
-            })
-        }
+        .CancelSwarm { swarm_id } => confirm_swarm_stop(mut s, swarm_id)
         .OpenSwarmIntegrate => {
             author_action(mut s, .Open)
             if s.conversation.panel == "authors" { close_composer_popovers(mut s) }
@@ -2659,12 +2706,15 @@ priv fn running_tasks_popover_view(s: State, mut v: ui.View<Msg>, t: bloodlineui
         v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
         v.scroll("tasks", ui.Box { h: .Fixed { pt: list_h } }) { mut v =>
             let sub = running_subagents_count(s)
-            if sub > 0 { task_section(mut v, "agents", "子智能体", t, true) }
+            let chooser = s.swarm_panel.chooser
+            let title = if chooser == "cancel" { "选择要停止的协作组" } else if chooser == "status" { "选择协作组查看进度" } else { "子智能体" }
+            if sub > 0 { task_section(mut v, "agents", title, t, true) }
             if ext_enabled(s, "amazme.swarm") {
                 for run in s.swarm_panel.runs {
-                    if run.status == "running" { swarm_row(mut v, t, run) }
+                    if run.status == "running" { swarm_row(mut v, t, run, chooser) }
                 }
             }
+            if !chooser.is_empty() { return }
             task_children(s, mut v, t, card_w)
             if running_bg_jobs_count(s) > 0 {
                 if sub > 0 { bloodlineui.divider(mut v, "separator", t, false) }

@@ -420,6 +420,9 @@ test "two-pane liquid glass settings shell wires 9 sections, theme studio ui_pre
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, ui.key("root").child("right-pane").child("swarm-panel").child("ops").child("cancel"))
+    assert s.confirm.is_some() && s.controls.pending_rpc.is_empty()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, ui.key("root").child("confirm-host").child("confirm").child("card").child("actions").child("accept"))
     let rsw2 = drain_rpc(mut s)
     assert rsw2.len() == 1 && rsw2[0].op == "swarm_cancel" && s.swarm_panel.runs[0].status == "cancelled"
 
@@ -711,12 +714,21 @@ test "running subagents and background processes show zero-clutter trigger, floa
     assert scene.rect_of(panel.child("board").child("member:author-1").child("stop")).is_none()
     click(mut scene, mut s, panel.child("ops").child("cancel"))
     act(mut s, control(.CancelSwarm { swarm_id: "sw-live" }))
+    assert s.controls.pending_rpc.is_empty()
+    let .Some(first) = s.confirm.clone() else { assert false; return }
+    let .Some(request) = first.request else { assert false; return }
+    act(mut s, .Confirm { action: .StopSwarm { ticket: request.id.clone() } })
     assert s.controls.pending_rpc.len() == 1 && running_subagents_count(s) == 2
     let .Some(cancel) = next_control_rpc(s) else { assert false; return }
     assert cancel.op == "swarm_cancel" && cancel.call == "sw-live" && cancel.text.is_empty()
     control_rpc_received(mut s, cancel, agent.Reply { status: "denied" })
     assert running_subagents_count(s) == 2 && !s.notice.is_empty()
     act(mut s, control(.CancelSwarm { swarm_id: "sw-live" }))
+    act(mut s, .Confirm { action: .StopSwarm { ticket: request.id.clone() } })
+    assert s.controls.pending_rpc.is_empty()
+    let .Some(again) = s.confirm.clone() else { assert false; return }
+    let .Some(next) = again.request else { assert false; return }
+    act(mut s, .Confirm { action: .StopSwarm { ticket: next.id.clone() } })
     let .Some(retry) = next_control_rpc(s) else { assert false; return }
     let stopped = s.swarm_panel.runs[0].clone()
     stopped.status = "cancelled"

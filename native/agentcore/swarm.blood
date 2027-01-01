@@ -19,22 +19,49 @@ pub fn member_policy(parent: policy.PolicyGrant, member: agent.SwarmMember) -> O
 
 pub fn validate_swarm(run: agent.SwarmRun) -> str {
     if run.swarm_id.is_empty() || !identifier(run.swarm_id) { return "无效的协作标识。" }
+    if run.goal_id.trim().is_empty() || run.goal_id.len() > 4096 { return "请填写协作目标，最多 4096 字节。" }
     if run.members.len() < agent.SWARM_MIN_MEMBERS || run.members.len() > agent.SWARM_MAX_MEMBERS {
         return "动态 Swarm 仅支持 2 至 8 名成员。"
     }
-    let names = Set.new<str>()
+    let tasks = Vec.new<agent.Task>()
+    let paths = Set.new<str>()
+    let ids = Set.new<str>()
+    let workers = 0u64
+    let last_version = 1 + run.members.len() * agent.SWARM_MAX_REPAIRS
     for m in run.members {
-        if m.name.is_empty() || !names.insert(m.name.clone()) { return "成员名称缺失或重复。" }
-        if m.writes && m.worktree.is_empty() { return "可写成员 ${m.name} 必须绑定独立 Git worktree。" }
-        if m.writes && m.reviewer.is_empty() { return "可写成员 ${m.name} 必须绑定独立只读复核者。" }
+        if m.name == "all" || m.name == "coordinator" { return "成员名称与协作频道或协调者冲突。" }
+        if m.task_version == 0 || m.task_version > last_version || m.repairs > agent.SWARM_MAX_REPAIRS {
+            return "协作任务版本或返工次数无效。"
+        }
+        tasks.push(agent.Task { key: m.name.clone(), title: m.name.clone(), task: m.role.clone(), depends: m.depends_on.clone() })
+        if m.role == "reviewer" {
+            if m.writes { return "复核者必须只读。" }
+            continue
+        }
+        workers += 1
+        if m.writes && (!m.worktree.starts_with("/") || !paths.insert(m.worktree.clone())) {
+            return "每位可写成员都需要独立的工作树。"
+        }
+        for review in [false, true] {
+            if review && !m.writes { continue }
+            let id = agent.swarm_session_id(run.swarm_id, m.name, last_version, review)
+            if !identifier(id) || !ids.insert(id.clone()) { return "协作或成员标识过长、含无效字符或存在冲突。" }
+        }
     }
-    // Verify each writer's reviewer exists and is readonly (writes == false).
+    if workers == 0 { return "至少需要一名执行任务的成员。" }
+    let error = agent.task_error(tasks)
+    if !error.is_empty() { return error }
     for m in run.members {
-        if !m.writes { continue }
-        let ok_rev = for r in run.members {
-            if r.name == m.reviewer && !r.writes { break true }
-        } else { false }
-        if !ok_rev { return "成员 ${m.name} 的复核者 ${m.reviewer} 必须为只读成员。" }
+        let assigned = false
+        for other in run.members {
+            if m.depends_on.contains(other.name) && (other.role == "reviewer" ||
+                (m.role == "reviewer" && other.reviewer != m.name)) {
+                return "执行任务不能依赖复核者，复核者只可关联所负责的作者。"
+            }
+            if m.writes && other.name == m.reviewer && other.role == "reviewer" { assigned = true }
+            if m.role == "reviewer" && other.writes && other.reviewer == m.name { assigned = true }
+        }
+        if (m.writes || m.role == "reviewer") && !assigned { return "可写成员和只读复核者须明确关联。" }
     }
     ""
 }
@@ -58,6 +85,8 @@ priv fn invalidate_downstream(mut run: agent.SwarmRun, source_name: str) {
             if run.members[i].depends_on.contains(cur) && visited.insert(run.members[i].name.clone()) {
                 run.members[i].status = "stale"
                 run.members[i].task_version += 1
+                run.members[i].task_session = ""
+                run.members[i].review_session = ""
                 queue.push(run.members[i].name.clone())
             }
         }
@@ -67,35 +96,39 @@ priv fn invalidate_downstream(mut run: agent.SwarmRun, source_name: str) {
 /// Apply a Reviewer verdict (`approved` | `changes`) for `target_member` at `reported_version`.
 /// - Rejects late/stale reports whose `reported_version != member.task_version`.
 /// - On `changes`: increments `repairs` and `task_version`, propagates downstream invalidation,
-///   and pauses the swarm when `repairs > 3` (`SWARM_MAX_REPAIRS`).
+///   and pauses at the cap without creating a phantom fourth repair.
 pub fn apply_swarm_review(mut run: agent.SwarmRun, reviewer: str, target_member: str,
     reported_version: u64, verdict: str, now_ms: u64) -> str
 {
     if run.status == "cancelled" { return "conflict" }
     let .Some(t_idx) = find_member(run.members.view_of(), target_member) else { return "missing" }
     let .Some(r_idx) = find_member(run.members.view_of(), reviewer) else { return "missing" }
-    if run.members[r_idx].writes || run.members[t_idx].reviewer != reviewer { return "denied" }
+    if run.members[r_idx].writes || !run.members[t_idx].writes || run.members[t_idx].reviewer != reviewer { return "denied" }
     // Reject late stale reports from superseded versions!
     if reported_version != run.members[t_idx].task_version { return "stale" }
+    if run.status != "running" { return "conflict" }
+    if verdict != "changes" && verdict != "approved" { return "invalid" }
+    let status = run.members[t_idx].status
+    if status != "awaiting_review" && (verdict == "approved" ||
+        (status != "idle" && status != "running" && status != "changes_requested")) { return "conflict" }
     run.updated = now_ms
     run.members[r_idx].last_active_ms = now_ms
     if verdict == "approved" {
         run.members[t_idx].status = "approved"
         return "ok"
     }
-    if verdict == "changes" {
-        run.members[t_idx].repairs += 1
-        run.members[t_idx].task_version += 1
-        invalidate_downstream(mut run, target_member)
-        if run.members[t_idx].repairs > agent.SWARM_MAX_REPAIRS {
-            run.members[t_idx].status = "paused_repair_cap"
-            run.status = "paused"
-            return "paused_repair_cap"
-        }
-        run.members[t_idx].status = "changes_requested"
-        return "ok"
+    if run.members[t_idx].repairs >= agent.SWARM_MAX_REPAIRS {
+        run.members[t_idx].status = "paused_repair_cap"
+        run.status = "paused"
+        return "paused_repair_cap"
     }
-    "invalid"
+    run.members[t_idx].repairs += 1
+    run.members[t_idx].task_version += 1
+    run.members[t_idx].task_session = ""
+    run.members[t_idx].review_session = ""
+    invalidate_downstream(mut run, target_member)
+    run.members[t_idx].status = "changes_requested"
+    "ok"
 }
 
 /// Cascade parent cancellation to every active swarm member immediately.

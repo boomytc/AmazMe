@@ -192,8 +192,8 @@ priv struct TaskLayout {
 
 priv fn task_layout(s: State, width: f32, height: f32) -> TaskLayout {
     let groups = running_groups(s)
-    let children = running_children(s)
-    let bg = running_bg_jobs_count(s)
+    let children = if s.swarm_panel.chooser.is_empty() { running_children(s) } else { 0 }
+    let bg = if s.swarm_panel.chooser.is_empty() { running_bg_jobs_count(s) } else { 0 }
     let both = bg > 0 && (groups + children) > 0
     let content = (groups + bg).to_f32() * 34.0 + children.to_f32() * CHILD_TASK_HEIGHT +
         (if both { 53.0f32 } else { 26.0f32 })

@@ -461,8 +461,9 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         if req.op == "bg_read" && !req.expected.is_empty() { control_rpc_received(mut s, req, reply.clone()) }
         if showing_inbox(s) { reset_inbox(mut s) }
         if names || catalog { s.slash = Slash {} }
-        if req.op == "plugin_commands_load" || req.op == "plugin_command_run" {
-            // Extension commands may have side effects and have no replay receipt.
+        if req.op == "plugin_commands_load" || req.op == "plugin_command_run" ||
+            (req.op == "swarm_list" && req.id.starts_with("ctl-swarm-")) || (req.op == "swarm_cancel" && req.expected == "running") {
+            // Do not replay a one-shot command or reopen a prompt after reconnection.
             control_rpc_received(mut s, req, reply.clone())
         }
         s.online = false

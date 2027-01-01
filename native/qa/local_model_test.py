@@ -243,13 +243,15 @@ class Provider(tls.Handler):
                                         "usage": {"prompt_tokens": 30, "completion_tokens": 5}}))
             self.wfile.write(b"data: [DONE]\r\n\r\n")
             return
-        if mode == "swarm":
+        if mode in ("swarm", "swarm_cap"):
             user_txt = next((m.get("content", "") for m in body["messages"] if m.get("role") == "user"), "")
+            if mode == "swarm_cap":
+                self.server.swarm_steps.append("review" if "只读复核者" in user_txt else "writer")
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             if "只读复核者" in user_txt:
-                if "v1" in user_txt:
+                if mode == "swarm_cap" or "v1" in user_txt:
                     ans = json.dumps({"pass": False, "reason": "v1 缺少边界检查，请返工"})
                 else:
                     ans = json.dumps({"pass": True, "reason": "v2 已修复并通过"})
@@ -508,9 +510,27 @@ def scenario(lab, server):
     sw_final = until(swarm_done, "swarm auto-dispatch, rework and completion")
     alice = next(m for m in sw_final["members"] if m["name"] == "alice")
     assert alice["status"] == "approved" and alice["repairs"] == 1 and alice["task_version"] == 2, sw_final
+    assert alice["task_session"] == "swarm-sw-auto-1-alice-v2"
+    assert alice["review_session"] == "swarm-sw-auto-1-rev-alice-v2"
+    check = lab.ask("agent", flow=dict(op="show", session=alice["review_session"]))["flow"]["view"]
+    assert check["parent"] == "s-swarm" and check["review"] and check["readonly"] and check["folder"] == str(wt_alice)
     # Confirm alice's child session actually bound the distinct Git worktree folder!
     alice_v2 = lab.ask("agent", flow=dict(op="show", session="swarm-sw-auto-1-alice-v2"))["flow"]["view"]
     assert alice_v2["folder"] == str(wt_alice), alice_v2
+
+    # The fourth negative receipt pauses without scheduling a fifth writer.
+    server.scenario_mode = "swarm_cap"
+    server.swarm_steps = []
+    limited = dict(swarm_def, swarm_id="sw-limit")
+    assert lab.ask("agent", flow=dict(op="swarm_create", id="cap", session="s-swarm", text=json.dumps(limited)))["flow"]["status"] == "ok"
+    def capped():
+        raw = lab.ask("agent", flow=dict(op="swarm_show", session="s-swarm", call="sw-limit"))["flow"]
+        group = json.loads(raw["content"])
+        return group if group["status"] == "paused" else None
+    member = until(capped, "swarm stops after three actual repairs", seconds=25)["members"][0]
+    assert (member["status"], member["repairs"], member["task_version"]) == ("paused_repair_cap", 3, 4), member
+    assert server.swarm_steps == ["writer", "review"] * 4
+    assert lab.ask("agent", flow=dict(op="show", session="swarm-sw-limit-alice-v5"))["flow"]["status"] == "missing"
 
     # 5. M13 Scheduled job automatic wakeup on service main loop (fire due once + skip overdue cron)!
     server.scenario_mode = "cron"

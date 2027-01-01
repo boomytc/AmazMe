@@ -1,5 +1,30 @@
 namespace agentcore
 
+test "swarm graph requires runnable members, independent reviewers and unambiguous acyclic assignments" {
+    let a = agent.SwarmMember { name: "a", role: "worker" }
+    let b = agent.SwarmMember { name: "b", role: "worker", depends_on: ["a"] }
+    let run = agent.SwarmRun { swarm_id: "g", goal_id: "检查", members: [a.clone(), b.clone()] }
+    assert validate_swarm(run).is_empty()
+    let reviewer = agent.SwarmMember { name: "review", role: "reviewer" }
+    let writer = agent.SwarmMember { name: "a", writes: true, worktree: "/demo/a", reviewer: "review" }
+    assert validate_swarm(agent.SwarmRun { members: [writer.clone(), reviewer.clone()], ..run.clone() }).is_empty()
+    let rejected: Vec<Vec<agent.SwarmMember>> = [
+        [reviewer.clone(), agent.SwarmMember { name: "second", role: "reviewer" }]
+        [a.clone(), reviewer.clone()]
+        [a.clone(), agent.SwarmMember { depends_on: ["absent"], ..b.clone() }]
+        [a.clone(), agent.SwarmMember { depends_on: ["a", "a"], ..b.clone() }]
+        [a.clone(), agent.SwarmMember { depends_on: ["b"], ..b.clone() }]
+        [agent.SwarmMember { depends_on: ["b"], ..a.clone() }, b.clone()]
+        [writer.clone(), reviewer.clone(), agent.SwarmMember { depends_on: ["review"], ..b.clone() }]
+        [writer.clone(), reviewer.clone(), agent.SwarmMember { name: "second", ..writer.clone() }]
+        [writer.clone(), reviewer.clone(), agent.SwarmMember { name: "rev-a", role: "worker" }]
+        [agent.SwarmMember { name: "小明" }, agent.SwarmMember { name: "小李" }]
+    ]
+    for members in rejected {
+        assert !validate_swarm(agent.SwarmRun { members: members.clone(), ..run.clone() }).is_empty()
+    }
+}
+
 test "swarm enforces runtime readonly policy, auto-repair 3-cap, downstream invalidation, stale rejection, cancel cascade and multi-file merge conflicts" {
     let parent_grant = policy.PolicyGrant { mode: "isolated_auto", allowed_roots: ["/repo"], isolated_worktree: true }
     let writer_a = agent.SwarmMember {
@@ -42,6 +67,9 @@ test "swarm enforces runtime readonly policy, auto-repair 3-cap, downstream inva
     // 4th changes verdict exceeds 3-repair cap and pauses swarm!
     assert apply_swarm_review(mut run, "rev-1", "author-a", 4, "changes", 5000) == "paused_repair_cap"
     assert run.status == "paused" && run.members[0].status == "paused_repair_cap"
+    assert run.members[0].repairs == 3 && run.members[0].task_version == 4
+    assert run.members[1].task_version == 4
+    assert apply_swarm_review(mut run, "rev-1", "author-a", 4, "approved", 5100) == "conflict"
 
     // 2-minute model-free patrol flags idle members.
     run.status = "running"

@@ -241,13 +241,15 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
     let in_ime = composing(s.note)
     let width = content_width_for(s, v.width())
     let compact_bar = width < 480.0
-    if ordinary && s.conversation.view is .Some(c) && agent.is_paused(c) {
+    let swarm = swarm_command(s)
+    let swarm_error = if swarm.is_empty() { "" } else { swarm_command_error(s) }
+    if swarm.is_empty() && ordinary && s.conversation.view is .Some(c) && agent.is_paused(c) {
         pause_controls(s, mut v, t, c)
         return
     }
     let voice = (!compact_bar || (ordinary && !active)) && voice_available(s)
     let choice = draft_command(s)
-    let local_command = choice.is_some() && !(s.conversation.view is .Some(c) && c.archived)
+    let local_command = (!swarm.is_empty() || choice.is_some()) && !(s.conversation.view is .Some(c) && c.archived)
     let hovering = image_drop_hover(s)
     let drop_note = false
     let context = ordinary && !local_command && !in_ime && ext_enabled(s, "amazme.context-monitor")
@@ -255,15 +257,19 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
     let detach = ordinary && !in_ime && !active && attached(s) > 0
     let followup = ordinary && !in_ime && !pending && active && !voice_holds_draft(s.voice) && !has_draft_images(s.media_preview) &&
         s.note.references.is_empty() && !s.note.doc.text().trim().is_empty() &&
-        choice.is_none() && s.conversation.view is .Some(c) && c.pause_id.is_empty() && c.run != c.plan && c.budget > 0
+        !local_command && s.conversation.view is .Some(c) && c.pause_id.is_empty() && c.run != c.plan && c.budget > 0
     let hint = if pending { "等待确认" } else if in_ime { "正在输入" } else { "" }
     if !ordinary {
         icon_button(mut v, "cancel-intent", .Back, "返回对话", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
             chat(.Intent { name: "send" }))
     } else if local_command {
         v.spacer("command-inset", .Fixed { pt: 6.0 }, .Hug)
-        icons.icon(mut v, "extension", .Layers, 15.0, t.muted)
-        let label = if command_pending(s) { "正在运行扩展命令…" } else if active { "扩展命令 · 任务结束后可运行" } else { "扩展命令" }
+        icons.icon(mut v, "extension", if swarm.is_empty() { .Layers } else { .Team }, 15.0, t.muted)
+        let label = if !swarm.is_empty() {
+            if !swarm_error.is_empty() { swarm_error.clone() }
+            else if s.swarm_panel.response is .Some((generation, text)) && generation == s.book.generation { text.clone() }
+            else { "本地协作命令" }
+        } else if command_pending(s) { "正在运行扩展命令…" } else if active { "扩展命令 · 任务结束后可运行" } else { "扩展命令" }
         v.text_box("extension-label", label, .Hug, .Hug, v.style(ui.Style {
             color: .Some(bloodlineui.color(t.text)), font: TRIGGER_FONT, text_trim: .Cap
         }))
@@ -362,7 +368,12 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
     } else {
         let action = if active && s.conversation.view is .Some(c) { command(c, "stop") } else { Msg.Start }
         let disabled = if active { pending || in_ime || !s.online } else { !can_post(s) }
-        if !active && local_command && choice is .Some(bound) {
+        if !swarm.is_empty() {
+            let title = if swarm == "cancel" { "确认停止协作组" } else { "查看协作进度" }
+            let shortcut = if s.book.command_enter { "⌘回车" } else { "回车" }
+            guarded_icon_button(mut v, run_control(s, "swarm", true), .Play, title, t, bloodlineui.Action { kind: .Primary, disabled: !can_post(s) },
+                .Start, if swarm_error.is_empty() { "$shortcut · 仅在本地执行" } else { swarm_error.clone() })
+        } else if !active && local_command && choice is .Some(bound) {
             let shortcut = if s.book.command_enter { "⌘回车" } else { "回车" }
             guarded_icon_button(mut v, run_control(s, "command", true), .Play, "运行扩展命令 ${bound.name}", t,
                 bloodlineui.Action { kind: .Primary, disabled }, move action, "$shortcut · 运行扩展命令")
