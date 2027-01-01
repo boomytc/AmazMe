@@ -618,6 +618,11 @@ def latency(bindir):
 
 
 def rejected_directive(bindir):
+    for legacy in (False, True):
+        rejected_directive_case(bindir, legacy)
+
+
+def rejected_directive_case(bindir, legacy):
     with Lab(bindir) as lab:
         first = "stale-project"
         lab.agent("create", str(lab.folder), "--session", first)
@@ -627,18 +632,21 @@ def rejected_directive(bindir):
         with ui.open("--session", first):
             ui.act("type", text)
             until(lambda: ui.drafts() == [text], "draft before directory move")
-        # A saved outbox entry is delivered on reopen, even if the old
-        # directory has meanwhile been replaced by an unrelated directory.
+        # A current outbox reaches the directory check. An unbound legacy
+        # request must stop at the recipient check, before skill expansion.
         lab.folder.rename(lab.root / "moved")
         lab.folder.mkdir()
         book = json.loads(ui.book.read_text())
         draft = next(d for d in book["drafts"] if d["note"] == text)
         request = dict(op="send", session=first, text=text, branch="main", id="unconfirmed")
+        assert draft["recipient"] and draft["recipient"] == before["view"]["generation"]
+        if not legacy:
+            request["delivery_generation"] = draft["recipient"]
         book["outgoing"] = dict(generation=draft["generation"], key=draft["key"], request=request)
         ui.book.write_text(json.dumps(book))
         with ui.open():
             until(lambda: not json.loads(ui.book.read_text())["outgoing"], "definitive rejection")
-            ui.visible("项目已被移动或替换。")
+            ui.visible("会话或分支已变化，草稿已保留。请核对后再发送。" if legacy else "项目已被移动或替换。")
             assert lab.ctl("status")["status"] == "ok"
             assert ui.drafts() == [text] and ui.note() == text
             ui.visible("会话，新会话", "新建对话")
@@ -646,7 +654,8 @@ def rejected_directive(bindir):
             until(lambda: json.loads(ui.book.read_text())["session"] == "", "navigation released")
             assert ui.drafts() == [text]
         assert lab.agent("show", first) == before and not list(lab.folder.iterdir())
-        print("ok • moved project rejected skill, released outbox and preserved unsent draft")
+        reason = "legacy recipient" if legacy else "replaced directory"
+        print(f"ok • rejected skill ({reason}), released outbox and preserved unsent draft")
 
 
 def title_settings(bindir):
