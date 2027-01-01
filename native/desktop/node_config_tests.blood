@@ -1,0 +1,155 @@
+namespace desktop
+
+priv fn runtime_sample() -> State {
+    let s = extension_example()
+    s.ext_manager.page = .Manage
+    s.online = true
+    s
+}
+
+priv fn node_probe(path: str, detected: str = "") -> agent.Reply {
+    agent.Reply { status: "ok", content: std.json.encode(PiCompatConfigPayload {
+        node_path: path.clone(), detected_node_path: if detected.is_empty() { path.clone() } else { detected.clone() }
+        node_version: "v24.0.0", node_ok: true, picompat_enabled: true
+    }) }
+}
+
+test "delayed runtime checks and saves do not replace the user's more recent path" {
+    let s = runtime_sample()
+    act(mut s, control(.RefreshPiCompatConfig))
+    let .Some(get) = next_control_rpc(s) else { assert false; return }
+    act(mut s, control(.EditPiCompatNodePath { path: "/work/node" }))
+    chat_received(mut s, get, s.revision, node_probe("/prior/node"), 1)
+    assert s.ext_manager.node.draft == "/work/node"
+    act(mut s, control(.SavePiCompatNodePath { revision: s.ext_manager.node.revision }))
+    let .Some(save) = next_control_rpc(s) else { assert false; return }
+    assert agent.request_mutates(save)
+    act(mut s, control(.EditPiCompatNodePath { path: "/later/node" }))
+    chat_received(mut s, save, s.revision, node_probe("/work/node"), 2)
+    assert s.ext_manager.node.draft == "/later/node"
+    chat_received(mut s, get, s.revision, agent.Reply { status: "offline" }, 3)
+    assert s.online && s.note.doc.text() == "保留工作区草稿"
+}
+
+test "the catalog does not probe a runtime until its management page opens" {
+    let s = chat_demo()
+    act(mut s, chat(.Panel { name: "settings" }))
+    act(mut s, control(.SelectSettingsTab { tab: "extensions" }))
+    assert !s.controls.pending_rpc.any(node_request) && s.ext_manager.node.saved.is_none()
+    s.controls.pending_rpc.clear()
+    act(mut s, control(.RefreshPiCompatConfig))
+    assert s.controls.pending_rpc.is_empty()
+    act(mut s, extension_nav(.Page { page: .Manage, target: ui.Id.none() }))
+    act(mut s, control(.RefreshPiCompatConfig))
+    let .Some(q) = next_control_rpc(s) else { assert false; return }
+    assert s.controls.pending_rpc.len() == 1 && node_request(q) && !agent.request_mutates(q)
+    control_rpc_received(mut s, q, node_probe("/saved/node"))
+    assert !node_can_save(s) && s.ext_manager.node.draft == "/saved/node"
+    act(mut s, control(.EditPiCompatNodePath { path: "/new/node" }))
+    let before = s.ext_manager.node.revision
+    act(mut s, control(.EditPiCompatNodePath { path: "/latest/node" }))
+    act(mut s, control(.SavePiCompatNodePath { revision: before }))
+    act(mut s, control(.ResetPiCompatNodePath { revision: before }))
+    assert s.controls.pending_rpc.is_empty() && s.ext_manager.node.draft == "/latest/node"
+    act(mut s, control(.ResetPiCompatNodePath { revision: s.ext_manager.node.revision }))
+    assert !node_can_save(s) && s.ext_manager.node.draft == "/saved/node"
+}
+
+test "the last edit wins even when an older write finishes and the user has returned to the original value" {
+    let s = runtime_sample()
+    query_node(mut s)
+    let .Some(read) = next_control_rpc(s) else { assert false; return }
+    control_rpc_received(mut s, read, node_probe("/first/node"))
+    edit_node(mut s.ext_manager.node, "/second/node")
+    query_node(mut s, true)
+    query_node(mut s, true)
+    assert s.controls.pending_rpc.len() == 1
+    let .Some(save) = next_control_rpc(s) else { assert false; return }
+    assert !save.id.is_empty()
+    edit_node(mut s.ext_manager.node, "/first/node")
+    control_rpc_received(mut s, save, node_probe("/second/node"))
+    assert node_can_save(s) && s.ext_manager.node.draft == "/first/node" && node_status(s).contains("尚未保存")
+    reset_node(mut s.ext_manager.node)
+    assert s.ext_manager.node.draft == "/second/node" && !node_changed(s.ext_manager.node)
+    edit_node(mut s.ext_manager.node, "")
+    assert node_can_save(s) && node_status(s).contains("自动检测")
+    query_node(mut s, true)
+    let .Some(clear) = next_control_rpc(s) else { assert false; return }
+    control_rpc_received(mut s, clear, node_probe("", "/auto/node"))
+    assert s.ext_manager.node.draft.is_empty() && !node_can_save(s) && !node_attention(s.ext_manager.node)
+}
+
+test "a lost runtime write is not replayed and late errors cannot disconnect a newer visit" {
+    let s = runtime_sample()
+    for invalid in ["relative", "a/node", "/a\0b", "/a\nb", "/a\rb", "/${std.text.repeat("x", 1024)}"] {
+        edit_node(mut s.ext_manager.node, invalid)
+        query_node(mut s, true)
+        assert !node_can_save(s) && s.controls.pending_rpc.is_empty()
+    }
+    edit_node(mut s.ext_manager.node, "/new/node")
+    query_node(mut s, true)
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    chat_received(mut s, req, s.revision, agent.Reply { status: "offline" }, 1)
+    assert !s.online && s.controls.pending_rpc.is_empty() && s.ext_manager.node.draft == "/new/node"
+    assert s.ext_manager.node.error.contains("尚未确认")
+    s.online = true
+    s.connection = ""
+    query_node(mut s)
+    let .Some(refresh) = next_control_rpc(s) else { assert false; return }
+    chat_received(mut s, req, s.revision, agent.Reply { status: "offline" }, 2)
+    assert s.online && s.controls.pending_rpc == [refresh.clone()]
+    control_rpc_received(mut s, refresh, node_probe("/new/node", "/different/node"))
+    assert !node_can_save(s) && node_attention(s.ext_manager.node) && node_status(s).contains("自动选择")
+    query_node(mut s)
+    let .Some(drop) = next_control_rpc(s) else { assert false; return }
+    reset_controls_for_session(mut s)
+    chat_received(mut s, drop, s.revision, node_probe("/discarded/node"), 4)
+    assert s.ext_manager.node.draft == "/new/node" && !s.controls.pending_rpc.any(node_request)
+}
+
+test "typing in the Node field never shifts its frame and a fallback identifies the actual executable" {
+    for width in [600.0f32, 824.0f32, 1120.0f32] {
+        let s = runtime_sample()
+        query_node(mut s)
+        let .Some(q) = next_control_rpc(s) else { assert false; return }
+        control_rpc_received(mut s, q, node_probe("/saved/node", "/actual/node"))
+        let scene = ui.Scene.open<Msg>(4096, width, 660.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let card = ui.key("root").child("body").child("settings").child("ext-manager").child("picompat-node-card")
+        let path = card.child("node-row").child("node-path")
+        let undo = card.child("head").child("undo")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(card.child("effective")).is_some() && scene.rect_of(undo).is_none()
+        let before = box(scene, path)
+        let where = box(scene, card.child("node-row").child("save-node"))
+        assert before.w >= 300.0 && before.x + before.w <= where.x
+        scene.input(mut s, .Focus { id: path })
+        scene.input(mut s, .Commit { text: "2" })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert node_changed(s.ext_manager.node) && box(scene, path) == before && scene.focused() == path
+        assert box(scene, card.child("node-row").child("save-node")) == where
+        assert scene.rect_of(card.child("effective")).is_none()
+        click(mut scene, mut s, undo)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert !node_changed(s.ext_manager.node) && s.ext_manager.node.draft == "/saved/node"
+        assert scene.rect_of(card.child("effective")).is_some() && scene.rect_of(undo).is_none()
+    }
+}
+
+test "runtime queue saturation and malformed receipts do not discard the user's work" {
+    let s = runtime_sample()
+    for i in 0..CONTROL_QUEUE_LIMIT { enqueue_control_rpc(mut s, agent.Request { op: "test_provider", model: "item-$i" }) }
+    edit_node(mut s.ext_manager.node, "/private/node")
+    query_node(mut s, true)
+    assert !s.controls.pending_rpc.any(node_request) && s.ext_manager.node.error.contains("队列")
+    s.controls.pending_rpc.clear()
+    for bad in [agent.Reply { status: "ok", content: "{}" }, node_probe("/other/node"), agent.Reply { status: "invalid" }] {
+        query_node(mut s, true)
+        let .Some(q) = next_control_rpc(s) else { assert false; return }
+        control_rpc_received(mut s, q, bad.clone())
+        assert node_attention(s.ext_manager.node) && s.ext_manager.node.draft == "/private/node"
+        assert s.ext_manager.node.saved.is_none() && s.controls.pending_rpc.is_empty()
+    }
+}

@@ -237,7 +237,7 @@ test "extension pages preserve detail, install and path drafts and never activat
         s.ext_manager.query = "REVIEW"
         s.ext_manager.source_filter = "plugin"
         s.ext_manager.expanded = "acme.review"
-        s.ext_manager.node_path_draft = "/demo/node"
+        edit_node(mut s.ext_manager.node, "/demo/node")
         let scene = ui.Scene.open<Msg>(4096, width, 520.0)
         defer scene.close()
         scene.prefer(.Instant)
@@ -257,13 +257,16 @@ test "extension pages preserve detail, install and path drafts and never activat
         click(mut scene, mut s, bar.child("manage"))
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         assert s.ext_manager.page == .Manage && scene.focused() == nav
+        let .Some(detect) = next_control_rpc(s) else { assert false; return }
+        assert node_request(detect) && !agent.request_mutates(detect)
+        control_rpc_received(mut s, detect, node_probe("/prior/node"))
         assert scene.rect_of(root.child("project-trust-card").child("scope").child("blocked")).is_some()
         assert scene.rect_of(root.child("entries-card")).is_none() && scene.rect_of(root.child("pkg-installer")).is_none()
         scene.input(mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         assert scene.focused() == bar.child("search").child("query") && s.ext_manager.query == "REVIEW"
         assert s.ext_manager.source_filter == "plugin" && s.ext_manager.expanded == "acme.review"
-        assert s.ext_manager.node_path_draft == "/demo/node" && s.ext_manager.install_source == "npm:demo"
+        assert s.ext_manager.node.draft == "/demo/node" && s.ext_manager.install_source == "npm:demo"
         assert !s.ext_manager.project_trust.trusted && s.controls.pending_rpc.is_empty()
         assert s.note.doc.text() == "保留工作区草稿"
     }

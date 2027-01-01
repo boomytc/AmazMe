@@ -1,0 +1,107 @@
+namespace desktop
+
+// A detection describes this instance, never the text in the path field.
+// The path may change again before a previous save is acknowledged.
+priv struct NodeEditor {
+    saved: Option<PiCompatConfigPayload> = .None
+    draft: str = ""
+    edited: bool = false
+    revision: u64 = 0
+    error: str = ""
+}
+
+priv fn runtime_panel(s: State) -> bool {
+    in_settings(s) && s.controls.settings_tab == "extensions" && s.ext_manager.page == .Manage && !s.nav
+}
+
+priv fn node_request(q: agent.Request) -> bool { q.op == "picompat_config" }
+
+priv fn node_invalid(path: str) -> bool {
+    !path.is_empty() && (!path.starts_with("/") || path.len() > 1024 ||
+        path.contains("\0") || path.contains("\n") || path.contains("\r"))
+}
+
+priv fn node_changed(e: NodeEditor) -> bool {
+    e.edited && !(e.saved is .Some(pc) && pc.node_path == e.draft.trim())
+}
+
+priv fn edit_node(mut e: NodeEditor, path: str) {
+    if path == e.draft { return }
+    e.revision += 1
+    e.draft = path.clone()
+    e.edited = true
+}
+
+priv fn reset_node(mut e: NodeEditor) {
+    let .Some(pc) = e.saved else { return }
+    e.draft = pc.node_path.clone()
+    e.edited = false
+    e.revision += 1
+}
+
+priv fn node_can_save(s: State) -> bool {
+    let e = s.ext_manager.node
+    let value = e.draft.trim()
+    runtime_panel(s) && s.online && !s.controls.pending_rpc.any(node_request) && node_changed(e) &&
+        !node_invalid(value) && (!value.is_empty() || e.saved.is_some())
+}
+
+priv fn query_node(mut s: State, save: bool = false) {
+    if !runtime_panel(s) || !s.online || s.controls.pending_rpc.any(node_request) { return }
+    if save && !node_can_save(s) { return }
+    let token = next_control_id(mut s, "node")
+    let request = agent.Request { op: "picompat_config", call: token, at: s.ext_manager.node.revision, text: "{\"action\":\"get\"}" }
+    if save {
+        request.id = request.call.clone()
+        let path = s.ext_manager.node.draft.trim()
+        request.text = "{\"action\":\"set\",\"node_path\":${std.json.encode(path)}}"
+    }
+    enqueue_control_rpc(mut s, move request)
+    s.ext_manager.node.error = if s.controls.pending_rpc.any(node_request) { "" } else { "请求队列已满，请稍后重试。" }
+}
+
+priv fn node_received(mut s: State, req: agent.Request, reply: agent.Reply) {
+    if !s.controls.pending_rpc.contains(req) { return }
+    pop_matching_rpc(mut s, req)
+    let save = !req.id.is_empty()
+    if reply.status == "ok" && decode_opt<PiCompatConfigPayload>(reply.content) is .Some(pc) &&
+        !node_invalid(pc.node_path) && (!pc.error.is_empty() ||
+            (pc.node_ok && !pc.node_version.is_empty() && !pc.detected_node_path.is_empty())) &&
+        (!save || (try std.json.Cursor.new(req.text).str_or("node_path", "")).ok() == .Some(pc.node_path.clone())) {
+        let editor = s.ext_manager.node
+        if req.at == editor.revision && (save || !editor.edited) {
+            s.ext_manager.node.draft = pc.node_path.clone()
+            s.ext_manager.node.edited = false
+        } else if editor.draft == pc.node_path { s.ext_manager.node.edited = false }
+        s.ext_manager.node.error = ""
+        s.ext_manager.node.saved = .Some(move pc)
+        return
+    }
+    s.ext_manager.node.error = if save { "尚未确认路径是否保存，请重新检测。" } else { "无法读取 Node.js 设置，请重新检测。" }
+}
+
+priv fn node_fallback(pc: PiCompatConfigPayload) -> bool {
+    pc.node_ok && !pc.node_path.is_empty() && pc.node_path != pc.detected_node_path
+}
+
+priv fn node_attention(e: NodeEditor) -> bool {
+    !e.error.is_empty() || (e.saved is .Some(pc) && (!pc.node_ok || node_fallback(pc)))
+}
+
+priv fn node_status(s: State) -> str {
+    let e = s.ext_manager.node
+    if !s.online { return "重连后可检测 Node.js" }
+    if node_invalid(e.draft.trim()) { return "请输入可执行文件的绝对路径，或清空以自动检测。" }
+    if !e.error.is_empty() { return e.error.clone() }
+    for req in s.controls.pending_rpc {
+        if node_request(req) { return if req.id.is_empty() { "正在检测 Node.js…" } else { "正在保存路径…" } }
+    }
+    if node_changed(e) {
+        return if e.draft.trim().is_empty() { "保存后将自动检测 Node.js" } else { "路径已修改，尚未保存" }
+    }
+    let .Some(pc) = e.saved else { return "尚未检测 Node.js" }
+    if !pc.node_ok { return pc.error.clone() }
+    if node_fallback(pc) { return "指定路径不可用，已自动选择 Node.js ${pc.node_version}" }
+    let status = if !pc.picompat_enabled { "扩展已关闭" } else if pc.service_running { "运行中" } else { "按需启动" }
+    "Node.js ${pc.node_version} · $status"
+}

@@ -78,7 +78,8 @@ priv enum ControlAction {
     ReadProjectTrust
     RefreshPiCompatConfig
     EditPiCompatNodePath { path: str }
-    SavePiCompatNodePath
+    SavePiCompatNodePath { revision: u64 }
+    ResetPiCompatNodePath { revision: u64 }
     EditMigrateOwner { field: str, value: str }
     MigratePluginOwner { overwrite: bool }
     // Right Sidebar Inline Git
@@ -746,6 +747,7 @@ priv fn pending_model_switch(s: State) -> bool {
 }
 
 priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent.Reply) {
+    if node_request(req) { node_received(mut s, req, reply); return }
     if stale_trust_reply(mut s, req) { return }
     if trust_request(req) { trust_reply(mut s, req, move reply); return }
     if package_request(req) && !s.controls.pending_rpc.contains(req) { return }
@@ -1182,12 +1184,6 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 enqueue_provider_catalog_refresh(mut s)
             }
         }
-        "picompat_config" => {
-            if decode_opt<PiCompatConfigPayload>(reply.content) is .Some(pc) {
-                s.ext_manager.node_path_draft = pc.node_path.clone()
-                s.ext_manager.picompat = move pc
-            }
-        }
         "provider_refresh_models" => {
             s.controls.refreshing_models_provider = ""
             if decode_opt<ProviderRefreshModelsPayload>(reply.content) is .Some(res) {
@@ -1434,7 +1430,6 @@ priv fn control_action(mut s: State, action: ControlAction) {
                     s.ext_manager.page = .Catalog
                     enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
                     enqueue_control_rpc(mut s, agent.Request { op: "packages_list" })
-                    enqueue_control_rpc(mut s, agent.Request { op: "picompat_config", text: "{\"action\":\"get\"}" })
                     read_project_trust(mut s)
                 }
                 "usage" => {
@@ -1899,17 +1894,11 @@ priv fn control_action(mut s: State, action: ControlAction) {
         }
         .SetProjectTrust { project_root, trusted, ticket } => set_project_trust(mut s, project_root, trusted, ticket)
         .ReadProjectTrust => read_project_trust(mut s)
-        .RefreshPiCompatConfig => {
-            enqueue_control_rpc(mut s, agent.Request { op: "picompat_config", text: "{\"action\":\"get\"}" })
-        }
-        .EditPiCompatNodePath { path } => {
-            s.ext_manager.node_path_draft = path.clone()
-        }
-        .SavePiCompatNodePath => {
-            let p = s.ext_manager.node_path_draft.trim()
-            let body = "{\"action\":\"set\",\"node_path\":${std.json.encode(p)}}"
-            enqueue_control_rpc(mut s, agent.Request { op: "picompat_config", text: move body })
-        }
+        .RefreshPiCompatConfig => query_node(mut s)
+        .EditPiCompatNodePath { path } => if runtime_panel(s) { edit_node(mut s.ext_manager.node, path) }
+        .SavePiCompatNodePath { revision } => if revision == s.ext_manager.node.revision { query_node(mut s, true) }
+        .ResetPiCompatNodePath { revision } => if runtime_panel(s) && revision == s.ext_manager.node.revision &&
+            !s.controls.pending_rpc.any(node_request) { reset_node(mut s.ext_manager.node) }
         .EditMigrateOwner { field, value } => {
             if field == "from" { s.ext_manager.migrate_from = value.clone() }
             else if field == "to" { s.ext_manager.migrate_to = value.clone() }

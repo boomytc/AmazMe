@@ -141,8 +141,7 @@ priv struct ExtensionManagerState {
     trust_error: str = ""
     project_trust: ProjectTrustDiscoverPayload = ProjectTrustDiscoverPayload {}
     // Pi-Compat Node (>= 22.19) config
-    picompat: PiCompatConfigPayload = PiCompatConfigPayload {}
-    node_path_draft: str = ""
+    node: NodeEditor = NodeEditor {}
     // Safe data_owner migration inputs
     migrate_from: str = ""
     migrate_to: str = ""
@@ -322,6 +321,7 @@ priv fn navigate_extensions(mut s: State, action: ExtensionNavigation, mut cmds:
         .Focus { target } => target
         .Page { page, target } => {
             s.ext_manager.page = page
+            if page == .Manage { query_node(mut s) }
             target
         }
         .Clear { target } => {
@@ -539,39 +539,49 @@ priv fn project_trust_card(s: State, mgr: ExtensionManagerState, mut v: ui.View<
 }
 
 priv fn picompat_node_card(s: State, mgr: ExtensionManagerState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let pc = mgr.picompat
-    let ok = pc.node_ok
-    let badge_ink = if ok { t.success } else { t.warning }
-    let badge_txt = if ok {
-        if pc.service_running { "Node ${pc.node_version} · 运行中" } else { "Node ${pc.node_version} · 按需启动" }
-    } else if !pc.error.is_empty() {
-        pc.error.clone()
-    } else {
-        "需要用户本机 Node >= ${pc.min_version}"
-    }
+    let e = mgr.node
+    let busy = s.controls.pending_rpc.any(node_request)
+    let problem = node_invalid(e.draft.trim()) || !e.error.is_empty()
+    let warning = problem || (!busy && !node_changed(e) && node_attention(e))
+    let quiet = !s.online || busy || node_changed(e) || e.saved.is_none()
+    let ink = if warning { t.warning } else if quiet { t.muted } else { t.success }
+    let summary = node_status(s)
     v.col("picompat-node-card", ui.Box {
         gap: 8.0, pad: ui.Insets.all(14.0)
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
         v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            icons.icon(mut v, "ic", .Terminal, 15.0, badge_ink)
-            v.col("info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                line(mut v, "title", "Pi 兼容运行时 (amazme.pi-compat)", t.text, 13.5, true)
-                extension_value(mut v, "status", badge_txt, badge_ink, 92.0)
+            icons.icon(mut v, "ic", .Terminal, 15.0, ink)
+            v.col("info", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                line(mut v, "title", "Pi 兼容运行时", t.text, 13.5, true)
+                extension_value(mut v, "status", summary, ink, 126.0)
             }
-            icon_button(mut v, "refresh-node", .Refresh, "重新检测 Node 路径", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: !s.online },
+            if node_changed(e) && e.saved.is_some() {
+                guarded_icon_button(mut v, "undo", .Undo, "还原已保存的路径", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: busy },
+                    control(.ResetPiCompatNodePath { revision: e.revision }))
+            }
+            guarded_icon_button(mut v, "refresh-node", .Refresh, "重新检测 Node 路径", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: busy || !s.online },
                 control(.RefreshPiCompatConfig))
         }
         v.row("node-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            let placeholder = if !pc.detected_node_path.is_empty() { pc.detected_node_path.clone() } else { "自动探测 PATH 中的 node (>= 22.19)" }
-            v.field("node-path", placeholder, mgr.node_path_draft,
+            let placeholder = if e.saved is .Some(pc) && pc.node_path.is_empty() && !pc.detected_node_path.is_empty() {
+                pc.detected_node_path.clone()
+            } else { "留空以自动检测 Node.js" }
+            v.field("node-path", placeholder, e.draft,
                 ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move val =>
                 control(.EditPiCompatNodePath { path: move val })
             }
+            v.describe_label("Node.js 可执行文件路径")
+            let enabled = node_can_save(s)
             bloodlineui.action(mut v, "save-node", "保存路径", t,
-                bloodlineui.Action { kind: .Secondary, height: 30.0, disabled: !s.online },
-                control(.SavePiCompatNodePath))
+                bloodlineui.Action { kind: .Secondary, height: 30.0, disabled: !enabled },
+                control(.SavePiCompatNodePath { revision: e.revision }))
+            if enabled { guarded_hint(mut v, v.scope_id().child("save-node"), "保存并重新检测 Node.js") }
+        }
+        if e.saved is .Some(pc) && node_fallback(pc) && !busy && !node_changed(e) && e.error.is_empty() {
+            extension_value(mut v, "effective", "实际路径  ${pc.detected_node_path}", t.muted, 40.0)
         }
     }
 }
@@ -648,7 +658,7 @@ priv fn extension_toolbar(mgr: ExtensionManagerState, results: ExtensionResults,
         icon_pill(mut v, "install", if preview { .Download } else { .Plus }, label, t,
             bloodlineui.Action { kind: .Secondary, height: 30.0, selected: preview },
             extension_nav(.Page { page: .Install, target: source }), "安装、导入与更新扩展包")
-        let attention = !mgr.picompat.error.is_empty() || !mgr.trust_error.is_empty() ||
+        let attention = node_attention(mgr.node) || !mgr.trust_error.is_empty() ||
             (!mgr.project_trust.trusted && !mgr.project_trust.blocked_reason.is_empty())
         let ink = if attention { t.warning } else { t.text }
         icon_pill(mut v, "manage", if attention { .AlertTriangle } else { .Sliders }, "管理",

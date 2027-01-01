@@ -675,7 +675,7 @@ test "package manager (preview/confirm/import/trust/node) and 50-provider UI wit
     assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].op == "project_trust_set"
     s.controls.pending_rpc.clear()
     act(mut s, control(.EditPiCompatNodePath { path: "/opt/homebrew/bin/node" }))
-    act(mut s, control(.SavePiCompatNodePath))
+    act(mut s, control(.SavePiCompatNodePath { revision: s.ext_manager.node.revision }))
     assert s.controls.pending_rpc.len() == 1 && s.controls.pending_rpc[0].op == "picompat_config" && s.controls.pending_rpc[0].text.contains("/opt/homebrew/bin/node")
     s.controls.pending_rpc.clear()
 
