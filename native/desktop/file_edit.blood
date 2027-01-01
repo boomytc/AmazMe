@@ -25,13 +25,15 @@ priv struct FileBuffer {
     crlf: bool
     warning: str = ""
     confirm: bool = false
-    first: Option<u64> = .None
+    top: u64 = 0
+    browsing: bool = false
 }
 
 priv enum FileAction {
     Close, Propose, Discard, Confirm, Keep, Release, Focus, Blur, Cancel
     Wheel { top: u64 }
     Point { at: u64, extend: bool }
+    Hit { x: f32, y: f32, extend: bool }
     Key { key: ui.KeyIn, mods: ui.Mods }
     Type { text: str, stamp: u64 = 0 }
     Mark { text: str, stamp: u64 }
@@ -83,10 +85,19 @@ priv fn open_buffer(mut s: State, target: FileTarget, version: str, mut cmds: ui
     }
     let crlf = source.text.contains("\r\n") || (!source.text.contains("\n") && preview.raw.contains("\r\n"))
     let field = editor(std.text.replace(source.text, "\r\n", "\n"))
-    field.selected = cursor(0)
+    let (top, at) = if source.text == preview.raw && !preview.rows.is_empty() {
+        let room = workspace_room(s, s.conversation.viewport_h, true)
+        let first = visible_rows(preview.rows.len(), preview.offset, CODE_HEIGHT, room).first
+        let end = std.num.min(preview.rows.len(), first + (room / CODE_HEIGHT).to_u64())
+        let selected = for i in first..end {
+            if preview.rows[i].number == preview.highlight { break i }
+        } else { first }
+        (preview_byte(field.doc.text(), preview.rows.view_of(), first), preview_byte(field.doc.text(), preview.rows.view_of(), selected))
+    } else { (0u64, 0u64) }
+    field.selected = cursor(at)
     field.focused = true
     s.revision += 1
-    s.buffer = .Some(FileBuffer { source: move source, field: move field, epoch: s.revision, crlf })
+    s.buffer = .Some(FileBuffer { source: move source, field: move field, epoch: s.revision, crlf, top })
     s.notice = ""
     s.focus_on_open = false
     cmds.focus(ui.key("root").child("file-edit").child("surface").child("document"))

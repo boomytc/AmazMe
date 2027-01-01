@@ -77,9 +77,8 @@ priv fn checkpoint_preview(move patch: str, clipped: bool) -> Preview {
         let hunk = patch.find("\n@@ ") catch { std.NotFound {} => patch.len() }
         if hunk < patch.len() && !patch[0..hunk].contains(" mode ") { start = hunk + 1 }
     }
-    let diff = Preview { op: "git_diff", partial: clipped, raw: patch[start..patch.len()].clone() }
+    let diff = Preview { op: "git_diff", partial: clipped, raw: move patch, skip: start }
     layout_preview(mut diff, RIGHT_SIDEBAR_WIDTH - 24.0, checkpoint_columns())
-    diff.raw = move patch
     move diff
 }
 

@@ -1,0 +1,123 @@
+namespace desktop
+
+test "editing a complete preview starts at the visible selection and typing or paging keeps the caret in context" {
+    provide { ui.WindowHost } {
+        let raw = ""
+        for i in 1..97u64 { raw.push("第 $i 行\t在此登记当前项目的说明和示例。\r\n") }
+        let s = read_buffer(raw)
+        s.conversation.viewport_h = 520.0
+        rebuild_feed(mut s, 600.0)
+        let win = ui.Window.open(600.0, 520.0, "File preview", .Dark, .Headless { scale: .Scale1x })
+        defer win.close()
+        let info = ui.WindowInfo { w: 600.0, h: 520.0, focused: true }
+        let scene = ui.Scene.open<Msg>(2048, info.w, info.h)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_host(s, mut win)
+        let body = ui.key("root").child("body")
+        let src = body.child("source")
+        let r = box(scene, src)
+        scene.input(mut s, .Wheel { x: r.x + 60.0, y: r.y + 20.0, dy: 22.0 * CODE_HEIGHT })
+        let _ = scene.step_host(s, mut win)
+        click(mut scene, mut s, src.child("line:25"))
+        let _ = scene.step_host(s, mut win)
+        assert s.inspector.preview.highlight == 26
+        click(mut scene, mut s, body.child("file-meta").child("edit"))
+        let _ = scene.step_host(s, mut win)
+        let .Some(b) = s.buffer else { assert false; return }
+        let start = b.field.selected.caret
+        assert b.field.doc.text()[start..b.field.doc.len()].starts_with("第 26 行")
+        assert history_line(scene, ui.key("root").child("file-edit").child("actions").child("info")).starts_with("第 26 行")
+        let field = ui.key("root").child("file-edit").child("surface").child("document")
+        let area = box(scene, field)
+        let x = area.x + BUFFER_INSET + win.measure_text("第 33 行    ", 14.0, ui.FACE_MONO, "")
+        let y = area.y + BUFFER_INSET + 2.5 * EDITOR_LINE
+        assert aligned(input_cursor(s, info, win, scene).y, y + EDITOR_LINE * 0.5)
+        scene.input(mut s, .Wheel { x, y, dy: 8.0 * EDITOR_LINE })
+        let _ = scene.step_host(s, mut win)
+        assert input_cursor(s, info, win, scene).active == 0
+        scene.input(mut s, .Down { x, y })
+        scene.input(mut s, .Up { x, y })
+        let _ = scene.step_host(s, mut win)
+        let prior = input_cursor(s, info, win, scene)
+        scene.input(mut s, .Commit { text: "新" })
+        let _ = scene.step_host(s, mut win)
+        let typed = input_cursor(s, info, win, scene)
+        assert prior.active == 1 && aligned(prior.y, typed.y)
+        assert s.book.edits.len() == 1 && s.book.edits[0].text.contains("第 33 行\t新在此")
+        let .Some(edited) = s.buffer else { assert false; return }
+        let selected = edited.field.selected.caret
+        scene.input(mut s, .Key { key: .PageDown, mods: ui.Mods { shift: true } })
+        let _ = scene.step_host(s, mut win)
+        assert s.buffer is .Some(page) && page.field.selected.anchor == selected && page.field.selected.caret > selected
+        let moved = input_cursor(s, info, win, scene)
+        assert aligned(typed.y, moved.y)
+        scene.input(mut s, .Key { key: .PageUp })
+        let _ = scene.step_host(s, mut win)
+        assert s.buffer is .Some(back) && back.field.selected == cursor(selected)
+        scene.input(mut s, .Preedit { text: std.text.repeat("nihao ", 23), cursor_end: 138 })
+        let _ = scene.step_host(s, mut win)
+        let .Some(marked) = s.buffer else { assert false; return }
+        let display = editor_display(marked.field)
+        let caret = editor_selection(marked.field).caret
+        let rows = file_rows(display, file_width(info.w))
+        let line = line_for(rows.view_of(), caret)
+        let visible = input_cursor(s, info, win, scene)
+        let label = code_text(display[rows[line].start..caret].clone())
+        assert aligned(visible.x, area.x + BUFFER_INSET + win.measure_text(label, 14.0, ui.FACE_MONO, ""))
+        assert aligned(visible.y, area.y + BUFFER_INSET + (line - 30).to_f32() * EDITOR_LINE)
+        assert visible.sel_start == typed.sel_start && visible.sel_end == typed.sel_end
+        assert s.book.edits.len() == 1 && !s.book.edits[0].text.contains("nihao")
+        assert s.note.doc.text() == "待会发出的消息" && s.conversation.plan.is_none()
+    }
+}
+
+test "a scrolled wrapped source maps expanded tabs to file bytes but never transplants a position onto a different draft" {
+    let text = std.text.repeat("标题\r\n", 6)
+    text.push(std.text.repeat("片段\tfile_", 92))
+    text.push(std.text.repeat("\r\n下一行", 40))
+    let s = read_buffer(text)
+    s.conversation.viewport_h = 520.0
+    rebuild_feed(mut s, 600.0)
+    let row = s.inspector.preview.rows[8]
+    assert row.number == 7 && row.continuation
+    let delta = row.at - s.inspector.preview.rows[6].at
+    act(mut s, browse(.Scroll { preview: true, offset: 8.0 * CODE_HEIGHT }))
+    let e = begin_edit(mut s)
+    let .Some(file) = s.buffer else { assert false; return }
+    let prefix = std.text.repeat("标题\n", 6)
+    let caret = file.field.selected.caret
+    assert caret > prefix.len()
+    let shown = code_text(file.field.doc.text()[prefix.len()..caret].clone()).len()
+    assert shown <= delta && delta - shown < 4
+    assert file_bytes(file) == text
+    act(mut s, file_action(e, .Type { text: "本地" }))
+    act(mut s, file_action(e, .Close))
+    let _ = begin_edit(mut s)
+    assert s.buffer is .Some(saved) && saved.field.selected.caret == 0 && saved.field.doc.text().contains("本地")
+}
+
+test "file line breaks and hit testing follow the displayed mono font, spaces, tabs and grapheme clusters" {
+    provide { ui.WindowHost } {
+        let win = ui.Window.open(600.0, 520.0, "File line width", .Light, .Headless { scale: .Scale1x })
+        defer win.close()
+        for value in [std.text.repeat("i", 260), std.text.repeat("常用T键 A\t é 👍🏽 目录1 ", 14)] {
+            for width in [600.0f32, 824.0, 1120.0] {
+                let room = file_width(width)
+                let rows = file_rows(value, room)
+                let exact = ""
+                for row in rows {
+                    let run = value[row.start..row.end].clone()
+                    let rendered = code_text(run)
+                    exact.push(run)
+                    assert win.measure_text(rendered, 14.0, ui.FACE_MONO, "") <= room + 0.5
+                }
+                assert exact == value
+            }
+        }
+        let ascii = std.text.repeat("a", 55)
+        let rows = file_rows(ascii, file_width(600.0))
+        let x = win.measure_text(ascii[0..52], 14.0, ui.FACE_MONO, "")
+        assert buffer_hit(ascii, rows.view_of(), 0, BUFFER_INSET + x, BUFFER_INSET) == 52
+    }
+}

@@ -731,7 +731,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .ToggleRightPane => toggle_right_pane(mut s)
-        .Side { action } => side_action(mut s, action)
+        .Side { action } => side_input(mut s, action, mut cmds)
         .SetRightPane { tab } => set_right_pane(mut s, tab)
         .Refresh => {
             if save_failed(s) { s.safety.due = 0; return }

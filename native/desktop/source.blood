@@ -14,7 +14,7 @@ priv struct SourceColumns {
 }
 
 priv struct CodeLine {
-    text: str
+    end: u64
     number: u64
     tone: str
     continuation: bool
@@ -34,6 +34,9 @@ priv struct Preview {
     changed: bool = false
     partial: bool = false
     raw: str = ""
+    display: str = ""
+    skip: u64 = 0
+    advances: SourceAdvances = SourceAdvances {}
     fragment: Option<agent.Excerpt> = .None
     rows: Vec<CodeLine> = []
     column_width: f32 = 0.0
@@ -87,6 +90,81 @@ priv fn hunk_start(token: str) -> u64 {
     std.num.parse_u64(token[1..stop]) ?? 0
 }
 
+// Measure uncommon clusters once when the window is available. A file
+// carries only the small set of widths it uses. No shaping in the scroll path.
+priv struct SourceAdvances {
+    widths: Map<str, u64> = Map.new()
+    pending: bool = false
+}
+
+priv fn source_units(mut advances: SourceAdvances, text: str, at: u64, end: u64) -> u64 {
+    if end == at + 1 { return 4 }
+    let cp = std.text.decode_char(text, at).c
+    if cp >= 0x4e00 && cp <= 0x9fff && end == at + 3 { return 8 }
+    let glyph = text[at..end]
+    if advances.widths.lookup_str(glyph) is .Some(width) {
+        if width > 0 { return width }
+    } else if advances.widths.len() < 512 && glyph.len() <= 128 {
+        advances.widths.insert(glyph.clone(), 0)
+        advances.pending = true
+    }
+    fallback_units(cp, end - at)
+}
+
+// Widths are quarter cells. Use a conservative first pass for fallback
+// fonts and multi-scalar clusters. Unpaired regional symbols can occupy
+// two separate emoji advances even in one grapheme.
+priv fn fallback_units(cp: u32, length: u64) -> u64 {
+    if cp <= 0x024f && length == 2 { return 4 }
+    if cp >= 0x3000 && cp <= 0x30ff && length == 3 { return 8 }
+    if cp >= 0x1f1e6 && cp <= 0x1f1ff && length > 4 { return 20 }
+    if cp >= 0x1f000 && cp <= 0x1faff { return 10 }
+    if length > 3 { 16 } else { 12 }
+}
+
+priv fn shape_source(mut p: Preview, win: ui.Window, fit: SourceColumns = SourceColumns {}) -> bool needs { ui.WindowHost } {
+    if !p.advances.pending || p.column_width <= 0.0 { return false }
+    p.advances.pending = false
+    let changed = false
+    for glyph in p.advances.widths.keys() {
+        if p.advances.widths.lookup(glyph) != .Some(0) { continue }
+        let width = win.measure_text(glyph, fit.font, ui.FACE_MONO, "")
+        let units = std.f32.max(1.0, (4.0 * width / fit.cell).ceil()).to_u64()
+        if units != fallback_units(std.text.decode_char(glyph, 0).c, glyph.len()) { changed = true }
+        p.advances.widths.insert(glyph.clone(), units)
+    }
+    if !changed { return false }
+    let space = p.column_width
+    layout_preview(mut p, space, fit)
+    true
+}
+
+// Source is monospaced. ASCII and CJK account for most code; other
+// scripts use the system fallback face. A terminal cell is often too
+// narrow for a joined emoji or a cluster of several visible characters.
+priv fn source_cut(mut advances: SourceAdvances, text: str, start: u64, end: u64, cols: u64) -> u64 {
+    let at = start
+    let room = cols * 4
+    let word = start
+    let content = false
+    while at < end {
+        let ch = text.byte(at)
+        let simple = ch < 128 && (at + 1 == end || text.byte(at + 1) < 128)
+        let next = if simple { at + 1 } else { text.next_grapheme(at) }
+        let w = if simple { 4u64 } else { source_units(mut advances, text, at, next) }
+        if room < w {
+            if word > start && (word - start) * 2 >= at - start { return word }
+            return if at == start { next } else { at }
+        }
+        room -= w
+        if ch == ' ' {
+            if content { word = next }
+        } else if at > start || (ch != '+' && ch != '-') { content = true }
+        at = next
+    }
+    end
+}
+
 /// Split a unified diff into visual rows without changing the bytes used by Copy.
 /// A removed line uses the old line number. An inserted line uses the new one.
 priv fn layout_preview(mut p: Preview, column_width: f32, fit: SourceColumns = SourceColumns {}) {
@@ -106,7 +184,15 @@ priv fn layout_preview(mut p: Preview, column_width: f32, fit: SourceColumns = S
     let new_line = 0u64
     let line_number = p.first
     let in_hunk = false
-    for raw in p.raw.lines() {
+    let body = p.raw[p.skip..p.raw.len()].clone()
+    p.display = if body.contains("\t") { body.replace("\t", "    ") } else { move body }
+    let data = std.bytes.of_str(p.display)
+    while base < data.len() {
+        let nl = std.bytes.find_byte(data, base, data.len(), 10u8)
+        let stop = if nl > base && data[nl - 1] == 13 { nl - 1 } else { nl }
+        // Only the hunk header needs more than this inline prefix.
+        let prefix = p.display.floor_char_boundary(std.num.min(stop, base + 12))
+        let raw = p.display[base..prefix]
         let tone = ""
         let number = 0u64
         if p.op == "preview" {
@@ -124,7 +210,7 @@ priv fn layout_preview(mut p: Preview, column_width: f32, fit: SourceColumns = S
             in_hunk = false
         } else if raw.starts_with("@@ ") {
             tone = "hunk"
-            for token in raw.split(" ") {
+            for token in p.display[base..stop].clone().splitn(" ", 5) {
                 if token.starts_with("-") { old_line = hunk_start(token) }
                 if token.starts_with("+") { new_line = hunk_start(token); break }
             }
@@ -142,21 +228,16 @@ priv fn layout_preview(mut p: Preview, column_width: f32, fit: SourceColumns = S
             old_line = old_line.saturating_add(1)
             new_line = new_line.saturating_add(1)
         } else if !in_hunk { tone = "path" }
-        let text = std.text.replace(raw, "\t", "    ")
-        let start = 0u64
+
+        let at = base
         loop {
-            let split = ui.tokens.wrap_break(text, start, text.len(), cols)
-            // wrap_break skips separators after a break. Code keeps them, so
-            // carry any excess indentation onto the following visual line.
-            let consumed = std.num.min(split.next, split.end + cols.saturating_sub(split.cols))
-            let next = if consumed > start { consumed } else { text.len() }
-            let at = base + start
+            let next = source_cut(mut p.advances, p.display, at, stop, cols)
             if p.anchor is .Some(anchor) && at <= anchor { p.offset = p.rows.len().to_f32() * CODE_HEIGHT + inset }
-            p.rows.push(CodeLine { text: text[start..next].clone(), number, tone: tone.clone(), continuation: start != 0, at })
-            if next >= text.len() { break }
-            start = next
+            p.rows.push(CodeLine { end: next, number, tone: tone.clone(), continuation: at != base, at })
+            if next >= stop { break }
+            at = next
         }
-        base += text.len() + 1
+        base = nl + 1
     }
 }
 
@@ -173,14 +254,17 @@ priv fn receive_preview(mut p: Preview, move reply: agent.Reply, column_width: f
     p.next = if reply.more && reply.seq > p.first { reply.seq } else { 0 }
     p.partial = reply.more && p.next == 0
     p.raw = move reply.message
+    p.advances = SourceAdvances {}
     prepare_excerpt(mut p)
     p.offset = 0.0
     p.anchor = .None
     layout_preview(mut p, column_width)
 }
 
-priv fn source_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: CodeLine, index: u64, select: bool, gutter: bool,
+priv fn source_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, p: Preview, index: u64, select: bool, gutter: bool,
     fit: SourceColumns = SourceColumns {}) {
+    let row = p.rows[index]
+    let content = p.display[row.at..row.end]
     let ink = match row.tone {
         "add" => t.success
         "remove" => t.danger
@@ -194,12 +278,12 @@ priv fn source_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: CodeLine, ind
         align: .Center, style: v.style(ui.Style { bg: .Some(bloodlineui.color(background)) }) }) { mut v =>
         let number = if row.continuation || row.number == 0 { "" } else { "${row.number}" }
         if gutter { bloodlineui.number(mut v, "number", number, fit.digits, t.muted, .Fixed { pt: fit.gutter }) }
-        v.text_box("source", row.text, .Fill, .Hug, v.style(ui.Style { font: ui.Font { size_pt: fit.font, face: ui.FACE_MONO },
+        v.text_box("source", content, .Fill, .Hug, v.style(ui.Style { font: ui.Font { size_pt: fit.font, face: ui.FACE_MONO },
             color: .Some(bloodlineui.color(ink)), text_trim: .Cap }))
     }
     if select && row.number > 0 {
         v.on_click(browse(.Highlight { line: row.number }))
-        v.describe(ui.SELECTABLE | (if row.tone == "target" { ui.SELECTED } else { 0u8 }), "第 ${row.number} 行  ${row.text}")
+        v.describe(ui.SELECTABLE | (if row.tone == "target" { ui.SELECTED } else { 0u8 }), "第 ${row.number} 行  ${content}")
     }
 }
 
@@ -253,7 +337,7 @@ priv fn source_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         let room = workspace_room(s, v.height(), true)
         let at = visible_rows(p.rows.len(), p.offset, CODE_HEIGHT, room)
         v.list("source", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)), radius: 6.0 }) }, at) { mut v =>
-            for n in at.first..at.end { source_row(mut v, t, p.rows[n], n, p.op == "read", p.op == "read" || p.op == "git_diff") }
+            for n in at.first..at.end { source_row(mut v, t, p, n, p.op == "read", p.op == "read" || p.op == "git_diff") }
         }
         scroll_rows(mut v, p.offset, p.rows.len(), CODE_HEIGHT, true, room)
     }
@@ -313,6 +397,6 @@ priv fn authoritative_diff(s: State, mut v: ui.View<Msg>, value: str, t: bloodli
             Msg.Copy { value: value.clone() })
     }
     v.col("diff", ui.Box { style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)), radius: 6.0 }) }) { mut v =>
-        for index in 0..patch.rows.len() { source_row(mut v, t, patch.rows[index], index, false, false) }
+        for index in 0..patch.rows.len() { source_row(mut v, t, patch, index, false, false) }
     }
 }

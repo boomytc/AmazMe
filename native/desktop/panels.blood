@@ -23,6 +23,7 @@ priv fn right_sidebar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         if tab == "questions" { turn_navigator(s, mut v, t); return }
         if tab == "list" { right_directory(s, mut v, t); return }
         if tab.starts_with("file:") || (tab == "changes" && !s.side_search.preview.op.is_empty()) { right_file(s, mut v, t); return }
+        if tab == "changes" { right_changes_tab(s, mut v, t); return }
         v.scroll("right-body:$tab", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.all(18.0) }) { mut v =>
             if tab.starts_with("plugin:") {
                 if find_plugin_right_tab(s, tab) is .Some(pe) {
@@ -34,7 +35,6 @@ priv fn right_sidebar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 }
             } else {
                 match tab {
-                    "changes" => right_changes_tab(s, mut v, t)
                     "activity" => right_activity_tab(s, mut v, t)
                     _ => right_overview_tab(s, mut v, t)
                 }
@@ -110,70 +110,6 @@ priv fn git_status_ink(status: str, t: bloodlineui.Theme) -> u32 {
     if status.contains("D") { t.danger }
     else if status.contains("A") || status.contains("?") { t.success }
     else { t.warning }
-}
-
-priv fn right_changes_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    if s.book.session.is_empty() {
-        if s.book.folder.is_empty() { line(mut v, "empty", "选择工作区后可查看变更", t.muted, 13.0, false) }
-        else {
-            icon_pill(mut v, "open-git", .Diff, "查看 Git 变更", t, bloodlineui.Action { disabled: blocked(s) },
-                browse(.Open { tab: "git_status" }))
-        }
-        return
-    }
-    v.col("git-changes-card", ui.Box { gap: 8.0 }) { mut v =>
-        v.row("git-head", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-            let count = s.controls.right_git_entries.len()
-            line(mut v, "title", if count > 0 { "Git 变更 · $count" } else { "Git 变更" }, t.text, 13.5, true)
-            icon_button(mut v, "refresh-git", .Refresh, "刷新 Git 状态", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || s.book.session.is_empty() },
-                control(.RefreshRightGit))
-            icon_button(mut v, "open-history", .History, "变更历史", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || s.book.folder.is_empty() },
-                browse(.Open { tab: "changes" }))
-            icon_button(mut v, "open-git", .Expand, "打开完整 Git 视图", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) },
-                browse(.Open { tab: "git_status" }))
-        }
-        if !s.controls.right_git_pending && !s.controls.right_git_summary.is_empty() {
-            body_text(mut v, "summary", s.controls.right_git_summary, t)
-        }
-        if s.controls.right_git_pending {
-            body_text(mut v, "loading", "读取中…", t)
-        } else if !s.controls.right_git_error.is_empty() {
-            body_text(mut v, "failure", s.controls.right_git_error, t)
-        } else if s.controls.right_git_entries.is_empty() {
-            body_text(mut v, "empty", "暂无未提交变更", t)
-        } else {
-            let shown = std.num.min(s.controls.right_git_entries.len(), 14)
-            for i in 0..shown {
-                let entry = s.controls.right_git_entries[i]
-                let tag = if entry.status.trim().is_empty() { "M" } else { entry.status.trim() }
-                let ink = git_status_ink(tag, t)
-                let layers = git_layers(entry.status)
-                let label = git_entry_label(entry.path, layers)
-                v.row("gf:$i", ui.Box {
-                    h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0)
-                    style: v.style(ui.Style {
-                        radius: row_radius(s), squircle: true, corners: .Squircle
-                        bg: .Some(ui.Color.clear()), hover_bg: .Some(glass_hover_bg(t))
-                    })
-                }) { mut v =>
-                    v.text_box("st", tag, .Fixed { pt: 22.0 }, .Hug, v.style(ui.Style {
-                        font: tabular_font(11.5, true), color: .Some(bloodlineui.color(ink)), text_trim: .Cap
-                    }))
-                    let path = nav_label(mut v, visible_name(entry.path), RIGHT_SIDEBAR_WIDTH - 98.0, ui.Font { size_pt: 12.5 })
-                    line(mut v, "path", path, t.text, 12.5, false)
-                }
-                if !blocked(s) {
-                    v.on_click(browse(.GitEntry { session: s.book.session.clone(), path: entry.path.clone(), status: entry.status.clone() }))
-                }
-                v.describe_label(label)
-                v.describe(if blocked(s) { ui.DISABLED } else { 0u8 }, git_state(entry.status, layers))
-                hint_for(mut v, label, t, "gf:$i")
-            }
-        }
-    }
 }
 
 priv fn right_activity_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {

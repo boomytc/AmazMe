@@ -150,5 +150,7 @@ test "editing fills the window at every breakpoint with separate controls and st
     let rows = file_rows(text, 300.0)
     assert rows.len() == 3 && rows[2].start == text.len()
     assert buffer_hit(text, rows.view_of(), 0, BUFFER_INSET + 34.0, BUFFER_INSET) == 1
-    assert buffer_vertical(text, 0, true, 300.0) == rows[1].start
+    let field = editor(text)
+    field.selected = cursor(0)
+    assert buffer_vertical(field, true, 300.0) == rows[1].start
 }

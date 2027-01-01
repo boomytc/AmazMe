@@ -25,7 +25,7 @@ priv fn check_preview_width(win: ui.Window, scene: ui.Scene<Msg>, s: State) need
     let p = s.inspector.preview
     assert aligned(source.w, p.column_width) && !p.rows.is_empty()
     for row in p.rows {
-        assert win.measure_text(row.text, 13.0, ui.FACE_MONO, "") <= text.w + 0.5
+        assert win.measure_text(p.display[row.at..row.end], 13.0, ui.FACE_MONO, "") <= text.w + 0.5
     }
 }
 
@@ -73,12 +73,8 @@ test "an artifact wraps indented multilingual lines in the same preview and copi
 
 priv fn top_code_range(p: Preview) -> (u64, u64, f32) {
     let index = (p.offset / CODE_HEIGHT).to_u64()
-    let at = 0u64
-    for i in 0..index {
-        at += p.rows[i].text.len()
-        if !p.rows[i+1].continuation { at += 1 }
-    }
-    (at, at + p.rows[index].text.len(), p.offset - index.to_f32() * CODE_HEIGHT)
+    let row = p.rows[index]
+    (row.at, row.end, p.offset - index.to_f32() * CODE_HEIGHT)
 }
 
 test "resizing a patch follows the same source byte until a new wheel or page gesture" {
@@ -122,4 +118,70 @@ test "resizing a patch follows the same source byte until a new wheel or page ge
     assert s.inspector.preview.offset == 0.0
     scene.input(mut s, .Key { key: .Down, mods: ui.Mods { cmd: true } })
     assert s.inspector.preview.offset == before && s.conversation.plan.is_none()
+}
+
+test "native fallback glyphs stay in the source column and soft wraps end at grapheme boundaries" {
+    provide { ui.WindowHost } {
+        let win = ui.Window.open(600.0, 520.0, "Source", .Light, .Headless { scale: .Scale1x })
+        defer win.close()
+        for fit in [checkpoint_columns(), SourceColumns {}] {
+            let width = if fit.cell < 8.0 { 296.0f32 } else { 507.0f32 }
+            let room = width - fit.gutter - fit.gap - fit.margin * 2.0
+            for part in ["工作区", "a中", "W", "😎", "✈️", "👩‍👦", "꧁字", "é", "हिन्दी", "🇪🇸", "𝕏", "👩‍👩‍👧‍👦", "டௌ", "🇿", "〽️"] {
+                let raw = std.text.repeat(part, 80)
+                let p = Preview { op: "read", raw: raw.clone() }
+                layout_preview(mut p, width, fit)
+                let _ = shape_source(mut p, win, fit)
+                assert !p.advances.pending && !shape_source(mut p, win, fit)
+                let at = 0u64
+                for row in p.rows {
+                    assert row.at == at && row.end > at && row.number == 1 && row.continuation == (at != 0)
+                    while at < row.end { at = raw.next_grapheme(at) }
+                    assert at == row.end && win.measure_text(p.display[row.at..row.end], fit.font, ui.FACE_MONO, "") <= room + 0.5
+                }
+                assert at == raw.len() && raw == p.raw && p.display == raw
+            }
+        }
+    }
+}
+
+test "diff wrapping keeps the sign with text and separates displayed spans from the exact patch" {
+    let intro = "diff --git a/File b/File\r\n--- a/File\r\n+++ b/File\r\n"
+    let token = std.text.repeat("p", 8000)
+    let raw = "$intro@@ -80,2 +40,2 @@\r\n-\t$token\r\n+\t$token\r\n 等待\r\n"
+    let p = checkpoint_preview(raw.clone(), false)
+    assert p.raw == raw && p.skip == intro.len() && p.rows[0].tone == "hunk"
+    let first = true
+    let plus = false
+    for row in p.rows {
+        let line = p.display[row.at..row.end]
+        assert !line.contains("\r") && !line.contains("\t")
+        if row.tone == "remove" || row.tone == "add" {
+            let added = row.tone == "add"
+            if !row.continuation {
+                assert line.starts_with(if added { "+    p" } else { "-    p" })
+                assert first != added && !plus
+                first = false
+                plus = added
+            }
+            assert row.number == (if added { 40u64 } else { 80u64 })
+        }
+    }
+    let last = p.rows[p.rows.len() - 1]
+    assert plus && p.display[last.at..last.end] == " 等待" && last.number == 41
+}
+
+test "source widths are bounded across a page and cleared when the next page arrives" {
+    let text = ""
+    for n in 0..720 {
+        if std.text.Char.check(0xac00u32 + n.to_u32()) is .Some(c) { text.push_char(c) }
+    }
+    let p = Preview { op: "read" }
+    receive_preview(mut p, agent.Reply { message: move text }, 337.0)
+    assert p.advances.widths.len() == 512 && p.advances.pending
+    p.anchor = .Some(820)
+    p.offset = 100.0
+    receive_preview(mut p, agent.Reply { message: "a\r\n\r\nb" }, 337.0)
+    assert p.advances.widths.is_empty() && !p.advances.pending && p.anchor.is_none() && p.offset == 0.0
+    assert p.rows.len() == 3 && p.rows[1].at == p.rows[1].end && p.rows[2].at == 5
 }

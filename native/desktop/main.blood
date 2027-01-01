@@ -436,6 +436,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
                 }
                 let text_width = draft_width_for(s, info.w)
                 if refresh_draft_stops(mut s.note, text_width, win.sh) { win.session.scene.invalidate() }
+                if s.buffer.is_some() && refresh_file_layout(mut s.buffer, info, win.sh) { win.session.scene.invalidate() }
                 let cursor = input_cursor(s, info, win.sh, win.session.scene)
                 if cursor != previous_cursor && win.sh.set_ime_cursor(cursor) { previous_cursor = cursor }
             }
@@ -491,6 +492,14 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
             }
             if previous_terminal != visible_terminal_ticket(s) || previous_dialog != s.plugin_ui.dialog.ticket {
                 let _ = runner.send(mut s, ui.app.MAIN, Msg.Tick, update)
+            }
+            runner.invalidate_all()
+        }
+        if s.inspector.preview.advances.pending || s.side_search.preview.advances.pending || s.rewind.reader.diff.advances.pending {
+            let _ = runner.with_window(ui.app.MAIN) { mut win =>
+                let _ = shape_source(mut s.inspector.preview, win)
+                let _ = shape_source(mut s.side_search.preview, win)
+                let _ = shape_source(mut s.rewind.reader.diff, win, checkpoint_columns())
             }
             runner.invalidate_all()
         }

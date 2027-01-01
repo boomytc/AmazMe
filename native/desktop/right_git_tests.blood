@@ -1,0 +1,172 @@
+namespace desktop
+
+priv fn sidebar_git_sample() -> State {
+    let s = seeded_chat(agent.Session { id: "files", folder: "/demo", phase: "done", seq: 2 })
+    s.conversation.viewport = 1120.0
+    s.conversation.viewport_h = 520.0
+    move s
+}
+
+priv fn sidebar_git_reply(mut s: State, count: u64) {
+    let entries = Vec.new<agent.Inspection>()
+    for i in 0..count {
+        let status = if i + 1 == count { "MM" } else if i % 2 == 0 { " M" } else { "M " }
+        entries.push(agent.Inspection { path: "packages/workspace/application/desktop/features/权限与来源/平台$i/Panel.tsx", status })
+    }
+    let req = agent.Request { op: "inspect", session: "files", call: "git_status" }
+    right_git_received(mut s, req, agent.Reply { status: "ok", entries: move entries, more: true })
+}
+
+test "the Git pane reaches the last supplied file by wheel and by keyboard without mounting the whole list" {
+    provide { ui.WindowHost } {
+        let win = ui.Window.open(1120.0, 520.0, "Git changes", .Light, .Headless { scale: .Scale1x })
+        defer win.close()
+        let scene = ui.Scene.open<Msg>(4096, 1120.0, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let s = sidebar_git_sample()
+        let _ = scene.step_host(s, mut win)
+        let side = ui.key("root").child("right-pane")
+        let list = side.child("right-body:changes").child("git-changes-card")
+        let first = list.child("gf:0")
+        let last = list.child("gf:1023")
+        for key in [ui.KeyIn.Char { ch: 't' }, .Down, .Enter] {
+            scene.input(mut s, .Key { key, mods: ui.Mods { cmd: key is .Char { .. } } })
+            let _ = scene.step_host(s, mut win)
+        }
+        assert s.book.right_pane == "changes" && s.controls.right_git_pending
+        sidebar_git_reply(mut s, 1024)
+        scene.invalidate()
+        let _ = scene.step_host(s, mut win)
+        assert s.controls.right_git_summary.contains("部分结果") && scene.rect_of(last).is_none()
+        let row = box(scene, first)
+        scene.input(mut s, .Wheel { x: row.x + 60.0, y: row.y + 18.0, dy: 100000.0 })
+        let _ = scene.step_host(s, mut win)
+        assert scene.rect_of(last).is_some() && scene.rect_of(first).is_none()
+        let limit = box(scene, list)
+        let bottom = box(scene, last)
+        assert bottom.y + bottom.h <= limit.y + limit.h + 0.5
+        scene.input(mut s, .Key { key: .Down })
+        let _ = scene.step_host(s, mut win)
+        assert scene.rect_of(first).is_some() && scene.rect_of(last).is_none()
+        scene.input(mut s, .Key { key: .End })
+        let _ = scene.step_host(s, mut win)
+        let item = s.controls.right_git_entries[1023].clone()
+        assert sidebar_button(scene, scene.focused(), git_entry_label(item.path, git_layers(item.status)))
+        scene.input(mut s, .Key { key: .Enter })
+        let _ = scene.step_host(s, mut win)
+        assert s.side_search.preview.path == item.path && !s.side_search.preview.staged && s.side_search.mixed
+        assert s.side_search.pending is .Some(req) && req.call == "git_diff"
+        let tools = side.child("file-tools")
+        click(mut scene, mut s, tools.child("layer"))
+        let _ = scene.step_host(s, mut win)
+        assert s.side_search.preview.staged && s.side_search.preview.path == item.path
+        click(mut scene, mut s, tools.child("back"))
+        let _ = scene.step_host(s, mut win)
+        assert sidebar_button(scene, scene.focused(), git_entry_label(item.path, git_layers(item.status)))
+        assert s.side_search.pending.is_none() && s.side_search.preview.op.is_empty()
+        assert s.conversation.plan.is_none() && s.book.outgoing.is_none()
+    }
+}
+
+test "Git keyboard navigation distinguishes same-name files, shows the current layer and returns without stealing editor Escape" {
+    let s = sidebar_git_sample()
+    set_right_pane(mut s, "changes")
+    sidebar_git_reply(mut s, 32)
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    for i in 0..2u64 {
+        let row = git_target(s, i)
+        let label = row.child("path")
+        assert history_line(scene, label.child("name")) == "Panel.tsx"
+        assert history_line(scene, label.child("parent")).ends_with("平台$i")
+        assert history_line(scene, row.child("st")) == (if i == 0 { "未暂存" } else { "已暂存" })
+        hover_control(mut scene, mut s, row)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.hint.owner == row && s.hint.text.contains(s.controls.right_git_entries[i].path)
+    }
+    scene.input(mut s, .Focus { id: git_target(s, 0) })
+    for (key, i) in [(ui.KeyIn.Down, 1u64), (.PageDown, 9), (.PageUp, 1), (.Up, 0), (.End, 31), (.Home, 0), (.End, 31)] {
+        scene.input(mut s, .Key { key })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == git_target(s, i) && s.side_search.pending.is_none()
+    }
+    let mixed = git_target(s, 31)
+    let tools = ui.key("root").child("right-pane").child("file-tools")
+    scene.input(mut s, .Key { key: .Enter })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == tools.child("back")
+    assert history_line(scene, tools.child("layer").child("lbl")) == "未暂存"
+    scene.input(mut s, .Key { key: .Tab })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == tools.child("path") && s.hint.text == s.side_search.preview.path
+    scene.input(mut s, .Key { key: .Tab })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == tools.child("layer")
+    scene.input(mut s, .Key { key: .Enter })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert history_line(scene, tools.child("layer").child("lbl")) == "已暂存"
+    let .Some(late) = s.side_search.pending.clone() else { assert false; return }
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.side_search.preview.op.is_empty() && s.side_search.pending.is_none() && scene.focused() == mixed
+    chat_received(mut s, late, s.revision, agent.Reply { status: "ok", message: "+late" }, 1)
+    assert s.side_search.preview.raw.is_empty()
+    scene.input(mut s, .Key { key: .Enter })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let editor = ui.key("root").child("body").child("composer").child("note")
+    scene.input(mut s, .Focus { id: editor })
+    scene.input(mut s, .Key { key: .Escape })
+    assert !s.side_search.preview.op.is_empty() && s.conversation.plan.is_none() && s.book.outgoing.is_none()
+}
+
+test "pending refresh, changed status, a replaced session and narrow windows reject a stale Git activation" {
+    let s = sidebar_git_sample()
+    set_right_pane(mut s, "changes")
+    sidebar_git_reply(mut s, 24)
+    let old = side_msg(.GitRow { index: 0, target: git_target(s, 0), open: true })
+    act(mut s, control(.RefreshRightGit))
+    assert s.controls.right_git_pending
+    act(mut s, old)
+    assert s.side_search.pending.is_none()
+    sidebar_git_reply(mut s, 24)
+    s.controls.right_git_entries[0].status = "M "
+    act(mut s, old)
+    assert s.side_search.pending.is_none()
+    sidebar_git_reply(mut s, 24)
+    s.conversation.viewport = 824.0
+    act(mut s, old)
+    assert s.side_search.pending.is_none()
+    s.conversation.viewport = 1120.0
+    s.book.session = "other"
+    act(mut s, old)
+    assert s.side_search.pending.is_none() && s.side_search.preview.op.is_empty()
+    assert s.book.outgoing.is_none() && s.conversation.plan.is_none()
+}
+
+test "a partial Git reply cannot claim a clean tree or replace session change history" {
+    for history in [false, true] {
+        let s = sidebar_git_sample()
+        set_right_pane(mut s, "changes")
+        sidebar_git_reply(mut s, 0)
+        let scene = ui.Scene.open<Msg>(4096, 1120.0, 520.0)
+        defer scene.close()
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let card = git_pane_id().child("git-changes-card")
+        assert scene.rect_of(card.child("partial")).is_some() && scene.rect_of(card.child("empty")).is_none()
+        sidebar_git_reply(mut s, 16)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let head = git_pane_id().child("git-head")
+        assert history_line(scene, head.child("summary")).contains("部分结果")
+        click(mut scene, mut s, head.child("actions").child(if history { "open-history" } else { "open-git" }))
+        let .Some(req) = s.inspector.pending else { assert false; return }
+        if history { assert s.inspector.tab == "changes" && req.op == "changes" }
+        else { assert s.inspector.tab == "git_status" && req.op == "inspect" && req.call == "git_status" }
+        assert s.book.outgoing.is_none() && s.conversation.plan.is_none()
+    }
+}

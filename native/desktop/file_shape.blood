@@ -1,0 +1,84 @@
+namespace desktop
+
+// Keep the normal first layout cheap. Only fallback runs can need a
+// tighter break; reflow those from their true byte boundary on the host.
+priv fn measured_file_rows(mut rows: Vec<LineRange>, value: str, width: f32, win: ui.Window) -> bool needs { ui.WindowHost } {
+    let start = 0u64
+    let changed = false
+    rows.clear()
+    loop {
+        let (end, next, check) = file_break(value, start, width)
+        if check && end > start {
+            let raw = value[start..end].clone()
+            let shown = code_text(raw)
+            let cut = measured_cut(win, shown, width)
+            if cut < shown.len() {
+                let before = code_offset(raw, cut)
+                let fit = if before > 0 { start + before } else { value.next_grapheme(start) }
+                rows.push(LineRange { start, end: fit })
+                start = fit
+                changed = true
+                continue
+            }
+        }
+        rows.push(LineRange { start, end })
+        if end == value.len() { break }
+        start = next
+    }
+    changed
+}
+
+priv fn file_display_rows(e: Editor, value: str, width: f32) -> Vec<LineRange> {
+    if e.wrap_width == width && !e.wrapped.is_empty() { return e.wrapped.clone() }
+    file_rows(value, width)
+}
+
+priv fn file_stops(w: ui.Window, text: str, row: LineRange) -> DraftStops needs { ui.WindowHost } {
+    let bytes: Vec<u64> = [0]
+    let shown: Vec<u64> = [0]
+    let end = 0u64
+    let at = 0u64
+    while at < text.len() {
+        let next = text.next_grapheme(at)
+        end += if text.byte(at) == 9 { 4u64 } else { next - at }
+        shown.push(end)
+        bytes.push(next)
+        at = next
+    }
+    let xs = Vec.new<f32>()
+    if !text.is_empty() {
+        let run = code_text(text)
+        let font = editor_font()
+        let n = ui.host_field_offsets(w.host_handle(), std.bytes.of_str(run), font.size_pt, font.face.to_u64(), shown, mut xs)
+        if n != bytes.len() { xs.clear() }
+    }
+    DraftStops { row, bytes: move bytes, xs: move xs }
+}
+
+priv fn refresh_file_layout(mut buffer: Option<FileBuffer>, info: ui.WindowInfo, w: ui.Window) -> bool needs { ui.WindowHost } {
+    let .Some(b) = buffer.take() else { return false }
+    defer buffer = .Some(move b)
+    let width = file_width(info.w)
+    let reflow = false
+    if b.field.wrap_width != width || b.field.wrapped.is_empty() {
+        let display = editor_display(b.field)
+        reflow = measured_file_rows(mut b.field.wrapped, display, width, w)
+        b.field.wrap_width = width
+        b.field.stops.clear()
+    }
+    if composing(b.field) || b.field.doc.len() == 0 { return reflow }
+    let rows = b.field.wrapped
+    let capacity = buffer_lines(info.h)
+    let top = buffer_top(b, rows.view_of(), line_for(rows.view_of(), b.field.selected.caret), capacity)
+    let first = top.saturating_sub(1)
+    let last = std.num.min(rows.len(), top + capacity + 1)
+    let prior = b.field.stops
+    if prior.len() == last - first && prior[0].row == rows[first] && prior[prior.len()-1].row == rows[last-1] { return reflow }
+    b.field.stops.clear()
+    for i in first..last {
+        let row = rows[i]
+        let text = b.field.doc.text()[row.start..row.end]
+        b.field.stops.push(file_stops(w, text, row))
+    }
+    reflow
+}

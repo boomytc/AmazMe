@@ -1,0 +1,54 @@
+namespace desktop
+
+test "opening discard does not hand Return to the destructive action and keeps the exact file selection" {
+    provide { ui.WindowHost } {
+        let win = ui.Window.open(600.0, 520.0, "File draft", .Dark, .Headless { scale: .Scale1x })
+        defer win.close()
+        let s = read_buffer("原文件\r\n")
+        let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let root = ui.key("root")
+        let edit = root.child("body").child("file-meta").child("edit")
+        let file = root.child("file-edit")
+        let body = file.child("surface").child("document")
+        let actions = file.child("actions")
+        let _ = scene.step_host(s, mut win)
+        click(mut scene, mut s, edit)
+        let _ = scene.step_host(s, mut win)
+        scene.input(mut s, .Commit { text: "修订" })
+        scene.input(mut s, .Key { key: .Left, mods: ui.Mods { shift: true } })
+        let _ = scene.step_host(s, mut win)
+        let .Some(initial) = s.buffer else { assert false; return }
+        let selection = initial.field.selected
+        let epoch = initial.epoch
+        for key in [ui.KeyIn.Enter, .Escape] {
+            click(mut scene, mut s, actions.child("forget"))
+            let _ = scene.step_host(s, mut win)
+            assert s.buffer is .Some(b) && b.confirm
+            scene.input(mut s, .Key { key })
+            let _ = scene.step_host(s, mut win)
+            assert s.book.edits.len() == 1 && s.book.edits[0].text == "修订原文件\r\n"
+            assert s.buffer is .Some(b) && !b.confirm && b.field.selected == selection
+            assert scene.focused() == body && s.conversation.plan.is_none()
+        }
+        scene.input(mut s, .Key { key: .Escape })
+        let _ = scene.step_host(s, mut win)
+        assert s.buffer.is_none() && scene.focused() == edit && s.book.edits.len() == 1
+        scene.input(mut s, .Key { key: .Enter })
+        let _ = scene.step_host(s, mut win)
+        click(mut scene, mut s, actions.child("forget"))
+        let _ = scene.step_host(s, mut win)
+        assert scene.focused() == actions.child("keep")
+        act(mut s, file_action(epoch, .Confirm))
+        assert s.book.edits.len() == 1
+        scene.input(mut s, .Key { key: .Tab })
+        let _ = scene.step_host(s, mut win)
+        assert scene.focused() == actions.child("confirm-discard")
+        scene.input(mut s, .Key { key: .Enter })
+        let _ = scene.step_host(s, mut win)
+        assert s.book.edits.is_empty() && s.buffer.is_none() && scene.focused() == edit
+        assert s.inspector.preview.raw == "原文件\r\n" && s.note.doc.text() == "待会发出的消息"
+        assert s.conversation.plan.is_none() && s.book.outgoing.is_none()
+    }
+}

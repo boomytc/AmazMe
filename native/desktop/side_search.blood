@@ -20,6 +20,7 @@ priv struct SideSearch {
 
 priv enum SideAction {
     FileRequests { scope: FileRun, path: str = "" }
+    GitRow { index: u64, target: ui.Id, open: bool = false }
     Entry { path: str }
     Back, Layer, Close, Focus, Blur, Previous, Next, Left, Right, Accept, Expand, Reload
     Scroll { offset: f32 }
@@ -195,7 +196,6 @@ priv fn side_action(mut s: State, action: SideAction) {
         }
     }
     if !s.side_search.preview.op.is_empty() {
-        if action is .Back && s.book.right_pane == "changes" { s.side_search = SideSearch {} }
         if action is .Layer && s.side_search.mixed {
             s.side_search.preview.staged = !s.side_search.preview.staged
             s.side_search.preview.rows.clear()
@@ -267,35 +267,43 @@ priv fn side_action(mut s: State, action: SideAction) {
 priv fn right_file(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let p = s.side_search.preview
     let requests = s.side_search.file_run.is_some()
-    v.row("file-tools", ui.Box { h: .Fixed { pt: if requests { 46.0 } else { 38.0 } },
+    let git = s.book.right_pane == "changes"
+    v.row("file-tools", ui.Box { h: .Fixed { pt: if requests || git { 46.0 } else { 38.0 } },
         align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-        if requests || s.book.right_pane == "changes" {
+        if requests || git {
             icon_button(mut v, "back", .Back, if requests { "返回本轮请求" } else { "返回变更列表" },
                 t, bloodlineui.Action { kind: .Ghost, height: 24.0 }, side_msg(.Back))
+            if !requests { v.on_key(.Escape, ui.Mods {}, side_msg(.Back)) }
         }
         let path = visible_name(p.path)
-        if requests {
-            file_request_path(mut v, t, s.book.folder, p.path, 196.0, true)
+        if requests || git {
+            file_request_path(mut v, t, s.book.folder, p.path, if s.side_search.mixed { 120.0 } else { 196.0 }, requests)
             hint_for(mut v, path, t, "path")
+            if git { v.on_key(.Escape, ui.Mods {}, side_msg(.Back)) }
         } else {
-            let title = nav_label(mut v, path, if s.side_search.mixed { 148.0 } else { 190.0 }, ui.Font { size_pt: 12.0 })
+            let title = nav_label(mut v, path, 190.0, ui.Font { size_pt: 12.0 })
             line(mut v, "path", title, t.muted, 12.0, false)
             if title != path { hint_for(mut v, path, t, "path") }
         }
         if s.side_search.mixed {
-            icon_button(mut v, "layer", .Stack, if p.staged { "查看未暂存差异" } else { "查看已暂存差异" }, t,
-                bloodlineui.Action { kind: .Ghost, height: 24.0, selected: p.staged }, side_msg(.Layer))
+            let next = if p.staged { "查看未暂存差异" } else { "查看已暂存差异" }
+            icon_pill(mut v, "layer", .Stack, if p.staged { "已暂存" } else { "未暂存" }, t,
+                bloodlineui.Action { height: 24.0, selected: p.staged }, side_msg(.Layer), next)
+            v.describe_click_label(next)
+            v.on_key(.Escape, ui.Mods {}, side_msg(.Back))
         }
         icon_button(mut v, "reload", .Refresh, "刷新预览", t,
             bloodlineui.Action { kind: .Ghost, height: 24.0, disabled: s.side_search.pending.is_some() }, side_msg(.Reload))
+        if git { v.on_key(.Escape, ui.Mods {}, side_msg(.Back)) }
         if !s.book.session.is_empty() {
             icon_button(mut v, "expand", .Expand, "在工作区打开文件", t,
                 bloodlineui.Action { kind: .Ghost, height: 24.0, disabled: blocked(s) }, side_msg(.Expand))
+            if git { v.on_key(.Escape, ui.Mods {}, side_msg(.Back)) }
         }
     }
     v.scroll("preview:${p.path}", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)) }) }) { mut v =>
         let count = std.num.min(100u64, p.rows.len())
-        for i in 0..count { source_row(mut v, t, p.rows[i], i, false, true) }
+        for i in 0..count { source_row(mut v, t, p, i, false, true) }
         let message = if !s.side_search.failure.is_empty() { s.side_search.failure.clone() }
             else if s.side_search.pending.is_some() { "正在读取…" }
             else if count == 0 { if p.op == "git_diff" { "暂无差异" } else { "文件为空" } }

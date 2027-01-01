@@ -1,0 +1,49 @@
+namespace desktop
+
+test "file line breaks contain wide fallback graphemes and pointer offsets track the original tabs" {
+    provide { ui.WindowHost } {
+        let info = ui.WindowInfo { w: 600.0, h: 520.0, focused: true }
+        let win = ui.Window.open(info.w, info.h, "Glyphs", .Light, .Headless { scale: .Scale1x })
+        defer win.close()
+        let raw = std.text.repeat("🇦🇦", 44)
+        raw.push("\n")
+        raw.push(std.text.repeat("நி", 86))
+        raw.push("\n\tமி 👍🏽 ✌️ 👩‍💻 🇨🇳 🇦🇦 中A é\n")
+        let s = read_buffer(raw)
+        s.conversation.viewport_h = info.h
+        rebuild_feed(mut s, info.w)
+        let _ = begin_edit(mut s)
+        assert refresh_file_layout(mut s.buffer, info, win)
+        assert !refresh_file_layout(mut s.buffer, info, win)
+        let .Some(b) = s.buffer else { assert false; return }
+        let room = file_width(info.w)
+        let rows = file_display_rows(b.field, raw, room)
+        for row in rows {
+            let run = raw[row.start..row.end].clone()
+            let label = code_text(run)
+            assert win.measure_text(label, 14.0, ui.FACE_MONO, "") <= room + 0.5
+        }
+        assert file_bytes(b) == raw
+        let epoch = b.epoch
+        let x = BUFFER_INSET + win.measure_text("🇦🇦", 14.0, ui.FACE_MONO, "")
+        act(mut s, file_action(epoch, .Hit { x, y: BUFFER_INSET + 4.0, extend: false }))
+        assert s.buffer is .Some(point) && point.field.selected == cursor("🇦🇦".len())
+        act(mut s, file_action(epoch, .Key { key: .Down, mods: ui.Mods {} }))
+        assert s.buffer is .Some(down) && down.field.selected == cursor(rows[1].start + "🇦🇦".len())
+        let tab = rows.len() - 2
+        let y = BUFFER_INSET + tab.to_f32() * EDITOR_LINE + 5.0
+        act(mut s, file_action(epoch, .Hit { x: BUFFER_INSET + 34.0, y, extend: false }))
+        assert s.buffer is .Some(at) && at.field.selected == cursor(rows[tab].start + 1)
+        act(mut s, file_action(epoch, .Mark { text: "ni", stamp: 3 }))
+        let _ = refresh_file_layout(mut s.buffer, info, win)
+        assert s.buffer is .Some(ime) && ime.field.stops.is_empty()
+        act(mut s, file_action(epoch, .Cancel))
+        let _ = refresh_file_layout(mut s.buffer, info, win)
+        assert s.buffer is .Some(back) && !back.field.stops.is_empty() && file_bytes(back) == raw
+        let wide = ui.WindowInfo { w: 1120.0, ..info }
+        let _ = refresh_file_layout(mut s.buffer, wide, win)
+        assert !refresh_file_layout(mut s.buffer, wide, win)
+        assert s.buffer is .Some(resized) && resized.field.wrapped.len() < rows.len()
+        assert s.book.edits.is_empty() && s.conversation.plan.is_none()
+    }
+}

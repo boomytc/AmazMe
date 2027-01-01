@@ -9,16 +9,14 @@ priv fn file_edit_button(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 }
 
 priv fn buffer_field(b: FileBuffer, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let sel = b.field.selected
-    let raw = b.field.doc.text()
     let composing_text = composing(b.field)
-    let text = if composing_text { "${raw[0..sel.start()]}${b.field.marked}${raw[sel.end()..raw.len()]}" } else { b.field.doc.to_str() }
-    let cursor_at = if composing_text { ui.doc.Selection { anchor: sel.start(), caret: sel.start() + b.field.marked.len() } } else { sel }
+    let text = editor_display(b.field)
+    let cursor_at = editor_selection(b.field)
     let width = file_width(v.width())
-    let rows = file_rows(text, width)
+    let rows = file_display_rows(b.field, text, width)
     let current = line_for(rows.view_of(), cursor_at.caret)
     let n = buffer_lines(v.height())
-    let first = buffer_top(b, rows.len(), current, n)
+    let first = buffer_top(b, rows.view_of(), current, n)
     let last = std.num.min(first + n, rows.len())
     let end = rows.len().saturating_sub(n)
     let font = editor_font()
@@ -39,7 +37,8 @@ priv fn buffer_field(b: FileBuffer, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h: EDITOR_LINE }, fill: bloodlineui.color(t.accent_soft) })
         }
         if i == current {
-            let x = BUFFER_INSET + v.measure_text(code_text(text[row.start..cursor_at.caret].clone()), font)
+            let x = BUFFER_INSET + (draft_x(b.field, row, cursor_at.caret) ??
+                v.measure_text(code_text(text[row.start..cursor_at.caret].clone()), font))
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w: 1.5, h: EDITOR_LINE }, fill: bloodlineui.color(t.accent) })
         }
     }
@@ -60,15 +59,15 @@ priv fn buffer_field(b: FileBuffer, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             .Key { key: .Space, .. } if !mods.cmd && !mods.ctrl => .Type { text: " ", stamp }
             .Key { key: .Enter, .. } => .Newline { stamp, mods }
             .KeyUp { key: .Enter } if composing_text || !(b.field.confirmation is .None) => .EnterReleased
-            .Key { key, .. } if key is .Tab | .Up | .Down || !(ui.edit_key(key, mods) is .Pass) => .Key { key, mods }
-            .Down { button: .Left, .. } if !composing_text => .Point {
-                at: buffer_hit(text, rows.view_of(), first, event.x, event.y), extend: mods.shift
-            }
-            .Move if b.field.drag => .Point { at: buffer_hit(text, rows.view_of(), first, event.x, event.y), extend: true }
+            .Key { key, .. } if key is .Tab | .Up | .Down | .PageUp | .PageDown || !(ui.edit_key(key, mods) is .Pass) => .Key { key, mods }
+            .Down { button: .Left, .. } if !composing_text => .Hit { x: event.x, y: event.y, extend: mods.shift }
+            .Move if b.field.drag => .Hit { x: event.x, y: event.y, extend: true }
             .Cancel | .Up { .. } if b.field.drag => .Release
             .Wheel { dy, .. } => {
+                if dy == 0.0 || composing_text { return .Pass }
                 let steps = std.f32.max(1.0, dy.abs() / EDITOR_LINE).to_u64()
-                .Wheel { top: if dy < 0.0 { first.saturating_sub(steps) } else { std.num.min(end, first + steps) } }
+                let target = if dy < 0.0 { first.saturating_sub(steps) } else { std.num.min(end, first + steps) }
+                .Wheel { top: rows[target].start }
             }
             .Focus => .Focus
             .Blur => .Blur
@@ -98,9 +97,11 @@ priv fn file_page(s: State, b: FileBuffer, mut v: ui.View<Msg>, t: bloodlineui.T
             problem_button(s, mut v, t)
             icon_button(mut v, "back", .Back, "返回预览", t, bloodlineui.Action { kind: .Ghost, height: 32.0, disabled: waiting || b.confirm },
                 file_action(epoch, .Close))
-            let columns = std.f32.max(16.0, (v.width() - 350.0) / 10.5).to_u64()
-            line(mut v, "path", ui.tokens.fit(k.path, columns, .Middle), t.text, 15.0, true)
+            let path = visible_name(k.path)
+            let shown = nav_label(mut v, path, v.width() - 230.0, ui.Font { size_pt: 15.0, face: ui.FACE_SEMIBOLD })
+            line(mut v, "path", shown, t.text, 15.0, true)
             v.describe_heading()
+            if shown != path { v.describe_label(path); hint_for(mut v, path, t, "path") }
             bloodlineui.text(mut v, "status", if changed { "本机草稿" } else { "与原文一致" }, t, bloodlineui.Text { muted: true })
         }
         v.col("surface", ui.Box { h: .Fill, style: v.style(ui.Style {
@@ -108,12 +109,14 @@ priv fn file_page(s: State, b: FileBuffer, mut v: ui.View<Msg>, t: bloodlineui.T
         }) }) { mut v => buffer_field(b, mut v, t) }
         v.row("actions", ui.Box { align: .Center, gap: 10.0, h: .Fixed { pt: 46.0 } }) { mut v =>
             if b.confirm {
-                line(mut v, "confirm", "放弃此文件的本机草稿？", t.warning, 14.0, true)
-                bloodlineui.action(mut v, "keep", "保留", t, bloodlineui.Action {}, file_action(epoch, .Keep))
-                bloodlineui.action(mut v, "forget", "确认放弃", t, bloodlineui.Action {}, file_action(epoch, .Confirm))
+                line(mut v, "confirm", "放弃本机草稿？原文件会保留。", t.warning, 14.0, true)
+                bloodlineui.action(mut v, "keep", "保留草稿", t, bloodlineui.Action {}, file_action(epoch, .Keep))
+                bloodlineui.action(mut v, "confirm-discard", "确认放弃", t, bloodlineui.Action { disabled: waiting }, file_action(epoch, .Confirm))
             } else {
                 let ending = if b.crlf { "CRLF" } else { "LF" }
-                let detail = if warning.is_empty() { "${bytes.len()} 字节  ·  $ending " } else { warning.clone() }
+                let line_number = 1u64
+                for byte in std.bytes.of_str(b.field.doc.text())[0..b.field.selected.caret] { if byte == 10 { line_number += 1 } }
+                let detail = if warning.is_empty() { "第 $line_number 行  ·  ${bytes.len()} 字节  ·  $ending" } else { warning.clone() }
                 line(mut v, "info", detail, if warning.is_empty() { t.muted } else { t.warning }, 13.0, false)
                 bloodlineui.action(mut v, "forget", "放弃修改", t, bloodlineui.Action { disabled: waiting || !changed, kind: .Ghost },
                     file_action(epoch, .Discard))

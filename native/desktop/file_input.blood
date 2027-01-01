@@ -19,8 +19,12 @@ priv fn insert_file(mut b: FileBuffer, value: str) {
     insert(mut b.field, flat)
 }
 
-priv fn edit_buffer(mut b: FileBuffer, action: FileAction, width: f32) {
-    if action is .Key { .. } | .Point { .. } | .Blur | .Cancel { b.field.confirmation = .None }
+priv fn edit_buffer(mut b: FileBuffer, action: FileAction, width: f32, capacity: u64) {
+    if action is .Mark { .. } || (composing(b.field) && action is .Blur | .Cancel | .Type { .. }) {
+        b.field.wrapped.clear()
+        b.field.stops.clear()
+    }
+    if action is .Key { .. } | .Hit { .. } | .Blur | .Cancel { b.field.confirmation = .None }
     if action is .EnterReleased { release_enter(mut b.field); return }
     if action is .Focus { b.field.focused = true; return }
     if action is .Blur | .Cancel {
@@ -30,25 +34,32 @@ priv fn edit_buffer(mut b: FileBuffer, action: FileAction, width: f32) {
         return
     }
     if b.confirm { return }
-    if action is .Wheel { top } { b.first = .Some(top); return }
+    if action is .Wheel { top } { b.top = top; b.browsing = true; return }
     if action is .Release { b.field.drag = false; return }
     b.warning = ""
-    if !(action is .Point { .. }) { b.first = .None }
     match action {
         .Type { text, stamp } => { note_commit(mut b.field, stamp); insert_file(mut b, text) }
         .Mark { text, stamp } => mark_preedit(mut b.field, text, stamp)
         .Newline { stamp, mods } => if !confirming_ime(mut b.field, mods, stamp) {
             insert_file(mut b, "\n")
         }
-        .Point { at, extend } => if !composing(b.field) {
+        .Hit { x, y, extend } => if !composing(b.field) {
+            let text = b.field.doc.text()
+            let rows = file_display_rows(b.field, text, width)
+            let first = buffer_top(b, rows.view_of(), line_for(rows.view_of(), b.field.selected.caret), capacity)
+            let at = buffer_hit(text, rows.view_of(), first, x, y, b.field.stops.view_of())
             move_to(mut b.field, at, extend)
             b.field.focused = true
             b.field.drag = true
         }
         .Key { key, mods } => if !composing(b.field) {
             if key is .Tab && !mods.cmd && !mods.ctrl { insert_file(mut b, "\t"); return }
+            if key is .PageUp | .PageDown {
+                page_file(mut b, width, capacity, key is .PageDown, mods.shift)
+                return
+            }
             if (key is .Up | .Down) && !mods.cmd {
-                let at = buffer_vertical(b.field.doc.text(), b.field.selected.caret, key is .Down, width)
+                let at = buffer_vertical(b.field, key is .Down, width)
                 move_to(mut b.field, at, mods.shift)
                 return
             }
@@ -63,13 +74,25 @@ priv fn edit_buffer(mut b: FileBuffer, action: FileAction, width: f32) {
     }
 }
 
+priv fn focus_file_preview(s: State, mut cmds: ui.Cmds<Msg>) {
+    let body = ui.key("root").child("body")
+    if edit_allowed(s) && current_file(s).is_some() { cmds.focus(body.child("file-meta").child("edit")) }
+    else { cmds.focus(body.child("file-title").child("back")) }
+}
+
 priv fn file_command(mut s: State, epoch: u64, action: FileAction, mut cmds: ui.Cmds<Msg>) {
     if !(s.buffer is .Some(current) && current.epoch == epoch) { return }
     let .Some(b) = std.mem.replace(mut s.buffer, .None) else { return }
     let before = b.field.doc.rev()
     match action {
-        .Close => if !composing(b.field) && !blocked(s) && !b.confirm { return }
-        .Discard => if !composing(b.field) && !blocked(s) { b.confirm = true }
+        .Close => if !composing(b.field) && !blocked(s) && !b.confirm {
+            focus_file_preview(s, mut cmds)
+            return
+        }
+        .Discard => if !composing(b.field) && !blocked(s) && !b.confirm {
+            b.confirm = true
+            cmds.focus(ui.key("root").child("file-edit").child("actions").child("keep"))
+        }
         .Keep => {
             b.confirm = false
             cmds.focus(ui.key("root").child("file-edit").child("surface").child("document"))
@@ -78,13 +101,27 @@ priv fn file_command(mut s: State, epoch: u64, action: FileAction, mut cmds: ui.
             let target = b.source.target.clone()
             s.book.edits.retain(|d: LocalEdit| -> bool { d.target != target })
             s.dirty = true
+            focus_file_preview(s, mut cmds)
             return
         }
         .Propose => if file_request(s, b) is .Some(req) {
             s.conversation.plan = .Some(req.clone())
             return
         }
-        _ => edit_buffer(mut b, action, file_width(s.conversation.viewport))
+        _ => {
+            let width = file_width(s.conversation.viewport)
+            let lines = buffer_lines(s.conversation.viewport_h)
+            let old = b.field.selected
+            edit_buffer(mut b, action, width, lines)
+            if composing(b.field) { b.browsing = false }
+            else if before != b.field.doc.rev() || old != b.field.selected || action is .Hit { .. } ||
+                (action is .Key { key, .. } && key is .Up | .Down | .Left | .Right | .Home | .End | .PageUp | .PageDown) {
+                b.browsing = false
+                let rows = file_display_rows(b.field, b.field.doc.text(), width)
+                let current = line_for(rows.view_of(), b.field.selected.caret)
+                b.top = rows[buffer_top(b, rows.view_of(), current, lines)].start
+            }
+        }
     }
     let changed = before != b.field.doc.rev()
     s.buffer = .Some(move b)

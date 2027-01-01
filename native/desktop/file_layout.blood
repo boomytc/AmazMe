@@ -8,93 +8,161 @@ priv fn file_width(width: f32) -> f32 { std.f32.max(40.0, width - 2.0 * (PAGE_PA
 priv fn buffer_lines(height: f32) -> u64 { std.f32.max(3.0, (height - BUFFER_TOP - 80.0 - 2.0 * BUFFER_INSET) / EDITOR_LINE).to_u64() }
 priv fn code_text(text: str) -> str { std.text.replace(text, "\t", "    ") }
 
-// Visual offsets always refer to the original document, including literal
-// tabs, composed characters and soft wraps that are absent on disk.
-priv fn buffer_advance(cluster: str) -> f32 {
-    if cluster == "\t" { return 33.72 }
-    if std.text.str_width(cluster) > 1 { 14.0 } else { 8.43 }
+// Translate a tab-expanded prefix back to bytes of the original file line.
+priv fn code_offset(text: str, expanded: u64) -> u64 {
+    let at = 0u64
+    let shown = 0u64
+    while at < text.len() && shown < expanded {
+        let next = text.next_grapheme(at)
+        let length = if text.byte(at) == 9 { 4u64 } else { next - at }
+        if shown + length > expanded { break }
+        at = next
+        shown += length
+    }
+    at
+}
+
+priv fn preview_byte(text: str, rows: [CodeLine], index: u64) -> u64 {
+    let start = 0u64
+    for _ in 1..rows[index].number { start = std.num.min(text.len(), line_end(text, start) + 1) }
+    if !rows[index].continuation { return start }
+    let before = index
+    while before > 0 && rows[before].continuation { before -= 1 }
+    let columns = rows[index].at - rows[before].at
+    start + code_offset(text[start..line_end(text, start)], columns)
+}
+
+// The file editor uses the composer's mono face but renders each tab as four spaces.
+priv fn file_cluster(value: str, index: u64, x: f32, prev: DraftCluster) -> DraftCluster {
+    if value.byte(index) == 9 {
+        return DraftCluster { end: index + 1, advance: 4.0 * draft_glyph(" ", 0, 0.0).advance, space: true }
+    }
+    draft_cluster(value, index, x, prev)
+}
+
+priv fn file_break(text: str, start: u64, width: f32) -> (u64, u64, bool) {
+    let at = start
+    let x = 0.0f32
+    let prev = DraftCluster { end: start, advance: 0.0 }
+    let fallback = false
+    while at < text.len() {
+        if text.byte(at) == 10 { return (at, at + 1, fallback) }
+        let next = file_cluster(text, at, x, prev)
+        if x + next.advance > width && at > start { return (at, at, fallback) }
+        fallback = fallback || next.fallback
+        x += next.advance
+        at = next.end
+        prev = next
+    }
+    (at, at, fallback)
 }
 
 priv fn file_rows(text: str, width: f32) -> Vec<LineRange> {
     let rows: Vec<LineRange> = []
     let start = 0u64
-    let at = 0u64
-    let x = 0.0f32
-    let bytes = std.bytes.of_str(text)
-    while at < text.len() {
-        if bytes[at] == 10 {
-            rows.push(LineRange { start, end: at })
-            at += 1
-            start = at
-            x = 0.0
-            continue
-        }
-        let next = std.text.next_grapheme_bytes(bytes, at)
-        if next <= at { break }
-        let add = buffer_advance(text[at..next])
-        if x + add > width && at > start {
-            rows.push(LineRange { start, end: at })
-            start = at
-            x = 0.0
-        }
-        x += add
-        at = next
+    loop {
+        let (end, next, _) = file_break(text, start, width)
+        rows.push(LineRange { start, end })
+        if end == text.len() { break }
+        start = next
     }
-    rows.push(LineRange { start, end: text.len() })
     move rows
 }
 
-priv fn buffer_hit(text: str, rows: [LineRange], top: u64, x: f32, y: f32) -> u64 {
+priv fn buffer_hit(text: str, rows: [LineRange], top: u64, x: f32, y: f32, stops: [DraftStops] = []) -> u64 {
     let row = rows[std.num.min(rows.len() - 1, top + std.f32.max(0.0, (y - BUFFER_INSET) / EDITOR_LINE).to_u64())]
+    let wanted = x - BUFFER_INSET
+    for line in stops {
+        if line.row != row || line.xs.is_empty() { continue }
+        let best = 0u64
+        for n in 1..line.xs.len() {
+            if (line.xs[n] - wanted).abs() < (line.xs[best] - wanted).abs() { best = n }
+        }
+        return row.start + line.bytes[best]
+    }
     let at = row.start
-    let pos = BUFFER_INSET
+    let pos = 0.0f32
+    let prev = DraftCluster { end: at, advance: 0.0 }
     while at < row.end {
-        let next = std.text.next_grapheme_bytes(std.bytes.of_str(text), at)
-        if next <= at { break }
-        let advance = buffer_advance(text[at..next])
-        if pos + advance * 0.5 >= x { break }
-        pos += advance
-        at = next
+        let next = file_cluster(text, at, pos, prev)
+        if pos + next.advance * 0.5 >= wanted { break }
+        pos += next.advance
+        at = next.end
+        prev = next
     }
     at
 }
 
-priv fn buffer_vertical(text: str, caret: u64, down: bool, width: f32) -> u64 {
-    let rows = file_rows(text, width)
-    let row = line_for(rows.view_of(), caret)
-    if row == 0 && !down { return 0 }
-    if down && row + 1 >= rows.len() { return text.len() }
-    let column = if down { row + 1 } else { row - 1 }
-    let src = rows[row]
-    let x = BUFFER_INSET
-    let i = src.start
+priv fn buffer_column(e: Editor, rows: [LineRange], column: u64) -> u64 {
+    let text = e.doc.text()
+    let caret = e.selected.caret
+    let src = rows[line_for(rows, caret)]
+    let measured = draft_x(e, src, caret)
+    let x = measured ?? 0.0
+    let i = if measured.is_none() { src.start } else { caret }
+    let prev = DraftCluster { end: i, advance: 0.0 }
     while i < caret {
-        let next = std.text.next_grapheme_bytes(std.bytes.of_str(text), i)
-        if next <= i { break }
-        x += buffer_advance(text[i..next])
-        i = next
+        let next = file_cluster(text, i, x, prev)
+        x += next.advance
+        i = next.end
+        prev = next
     }
-    let dest = buffer_hit(text, rows.view_of(), column, x, BUFFER_INSET)
+    let dest = buffer_hit(text, rows, column, BUFFER_INSET + x, BUFFER_INSET, e.stops.view_of())
     if column + 1 < rows.len() && dest == rows[column+1].start && dest > rows[column].start {
         return step(text, dest, false, .Grapheme)
     }
     dest
 }
 
-priv fn buffer_top(b: FileBuffer, total: u64, current: u64, capacity: u64) -> u64 {
-    let top = b.first ?? current.saturating_sub(capacity - 2)
-    std.num.min(top, total.saturating_sub(capacity))
+priv fn buffer_vertical(e: Editor, down: bool, width: f32) -> u64 {
+    let text = e.doc.text()
+    let rows = file_display_rows(e, text, width)
+    let row = line_for(rows.view_of(), e.selected.caret)
+    if row == 0 && !down { return 0 }
+    if down && row + 1 >= rows.len() { return text.len() }
+    buffer_column(e, rows.view_of(), if down { row + 1 } else { row - 1 })
+}
+
+// The anchor is a document byte, so changing the wrap width keeps the same
+// passage. Only a wheel gesture is allowed to leave the caret off screen.
+priv fn buffer_top(b: FileBuffer, rows: [LineRange], current: u64, capacity: u64) -> u64 {
+    let top = line_for(rows, b.top)
+    let first = if b.browsing { top } else {
+        std.num.min(current, std.num.max(top, current.saturating_sub(capacity - 1)))
+    }
+    std.num.min(first, rows.len().saturating_sub(capacity))
+}
+
+priv fn page_file(mut b: FileBuffer, width: f32, capacity: u64, down: bool, extend: bool) {
+    let text = b.field.doc.text()
+    let rows = file_display_rows(b.field, text, width)
+    let current = line_for(rows.view_of(), b.field.selected.caret)
+    let first = buffer_top(b, rows.view_of(), current, capacity)
+    let page = capacity - 1
+    let top = if down { std.num.min(first + page, rows.len().saturating_sub(capacity)) } else { first.saturating_sub(page) }
+    let at = if current < first || current > first + page { first } else { current }
+    let dest = if down { std.num.min(at + page, rows.len() - 1) } else { at.saturating_sub(page) }
+    let pos = buffer_column(b.field, rows.view_of(), dest)
+    b.top = rows[top].start
+    move_to(mut b.field, pos, extend)
 }
 
 priv fn file_cursor(b: FileBuffer, info: ui.WindowInfo, window: ui.Window) -> ui.ImeCursor needs { ui.WindowHost } {
     if !b.field.focused || b.confirm { return ui.ImeCursor.inactive() }
-    let doc = b.field.doc.to_str()
+    let doc = b.field.doc.text()
     let sel = b.field.selected
-    let rows = file_rows(doc, file_width(info.w))
-    let index = line_for(rows.view_of(), sel.caret)
-    let top = buffer_top(b, rows.len(), index, buffer_lines(info.h))
+    let caret = editor_selection(b.field).caret
+    let width = file_width(info.w)
+    let fresh = if b.field.wrap_width == width && !b.field.wrapped.is_empty() {
+        Vec.new<LineRange>()
+    } else { file_rows(editor_display(b.field), width) }
+    let rows = if fresh.is_empty() { b.field.wrapped.view_of() } else { fresh.view_of() }
+    let index = line_for(rows, caret)
+    let top = buffer_top(b, rows, index, buffer_lines(info.h))
     if index < top || index >= top + buffer_lines(info.h) { return ui.ImeCursor.inactive() }
-    let x = PAGE_PAD + BUFFER_INSET + window.measure_text(code_text(doc[rows[index].start..sel.caret].clone()), 14.0, ui.FACE_MONO, "")
+    let font = editor_font()
+    let x = PAGE_PAD + BUFFER_INSET + (draft_x(b.field, rows[index], caret) ??
+        window.measure_text(code_text(editor_display(b.field)[rows[index].start..caret].clone()), font.size_pt, font.face, ""))
     let y = BUFFER_TOP + BUFFER_INSET + (index - top).to_f32() * EDITOR_LINE
     let bytes = std.bytes.of_str(doc)
     ui.ImeCursor.at(ui.Rect.new(x, y, 1.5, EDITOR_LINE),

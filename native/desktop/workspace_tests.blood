@@ -226,7 +226,7 @@ test "the exact service diff drives both file history and approval, preserving o
     assert view.rows[0].tone == "path" && view.rows[1].tone == "path" && view.rows[2].tone == "hunk"
     assert view.rows[3].tone == "remove"
     let last = view.rows[view.rows.len() - 1]
-    assert last.tone == "add" && last.text == "+ 200 │ 新增一行" && last.number == 0
+    assert last.tone == "add" && view.display[last.at..last.end] == "+ 200 │ 新增一行" && last.number == 0
     assert patch.contains("省略")
     for tool in ["edit", "write", "undo"] {
         let call = agent.Call { id: "change", name: tool.clone(), seal: "bound", arguments: "{}", preview: patch.clone() }

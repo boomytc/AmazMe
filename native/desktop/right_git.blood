@@ -1,0 +1,174 @@
+namespace desktop
+
+priv const GIT_PANE_PAD: f32 = 8.0
+priv const GIT_PANE_HEAD: f32 = 57.0
+
+// This list keeps a fractional row offset so changing the window height
+// preserves the first record while fitting whole rows at either end.
+priv fn git_pane_size(height: f32) -> (f32, u64) {
+    let room = std.f32.max(46.0, height - NAV_BAR_HEIGHT - 1.0 - 2.0 * GIT_PANE_PAD - GIT_PANE_HEAD)
+    (room, (room / 46.0).round().to_u64())
+}
+
+priv fn git_pane_id() -> ui.Id { ui.key("root").child("right-pane").child("right-body:changes") }
+
+// Keep focus and late actions bound to a file and layer even if a fresh
+// status response reuses the same row number.
+priv fn git_button(s: State, entry: agent.Inspection) -> str {
+    "open:${s.book.session}:${entry.status}:${entry.path}"
+}
+
+priv fn git_target(s: State, i: u64) -> ui.Id {
+    git_pane_id().child("git-changes-card").child("gf:$i").child(git_button(s, s.controls.right_git_entries[i]))
+}
+
+priv fn git_step(s: State, index: u64) -> Msg {
+    side_msg(.GitRow { index, target: git_target(s, index) })
+}
+
+priv fn focus_git_row(mut s: State, index: u64, mut cmds: ui.Cmds<Msg>) {
+    let (_, rows) = git_pane_size(s.conversation.viewport_h)
+    let top = (index + 1).saturating_sub(rows).to_f32()
+    s.side_search.offset = std.f32.max(top, std.f32.min(index.to_f32(), s.side_search.offset))
+    s.focus_on_open = false
+    cmds.focus(git_target(s, index))
+}
+
+priv fn side_input(mut s: State, action: SideAction, mut cmds: ui.Cmds<Msg>) {
+    let changes = s.book.right_pane == "changes" && right_pane_shown(s, s.conversation.viewport) &&
+        !showing_task(s) && !composing(s.note)
+    if action is .GitRow { index, target, open } {
+        if !changes || blocked(s) || s.controls.right_git_pending || !s.side_search.preview.op.is_empty() ||
+            index >= s.controls.right_git_entries.len() || target != git_target(s, index) { return }
+        if !open { focus_git_row(mut s, index, mut cmds); return }
+        let item = s.controls.right_git_entries[index].clone()
+        let offset = s.side_search.offset
+        inspect_action(mut s, .GitEntry { session: s.book.session.clone(), path: item.path.clone(), status: item.status.clone() }, mut cmds)
+        if s.book.right_pane == "changes" && !item.path.is_empty() && s.side_search.preview.path == item.path {
+            s.side_search.offset = offset
+            s.focus_on_open = false
+            cmds.focus(ui.key("root").child("right-pane").child("file-tools").child("back"))
+        }
+        return
+    }
+    if changes && action is .Scroll { offset } && s.side_search.preview.op.is_empty() {
+        s.side_search.offset = offset
+        return
+    }
+    if changes && action is .Back && !s.side_search.preview.op.is_empty() {
+        let path = s.side_search.preview.path.clone()
+        s.side_search = SideSearch { offset: s.side_search.offset }
+        if !s.controls.right_git_pending && !blocked(s) {
+            for i in 0..s.controls.right_git_entries.len() {
+                if s.controls.right_git_entries[i].path == path { focus_git_row(mut s, i, mut cmds); break }
+            }
+        }
+        return
+    }
+    let launcher = s.book.right_pane == "new" && action is .Accept | .Choose { .. }
+    side_action(mut s, action)
+    if launcher && s.book.right_pane == "changes" && !s.book.session.is_empty() && !blocked(s) {
+        s.focus_on_open = false
+        cmds.focus(git_pane_id().child("git-head").child("actions").child("refresh-git"))
+    }
+}
+
+priv fn git_pane_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, i: u64, page: u64, pitch: f32) {
+    let entry = s.controls.right_git_entries[i]
+    let key = git_button(s, entry)
+    let layers = git_layers(entry.status)
+    let state = git_state(entry.status, layers)
+    let label = git_entry_label(entry.path, layers)
+    let folder = entry.path.ends_with("/")
+    let path = if folder { entry.path[0..entry.path.len()-1].clone() } else { entry.path.clone() }
+    v.col("gf:$i", ui.Box { h: .Fixed { pt: pitch }, pad: ui.Insets.all(3.0) }) { mut v =>
+        let owner = v.scope_id().child(key)
+        let style = v.style(ui.Style { radius: row_radius(s), hover_bg: .Some(glass_hover_bg(t)),
+            pressed_bg: .Some(glass_pressed_bg(t)), focus_for: owner })
+        v.row(key, ui.Box { h: .Fill, gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0), style }) { mut v =>
+            if folder { icons.icon(mut v, "folder", .Folder, 15.0, t.muted) }
+            file_request_path(mut v, t, s.book.folder, path, RIGHT_SIDEBAR_WIDTH - (if folder { 131.0 } else { 108.0 }), false)
+            let plain = entry.status == " M" || entry.status == "M "
+            let caption = if plain { if layers.staged { "已暂存" } else { "未暂存" } } else { state.clone() }
+            let ink = if plain { if layers.staged { t.accent } else { t.muted } }
+                else if layers.conflict { t.danger } else { git_status_ink(entry.status, t) }
+            v.text_box("st", caption, .Hug, .Hug, v.style(ui.Style {
+                font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM },
+                color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+            }))
+            v.decorative()
+        }
+        if !blocked(s) {
+            let last = s.controls.right_git_entries.len() - 1
+            v.on_click(side_msg(.GitRow { index: i, target: owner, open: true }))
+            v.on_key(.Up, ui.Mods {}, git_step(s, i.saturating_sub(1)))
+            v.on_key(.Down, ui.Mods {}, git_step(s, std.num.min(i + 1, last)))
+            v.on_key(.PageUp, ui.Mods {}, git_step(s, i.saturating_sub(page)))
+            v.on_key(.PageDown, ui.Mods {}, git_step(s, std.num.min(i + page, last)))
+            v.on_key(.Home, ui.Mods {}, git_step(s, 0))
+            v.on_key(.End, ui.Mods {}, git_step(s, last))
+        }
+        v.describe_label(label)
+        v.describe(if blocked(s) { ui.DISABLED } else { 0u8 }, state)
+        hint_for(mut v, "$label\n$state · ${entry.status}", t, key)
+    }
+}
+
+priv fn right_changes_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    v.col("right-body:changes", ui.Box { h: .Fill, pad: ui.Insets.all(GIT_PANE_PAD) }) { mut v =>
+        if s.book.session.is_empty() {
+            if s.book.folder.is_empty() { line(mut v, "empty", "选择工作区后可查看变更", t.muted, 13.0, false) }
+            else {
+                icon_pill(mut v, "open-git", .Diff, "查看 Git 变更", t, bloodlineui.Action { disabled: blocked(s) },
+                    browse(.Open { tab: "git_status" }))
+            }
+            return
+        }
+        let count = s.controls.right_git_entries.len()
+        let loading = s.controls.right_git_pending
+        let ready = !loading && count > 0
+        v.col("git-head", ui.Box { h: .Fixed { pt: GIT_PANE_HEAD }, gap: 5.0, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+            v.row("actions", ui.Box { h: .Fixed { pt: 26.0 }, align: .Center, gap: 4.0 }) { mut v =>
+                line(mut v, "title", if ready { "Git 变更 · $count" } else { "Git 变更" }, t.text, 13.5, true)
+                icon_button(mut v, "refresh-git", .Refresh, "刷新 Git 状态", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) }, control(.RefreshRightGit))
+                if ready && !blocked(s) { v.on_key(.Down, ui.Mods {}, git_step(s, 0)) }
+                icon_button(mut v, "open-history", .History, "变更历史", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || s.book.folder.is_empty() },
+                    browse(.Open { tab: "changes" }))
+                icon_button(mut v, "open-git", .Expand, "打开完整 Git 视图", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) }, browse(.Open { tab: "git_status" }))
+            }
+            if ready && !s.controls.right_git_summary.is_empty() {
+                let summary = s.controls.right_git_summary.replace("  ·  ", " · ")
+                let shown = nav_label(mut v, summary, RIGHT_SIDEBAR_WIDTH - 32.0, ui.Font { size_pt: 12.0 })
+                line(mut v, "summary", shown, t.muted, 12.0, false)
+                if shown != summary { hint_for(mut v, summary, t, "summary") }
+            }
+        }
+        if !ready {
+            v.scroll("git-changes-card", ui.Box { h: .Fill, pad: ui.Insets.all(8.0) }) { mut v =>
+                if loading { body_text(mut v, "loading", "读取中…", t) }
+                else if !s.controls.right_git_error.is_empty() { body_text(mut v, "failure", s.controls.right_git_error, t) }
+                else if !s.controls.right_git_summary.is_empty() { body_text(mut v, "partial", "仅收到部分结果，暂无可显示的变更", t) }
+                else { body_text(mut v, "empty", "暂无未提交变更", t) }
+            }
+            return
+        }
+        let (room, rows) = git_pane_size(v.height())
+        let pitch = room / rows.to_f32()
+        let page = std.num.max(1u64, rows - 1)
+        let limit = count.saturating_sub(rows).to_f32()
+        let offset = std.f32.min(s.side_search.offset, limit)
+        let at = visible_rows(count, offset * pitch, pitch, room)
+        v.list("git-changes-card", ui.Box { h: .Fill }, at) { mut v =>
+            for i in at.first..at.end { git_pane_row(s, mut v, t, i, page, pitch) }
+        }
+        v.on_input { move ev =>
+            if ev.kind is .Wheel { dy, .. } {
+                return .Send(side_msg(.Scroll { offset: std.f32.max(0.0, std.f32.min(limit, offset + dy / pitch)) }))
+            }
+            .Pass
+        }
+    }
+}

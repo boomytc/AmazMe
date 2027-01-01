@@ -110,7 +110,7 @@ priv fn checkpoint_content(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, 
             }
         } else {
             v.list("diff", ui.Box { h: .Fill, style: v.style(ui.Style { radius: 7.0, bg: .Some(bloodlineui.color(t.page)) }) }, at) { mut v =>
-                for i in at.first..at.end { source_row(mut v, t, diff.rows[i], i, false, true, checkpoint_columns()) }
+                for i in at.first..at.end { source_row(mut v, t, diff, i, false, true, checkpoint_columns()) }
             }
             checkpoint_wheel(mut v, ticket, offset, limit)
         }
