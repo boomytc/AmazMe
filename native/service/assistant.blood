@@ -684,10 +684,8 @@ priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Re
     let plugins_exists = std.sys.Fs.exists(plugins_dir) catch { std.sys.IoError { .. } => false }
     let pi_packages_dir = "${a.home}/pi-packages"
     let pi_packages_exists = std.sys.Fs.exists(pi_packages_dir) catch { std.sys.IoError { .. } => false }
-    let raw_ext_prefs = agentdb.load_prefs_json(mut a.db, "extensions")?
-    let ext_prefs = std.json.decode<providers.ExtensionPrefs>(raw_ext_prefs) catch {
-        std.json.Bad { .. } => providers.ExtensionPrefs {}
-    }
+    let saved = saved_extension_prefs(mut a)?
+    let ext_prefs = saved ?? providers.ExtensionPrefs {}
 
     // Build unified registry: built-in modules + all 50 built-in providers + installed native plugins + Pi packages + trusted project native plugins.
     let reg = providers.builtin_plugin_registry()
@@ -717,6 +715,15 @@ priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Re
     // Append local MCP servers from instance mcp.json.
     let extra = Vec.new<providers.ExtensionManifest>()
     let servers = mcp.names(a.home)
+    for name in ["mcp_list", "mcp_call"] {
+        let reason = mcp_collision(a, req.session, name)
+        if !reason.is_empty() {
+            extra.push(providers.ExtensionManifest {
+                id: "mcp:conflict:$name", name: name.clone(), source: "mcp", category: "tools"
+                extension_points: ["mcp"], enabled: false, toggleable: false, healthy: false, error: move reason
+            })
+        }
+    }
     if mcp_exists && servers.is_empty() {
         extra.push(providers.ExtensionManifest {
             id: "mcp.config", name: "mcp.json", source: "mcp", category: "tools"
@@ -731,7 +738,8 @@ priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Re
             extra.push(providers.ExtensionManifest {
                 id: move mid, name: name.clone(), source: "mcp", category: "tools"
                 summary: "本地 MCP 服务器 · mcp.json", extension_points: ["tools", "mcp"]
-                toggleable: true, enabled: true, healthy: true, origin_path: mcp_path.clone()
+                toggleable: saved.is_some(), enabled: saved.is_some(), healthy: saved.is_some()
+                error: if saved.is_none() { MCP_PREFS_ERROR } else { "" }, origin_path: mcp_path.clone()
             })
         }
     }
@@ -1081,6 +1089,7 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
             let _ = a.plugins.session_pi_exts_fp.remove(effective_req.session)
             let _ = a.plugins.session_active_tools.remove(effective_req.session)
         } else if effective_req.op == "set_prefs" && effective_req.expected == "extensions" {
+            revoke_unsent_mcp(mut a)?
             // Stop any disabled plugins immediately and reload amazme.pi-compat whenever any Pi package
             // or amazme.pi-compat itself is toggled so built-in overrides & provider caches clear cleanly!
             let ext_prefs = std.json.decode<providers.ExtensionPrefs>(effective_req.text) catch { std.json.Bad { .. } => providers.ExtensionPrefs {} }
@@ -1282,7 +1291,6 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
                 return
             }
         } else {
-            let names = if w.root == agent.CHAT_ONLY { [] } else { mcp.names(a.home) }
             let .Some(norm) = prompt.normalize(w, if w.root == agent.CHAT_ONLY { "" } else { project.instructions(w) }) else {
                 let _ = agentdb.complete(mut a.db, w, local_failure("当前对话无法构成有效请求，请压缩后重试。"), wall())?
                 return
@@ -1304,7 +1312,7 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
                     return
                 }
             }
-            tools = if w.root == agent.CHAT_ONLY { [] } else { effective_tools_for_session(a, w, names.view_of()) }
+            tools = model_tools(mut a, w)?
             if referenced {
                 let route = reference_route_error(a, w.session, contract, spec)
                 let reason = if !route.is_empty() { route }
@@ -1402,6 +1410,7 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
     // (avoiding double firing across prepare -> tool AND allowing ctx.ui.confirm dialogs!)
     let call0 = w.call.clone()
     if (w.kind == "prepare" || w.kind == "tool") && call0 is .Some(c0) {
+        if reject_mcp(mut a, w, c0, ToolCallEvaluation {})? { return }
         let tc_key = "${w.session}:${c0.id}"
         let already_evaluated = w.kind == "tool" && a.plugins.evaluated_tool_calls.remove(tc_key)
         if !already_evaluated {
@@ -1409,7 +1418,7 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
                 return
             }
         }
-        continue_tool_work_after_eval(mut a, w, c0, ToolCallEvaluation {})?
+        continue_tool_work_after_eval(mut a, w, c0, ToolCallEvaluation {}, true)?
         return
     }
     continue_tool_work_after_eval(mut a, w, agent.Call {}, ToolCallEvaluation {})?
@@ -1449,7 +1458,7 @@ priv fn record_after_tree_checkpoint(mut a: Assistant, w: agent.Work, before_tre
     }
 }
 
-priv fn continue_tool_work_after_eval(mut a: Assistant, move w: agent.Work, c0: agent.Call, eval: ToolCallEvaluation)
+priv fn continue_tool_work_after_eval(mut a: Assistant, move w: agent.Work, c0: agent.Call, eval: ToolCallEvaluation, mcp_checked: bool = false)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error }
 {
     let plugin_auto_approve = false
@@ -1469,6 +1478,7 @@ priv fn continue_tool_work_after_eval(mut a: Assistant, move w: agent.Work, c0: 
             a.check = true
             return
         }
+        if reject_mcp(mut a, w, c0, eval, mcp_checked)? { return }
         if eval.rewritten {
             let updated_call = c0.clone()
             updated_call.arguments = eval.rewritten_args.clone()

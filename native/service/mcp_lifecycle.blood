@@ -1,0 +1,101 @@
+namespace service
+
+priv const MCP_PREFS_ERROR: str = "无法读取扩展设置，请在「扩展与技能」中刷新后重试。"
+
+priv fn local_mcp(name: str) -> bool { name == "mcp_list" || name == "mcp_call" }
+
+priv fn mcp_collision(a: Assistant, session: str, name: str) -> str {
+    if find_plugin_tool_owner(a, session, name) is .Some(owner) {
+        return "本机 MCP 工具 $name 与扩展 ${owner.plugin_id} 同名。请停用冲突扩展后重试。"
+    }
+    ""
+}
+
+priv fn saved_extension_prefs(mut a: Assistant) -> Option<providers.ExtensionPrefs>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let raw = agentdb.load_prefs_json(mut a.db, "extensions")?
+    let prefs: Option<providers.ExtensionPrefs> = try std.json.decode<providers.ExtensionPrefs>(raw)
+    move prefs
+}
+
+priv fn model_tools(mut a: Assistant, w: agent.Work) -> Vec<providers.ToolSpec>
+    needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error } {
+    if w.root == agent.CHAT_ONLY { return [] }
+    let names = Vec.new<str>()
+    if !w.readonly && !w.review {
+        let aliases = mcp.names(a.home)
+        if !aliases.is_empty() && saved_extension_prefs(mut a)? is .Some(prefs) {
+            for alias in aliases {
+                if providers.is_extension_enabled(prefs, "mcp.$alias") { names.push(alias.clone()) }
+            }
+        }
+    }
+    let tools = effective_tools_for_session(a, w, names.view_of())
+    // A native approval names one program. Hide both owners of an ambiguous tool.
+    tools.retain(|t: providers.ToolSpec| -> bool {
+        !local_mcp(t.name) || mcp_collision(a, w.session, t.name).is_empty()
+    })
+    move tools
+}
+
+priv fn mcp_refusal(mut a: Assistant, w: agent.Work, original: agent.Call, eval: ToolCallEvaluation, checked: bool) -> str
+    needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error } {
+    let conflict = mcp_collision(a, w.session, original.name)
+    if !conflict.is_empty() { return move conflict }
+    if checked && !eval.rewritten { return "" }
+    if w.readonly || w.review || w.root == agent.CHAT_ONLY { return "当前会话不能调用本机 MCP 服务。" }
+    let .Some(server) = mcp.requested_server(original) else { return "MCP 请求参数无效。" }
+    let target = if eval.rewritten {
+        let updated = agent.Call { name: original.name.clone(), arguments: eval.rewritten_args.clone() }
+        let .Some(name) = mcp.requested_server(updated) else { return "改写后的 MCP 请求参数无效。" }
+        name.clone()
+    } else { server.clone() }
+    let .Some(prefs) = saved_extension_prefs(mut a)? else { return MCP_PREFS_ERROR }
+    for alias in [server.clone(), target.clone()] {
+        if !providers.is_extension_enabled(prefs, "mcp.$alias") {
+            return "本机 MCP 服务「$alias」已停用，请在扩展与技能中重新启用。"
+        }
+    }
+    let names = mcp.names(a.home)
+    if !names.contains(server) || !names.contains(target) { return "本机 MCP 服务未配置或配置已失效，请检查 mcp.json。" }
+    ""
+}
+
+// The service is the sole writer. A synchronous handoff can keep its check,
+// but any suspended hook must revalidate both aliases before it resumes.
+priv fn reject_mcp(mut a: Assistant, w: agent.Work, original: agent.Call, eval: ToolCallEvaluation, checked: bool = false) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
+    if !local_mcp(original.name) { return false }
+    let reason = mcp_refusal(mut a, w, original, eval, checked)?
+    if reason.is_empty() { return false }
+    stop_local_mcp(mut a, w, original, reason)?
+    true
+}
+
+priv fn stop_local_mcp(mut a: Assistant, w: agent.Work, call: agent.Call, reason: str)
+    needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let _ = a.plugins.evaluated_tool_calls.remove("${w.session}:${call.id}")
+    let _ = agentdb.complete(mut a.db, w, local_failure(reason), wall())?
+    a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })
+    a.wake = true
+    a.check = true
+}
+
+// A plugin evaluation may have spawned an executor after the last poll.
+// The executor waits for a complete request and EOF. Never abort a delivered
+// operation, even if its result has not yet reached the service.
+priv fn revoke_unsent_mcp(mut a: Assistant)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc } fails { bsqlite.Error } {
+    let i = 0u64
+    while i < a.steps.len() {
+        if a.steps[i].sending.len() == 0 { i += 1; continue }
+        let .Some(call) = a.steps[i].work.call.clone() else { i += 1; continue }
+        if !local_mcp(call.name) { i += 1; continue }
+        let w = a.steps[i].work.clone()
+        let error = mcp_refusal(mut a, w, call, ToolCallEvaluation {}, false)?
+        if error.is_empty() { i += 1; continue }
+        let undelivered = a.steps.swap_remove(i) catch { std.NotFound {} => fail .Usage }
+        dispose_step(move undelivered)
+        stop_local_mcp(mut a, w, call, error)?
+    }
+}

@@ -108,6 +108,13 @@ priv fn request(c: agent.Call) -> Request fails { std.json.Bad, Failure } {
     Request { server, name, arguments: raw(args)? }
 }
 
+/// Use the same exact server identity and duplicate-key checks as invoke.
+pub fn requested_server(call: agent.Call) -> Option<str> {
+    let parsed: Option<Request> = try request(call)
+    let .Some(target) = move parsed else { return .None }
+    .Some(move target.server)
+}
+
 priv fn servers(text: str) -> Vec<Server> fails { std.json.Bad, Failure } {
     let doc = object(text)?
     fields(doc, ["mcpServers"])?

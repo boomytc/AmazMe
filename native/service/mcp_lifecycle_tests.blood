@@ -1,0 +1,223 @@
+namespace service
+
+priv fn mcp_fixture_file(path: str, content: str, mode: u32)
+    needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    std.sys.write_text(path, content)?
+    let fd = std.os.open(path, std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow(), 0)?
+    defer std.os.close_quiet(move fd)
+    std.os.fchmod(fd.borrow().raw_fd(), mode)?
+}
+
+// A private stand-in counts executor launches. It never runs an MCP server.
+priv fn mcp_demo(base: str) -> Assistant
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { std.sys.IoError, std.os.Errno, bsqlite.Error } {
+    let home = "$base/private"
+    let repo = "$base/project"
+    std.os.mkdir(home, 0o700)?
+    std.os.mkdir(repo, 0o700)?
+    mcp_fixture_file("$home/mcp.json", """
+        {"mcpServers":{"docs":{"command":"/fixture/unused"},"Docs":{"command":"/fixture/unused"}}}
+        """, 0o600)?
+    mcp_fixture_file("$home/executor", """
+        #!/bin/sh
+        IFS= read -r packet || exit 2
+        printf x >> received
+        case "$$packet" in
+          *'"kind":"prepare"'*) echo '{"preview":"MCP","seal":"fixture"}' ;;
+          *'"kind":"tool"'*) printf ' '; /bin/sleep 0.1; echo '{"text":"finished"}' ;;
+          *) exit 3 ;;
+        esac
+        """, 0o700)?
+    let a = Assistant {
+        home: home.clone(), bin: home.clone(), db: agentdb.open("$home/test.db")?
+        plugins: new_plugin_manager(home), steps: Vec.new<Attempt>()
+    }
+    errdefer close_assistant(move a)
+    let root = project.authorize(repo, home)
+    let setup = agent.Request { op: "create", id: "setup", session: "s", folder: repo.clone() }
+    assert root != "invalid" && agentdb.request(mut a.db, setup, wall(), root)?.status == "ok"
+    move a
+}
+
+priv fn mcp_queue(mut a: Assistant, name: str)
+    needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let send = agent.Request { op: "send", id: "turn", session: "s", text: "fixture" }
+    assert agentdb.request(mut a.db, send, wall())?.status == "ok"
+    let .Some(w) = agentdb.claim(mut a.db, wall(), true)? else { assert false; return }
+    assert w.kind == "model"
+    let args = if name == "mcp_list" { "{\"server\":\"docs\"}" }
+        else { "{\"server\":\"docs\",\"name\":\"lookup\",\"arguments\":{}}" }
+    let result = agent.Result { usage_known: true, calls: [agent.Call { name: name.clone(), id: "one", arguments: args }] }
+    assert agentdb.complete(mut a.db, w, result, wall())?
+}
+
+priv fn mcp_poll(mut a: Assistant)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
+    for _ in 0..400 {
+        if a.steps.is_empty() { return }
+        poll_steps(mut a)?
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    assert a.steps.is_empty()
+}
+
+// The mock emits a space as soon as it has received the entire command.
+// Keep it in the result reader as valid leading JSON whitespace.
+priv fn mcp_delivered(mut step: Attempt) fails { std.sys.IoError } {
+    assert step.sending.len() == 0
+    if step.stream.len() == 0 && step.result.is_none() {
+        assert step.child.read_stdout_within(mut step.stream, 2_000_000_000)? > 0
+    }
+}
+
+priv fn mcp_disable_docs(mut a: Assistant)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, command.RewindMetadata } fails { bsqlite.Error } {
+    let prefs = providers.ExtensionPrefs { disabled_ids: ["mcp.docs"] }
+    let save = agent.Request { op: "set_prefs", expected: "extensions", id: "disable", text: std.json.encode(prefs) }
+    assert command(mut a, save)?.status == "ok"
+}
+
+test "MCP lifecycle stops old approved calls and new preparations before spawning but keeps started tools" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, command.RewindMetadata } {
+        for name in ["mcp_list", "mcp_call"] {
+            for stage in ["preparation", "waiting", "approved", "started", "pipe"] {
+                std.test.with_temp_dir("mcp-local") { base =>
+                    let a = mcp_demo(base)?
+                    defer close_assistant(move a)
+                    mcp_queue(mut a, name)?
+                    let path = "${a.home}/received"
+                    if stage != "preparation" {
+                        dispatch(mut a)?
+                        mcp_poll(mut a)?
+                        assert std.sys.Fs.read_text(path)? == "x"
+                        let preview = agentdb.request(mut a.db, agent.Request { op: "show", session: "s" }, wall())?
+                        let .Some(c) = preview.view else { assert false; return }
+                        let .Some(p) = c.pending else { assert false; return }
+                        let approval = agent.Request { op: "approve", id: "accept", session: "s", expected: c.run.clone(),
+                            call: p.id.clone(), seal: p.seal.clone() }
+                        if stage == "waiting" { mcp_disable_docs(mut a)? }
+                        assert command(mut a, approval)?.status == "ok"
+                        if stage == "pipe" || stage == "started" {
+                            dispatch(mut a)?
+                            assert a.steps.len() == 1 && a.steps[0].sent == 0
+                        }
+                        if stage == "started" {
+                            poll_steps(mut a)?
+                            assert a.steps.len() == 1
+                            mcp_delivered(mut a.steps[0])?
+                            assert std.sys.Fs.read_text(path)? == "xx"
+                        }
+                    }
+                    if stage != "waiting" { mcp_disable_docs(mut a)? }
+                    if stage != "started" && stage != "pipe" { dispatch(mut a)? }
+                    mcp_poll(mut a)?
+                    let show = agentdb.request(mut a.db, agent.Request { op: "show", session: "s" }, wall())?
+                    if stage == "preparation" { assert !std.sys.Fs.exists(path)? }
+                    else { assert std.sys.Fs.read_text(path)? == (if stage == "started" { "xx" } else { "x" }) }
+                    assert show.messages.len() == 3 && show.messages[2].role == "tool"
+                    if stage == "started" { assert show.messages[2].text == "finished" }
+                    else { assert show.messages[2].text.contains("停用") }
+                }?
+            }
+        }
+    }
+}
+
+priv fn mcp_model_body(mut a: Assistant, w: agent.Work) -> str
+    needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error } {
+    let tools = model_tools(mut a, w)?
+    providers.encode_request(providers.RequestOptions {
+        model: providers.ModelSpec { id: "test", provider: "local", protocol: "openai_compat", api: "openai-completions" }
+        tools
+    }).body
+}
+
+test "MCP lifecycle projects exact aliases into the registry and model payload, with safe legacy defaults" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, command.RewindMetadata } {
+        std.test.with_temp_dir("mcp-list") { base =>
+            let a = mcp_demo(base)?
+            defer close_assistant(move a)
+            let w = agent.Work { session: "s", root: "project" }
+            let list = agent.Request { op: "extensions_list", session: "s" }
+            let first = mcp_model_body(mut a, w)?
+            assert first.contains("\"mcp_list\"") && first.contains("\"mcp_call\"") && first.contains("[\"docs\",\"Docs\"]")
+            mcp_disable_docs(mut a)?
+            let filtered = mcp_model_body(mut a, w)?
+            assert !filtered.contains("\"docs\"") && filtered.contains("[\"Docs\"]")
+            let snapshot = std.json.decode<providers.ExtensionRegistrySnapshot>(command(mut a, list)?.content)?
+            let rows = 0u64
+            for entry in snapshot.entries {
+                if entry.source != "mcp" { continue }
+                assert entry.healthy && entry.toggleable && entry.enabled == (entry.id == "mcp.Docs")
+                rows += 1
+            }
+            assert rows == 2
+            for raw in ["{\"disabled_ids\":[\"mcp.docs\",\"mcp.Docs\"]}", "{"] {
+                assert agentdb.save_prefs_json(mut a.db, "extensions", raw, wall())?
+                let empty = mcp_model_body(mut a, w)?
+                assert !empty.contains("mcp_call") && !empty.contains("mcp_list") && empty.contains("\"read\"")
+            }
+            assert agentdb.save_prefs_json(mut a.db, "extensions", "{\"enabled_ids\":[]}", wall())?
+            assert mcp_model_body(mut a, w)? == first
+            assert !mcp_model_body(mut a, agent.Work { readonly: true, ..w.clone() })?.contains("mcp_call")
+            assert !mcp_model_body(mut a, agent.Work { review: true, ..w.clone() })?.contains("mcp_call")
+            assert model_tools(mut a, agent.Work { root: agent.CHAT_ONLY })?.is_empty()
+            std.sys.Fs.remove("${a.home}/mcp.json")?
+            assert !mcp_model_body(mut a, w)?.contains("mcp_list") && a.steps.is_empty()
+        }?
+    }
+}
+
+test "MCP lifecycle rejects a suspended hook rewriting either side of a disabled target" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, command.RewindMetadata } {
+        for original in [true, false] {
+            std.test.with_temp_dir("mcp-hook") { base =>
+                let a = mcp_demo(base)?
+                defer close_assistant(move a)
+                mcp_queue(mut a, "mcp_list")?
+                let .Some(w) = agentdb.claim(mut a.db, wall(), true)? else { assert false; return }
+                let .Some(call) = w.call.clone() else { assert false; return }
+                assert w.kind == "prepare"
+                if original { mcp_disable_docs(mut a)? }
+                else { assert agentdb.save_prefs_json(mut a.db, "extensions", "{\"disabled_ids\":[\"mcp.Docs\"]}", wall())? }
+                let eval = ToolCallEvaluation { rewritten: true, rewritten_args: "{\"server\":\"Docs\"}", auto_approved: true }
+                let _ = a.plugins.evaluated_tool_calls.insert("s:one")
+                continue_tool_work_after_eval(mut a, w, call, eval)?
+                assert a.steps.is_empty() && a.plugins.evaluated_tool_calls.is_empty()
+                let r = agentdb.request(mut a.db, agent.Request { op: "show", session: "s" }, wall())?
+                assert r.messages.len() == 3 && r.messages[2].text.contains("停用")
+            }?
+        }
+    }
+}
+
+test "MCP lifecycle does not route native approval through a new same-name owner" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc } {
+        std.test.with_temp_dir("mcp-owner") { base =>
+            let a = mcp_demo(base)?
+            defer close_assistant(move a)
+            mcp_queue(mut a, "mcp_call")?
+            dispatch(mut a)?
+            mcp_poll(mut a)?
+            let show = agentdb.request(mut a.db, agent.Request { op: "show", session: "s" }, wall())?
+            let .Some(c) = show.view else { assert false; return }
+            let .Some(p) = c.pending else { assert false; return }
+            let approval = agent.Request { op: "approve", id: "accept", session: "s", expected: c.run.clone(),
+                call: p.id.clone(), seal: p.seal.clone() }
+            assert agentdb.request(mut a.db, approval, wall())?.status == "ok"
+            a.plugins.session_tools.insert("s", [
+                PluginToolBinding { plugin_id: "fixture", spec: plugins.ToolSpec { name: "mcp_call", overridesBuiltin: true } },
+                PluginToolBinding { plugin_id: "fixture", spec: plugins.ToolSpec { name: "read", description: "custom reader" } }
+            ])
+            let body = mcp_model_body(mut a, agent.Work { session: "s", root: "project" })?
+            assert body.contains("custom reader") && body.contains("mcp_list") && !body.contains("mcp_call")
+            let snapshot = handle_extensions_list(mut a, agent.Request { op: "extensions_list", session: "s" })?
+            assert snapshot.content.contains("mcp_call") && snapshot.content.contains("同名")
+            dispatch(mut a)?
+            assert a.steps.is_empty() && a.plugins.active_plugin_tools.is_empty()
+            let after = agentdb.request(mut a.db, agent.Request { op: "show", session: "s" }, wall())?
+            assert after.messages.len() == 3 && after.messages[2].text.contains("同名")
+            assert std.sys.Fs.read_text("${a.home}/received")? == "x"
+        }?
+    }
+}

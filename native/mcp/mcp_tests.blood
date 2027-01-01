@@ -113,3 +113,20 @@ test "approval binds profile, executable identity and the exact command argument
     c.arguments.push(" ")
     assert original != signature(w, c, cmd, "profile", "configuration", "binary")
 }
+
+test "MCP request lookup reuses the executor parser including nested and escaped duplicate fields" {
+    let list = agent.Call { name: "mcp_list", arguments: "{\"server\":\"Docs\"}" }
+    assert requested_server(list) == .Some("Docs")
+    assert requested_server(agent.Call { name: "mcp_list", arguments: "{\"server\":\"\\u0064ocs\"}" }) == .Some("docs")
+    for bad in [
+        "{\"server\":\"Docs\",\"server\":\"docs\"}",
+        "{\"server\":\"Docs\",\"\\u0073erver\":\"docs\"}",
+        "{\"server\":\"docs\"}{}",
+        "{\"server\":\"bad name\"}"
+    ] {
+        assert requested_server(agent.Call { name: "mcp_list", arguments: bad.clone() }).is_none()
+    }
+    assert requested_server(agent.Call {
+        name: "mcp_call", arguments: "{\"server\":\"docs\",\"name\":\"find\",\"arguments\":{\"k\":1,\"k\":2}}"
+    }).is_none()
+}
