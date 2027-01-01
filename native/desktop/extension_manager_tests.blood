@@ -38,7 +38,7 @@ test "extension filters count query matches across sources and expose faults and
     act(mut s, control(.SearchExtensions { query: "Review" }))
     act(mut s, control(.FilterExtSource { source: "skill" }))
     let found = extension_results(s.ext_manager)
-    assert found.counts[0] == 3 && found.counts[6] == 1 && found.issues == 1
+    assert found.counts[0].matches == 3 && found.counts[6].matches == 1 && found.issues == 1
     assert found.rows.len() == 1 && found.rows[0] == 1
     act(mut s, control(.ToggleExtErrors))
     assert extension_results(s.ext_manager).rows[0] == 2
@@ -304,4 +304,50 @@ test "module descriptions distinguish features without hiding permissions or acc
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(root.child("details").child("permissions")).is_some()
     assert s.controls.pending_rpc.is_empty() && s.ext_manager.entries[0].enabled
+}
+
+test "opening the bottom catalog row reveals its details with the name and never the adjacent switch" {
+    for open in ["click", "key", "long"] {
+        let s = extension_example()
+        s.ext_manager.entries.clear()
+        for i in 0..18u64 {
+            let desc = if i == 17 && open == "long" { std.text.repeat("大段说明和权限信息", 170) } else { "校对工作区内的文档" }
+            s.ext_manager.entries.push(ExtensionEntry {
+                id: "demo.$i", name: "项目模块 $i", source: "plugin", capabilities: ["session:read"], summary: desc
+            })
+        }
+        let scene = ui.Scene.open<Msg>(8192, 600.0, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let page = ui.key("root").child("body").child("settings")
+        let list = page.child("ext-manager").child("entries-card")
+        let last = list.child("ext:17").child("info")
+        review_repaint(mut s, mut scene)
+        let view = box(scene, page)
+        scene.input(mut s, .Wheel { x: 330.0, y: 278.0, dy: 5000.0 })
+        review_repaint(mut s, mut scene)
+        let start = scene.scroll_of(page)
+        assert start > 0.0 && box(scene, last).y < view.y + view.h
+        if open == "key" {
+            scene.input(mut s, .Focus { id: last })
+            review_key(mut s, mut scene, .Right)
+        } else {
+            click(mut scene, mut s, last)
+            review_repaint(mut s, mut scene)
+        }
+        assert s.ext_manager.expanded == "demo.17" && s.controls.pending_rpc.is_empty()
+        let heading = box(scene, last)
+        let detail = box(scene, list.child("details"))
+        assert heading.y >= view.y && detail.y >= heading.y + heading.h
+        assert scene.scroll_of(page) > start
+        if open == "long" {
+            assert detail.h > view.h && heading.y <= view.y + 8.1
+        } else {
+            assert detail.y + detail.h <= view.y + view.h
+        }
+        assert scene.focused() == last
+        review_key(mut s, mut scene, .Left)
+        assert s.ext_manager.expanded.is_empty() && scene.focused() == last
+        assert s.ext_manager.entries[17].enabled && s.controls.pending_rpc.is_empty()
+    }
 }

@@ -4,6 +4,7 @@ namespace desktop
 priv struct ScrollTarget {
     viewport: ui.Id
     target: ui.Id
+    through: Option<ui.Id> = .None
     start: bool = false
     focus: bool = false
     review: Option<ReviewMove> = .None
@@ -30,10 +31,17 @@ priv fn reveal_scroll_target(mut scene: ui.Scene<Msg>, request: ScrollTarget) ->
         let offset = scene.scroll_of(request.viewport)
         return offset > 0.0 && scene.eph.scroll_by(request.viewport, -offset, range.most, scene.now_ns)
     }
-    let margin = std.f32.max(0.0, std.f32.min(8.0, (view.h - item.h) / 2.0))
+    // An expanded row is still the keyboard target. Reveal its content
+    // with it if it fits, or align the heading when the group is taller.
+    let height = item.h
+    if request.through is .Some(id) &&
+        scroll_item(scene, ScrollTarget { viewport: request.viewport, target: id }) is .Some((_, last)) {
+        height = std.f32.max(height, last.y + last.h - item.y)
+    }
+    let margin = std.f32.max(0.0, std.f32.min(8.0, (view.h - height) / 2.0))
     let top = item.y - view.y - margin
-    let bottom = item.y + item.h + margin - (view.y + view.h)
-    let dy = if top < 0.0 || item.h >= view.h { top } else if bottom > 0.0 { bottom } else { return false }
+    let bottom = item.y + height + margin - (view.y + view.h)
+    let dy = if top < 0.0 || height >= view.h { top } else if bottom > 0.0 { bottom } else { return false }
     scene.eph.scroll_by(request.viewport, dy, range.most, scene.now_ns)
 }
 

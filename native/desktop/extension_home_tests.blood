@@ -74,3 +74,72 @@ test "visiting the catalog keeps reference identities and images attached, inclu
     act(mut s, control(.ToggleExtManager))
     assert conversation_page(s) && composing(s.note)
 }
+
+test "a fresh catalog starts with installed packages or useful built-ins and searches all sources until explicitly filtered" {
+    let s = extension_example()
+    act(mut s, control(.SearchExtensions { query: "other" }))
+    act(mut s, control(.FilterExtSource { source: "mcp" }))
+    act(mut s, chat(.Panel { name: "" }))
+    act(mut s, control(.ToggleExtManager))
+    assert extension_home(s) && s.ext_manager.query.is_empty()
+    let home = extension_results(s.ext_manager, true)
+    assert home.rows == [0u64, 2u64] && home.selected == "mine"
+    assert home.counts[0].source == "mine" && home.counts[0].matches == 2 && home.counts[0].enabled == 1
+    assert home.issues == 2
+    act(mut s, control(.SearchExtensions { query: "技能" }))
+    let across = extension_results(s.ext_manager, true)
+    assert across.selected == "all" && across.rows == [1u64] && across.counts[0].present && across.counts[0].matches == 0
+    act(mut s, control(.SearchExtensions { query: "" }))
+    assert extension_results(s.ext_manager, true).selected == "mine"
+    act(mut s, control(.FilterExtSource { source: "builtin" }))
+    act(mut s, control(.SearchExtensions { query: "技能" }))
+    assert extension_results(s.ext_manager, true).rows.is_empty()
+    act(mut s, control(.SearchExtensions { query: "" }))
+    act(mut s, control(.ToggleExtErrors))
+    assert extension_results(s.ext_manager, true).rows == [2u64, 3u64]
+    act(mut s, control(.ToggleExtErrors))
+    assert extension_results(s.ext_manager, true).rows == [4u64]
+    act(mut s, control(.ToggleExtManager))
+    s.ext_manager.entries.retain(|entry: ExtensionEntry| -> bool { !installed_extension(entry) })
+    act(mut s, control(.ToggleExtManager))
+    let fresh = extension_results(s.ext_manager, true)
+    assert fresh.selected == "builtin" && fresh.rows == [2u64] && fresh.counts[0].matches == 0
+    act(mut s, chat(.Panel { name: "settings" }))
+    assert s.ext_manager.source_filter == "all"
+}
+
+test "direct filters keep their order while searching and do not activate a switch" {
+    for width in [600.0f32, 824.0f32, 1120.0f32] {
+        let s = extension_example()
+        act(mut s, chat(.Panel { name: "" }))
+        s.ext_manager.entries.push(ExtensionEntry { source: "provider", id: "provider.deepseek", name: "DeepSeek" })
+        act(mut s, control(.ToggleExtManager))
+        let scene = ui.Scene.open<Msg>(8192, width, 520.0)
+        defer scene.close()
+        let sh = ui.FakeShell {}
+        scene.prefer(.Instant)
+        let root = ui.key("root").child("body").child("settings").child("ext-manager")
+        let filters = root.child("filters")
+        let mine = filters.child("src:mine")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert sidebar_button(scene, mine, "我的插件，2 项，已启用 1 项")
+        for active in ["mine", "mcp", "skill", "provider", "builtin", "all"] {
+            click(mut scene, mut s, filters.child("src:$active"))
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            let x = box(scene, root).x
+            for key in ["src:mine", "src:builtin", "src:mcp", "src:skill", "src:provider", "src:all", "only-errors"] {
+                let slot = box(scene, filters.child(key))
+                assert slot.x >= x && slot.h >= 28.0
+                x = slot.x + slot.w
+            }
+            assert x <= box(scene, root).x + box(scene, root).w + 0.1
+            assert s.ext_manager.source_filter == active && !extension_save_pending(s)
+        }
+        click(mut scene, mut s, root.child("search-bar").child("search").child("query"))
+        scene.input(mut s, .Commit { text: "DeepSeek", composed: false })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(filters.child("src:mcp")).is_some() && scene.rect_of(filters.child("src:skill")).is_some()
+        scene.input(mut s, .Key { key: .Enter })
+        assert s.ext_manager.expanded == "provider.deepseek" && !extension_save_pending(s)
+    }
+}

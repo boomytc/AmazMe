@@ -153,6 +153,10 @@ priv fn toggle_extension_home(mut s: State) {
     chat_action(mut s, .Panel { name: "extensions" })
     if closing { return }
     s.slash = Slash {}
+    s.ext_manager.query = ""
+    s.ext_manager.expanded = ""
+    s.ext_manager.only_errors = false
+    s.ext_manager.source_filter = "auto"
     enter_settings(mut s)
     read_extension_catalog(mut s)
 }
@@ -160,6 +164,7 @@ priv fn toggle_extension_home(mut s: State) {
 priv fn ext_source_label(src: str) -> str {
     match src {
         "all" => "全部"
+        "mine" => "我的插件"
         "builtin" => "内置模块"
         "provider" => "供应商"
         "plugin" => "外部插件"
@@ -263,30 +268,62 @@ priv fn entry_matches_query(e: ExtensionEntry, terms: [str]) -> bool {
 }
 
 priv const EXTENSION_SCOPES: [str; 7] = ["all", "builtin", "provider", "plugin", "pi_package", "mcp", "skill"]
+priv const HOME_SCOPES: [str; 6] = ["mine", "builtin", "mcp", "skill", "provider", "all"]
+
+priv struct ExtensionCount {
+    source: str
+    present: bool = false
+    matches: u64 = 0
+    enabled: u64 = 0
+}
 
 priv struct ExtensionResults {
     rows: Vec<u64> = []
-    counts: [u64; 7] = [0; 7]
+    counts: Vec<ExtensionCount> = []
+    selected: str = "all"
     issues: u64 = 0
     has_issues: bool = false
 }
 
-priv fn extension_results(mgr: ExtensionManagerState) -> ExtensionResults {
+priv fn installed_extension(e: ExtensionEntry) -> bool {
+    e.source == "plugin" || e.source == "pi_package"
+}
+
+priv fn includes_extension(filter: str, e: ExtensionEntry) -> bool {
+    if filter == "mine" { installed_extension(e) } else { filter == "all" || e.source == filter }
+}
+
+// Before the first explicit filter selection, typing searches the whole
+// catalog. Clearing the query restores the default list for this visit.
+priv fn extension_results(mgr: ExtensionManagerState, direct: bool = false) -> ExtensionResults {
     let results = ExtensionResults {}
     let terms = std.text.split_whitespace(std.text.lower(mgr.query))
+    results.selected = if mgr.source_filter != "auto" { mgr.source_filter.clone() }
+        else if !terms.is_empty() { "all" }
+        else if mgr.entries.any(installed_extension) { "mine" }
+        else { "builtin" }
+    if direct {
+        for source in HOME_SCOPES { results.counts.push(ExtensionCount { source: source.clone() }) }
+    } else {
+        for source in EXTENSION_SCOPES { results.counts.push(ExtensionCount { source: source.clone() }) }
+    }
     for i in 0..mgr.entries.len() {
         let e = mgr.entries[i]
         let issue = extension_issue(e)
         if issue { results.has_issues = true }
-        if !entry_matches_query(e, terms.view_of()) { continue }
-        results.counts[0] += 1
-        for scope in 1..EXTENSION_SCOPES.len {
-            if e.source == EXTENSION_SCOPES[scope] { results.counts[scope] += 1; break }
+        let matches = entry_matches_query(e, terms.view_of())
+        for group in mut results.counts {
+            if !includes_extension(group.source, e) { continue }
+            group.present = true
+            if !matches { continue }
+            group.matches += 1
+            if !issue && e.enabled { group.enabled += 1 }
         }
+        if !matches { continue }
         if issue { results.issues += 1 }
         if mgr.only_errors {
             if !issue { continue }
-        } else if mgr.source_filter != "all" && mgr.source_filter != e.source { continue }
+        } else if !includes_extension(results.selected, e) { continue }
         results.rows.push(i)
     }
     move results
@@ -306,11 +343,24 @@ priv enum ExtensionNavigation {
     EndImport { ticket: str, target: ui.Id }
     Clear { target: ui.Id }
     Show { id: str, target: ui.Id }
-    Toggle { id: str }
+    Toggle { id: str, target: ui.Id }
     Close { target: ui.Id }
 }
 
 priv fn extension_nav(move action: ExtensionNavigation) -> Msg { .ExtensionNavigation { action: move action } }
+
+// Find the row in the live filtered list after any catalog refresh.
+priv fn extension_row_origin(mgr: ExtensionManagerState, id: str, provider: bool = false) -> Option<ui.Id> {
+    let rows = extension_results(mgr).rows
+    for i in 0..rows.len() {
+        let e = mgr.entries[rows[i]]
+        if extension_entry_id(e) == id && (!provider || provider_entry(e)) {
+            let root = ui.key("root").child("body").child("settings").child("ext-manager")
+            return .Some(root.child("entries-card").child("ext:$i"))
+        }
+    }
+    .None
+}
 
 priv fn navigate_extensions(mut s: State, action: ExtensionNavigation, mut cmds: ui.Cmds<Msg>) {
     if !in_settings(s) || settings_tab(s) != "extensions" || s.nav { return }
@@ -344,21 +394,22 @@ priv fn navigate_extensions(mut s: State, action: ExtensionNavigation, mut cmds:
             control_action(mut s, .SearchExtensions { query: "" })
             target
         }
-        .Show { id, target } => {
-            s.ext_manager.expanded = id.clone()
+        .Show { id, target } | .Toggle { id, target } => {
+            if s.ext_manager.page != .Catalog || !(extension_row_origin(s.ext_manager, id) is .Some(row) &&
+                row.child("info") == target) { return }
+            s.ext_manager.expanded = if action is .Toggle { .. } && s.ext_manager.expanded == id { "" } else { id.clone() }
             target
-        }
-        .Toggle { id } => {
-            s.ext_manager.expanded = if s.ext_manager.expanded == id { "" } else { id.clone() }
-            return
         }
         .Close { target } => {
             s.ext_manager.expanded = ""
             target
         }
     }
+    let viewport = ui.key("root").child("body").child("settings")
+    let opening = (action is .Show { .. } | .Toggle { .. }) && !s.ext_manager.expanded.is_empty()
     s.pending_reveal = .Some(ScrollTarget {
-        viewport: ui.key("root").child("body").child("settings"), target
+        viewport, target
+        through: if opening { .Some(viewport.child("ext-manager").child("entries-card").child("details")) } else { .None }
         start: action is .Page { .. } | .EndImport { .. } | .Provider { .. }
         focus: action is .Provider { .. } | .ProviderBack { .. }
     })
@@ -570,7 +621,8 @@ priv fn picompat_node_card(s: State, mgr: ExtensionManagerState, mut v: ui.View<
 }
 
 priv fn extension_scope(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, label: str,
-    count: u64, active: bool, move action: Msg, issue: bool = false) {
+    count: u64, active: bool, move action: Msg, issue: bool = false, enabled: Option<u64> = .None) {
+    let number = if enabled is .Some(n) { "$n/$count" } else { "$count" }
     let ink = if issue && count > 0 { t.warning } else if active { t.accent } else { t.text }
     v.row(key, ui.Box {
         w: .Hug, h: .Fixed { pt: 28.0 }, gap: 4.0, align: .Center, pad: ui.Insets.xy(7.0, 0.0)
@@ -584,16 +636,17 @@ priv fn extension_scope(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, lab
         v.text_box("label", label, .Hug, .Hug, v.style(ui.Style {
             font: ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM }, text_trim: .Cap, color: .Some(bloodlineui.color(ink))
         }))
-        v.text_box("count", "$count", .Hug, .Hug, v.style(ui.Style {
+        v.text_box("count", number, .Hug, .Hug, v.style(ui.Style {
             font: tabular_font(11.5, false), text_trim: .Cap, color: .Some(bloodlineui.color(if active { ink } else { t.muted }))
         }))
     }
     v.on_click(move action)
     v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "$count")
-    v.describe_label("$label，$count 项")
+    v.describe_label(if enabled is .Some(n) { "$label，$count 项，已启用 $n 项" } else { "$label，$count 项" })
+    if enabled is .Some(n) { hint_for(mut v, "已启用 $n 项，共 $count 项", t, key) }
 }
 
-priv fn extension_toolbar(mgr: ExtensionManagerState, results: ExtensionResults, busy: bool, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn extension_toolbar(mgr: ExtensionManagerState, results: ExtensionResults, busy: bool, direct: bool, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let root = v.scope_id()
     let query = root.child("search-bar").child("search").child("query")
     let first = root.child("entries-card").child("ext:0").child("info")
@@ -650,11 +703,14 @@ priv fn extension_toolbar(mgr: ExtensionManagerState, results: ExtensionResults,
             "项目信任、运行时、插件目录与 MCP 配置")
     }
     v.row("filters", ui.Box { gap: 3.0, align: .Center }) { mut v =>
-        for i in 0..EXTENSION_SCOPES.len {
-            let src = EXTENSION_SCOPES[i]
+        for group in results.counts {
+            let src = group.source
+            let active = !mgr.only_errors && results.selected == src
+            if direct && !group.present && !active && (src == "mcp" || src == "skill") { continue }
             let label = if src == "builtin" { "内置" } else if src == "plugin" { "外部" } else { ext_source_label(src) }
-            extension_scope(mut v, t, "src:$src", label, results.counts[i],
-                !mgr.only_errors && mgr.source_filter == src, control(.FilterExtSource { source: src.clone() }))
+            let ratio = direct && active && (src == "mine" || src == "builtin") && group.enabled < group.matches
+            extension_scope(mut v, t, "src:$src", label, group.matches, active, control(.FilterExtSource { source: src.clone() }),
+                false, if ratio { .Some(group.enabled) } else { .None })
         }
         if results.has_issues {
             v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
@@ -778,7 +834,7 @@ priv fn extension_row(s: State, e: ExtensionEntry, expanded: bool, i: u64, count
                 radius: 6.0, hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t))
             })
         }) { mut v =>
-            if s.ext_manager.only_errors || s.ext_manager.source_filter == "all" || e.source == "builtin" {
+            if s.ext_manager.only_errors || s.ext_manager.source_filter == "all" || installed_extension(e) || e.source == "builtin" {
                 icons.icon(mut v, "symbol", module_symbol(e), 17.0, if expanded { t.accent } else { t.muted })
             }
             v.col("words", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
@@ -802,7 +858,7 @@ priv fn extension_row(s: State, e: ExtensionEntry, expanded: bool, i: u64, count
             }
             icons.icon(mut v, "chevron", if expanded { .ChevronDown } else { .ChevronRight }, 13.0, t.muted)
         }
-        v.on_click(extension_nav(.Toggle { id: eid.clone() }))
+        v.on_click(extension_nav(.Toggle { id: eid.clone(), target: info }))
         if i + 1 < count {
             v.on_key(.Down, ui.Mods {}, extension_nav(.Focus { target: parent.child("ext:${i + 1}").child("info") }))
         }
@@ -870,8 +926,9 @@ priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.V
             else { extension_management(s, mgr, mut v, t) }
             return
         }
-        let results = extension_results(mgr)
-        extension_toolbar(mgr, results, package_pending(s.controls), mut v, t)
+        let direct = extension_home(s)
+        let results = extension_results(mgr, direct)
+        extension_toolbar(mgr, results, package_pending(s.controls), direct, mut v, t)
         v.col("entries-card", ui.Box {
             gap: 0.0, style: v.style(glass_inner_card_style(s, t, false))
         }) { mut v =>
@@ -881,7 +938,8 @@ priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.V
                         else if mgr.entries.is_empty() { "正在读取扩展列表…" }
                         else if !mgr.query.trim().is_empty() { "没有匹配的扩展或技能" }
                         else if mgr.only_errors { "没有异常或待信任的扩展" }
-                        else { "暂无${ext_source_label(mgr.source_filter)}" }
+                        else if results.selected == "mine" { "还没有添加插件，点「安装」添加或导入。" }
+                        else { "暂无${ext_source_label(results.selected)}" }
                     body_text(mut v, "hint", msg, t)
                     v.describe_live_polite()
                 }

@@ -7,15 +7,8 @@ priv fn provider_entry(e: ExtensionEntry) -> bool {
 // The catalog can be refreshed while the provider drawer is open. Resolve
 // the current filtered position by identity rather than reusing a row index.
 priv fn extension_provider_origin(mgr: ExtensionManagerState, id: str) -> Option<ui.Id> {
-    let rows = extension_results(mgr).rows
-    for i in 0..rows.len() {
-        let e = mgr.entries[rows[i]]
-        if e.id == id && provider_entry(e) {
-            let root = ui.key("root").child("body").child("settings").child("ext-manager")
-            return .Some(root.child("entries-card").child("ext:$i").child("configure:$id"))
-        }
-    }
-    .None
+    let .Some(row) = extension_row_origin(mgr, id, true) else { return .None }
+    .Some(row.child("configure:$id"))
 }
 
 priv fn provider_choices_ready(s: State) -> bool {
