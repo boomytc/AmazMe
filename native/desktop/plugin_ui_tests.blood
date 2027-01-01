@@ -683,9 +683,17 @@ test "package manager (preview/confirm/import/trust/node) and 50-provider UI wit
     scene.prefer(.Instant)
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let em = ui.key("root").child("body").child("settings").child("ext-manager")
-    for card_id in ["pkg-installer", "project-trust-card", "picompat-node-card"] {
-        let r = box(scene, em.child(card_id))
-        assert r.w > 0.0 && r.x + r.w <= 602.0
+    for tool in ["install", "manage"] {
+        click(mut scene, mut s, em.child("search-bar").child(tool))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        for card_id in ["pkg-installer", "project-trust-card", "picompat-node-card"] {
+            if (tool == "install") != (card_id == "pkg-installer") { continue }
+            let r = box(scene, em.child(card_id))
+            assert r.w > 0.0 && r.x + r.w <= 602.0
+        }
+        click(mut scene, mut s, em.child("section").child("back"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == em.child("search-bar").child(tool)
     }
 
     // 4. 50-Provider UI, canonical IDs, More Providers toggle, OAuth & Refresh Models at 600px

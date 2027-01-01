@@ -107,10 +107,14 @@ priv struct PiCompatConfigPayload {
     error: str = ""
 }
 
+@derive(Copy, Eq)
+priv enum ExtensionPage { Catalog, Install, Manage }
+
 /// Unified Plugin Platform Manager (built-in modules, providers, native external plugins, Pi packages, MCP & skills)
 /// with round-trip draft & scroll preservation, Pi package installer, Pi import preview, project trust & Node config.
 priv struct ExtensionManagerState {
     open: bool = false
+    page: ExtensionPage = .Catalog
     source_filter: str = "all"
     only_errors: bool = false
     query: str = ""
@@ -300,7 +304,8 @@ priv fn filter_extensions(mgr: ExtensionManagerState) -> Vec<ExtensionEntry> {
 }
 
 priv enum ExtensionNavigation {
-    Focus { target: ui.Id, reveal: ui.Id = ui.Id.none() }
+    Focus { target: ui.Id }
+    Page { page: ExtensionPage, target: ui.Id }
     Clear { target: ui.Id }
     Show { id: str, target: ui.Id }
     Toggle { id: str }
@@ -312,7 +317,11 @@ priv fn extension_nav(move action: ExtensionNavigation) -> Msg { .ExtensionNavig
 priv fn navigate_extensions(mut s: State, action: ExtensionNavigation, mut cmds: ui.Cmds<Msg>) {
     if !in_settings(s) || s.controls.settings_tab != "extensions" || s.nav { return }
     let target = match action {
-        .Focus { target, .. } => target
+        .Focus { target } => target
+        .Page { page, target } => {
+            s.ext_manager.page = page
+            target
+        }
         .Clear { target } => {
             control_action(mut s, .SearchExtensions { query: "" })
             target
@@ -330,8 +339,9 @@ priv fn navigate_extensions(mut s: State, action: ExtensionNavigation, mut cmds:
             target
         }
     }
-    let visible = if action is .Focus { reveal, .. } && !reveal.is_none() { reveal } else { target }
-    s.pending_reveal = .Some(ScrollTarget { viewport: ui.key("root").child("body").child("settings"), target: visible })
+    s.pending_reveal = .Some(ScrollTarget {
+        viewport: ui.key("root").child("body").child("settings"), target, start: action is .Page { .. }
+    })
     cmds.focus(target)
 }
 
@@ -573,7 +583,6 @@ priv fn extension_scope(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, lab
 priv fn extension_toolbar(mgr: ExtensionManagerState, results: ExtensionResults, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let root = v.scope_id()
     let query = root.child("search-bar").child("search").child("query")
-    v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, extension_nav(.Focus { target: query }))
     let first = root.child("entries-card").child("ext:0").child("info")
     let has_results = !results.rows.is_empty()
     let first_id = if has_results { extension_entry_id(mgr.entries[results.rows[0]]) } else { "" }
@@ -613,10 +622,18 @@ priv fn extension_toolbar(mgr: ExtensionManagerState, results: ExtensionResults,
         }
         icon_button(mut v, "refresh", .Refresh, "刷新扩展列表", t,
             bloodlineui.Action { kind: .Ghost, height: 30.0 }, control(.RefreshExtensions))
-        let installer = root.child("pkg-installer")
-        icon_pill(mut v, "install", .Plus, "安装", t, bloodlineui.Action { kind: .Secondary, height: 30.0 },
-            extension_nav(.Focus { target: installer.child("source-row").child("pkg-source"), reveal: installer }),
-            "前往安装来源")
+        let source = root.child("pkg-installer").child("source-row").child("pkg-source")
+        let preview = mgr.install_preview.is_some()
+        let label = if preview { "待确认" } else if mgr.package_busy { "处理中…" } else { "安装" }
+        icon_pill(mut v, "install", if preview { .Download } else { .Plus }, label, t,
+            bloodlineui.Action { kind: .Secondary, height: 30.0, selected: preview },
+            extension_nav(.Page { page: .Install, target: source }), "安装、导入与更新扩展包")
+        let attention = !mgr.picompat.error.is_empty() || (!mgr.project_trust.trusted && !mgr.project_trust.blocked_reason.is_empty())
+        let ink = if attention { t.warning } else { t.text }
+        icon_pill(mut v, "manage", if attention { .AlertTriangle } else { .Sliders }, "管理",
+            bloodlineui.Theme { text: ink, ..t }, bloodlineui.Action { kind: .Ghost, height: 30.0 },
+            extension_nav(.Page { page: .Manage, target: root.child("section").child("back") }),
+            "项目信任、运行时、插件目录与 MCP 配置")
     }
     v.row("filters", ui.Box { gap: 3.0, align: .Center }) { mut v =>
         for i in 0..EXTENSION_SCOPES.len {
@@ -757,12 +774,35 @@ priv fn extension_row(s: State, e: ExtensionEntry, expanded: bool, i: u64, count
     if expanded { extension_details(e, mut v, t) }
 }
 
+priv fn extension_page_header(mgr: ExtensionManagerState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let install = mgr.page == .Install
+    let origin = v.scope_id().child("search-bar").child(if install { "install" } else { "manage" })
+    let back = extension_nav(.Page { page: .Catalog, target: origin })
+    v.key(.Escape, ui.Mods {}, back.clone())
+    v.row("section", ui.Box { h: .Fixed { pt: 34.0 }, gap: 6.0, align: .Center, pad: ui.Insets { left: 4.0 } }) { mut v =>
+        icon_pill(mut v, "back", .ChevronLeft, "返回列表", t,
+            bloodlineui.Action { kind: .Ghost, height: 28.0 }, move back)
+        v.row("edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 15.0 },
+            style: v.style(ui.Style { bg: .Some(glass_hairline(t)) })
+        }) { mut _v => }
+        v.spacer("gap", .Fixed { pt: 1.0 }, .Hug)
+        line(mut v, "heading", if install { "安装与更新" } else { "扩展管理" }, t.text, 14.0, true)
+    }
+}
+
 priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.View<Msg>, t: bloodlineui.Theme, embedded: bool = false) {
     if !embedded && !mgr.open { return }
-    let results = extension_results(mgr)
     v.col("ext-manager", ui.Box { gap: 8.0 }) { mut v =>
-        extension_toolbar(mgr, results, mut v, t)
         let query = v.scope_id().child("search-bar").child("search").child("query")
+        v.key(.Char { ch: 'f' }, ui.Mods { cmd: true }, extension_nav(.Page { page: .Catalog, target: query }))
+        if mgr.page != .Catalog {
+            extension_page_header(mgr, mut v, t)
+            if mgr.page == .Install { pi_package_installer_card(s, mgr, mut v, t) }
+            else { extension_management(s, mgr, mut v, t) }
+            return
+        }
+        let results = extension_results(mgr)
+        extension_toolbar(mgr, results, mut v, t)
         v.col("entries-card", ui.Box {
             gap: 0.0, style: v.style(glass_inner_card_style(s, t, false))
         }) { mut v =>
@@ -784,75 +824,76 @@ priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.V
                 }
             }
         }
-        // Pi Package Installer, Pi Import, Project Trust, Node Runtime & Data Owner Migration
-        pi_package_installer_card(s, mgr, mut v, t)
-        project_trust_card(s, mgr, mut v, t)
-        picompat_node_card(s, mgr, mut v, t)
-        v.col("plugin-owner-migrate", ui.Box {
-            gap: 8.0, pad: ui.Insets.xy(16.0, 12.0)
-            style: v.style(glass_inner_card_style(s, t, false))
-        }) { mut v =>
-            line(mut v, "title", "插件数据归属迁移（data_owner）", t.text, 13.5, true)
-            line(mut v, "desc", "将旧插件 data_owner 下的 KV 与表数据原子迁移到新归属（默认禁止覆盖冲突键）。", t.muted, 11.5, false)
-            v.row("fields", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                v.field("from", "原归属 ID", mgr.migrate_from,
-                    ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
-                        control(.EditMigrateOwner { field: "from", value: move value })
-                    }
-                v.field("to", "新归属 ID", mgr.migrate_to,
-                    ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
-                        control(.EditMigrateOwner { field: "to", value: move value })
-                    }
-                bloodlineui.action(mut v, "migrate-btn", "安全迁移", t,
-                    bloodlineui.Action {
-                        kind: .Secondary, height: 30.0
-                        disabled: mgr.migrate_from.trim().is_empty() || mgr.migrate_to.trim().is_empty()
-                    },
-                    control(.MigratePluginOwner { overwrite: false }))
-            }
+    }
+}
+
+priv fn extension_management(s: State, mgr: ExtensionManagerState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    project_trust_card(s, mgr, mut v, t)
+    picompat_node_card(s, mgr, mut v, t)
+    // Unified Plugin Runtime & Pi Packages Directory Card (isolated to current AmazMe instance)
+    let pi_reveal = if !mgr.pi_packages_dir.is_empty() {
+        if mgr.pi_packages_dir_exists { mgr.pi_packages_dir.clone() }
+        else { std.path.parent(mgr.pi_packages_dir) ?? mgr.pi_packages_dir.clone() }
+    } else if !mgr.plugins_dir.is_empty() {
+        if mgr.plugins_dir_exists { mgr.plugins_dir.clone() }
+        else { std.path.parent(mgr.plugins_dir) ?? mgr.plugins_dir.clone() }
+    } else { s.controls.storage_path.clone() }
+    v.row("plugin-platform-dir", ui.Box {
+        gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 12.0)
+        style: v.style(glass_inner_card_style(s, t, false))
+    }) { mut v =>
+        v.col("info", ui.Box { gap: 2.0 }) { mut v =>
+            line(mut v, "title", "插件平台与 Pi 包目录（宿主 v${mgr.host_version}）", t.text, 13.5, true)
+            let p_desc = if !mgr.pi_packages_dir.is_empty() {
+                if mgr.pi_packages_dir_exists { "Pi 包：${mgr.pi_packages_dir}" } else { "Pi 包目录：${mgr.pi_packages_dir}（尚未创建）" }
+            } else { "原生插件使用 amazme-plugin.json，Pi 包隔离安装在当前实例目录中" }
+            extension_value(mut v, "path", p_desc, t.muted, 74.0)
         }
-        // Unified Plugin Runtime & Pi Packages Directory Card (isolated to current AmazMe instance)
-        let pi_reveal = if !mgr.pi_packages_dir.is_empty() {
-            if mgr.pi_packages_dir_exists { mgr.pi_packages_dir.clone() }
-            else { std.path.parent(mgr.pi_packages_dir) ?? mgr.pi_packages_dir.clone() }
-        } else if !mgr.plugins_dir.is_empty() {
-            if mgr.plugins_dir_exists { mgr.plugins_dir.clone() }
-            else { std.path.parent(mgr.plugins_dir) ?? mgr.plugins_dir.clone() }
-        } else { s.controls.storage_path.clone() }
-        v.row("plugin-platform-dir", ui.Box {
-            gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 12.0)
-            style: v.style(glass_inner_card_style(s, t, false))
-        }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "title", "插件平台与 Pi 包目录（宿主 v${mgr.host_version}）", t.text, 13.5, true)
-                let p_desc = if !mgr.pi_packages_dir.is_empty() {
-                    if mgr.pi_packages_dir_exists { "Pi 包：${mgr.pi_packages_dir}" } else { "Pi 包目录：${mgr.pi_packages_dir}（尚未创建）" }
-                } else { "原生插件使用 amazme-plugin.json，Pi 包隔离安装在当前实例目录中" }
-                extension_value(mut v, "path", p_desc, t.muted, 74.0)
-            }
-            icon_button(mut v, "reveal-plugins", .FolderOpen, "在访达中显示实例插件目录", t,
-                bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: pi_reveal.is_empty() },
-                control(.RevealPath { path: pi_reveal }))
+        icon_button(mut v, "reveal-plugins", .FolderOpen, "在访达中显示实例插件目录", t,
+            bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: pi_reveal.is_empty() },
+            control(.RevealPath { path: pi_reveal }))
+    }
+    // MCP Config Card with Reveal in Finder action
+    let reveal_target = if !mgr.mcp_config_path.is_empty() {
+        if mgr.mcp_config_exists { mgr.mcp_config_path.clone() }
+        else { std.path.parent(mgr.mcp_config_path) ?? mgr.mcp_config_path.clone() }
+    } else { s.controls.storage_path.clone() }
+    v.row("mcp-config", ui.Box {
+        gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 12.0)
+        style: v.style(glass_inner_card_style(s, t, false))
+    }) { mut v =>
+        v.col("info", ui.Box { gap: 2.0 }) { mut v =>
+            line(mut v, "title", "本地 MCP 配置 (mcp.json)", t.text, 13.5, true)
+            let path_desc = if !mgr.mcp_config_path.is_empty() {
+                if mgr.mcp_config_exists { mgr.mcp_config_path.clone() } else { "${mgr.mcp_config_path}（尚未创建）" }
+            } else { "仅加载当前实例的本地配置" }
+            extension_value(mut v, "path", path_desc, t.muted, 74.0)
         }
-        // MCP Config Card with Reveal in Finder action
-        let reveal_target = if !mgr.mcp_config_path.is_empty() {
-            if mgr.mcp_config_exists { mgr.mcp_config_path.clone() }
-            else { std.path.parent(mgr.mcp_config_path) ?? mgr.mcp_config_path.clone() }
-        } else { s.controls.storage_path.clone() }
-        v.row("mcp-config", ui.Box {
-            gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 12.0)
-            style: v.style(glass_inner_card_style(s, t, false))
-        }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "title", "本地 MCP 配置 (mcp.json)", t.text, 13.5, true)
-                let path_desc = if !mgr.mcp_config_path.is_empty() {
-                    if mgr.mcp_config_exists { mgr.mcp_config_path.clone() } else { "${mgr.mcp_config_path}（尚未创建）" }
-                } else { "仅加载当前实例的本地配置" }
-                extension_value(mut v, "path", path_desc, t.muted, 74.0)
-            }
-            icon_button(mut v, "reveal-mcp", .FolderOpen, "在访达中显示 mcp.json", t,
-                bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: reveal_target.is_empty() },
-                control(.RevealPath { path: reveal_target }))
+        icon_button(mut v, "reveal-mcp", .FolderOpen, "在访达中显示 mcp.json", t,
+            bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: reveal_target.is_empty() },
+            control(.RevealPath { path: reveal_target }))
+    }
+    v.col("plugin-owner-migrate", ui.Box {
+        gap: 8.0, pad: ui.Insets.xy(16.0, 12.0)
+        style: v.style(glass_inner_card_style(s, t, false))
+    }) { mut v =>
+        line(mut v, "title", "插件数据归属迁移（data_owner）", t.text, 13.5, true)
+        line(mut v, "desc", "将旧插件 data_owner 下的 KV 与表数据原子迁移到新归属（默认禁止覆盖冲突键）。", t.muted, 11.5, false)
+        v.row("fields", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.field("from", "原归属 ID", mgr.migrate_from,
+                ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
+                    control(.EditMigrateOwner { field: "from", value: move value })
+                }
+            v.field("to", "新归属 ID", mgr.migrate_to,
+                ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
+                    control(.EditMigrateOwner { field: "to", value: move value })
+                }
+            bloodlineui.action(mut v, "migrate-btn", "安全迁移", t,
+                bloodlineui.Action {
+                    kind: .Secondary, height: 30.0
+                    disabled: mgr.migrate_from.trim().is_empty() || mgr.migrate_to.trim().is_empty()
+                },
+                control(.MigratePluginOwner { overwrite: false }))
         }
     }
 }

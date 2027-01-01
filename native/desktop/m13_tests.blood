@@ -165,7 +165,13 @@ test "unified plugin page renders builtin, provider, external and pi packages wi
     assert scene.rect_of(card.child("ext:2").child("info").child("head").child("overrides")).is_some()
     assert scene.rect_of(card.child("ext:2").child("info").child("head").child("facet")).is_some()
     assert scene.rect_of(card.child("ext:3").child("info").child("head").child("untrusted")).is_some()
-    assert scene.rect_of(em.child("plugin-platform-dir")).is_some()
+    assert scene.rect_of(em.child("plugin-platform-dir")).is_none()
+    click(mut scene, mut s, em.child("search-bar").child("manage"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(em.child("plugin-platform-dir")).is_some() && scene.rect_of(card).is_none()
+    click(mut scene, mut s, em.child("section").child("back"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(card).is_some()
 
     // Filtering by source and capability works cleanly.
     act(mut s, control(.FilterExtSource { source: "pi_package" }))

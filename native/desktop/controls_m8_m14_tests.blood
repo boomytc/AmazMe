@@ -846,6 +846,8 @@ test "providers manager, live probe discovery, balances, extensions_list, shortc
     assert s.ext_manager.entries.len() == 2 && s.ext_manager.mcp_config_path == "/tmp/amazme/mcp.json"
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, settings_key.child("ext-manager").child("search-bar").child("manage"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, settings_key.child("ext-manager").child("mcp-config").child("reveal-mcp"))
     assert s.reveal_path == "/tmp/amazme/mcp.json"
 

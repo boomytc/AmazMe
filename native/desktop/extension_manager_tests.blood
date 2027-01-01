@@ -129,7 +129,13 @@ test "extension controls fit the compact and two-column settings widths and only
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         assert s.ext_manager.only_errors && s.ext_manager.expanded.is_empty()
         assert scene.rect_of(card.child("ext:0").child("info").child("head").child("untrusted")).is_some()
-        assert scene.rect_of(root.child("pkg-installer")).is_some() && scene.rect_of(root.child("project-trust-card")).is_some()
+        assert scene.rect_of(root.child("pkg-installer")).is_none() && scene.rect_of(root.child("project-trust-card")).is_none()
+        let tools = root.child("search-bar")
+        let search = box(scene, tools.child("search"))
+        let install = box(scene, tools.child("install"))
+        let manage = box(scene, tools.child("manage"))
+        assert search.w > 270.0 && install.x >= search.x + search.w && manage.x >= install.x + install.w
+        assert manage.x + manage.w <= bounds.x + bounds.w + 0.1
         click(mut scene, mut s, bar.child("src:skill"))
         assert !s.ext_manager.only_errors && s.ext_manager.source_filter == "skill"
     }
@@ -153,11 +159,21 @@ test "empty searches leave confirmations available and a refresh can retire the 
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(root.child("entries-card").child("empty")).is_some()
     let preview = root.child("pkg-installer").child("install-confirm")
-    assert box(scene, preview.child("src")).h > 17.0
-    assert scene.rect_of(preview.child("ops").child("confirm")).is_some()
+    assert scene.rect_of(preview).is_none()
     scene.input(mut s, .Key { key: .Down })
     scene.input(mut s, .Key { key: .Enter })
     assert scene.focused() == input && s.ext_manager.expanded.is_empty() && s.controls.pending_rpc.is_empty()
+    let install = root.child("search-bar").child("install")
+    click(mut scene, mut s, install)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.ext_manager.page == .Install && scene.rect_of(root.child("entries-card")).is_none()
+    assert box(scene, preview.child("src")).h > 17.0
+    assert scene.rect_of(preview.child("ops").child("confirm")).is_some()
+    assert scene.focused() == root.child("pkg-installer").child("source-row").child("pkg-source")
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert in_settings(s) && s.ext_manager.page == .Catalog && s.ext_manager.query == "missing.package"
+    assert scene.focused() == install && s.ext_manager.install_preview.is_some() && s.controls.pending_rpc.is_empty()
     click(mut scene, mut s, search.child("clear"))
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert s.ext_manager.query.is_empty() && scene.focused() == input
@@ -197,8 +213,9 @@ test "the compact extension list reveals distant controls once and accepts manua
         else if i > 1 { scene.input(mut s, .Key { key: .Down }) }
         let .Some(request) = s.pending_reveal else { assert false; return }
         s.pending_reveal = .None
-        let anchor = if i == 0 { root.child("pkg-installer") } else { expected }
-        assert request.target == anchor && request.viewport == page
+        let _ = scene.step_outline(s, mut host, ui.OutlineText {})
+        let anchor = expected
+        assert request.target == anchor && request.viewport == page && request.start == (i < 2)
         if reveal_scroll_target(mut scene, request) { scene.invalidate() }
         let _ = scene.step_outline(s, mut host, ui.OutlineText {})
         let row = box(scene, anchor)
@@ -209,4 +226,43 @@ test "the compact extension list reveals distant controls once and accepts manua
     let _ = scene.step_outline(s, mut host, ui.OutlineText {})
     assert scene.scroll_of(page) < offset && s.pending_reveal.is_none()
     assert s.ext_manager.install_preview.is_none() && s.controls.pending_rpc.is_empty()
+}
+
+test "extension pages preserve detail, install and path drafts and never activate the trust switch" {
+    for width in [600.0f32, 824.0f32, 1120.0f32] {
+        let s = extension_example()
+        s.ext_manager.project_trust.blocked_reason = "当前项目的本地扩展尚未启用"
+        s.ext_manager.query = "REVIEW"
+        s.ext_manager.source_filter = "plugin"
+        s.ext_manager.expanded = "acme.review"
+        s.ext_manager.node_path_draft = "/demo/node"
+        let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let root = ui.key("root").child("body").child("settings").child("ext-manager")
+        let bar = root.child("search-bar")
+        let nav = root.child("section").child("back")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, bar.child("install"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Commit { text: "npm:demo", composed: false })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.ext_manager.install_source == "npm:demo"
+        click(mut scene, mut s, nav)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == bar.child("install") && scene.rect_of(root.child("entries-card").child("details")).is_some()
+        click(mut scene, mut s, bar.child("manage"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.ext_manager.page == .Manage && scene.focused() == nav
+        assert scene.rect_of(root.child("project-trust-card").child("blocked")).is_some()
+        assert scene.rect_of(root.child("entries-card")).is_none() && scene.rect_of(root.child("pkg-installer")).is_none()
+        scene.input(mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == bar.child("search").child("query") && s.ext_manager.query == "REVIEW"
+        assert s.ext_manager.source_filter == "plugin" && s.ext_manager.expanded == "acme.review"
+        assert s.ext_manager.node_path_draft == "/demo/node" && s.ext_manager.install_source == "npm:demo"
+        assert !s.ext_manager.project_trust.trusted && s.controls.pending_rpc.is_empty()
+        assert s.note.doc.text() == "保留工作区草稿"
+    }
 }
