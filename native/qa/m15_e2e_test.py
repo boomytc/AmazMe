@@ -2,7 +2,7 @@
 """M15 Three-Baseline Comprehensive Acceptance & Release Lifecycle Suite (offline):
 1. Pi Comprehensive Flow: multi-model selection + image attach + cross-session ref + Git temp-index checkpoint + single-turn undo
 2. Pi Durable Comprehensive Flow: isolated_auto Goal + managed background PTY server (`runner`) + service SIGKILL recovery + 4-phase state + zero orphans
-3. Pi Roam + Plugins Comprehensive Flow: 36 sessions (cross-page attention + pinned) + dynamic Swarm dual-author auto-repair + cron schedule + loopback Web Gateway (`gateway`) pairing/scope/SSE/revoke + zero port after stop
+3. Pi Roam + Plugins Comprehensive Flow: 36 sessions (cross-page attention + pinned) + denied Swarm dispatch + cron schedule + loopback Web Gateway (`gateway`) pairing/scope/SSE/revoke + zero port after stop
 4. Release Lifecycle Flow: clean install -> upgrade -> stop-service backup -> rollback verify -> clean uninstall (preserving user project & zero Pi touches)
 """
 import json
@@ -16,7 +16,7 @@ import tempfile
 import urllib.error
 import urllib.request
 
-from service_test import Lab
+from service_test import Lab, until
 
 
 def git(cwd, *args, env_extra=None):
@@ -143,9 +143,21 @@ def scenario_roam(lab, bindir):
         ]
     }
     assert lab.ask("agent", flow=dict(op="swarm_create", id="rm-sw1", session="rm-00", text=json.dumps(sw)))["flow"]["status"] == "ok"
-    assert lab.ask("agent", flow=dict(op="swarm_review", id="rm-rv1", session="rm-00", text=json.dumps({
+
+    # wt1 is absent. Observe the scheduler's decision before trying a review.
+    def paused_swarm():
+        shown = lab.ask("agent", flow=dict(op="swarm_show", session="rm-00", call="m15-sw"))["flow"]
+        assert shown["status"] == "ok", shown
+        group = json.loads(shown["content"])
+        return group if group["status"] == "paused" else None
+
+    denied = until(paused_swarm, "unavailable writer worktree")
+    assert denied["members"][0]["status"] == "denied", denied
+    review = lab.ask("agent", flow=dict(op="swarm_review", id="rm-rv1", session="rm-00", text=json.dumps({
         "swarm_id": "m15-sw", "reviewer": "rev", "target": "w1", "version": 1, "verdict": "changes", "note": "rework"
-    })))["flow"]["status"] == "ok"
+    })))["flow"]
+    assert review["status"] == "conflict", review
+    assert paused_swarm() == denied
     sched = {"id": "m15-cron", "sid": "rm-00", "kind": "cron", "expr": "0 * * * *", "miss_policy": "skip", "next_at": 50000, "enabled": True, "payload": "check"}
     assert lab.ask("agent", flow=dict(op="schedule_save", id="rm-sc1", session="rm-00", text=json.dumps(sched)))["flow"]["status"] == "ok"
 
