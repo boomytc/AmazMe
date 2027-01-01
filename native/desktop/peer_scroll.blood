@@ -1,0 +1,55 @@
+namespace desktop
+
+@derive(Copy, Eq)
+priv enum PeerScrollIntent { None, Tail, PageUp, PageDown }
+
+// A peer page is a rolling window. Keeping only its pixel offset would
+// still shift the line under the reader when the oldest message falls out.
+@derive(Copy)
+priv struct PeerScroll {
+    intent: PeerScrollIntent = .None
+    reading: bool = false
+    unread: bool = false
+    extent: f32 = 0.0
+}
+
+priv fn install_peer_messages(mut n: PeerPanel, req: agent.Request, current: agent.Session, move messages: Vec<agent.Message>) {
+    let same = n.view is .Some(prev) && prev.generation == current.generation && prev.branch == current.branch
+    if same && n.scroll.reading && req.after != 0 && req.offset == 0 && n.offset == 0 {
+        n.scroll.unread = n.messages != messages
+    } else {
+        n.messages = move messages
+        n.scroll = PeerScroll { intent: if n.messages.is_empty() { .None } else { .Tail } }
+    }
+}
+
+// This scroll request belongs to the peer viewport only. Revealing a search
+// result or a reply in the main column must not cancel it, or vice versa.
+priv fn sync_peer_scroll(mut scene: ui.Scene<Msg>, mut s: State) -> bool {
+    if s.peer.ticket == 0 || choosing_peer(s.peer) || s.peer.view.is_none() || !current_peer(s) { return false }
+    let id = peer_root().child(peer_feed_id(s.peer))
+    let .Some(range) = scene.scroll_range_of(id) else { return false }
+    let offset = scene.scroll_of(id)
+    let delta = range.most - offset
+    let previous = s.peer.scroll
+    let resized = previous.extent != range.most && offset + 2.0 >= previous.extent
+    s.peer.scroll.extent = range.most
+    s.peer.scroll.intent = .None
+    let page = previous.intent is .PageUp | .PageDown
+    if previous.intent == .Tail || (!page && resized && !previous.reading && !previous.unread) {
+        s.peer.scroll.reading = false
+        let moved = delta > 0.0 && scene.eph.scroll_by(id, delta, range.most, scene.now_ns)
+        return moved || previous.reading
+    }
+    let moved = false
+    if page && focused_peer(s) && !composing_peer(s) {
+        let step = std.f32.max(1.0, range.height - 32.0)
+        let dy = if previous.intent == .PageUp { -step } else { step }
+        moved = scene.eph.scroll_by(id, dy, range.most, scene.now_ns)
+    }
+    let reading = range.most - scene.scroll_of(id) > std.f32.min(16.0, range.height * 0.1)
+    if reading == previous.reading { return moved }
+    s.peer.scroll.reading = reading
+    if !reading && previous.unread && s.peer.pending.is_none() { request_peer(mut s, 0, true) }
+    true
+}

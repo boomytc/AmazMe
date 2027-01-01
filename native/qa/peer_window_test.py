@@ -76,6 +76,22 @@ def window(fixture, clients):
             if "展开右侧边栏" in ui.labels():
                 press("展开右侧边栏")
             ui.visible("切换侧边会话，阅读位置")
+            ui.visible("已核对历史消息的分页")
+            focus_side()
+            ui.act("page-up")
+            ui.visible("最新")
+            ui.evidence("peer-before-update")
+            update = dict(op="send", session="reading", id="elsewhere", text="并行核对进度")
+            assert lab.ask("agent", flow=update)["flow"]["status"] == "ok"
+            until(lambda: replied("reading", update["text"]), "offline reply from another client")
+            ui.visible("新消息")
+            assert "已核对并行核对进度" not in ui.labels()
+            ui.evidence("peer-held")
+            press("新消息")
+            ui.visible("已核对并行核对进度")
+            until(lambda: "新消息" not in ui.labels(), "resumed the latest peer page")
+            reading = lab.agent("show", "reading")["seq"]
+            ui.evidence("peer-resumed")
             focus_side()
             ui.act("type", "核对列名")
             ui.act("shift-return")

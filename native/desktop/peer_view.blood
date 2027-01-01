@@ -139,6 +139,10 @@ priv fn peer_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 }
             }
         } else {
+            if focused_peer(s) && !composing_peer(s) {
+                v.key(.PageUp, ui.Mods {}, peer_msg(n.ticket, .Page { down: false }))
+                v.key(.PageDown, ui.Mods {}, peer_msg(n.ticket, .Page { down: true }))
+            }
             v.scroll(peer_feed_id(n),ui.Box { h: .Fill,gap: 14.0,pad: ui.Insets.xy(16.0,8.0) }) { mut v =>
                 if n.messages.is_empty() && n.error.is_empty() {
                     let label = if n.pending.is_some() { "正在读取…" } else if n.next != 0 { "此页没有可显示的对话" } else { "还没有消息" }
@@ -158,12 +162,15 @@ priv fn peer_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     dot(mut v,chat_ink(c,t))
                     line(mut v,"status",if n.offset == 0 { chat_phase(c) } else { "正在查看历史" },t.muted,12.0,false)
                 } else { v.spacer("gap",.Fill,.Hug) }
-                if n.offset != 0 {
-                    icon_pill(mut v,"latest",.ArrowDown,"最新",t,a,peer_msg(n.ticket,.Latest))
+                let update = !choosing_peer(n) && n.scroll.unread
+                if n.offset != 0 || update || (!choosing_peer(n) && n.scroll.reading) {
+                    icon_pill(mut v, "latest", .ArrowDown, if update { "新消息" } else { "最新" }, t,
+                        bloodlineui.Action { selected: update, ..a }, peer_msg(n.ticket, .Latest), "回到最新消息")
                 }
                 if n.next != 0 {
-                    icon_button(mut v,"older",if choosing_peer(n) { .ChevronDown } else { .ChevronUp },
-                        if choosing_peer(n) { "更多同项目会话" } else { "较早的侧边对话" },t,a,peer_msg(n.ticket,.Older))
+                    icon_button(mut v, "older", if choosing_peer(n) { .ChevronDown } else { .ChevronUp },
+                        if choosing_peer(n) { "更多同项目会话" } else { "较早的侧边对话" }, t,
+                        bloodlineui.Action { disabled: update || a.disabled, ..a }, peer_msg(n.ticket, .Older))
                 }
             }
         }

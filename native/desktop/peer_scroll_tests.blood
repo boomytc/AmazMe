@@ -1,0 +1,155 @@
+namespace desktop
+
+priv fn peer_stream(last: u64) -> agent.Reply {
+    let r = peer_page("b", last)
+    r.messages.clear()
+    for i in last - 31..last + 1 {
+        let text = if i % 2 == 0 { "这一处的改动包含哪些文件 $i？" } else { "先检查预览面板。\n再检查导出文件 $i。" }
+        r.messages.push(agent.Message { seq: i, role: if i % 2 == 0 { "user" } else { "assistant" }, text })
+    }
+    r.more = true
+    r.next = 32
+    move r
+}
+
+priv fn present_peer(mut scene: ui.Scene<Msg>, mut s: State, mut sh: ui.FakeShell) {
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    if sync_peer_scroll(mut scene, mut s) { scene.invalidate() }
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+}
+
+test "reading above the tail in a side chat survives a rolling page and does not disturb the main draft" {
+    let s = peer_selected()
+    act(mut s, peer_msg(s.peer.ticket, .Refresh))
+    peer_answer(mut s, peer_stream(40))
+    let scene = ui.Scene.open<Msg>(8192, 1120.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    present_peer(mut scene, mut s, mut sh)
+    let view = peer_root().child(peer_feed_id(s.peer))
+    let r = box(scene, view)
+    let .Some(range) = scene.scroll_range_of(view) else { assert false; return }
+    assert range.most > 640.0 && scene.scroll_of(view) >= range.most - 1.0
+    scene.input(mut s, .Wheel { x: r.x + 20.0, y: r.y + 30.0, dy: -459.0 })
+    present_peer(mut scene, mut s, mut sh)
+    let y = scene.scroll_of(view)
+    assert y < range.most - 200.0
+    let anchor = view.child("post:30")
+    let spot = box(scene, anchor)
+    s.peer.changed = true
+    assert sync_peer(mut s, 2_000_000_000)
+    peer_answer(mut s, peer_stream(43))
+    present_peer(mut scene, mut s, mut sh)
+    assert scene.scroll_of(view) == y && box(scene, anchor).y == spot.y
+    assert s.peer.scroll.reading && s.peer.scroll.unread && s.peer.messages[0].seq == 9
+    peer_input(mut s, .Typed { value: "新问题" })
+    assert !blocked(s) && s.peer.view is .Some(c) && c.seq == 43 && peer_request(s).is_none()
+    act(mut s, peer_msg(s.peer.ticket, .Older))
+    assert s.peer.pending.is_none()
+    click(mut scene, mut s, peer_root().child("foot").child("latest"))
+    assert s.peer.pending is .Some(q) && q.op == "show" && q.after == 0
+    peer_answer(mut s, peer_stream(44))
+    present_peer(mut scene, mut s, mut sh)
+    assert scene.scroll_of(view) >= range.most - 1.0 && !s.peer.scroll.reading && !s.peer.scroll.unread
+    assert s.peer.messages[0].seq == 13 && side_note(s) == "新问题"
+    assert peer_request(s) is .Some(req) && req.side_chat is .Some(bind) && bind.seq == 44
+    assert s.note.doc.text() == "主区草稿" && s.book.session == "a" && !blocked(s)
+}
+
+test "the peer follows the latest answers without taking the main scroll target and resumes on a wheel return" {
+    let s = peer_selected()
+    let main = ui.key("root").child("body")
+    s.pending_reveal = .Some(ScrollTarget { viewport: main, target: main.child("a") })
+    act(mut s, peer_msg(s.peer.ticket, .Refresh))
+    peer_answer(mut s, peer_stream(40))
+    let scene = ui.Scene.open<Msg>(8192, 1120.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    present_peer(mut scene, mut s, mut sh)
+    let view = peer_root().child(peer_feed_id(s.peer))
+    let r = box(scene, view)
+    let .Some(range) = scene.scroll_range_of(view) else { assert false; return }
+    assert s.pending_reveal is .Some(target) && target.viewport == main && !s.peer.scroll.reading
+    let x = r.x + 20.0
+    let y = r.y + 30.0
+    scene.input(mut s, .Wheel { x, y, dy: -301.0 })
+    present_peer(mut scene, mut s, mut sh)
+    assert s.peer.scroll.reading && !s.peer.scroll.unread
+    click(mut scene, mut s, peer_root().child("foot").child("latest"))
+    present_peer(mut scene, mut s, mut sh)
+    assert scene.scroll_of(view) >= range.most - 1.0 && s.peer.pending.is_none()
+    scene.input(mut s, .Wheel { x, y, dy: -301.0 })
+    present_peer(mut scene, mut s, mut sh)
+    request_peer(mut s)
+    peer_answer(mut s, peer_stream(41))
+    present_peer(mut scene, mut s, mut sh)
+    assert s.peer.scroll.reading && s.peer.scroll.unread
+    scene.input(mut s, .Wheel { x, y, dy: 9999.0 })
+    present_peer(mut scene, mut s, mut sh)
+    assert s.peer.pending is .Some(q) && q.after == 0
+    peer_answer(mut s, peer_stream(42))
+    present_peer(mut scene, mut s, mut sh)
+    assert scene.scroll_of(view) >= range.most - 1.0 && !s.peer.scroll.reading && !s.peer.scroll.unread
+    assert s.peer.messages[31].seq == 42 && s.pending_reveal is .Some(target) && target.viewport == main
+}
+
+test "denial and a change of branch invalidate a held side page and its input focus" {
+    for deny in [false, true] {
+        let s = peer_selected()
+        peer_input(mut s, .Focus)
+        peer_input(mut s, .Typed { value: "旧稿" })
+        peer_input(mut s, .Compose { text: "ni", stamp: 100_000_000 })
+        assert composing_peer(s)
+        s.peer.scroll = PeerScroll { reading: true, unread: true }
+        request_peer(mut s)
+        let reply = peer_stream(42)
+        if deny { reply.status = "denied" }
+        else if reply.view.take() is .Some(c) { c.branch = "new"; reply.view = .Some(move c) }
+        peer_answer(mut s, move reply)
+        assert !s.peer.scroll.reading && !s.peer.scroll.unread && !composing_peer(s) && s.cancel_ime
+        assert s.book.drafts.len() == 2 && side_note(s).is_empty()
+        if deny { assert s.peer.messages.is_empty() && s.peer.view.is_none() }
+        else { assert s.peer.view is .Some(c) && c.branch == "new" }
+    }
+}
+
+test "peer page keys move the transcript only from its own focused editor and preserve both drafts" {
+    let s = peer_selected()
+    act(mut s, peer_msg(s.peer.ticket, .Refresh))
+    peer_answer(mut s, peer_stream(40))
+    let scene = ui.Scene.open<Msg>(8192, 1120.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    present_peer(mut scene, mut s, mut sh)
+    let feed = peer_root().child(peer_feed_id(s.peer))
+    let bottom = scene.scroll_of(feed)
+    assert bottom > 400.0
+    scene.input(mut s, .Key { key: .PageUp })
+    present_peer(mut scene, mut s, mut sh)
+    assert scene.scroll_of(feed) == bottom && !s.peer.scroll.reading
+    let .Some(d) = s.peer.draft else { assert false; return }
+    let input = peer_input_id(d.ticket)
+    click(mut scene, mut s, input)
+    scene.input(mut s, .Commit { text: "尚未发出", composed: false })
+    present_peer(mut scene, mut s, mut sh)
+    assert scene.focused() == input && focused_peer(s)
+    scene.input(mut s, .Key { key: .PageUp })
+    present_peer(mut scene, mut s, mut sh)
+    let position = scene.scroll_of(feed)
+    assert s.peer.scroll.reading && position < bottom - 100.0 && scene.focused() == input
+    scene.input(mut s, .Preedit { text: "ni", cursor_end: 2 })
+    present_peer(mut scene, mut s, mut sh)
+    scene.input(mut s, .Key { key: .PageDown })
+    present_peer(mut scene, mut s, mut sh)
+    assert scene.scroll_of(feed) == position && composing_peer(s)
+    scene.input(mut s, .Key { key: .Escape })
+    present_peer(mut scene, mut s, mut sh)
+    scene.input(mut s, .Key { key: .PageDown })
+    present_peer(mut scene, mut s, mut sh)
+    assert !s.peer.scroll.reading && scene.scroll_of(feed) >= bottom - 1.0 && focused_peer(s)
+    assert side_note(s) == "尚未发出" && s.note.doc.text() == "主区草稿" && !blocked(s)
+}

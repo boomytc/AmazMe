@@ -19,6 +19,7 @@ priv fn peer_send_error(s: State) -> str {
         return "请等待当前操作完成"
     }
     if s.peer.view is .Some(c) {
+        if s.peer.scroll.unread { return "回到最新消息后再发送" }
         if agent.needs_attention(c) { return "请在主区处理待办" }
         if agent.active(c) { return "等待侧边会话回复" }
         if s.peer.changed { return "会话有更新，请稍候" }

@@ -20,6 +20,7 @@ priv struct PeerPanel {
     choices: Vec<agent.Session> = []
     view: Option<agent.Session> = .None
     messages: Vec<agent.Message> = []
+    scroll: PeerScroll = PeerScroll {}
     offset: u64 = 0
     next: u64 = 0
     pending: Option<agent.Request> = .None
@@ -31,6 +32,7 @@ priv struct PeerPanel {
 
 priv enum PeerAction {
     Picker, New, Open, Refresh, Older, Latest, Ignore, ToMain, Hide
+    Page { down: bool }
     Document { editor: u64, input: FileAction }
     Send { stamp: u64 }
     Pick { id: str, generation: str = "" }
@@ -133,6 +135,7 @@ priv fn sync_peer(mut s: State, now: u64) -> bool {
         return true
     }
     if s.peer.pending.is_some() || choosing_peer(s.peer) || s.peer.offset != 0 || !s.peer.error.is_empty() { return false }
+    if s.peer.scroll.unread && !s.peer.scroll.reading { request_peer(mut s, 0, true); return true }
     if now >= s.peer.due || (s.peer.changed && now >= s.peer.earliest) { request_peer(mut s); return true }
     false
 }
@@ -174,25 +177,24 @@ priv fn peer_received(mut s: State, req: agent.Request, move reply: agent.Reply,
         p.updated != 0 && p.seq == reply.seq && p.seq >= req.after && !p.branch.is_empty() &&
         (req.offset == 0 || (p.seq == req.after && p.updated == req.at))) {
         s.peer.error = if reply.status == "ok" { "会话已变化，请重新选择。" } else { problem(reply) }
+        if composing_peer(s) { s.cancel_ime = true }
+        s.peer.draft = .None
         s.peer.view = .None
         s.peer.messages.clear()
+        s.peer.scroll = PeerScroll {}
         s.peer.next = 0
         return
     }
-    let previous = if s.peer.messages.is_empty() { 0u64 } else { s.peer.messages[s.peer.messages.len()-1].seq }
-    s.peer.messages.clear()
+    let messages = Vec.new<agent.Message>()
     for m in reply.messages {
         if (m.role != "user" && m.role != "assistant") || !m.calls.is_empty() || m.text.is_empty() { continue }
-        s.peer.messages.push(agent.Message { seq: m.seq, role: m.role.clone(), text: short(m.text, 4096) })
+        messages.push(agent.Message { seq: m.seq, role: m.role.clone(), text: short(m.text, 4096) })
     }
+    if reply.view is .Some(current) { install_peer_messages(mut s.peer, req, current, move messages) }
     s.peer.view = move reply.view
     s.peer.offset = req.offset
     restore_peer_editor(mut s)
     s.peer.next = if reply.more && reply.next > req.offset { reply.next } else { 0 }
-    if !s.peer.messages.is_empty() && s.peer.messages[s.peer.messages.len()-1].seq != previous && s.pending_reveal.is_none() {
-        let viewport = peer_root().child(peer_feed_id(s.peer))
-        s.pending_reveal = .Some(ScrollTarget { viewport, target: viewport.child("end") })
-    }
 }
 
 priv fn peer_action(mut s: State, ticket: u64, action: PeerAction, mut cmds: ui.Cmds<Msg>) {
@@ -236,8 +238,16 @@ priv fn peer_action(mut s: State, ticket: u64, action: PeerAction, mut cmds: ui.
             let folder = peer.folder.clone()
             navigate(mut s,id,folder)
         }
-        .Refresh | .Latest => if s.peer.pending.is_none() { request_peer(mut s,0,true) }
-        .Older => if s.peer.pending.is_none() && s.peer.next != 0 {
+        .Page { down } => if focused_peer(s) && !choosing_peer(s.peer) {
+            s.peer.scroll.intent = if down { .PageDown } else { .PageUp }
+        }
+        .Latest => if s.peer.pending.is_none() {
+            if s.peer.offset == 0 && !choosing_peer(s.peer) && !s.peer.scroll.unread {
+                s.peer.scroll.intent = .Tail
+            } else { request_peer(mut s, 0, true) }
+        }
+        .Refresh => if s.peer.pending.is_none() { request_peer(mut s, 0, true) }
+        .Older => if s.peer.pending.is_none() && s.peer.next != 0 && (choosing_peer(s.peer) || !s.peer.scroll.unread) {
             let offset = s.peer.next
             request_peer(mut s,offset)
         }
