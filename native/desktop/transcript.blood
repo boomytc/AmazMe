@@ -52,6 +52,7 @@ priv struct Segment {
 
 priv struct Transcript {
     question_y: Option<f32> = .None
+    files: FileActivity = FileActivity {}
     task_y: Option<f32> = .None
     blocks: u64 = 0
     stream: str = ""
@@ -480,7 +481,7 @@ priv fn copy_tool(mut s: State, key: str) {
 }
 
 priv fn collect_message_tools(s: State, chat: Conversation, i: u64, rows: u64, tasks: bool, run: str,
-    mut used: Vec<bool>, mut out: Vec<ToolCallItem>) {
+    mut used: Vec<bool>, mut out: Vec<ToolCallItem>, mut files: FileActivity) {
     let m = chat.messages[i]
     let current = !reading_history(s) && current_tool_group(chat, i)
     let waiting = false
@@ -504,7 +505,9 @@ priv fn collect_message_tools(s: State, chat: Conversation, i: u64, rows: u64, t
         let status = if receipt is .Some(j) { receipt_status(chat.messages[j]) }
             else if current && chat.view is .Some(c) { pending_tool_status(c, p.id) }
             else { ToolStatus.Missing }
-        out.push(ToolCallItem { msg_seq: m.seq, call: p.clone(), receipt, status })
+        let item = ToolCallItem { msg_seq: m.seq, call: p.clone(), receipt, status }
+        if !reading_history(s) { record_file_request(mut files, chat, i, item) }
+        out.push(move item)
     }
 }
 
@@ -587,7 +590,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
             if !m.calls.is_empty() {
                 if details && !m.text.is_empty() { gap(mut feed, 6.0) }
                 let items: Vec<ToolCallItem> = []
-                collect_message_tools(s, chat, i, rows, tasks, run, mut used, mut items)
+                collect_message_tools(s, chat, i, rows, tasks, run, mut used, mut items, mut feed.files)
                 // Group consecutive tool-only assistant steps in the same run into one calm disclosure.
                 if !m.run.is_empty() && !items.is_empty() {
                     let k = i + 1
@@ -598,7 +601,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
                         if next.role == "assistant" && next.run == m.run && next.text.is_empty() &&
                             next.reasoning.is_empty() && !next.calls.is_empty() {
                             used[k] = true
-                            collect_message_tools(s, chat, k, rows, tasks, run, mut used, mut items)
+                            collect_message_tools(s, chat, k, rows, tasks, run, mut used, mut items, mut feed.files)
                             k += 1
                             continue
                         }

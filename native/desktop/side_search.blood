@@ -10,6 +10,8 @@ priv struct SideSearch {
     files: Vec<SideChoice> = []
     directory: str = "."
     listing: Vec<agent.Inspection> = []
+    file_run: Option<FileRun> = .None
+    directory_error: str = ""
     partial: bool = false
     mixed: bool = false
     failure: str = ""
@@ -17,6 +19,7 @@ priv struct SideSearch {
 }
 
 priv enum SideAction {
+    FileRequests { scope: FileRun, path: str = "" }
     Entry { path: str }
     Back, Layer, Close, Focus, Blur, Previous, Next, Left, Right, Accept, Expand, Reload
     Scroll { offset: f32 }
@@ -29,6 +32,10 @@ priv fn side_msg(move action: SideAction) -> Msg { .Side { action: move action }
 
 priv fn draft_project_bound(book: Book) -> bool {
     book.session.is_empty() && agent.project_root(book.folder) && mention_bound(book)
+}
+
+priv fn side_search_target(s: State, req: agent.Request) -> bool {
+    side_target(s.book, req) && (s.side_search.file_run.is_none() || (req.call == "read" && active_file_requests(s)))
 }
 
 priv fn side_target(book: Book, req: agent.Request) -> bool {
@@ -171,6 +178,20 @@ priv fn side_action(mut s: State, action: SideAction) {
     }
     if !right_pane_shown(s, s.conversation.viewport) || composing(s.note) { return }
     if action is .Close { close_right_tab(mut s); return }
+    if action is .FileRequests { scope, path } { show_file_requests(mut s, scope, path); return }
+    if s.side_search.file_run.is_some() {
+        if !active_file_requests(s) { close_file_requests(mut s.side_search); return }
+        if s.side_search.preview.op.is_empty() {
+            if action is .Back { close_file_requests(mut s.side_search) }
+            return
+        }
+        if action is .Back {
+            s.side_search.preview = Preview {}
+            s.side_search.pending = .None
+            s.side_search.failure = ""
+            return
+        }
+    }
     if !s.side_search.preview.op.is_empty() {
         if action is .Back && s.book.right_pane == "changes" { s.side_search = SideSearch {} }
         if action is .Layer && s.side_search.mixed {
@@ -243,14 +264,22 @@ priv fn side_action(mut s: State, action: SideAction) {
 
 priv fn right_file(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let p = s.side_search.preview
-    let path = visible_name(p.path)
-    let title = nav_label(mut v, path, if s.side_search.mixed { 148.0 } else { 190.0 }, ui.Font { size_pt: 12.0 })
-    v.row("file-tools", ui.Box { h: .Fixed { pt: 38.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-        if s.book.right_pane == "changes" {
-            icon_button(mut v, "back", .Back, "返回变更列表", t, bloodlineui.Action { kind: .Ghost, height: 24.0 }, side_msg(.Back))
+    let requests = s.side_search.file_run.is_some()
+    v.row("file-tools", ui.Box { h: .Fixed { pt: if requests { 46.0 } else { 38.0 } },
+        align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        if requests || s.book.right_pane == "changes" {
+            icon_button(mut v, "back", .Back, if requests { "返回本轮请求" } else { "返回变更列表" },
+                t, bloodlineui.Action { kind: .Ghost, height: 24.0 }, side_msg(.Back))
         }
-        line(mut v, "path", title, t.muted, 12.0, false)
-        if title != path { hint_for(mut v, path, t, "path") }
+        let path = visible_name(p.path)
+        if requests {
+            file_request_path(mut v, t, s.book.folder, p.path, 196.0, true)
+            hint_for(mut v, path, t, "path")
+        } else {
+            let title = nav_label(mut v, path, if s.side_search.mixed { 148.0 } else { 190.0 }, ui.Font { size_pt: 12.0 })
+            line(mut v, "path", title, t.muted, 12.0, false)
+            if title != path { hint_for(mut v, path, t, "path") }
+        }
         if s.side_search.mixed {
             icon_button(mut v, "layer", .Stack, if p.staged { "查看未暂存差异" } else { "查看已暂存差异" }, t,
                 bloodlineui.Action { kind: .Ghost, height: 24.0, selected: p.staged }, side_msg(.Layer))

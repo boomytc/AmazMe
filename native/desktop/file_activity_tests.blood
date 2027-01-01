@@ -1,0 +1,218 @@
+namespace desktop
+
+priv fn requested_file(id: str, name: str, path: str) -> agent.Call {
+    agent.Call { id: id.clone(), name: name.clone(), arguments: std.json.encode(SearchArgs { path: path.clone() }) }
+}
+
+priv fn file_receipt(seq: u64, id: str, status: agent.ToolOutcome) -> agent.Message {
+    agent.Message { seq, role: "tool", run: "now", call_id: id.clone(), text: "Saved other.md", tool_outcome: .Some(status) }
+}
+
+priv fn file_session() -> agent.Session {
+    agent.Session { id: "work", root: "1:42", folder: "/demo", run: "now", seq: 24, phase: "done" }
+}
+
+priv fn file_chat(move messages: Vec<agent.Message>) -> State {
+    let s = chat_demo()
+    s.book.session = "work"
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(file_session()), messages: move messages })
+    set_right_pane(mut s, "list")
+    s.side_search = SideSearch { directory: "src", partial: true, listing: [agent.Inspection { path: "src/index.ts" }] }
+    move s
+}
+
+priv fn file_events() -> Vec<agent.Message> {
+    [
+        agent.Message { seq: 1, role: "assistant", run: "old", calls: [requested_file("a", "read", "old.md")] },
+        agent.Message { seq: 2, role: "tool", run: "old", call_id: "a", tool_outcome: .Some(.Succeeded) },
+        agent.Message { seq: 3, role: "user", run: "now", text: "请读取 other.md" },
+        agent.Message { seq: 4, role: "assistant", run: "now", calls: [
+            requested_file("a", "read", "src/index.ts"),
+            requested_file("b", "edit", "src/index.ts"),
+            agent.Call { id: "c", name: "write", arguments: "{\"path\":\"test/index.ts\",\"content\":\"private-body\"}" },
+            requested_file("d", "read", "legacy.ts"),
+            requested_file("e", "edit", "blocked.ts"),
+            requested_file("f", "read", "src/index.ts")
+        ] },
+        file_receipt(5, "c", .Succeeded), file_receipt(6, "a", .Succeeded), file_receipt(7, "b", .Failed),
+        agent.Message { seq: 8, role: "tool", run: "now", call_id: "d", text: "Tool refused: unknown" },
+        file_receipt(9, "e", .Denied), file_receipt(10, "f", .Succeeded),
+        agent.Message { seq: 11, role: "assistant", run: "now", calls: [requested_file("g", "write", "test/index.ts")] },
+        file_receipt(12, "g", .Cancelled)
+    ]
+}
+
+test "file activity keeps first-seen paths stable and separates successes from later and legacy outcomes" {
+    let s = file_chat(file_events())
+    let files = s.conversation.feed.files
+    assert current_file_requests(s) && files.rows.len() == 4
+    let first = files.rows[0]
+    assert first.path == "src/index.ts" && first.read.succeeded && !first.write.succeeded
+    assert first.write.last == .Some(.Settled(.Failed)) && file_request_result(first.read, "读取") == "读取成功"
+    let second = files.rows[1]
+    assert second.path == "test/index.ts" && second.write.succeeded && second.write.last == .Some(.Settled(.Cancelled))
+    assert file_request_result(second.write, "修改").contains("已取消")
+    assert files.rows[2].read.last == .Some(.Missing) && !successful_request(files, "legacy.ts")
+    assert files.rows[3].write.last == .Some(.Settled(.Denied)) && !successful_request(files, "blocked.ts")
+    assert !successful_request(files, "old.md") && !successful_request(files, "other.md")
+}
+
+test "file activity ignores non-file tools and unsafe paths and never promotes ambiguous or unconfirmed results" {
+    let calls = Vec.new<agent.Call>()
+    for path in ["", "/etc/a", "../a", "a/./b", "a//b", ".env", ".git/config", "bad\nline", "a${std.text.from_scalar(0x202e)}b"] {
+        calls.push(requested_file("unsafe", "read", path))
+    }
+    for name in ["bash", "find", "list", "git_diff", "plugin.read", "revise"] {
+        calls.push(requested_file(name, name, "ignored.txt"))
+    }
+    calls.push(agent.Call { id: "broken", name: "edit", arguments: "{\"path\":\"broken\"" })
+    calls.push(agent.Call { id: "ambiguous", name: "read", arguments: "{\"path\":\"left\",\"path\":\"right\"}" })
+    let s = file_chat([agent.Message { seq: 1, role: "assistant", run: "now", text: "read ignored.txt", calls: move calls },
+        file_receipt(2, "bash", .Succeeded), file_receipt(3, "plugin.read", .Succeeded)])
+    assert !current_file_requests(s) && s.conversation.feed.files.rows.is_empty()
+    let a = file_chat([agent.Message { seq: 1, role: "assistant", run: "now", calls: [
+        requested_file("x", "read", "one"), requested_file("x", "read", "two"),
+        requested_file("y", "write", "three"), requested_file("z", "read", "four"),
+        requested_file("d", "edit", "five"), requested_file("q", "read", "six")
+    ] }, file_receipt(2, "x", .Succeeded), file_receipt(3, "y", .Unconfirmed), file_receipt(4, "z", .Reconciled),
+        file_receipt(5, "d", .Succeeded), file_receipt(6, "d", .Succeeded),
+        agent.Message { seq: 7, run: "old", role: "tool", call_id: "q", tool_outcome: .Some(.Succeeded) }])
+    let files = a.conversation.feed.files
+    assert files.rows.len() == 6
+    for row in files.rows { assert !successful_request(files, row.path) }
+}
+
+test "file activity never shifts directory rows or resets an open preview on the next receipt" {
+    let s = file_chat([])
+    let scene = ui.Scene.open<Msg>(8192, 1080.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let pane = ui.key("root").child("right-pane")
+    let button = pane.child("directory").child("requests")
+    let file = pane.child("listing:src").child("entry:src/index.ts")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let .Some(before) = scene.rect_of(file) else { assert false; return }
+    assert scene.rect_of(button).is_none()
+    let c = file_session()
+    c.seq += 1
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()), messages: file_events() })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let .Some(after) = scene.rect_of(file) else { assert false; return }
+    assert before.x == after.x && before.y == after.y && before.h == after.h && scene.rect_of(button).is_some()
+    click(mut scene, mut s, button)
+    act(mut s, side_msg(.FileRequests { scope: file_request_scope(c), path: "src/index.ts" }))
+    let .Some(req) = s.side_search.pending.clone() else { assert false; return }
+    chat_received(mut s, req, s.revision, agent.Reply { status: "ok", message: "active" }, 0)
+    c.seq += 1
+    let next = file_events()
+    next.push(agent.Message { seq: 13, role: "assistant", run: "now", calls: [requested_file("again", "edit", "src/index.ts")] })
+    next.push(file_receipt(14, "again", .Succeeded))
+    s.conversation.stale = true
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()), messages: move next })
+    assert active_file_requests(s) && s.side_search.preview.raw == "active" && s.side_search.pending.is_none()
+    assert s.conversation.feed.files.rows[0].write.succeeded
+}
+
+test "file activity previews only a selected successful request and returns to the same directory and draft" {
+    let s = file_chat(file_events())
+    act(mut s, .Typed { value: "尚未发送的草稿" })
+    let scene = ui.Scene.open<Msg>(8192, 1080.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let pane = ui.key("root").child("right-pane")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let button = pane.child("directory").child("requests")
+    let .Some(btn) = scene.rect_of(button) else { assert false; return }
+    let .Some(refresh) = scene.rect_of(pane.child("directory").child("refresh")) else { assert false; return }
+    assert btn.x + btn.w <= refresh.x
+    click(mut scene, mut s, button)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let list = pane.child("requests:now")
+    let first = list.child("request:src/index.ts")
+    let second = list.child("request:test/index.ts")
+    assert sidebar_button(scene, first, "src/index.ts，读取成功，修改失败，预览当前文件")
+    let .Some(name) = scene.rect_of(second.child("path").child("name")) else { assert false; return }
+    let .Some(result) = scene.rect_of(second.child("result").child("write")) else { assert false; return }
+    assert name.x + name.w <= result.x && result.x + result.w <= 1080.0
+    let scope = s.conversation.feed.files.scope.clone()
+    for path in ["legacy.ts", "blocked.ts", "other.md", "../secret", ".env"] {
+        act(mut s, side_msg(.FileRequests { scope: scope.clone(), path: path.clone() }))
+    }
+    click(mut scene, mut s, list.child("request:blocked.ts"))
+    assert active_file_requests(s) && s.side_search.pending.is_none() && s.side_search.preview.op.is_empty()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, first)
+    let .Some(req) = s.side_search.pending.clone() else { assert false; return }
+    assert req.op == "inspect" && req.call == "read" && req.expected == "side" && req.session == "work"
+    assert req.folder.is_empty() && req.seal.is_empty() && std.json.decode<SearchArgs>(req.text)?.path == "src/index.ts"
+    chat_received(mut s, req, s.revision, agent.Reply { status: "ok", message: "live-file" }, 0)
+    assert s.side_search.preview.raw == "live-file" && !std.json.encode(s.book).contains("live-file")
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(pane.child("file-tools").child("path").child("parent")).is_some()
+    click(mut scene, mut s, pane.child("file-tools").child("reload"))
+    let .Some(again) = s.side_search.pending.clone() else { assert false; return }
+    assert again.after > req.after && s.side_search.preview.raw.is_empty()
+    chat_received(mut s, again, s.revision, agent.Reply { status: "error", message: "文件已移动" }, 0)
+    assert !s.side_search.failure.is_empty() && s.side_search.preview.raw.is_empty()
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, pane.child("file-tools").child("back"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.side_search.preview.op.is_empty() && s.side_search.failure.is_empty()
+    click(mut scene, mut s, second)
+    let .Some(last) = s.side_search.pending.clone() else { assert false; return }
+    assert std.json.decode<SearchArgs>(last.text)?.path == "test/index.ts" && !last.text.contains("private-body")
+    act(mut s, side_msg(.Back))
+    chat_received(mut s, last, s.revision, agent.Reply { status: "ok", message: "late" }, 0)
+    assert s.side_search.preview.raw.is_empty()
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, pane.child("requests").child("back"))
+    assert s.book.right_pane == "list" && s.side_search.file_run.is_none() && s.side_search.pending.is_none()
+    assert s.side_search.directory == "src" && s.side_search.partial && s.side_search.listing[0].path == "src/index.ts"
+    assert s.note.doc.text() == "尚未发送的草稿" && !blocked(s) && s.book.outgoing.is_none()
+}
+
+test "file activity never reuses a pending phase, selection or preview outside its visible run" {
+    let pending = requested_file("n", "edit", "draft.md")
+    let messages = file_events()
+    messages.push(agent.Message { seq: 13, role: "assistant", run: "now", calls: [pending.clone(), requested_file("next", "read", "later.txt")] })
+    let c = file_session()
+    c.phase = "approval"
+    c.pending = .Some(pending.clone())
+    let s = file_chat([])
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()), messages: messages.clone() })
+    assert s.conversation.feed.files.rows.len() == 5 && s.conversation.feed.files.rows[4].write.last == .Some(.Approval)
+    let rewritten = pending.clone()
+    rewritten.arguments = "{\"path\":\"rewritten.md\"}"
+    c.pending = .Some(move rewritten)
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()), messages: move messages })
+    assert s.conversation.feed.files.rows[4].write.last == .Some(.Missing)
+    for what in ["history", "branch", "run", "root", "session", "page"] {
+        let a = file_chat(file_events())
+        let scope = a.conversation.feed.files.scope.clone()
+        act(mut a, side_msg(.FileRequests { scope: scope.clone() }))
+        act(mut a, side_msg(.FileRequests { scope: scope.clone(), path: "src/index.ts" }))
+        let .Some(req) = a.side_search.pending.clone() else { assert false; return }
+        let rev = a.revision
+        let next = file_session()
+        next.seq += 1
+        if what == "branch" { next.branch = "other" }
+        if what == "root" { next.root = "1:99" }
+        if what == "run" { next.run = "new" }
+        if what == "session" { navigate(mut a, "other", "/demo") }
+        if what == "history" { a.more = true; turn_history(mut a, true) }
+        if what != "session" && what != "history" {
+            install_chat(mut a, agent.Reply { status: "ok", view: .Some(move next),
+                messages: if what == "page" { [] } else { file_events() } })
+        }
+        assert !active_file_requests(a)
+        chat_received(mut a, req, rev, agent.Reply { status: "ok", message: "stale" }, 0)
+        act(mut a, side_msg(.FileRequests { scope: scope.clone() }))
+        assert !active_file_requests(a) && a.side_search.preview.raw.is_empty()
+    }
+}

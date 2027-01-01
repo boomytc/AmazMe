@@ -7,14 +7,27 @@ priv fn side_directory(mut s: State, path: str) {
 }
 
 priv fn right_directory(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if active_file_requests(s) {
+        if s.side_search.preview.op.is_empty() { right_file_requests(s, mut v, t) }
+        else { right_file(s, mut v, t) }
+        return
+    }
+    let requests = current_file_requests(s)
     let dir = s.side_search.directory
     let name = visible_name(if dir == "." { project(s.book.folder) } else { dir.clone() })
     let icon = bloodlineui.Action { kind: .Ghost, height: 24.0 }
     v.row("directory", ui.Box { h: .Fixed { pt: 38.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
         if dir != "." { icon_button(mut v, "up", .Back, "上级目录", t, icon, side_msg(.Back)) }
-        let title = nav_label(mut v, name, 192.0, ui.Font { size_pt: 13.0 })
+        let room = if requests { if dir == "." { 110.0 } else { 80.0 } } else { 192.0 }
+        let title = nav_label(mut v, name, room, ui.Font { size_pt: 13.0 })
         line(mut v, "title", title, t.muted, 13.0, false)
         if name != title { hint_for(mut v, name, t, "title") }
+        if requests {
+            let files = s.conversation.feed.files
+            icon_pill(mut v, "requests", .History, "本轮请求 ${files.rows.len()}", t,
+                bloodlineui.Action { disabled: s.side_search.pending.is_some(), ..icon },
+                side_msg(.FileRequests { scope: files.scope.clone() }), "查看本轮文件请求与工具回执")
+        }
         icon_button(mut v, "refresh", .Refresh, "刷新目录", t, icon, side_msg(.Reload))
         if !s.book.session.is_empty() {
             icon_button(mut v, "expand", .Expand, "展开完整工作区", t,
@@ -68,7 +81,7 @@ priv fn reload_side_preview(mut s: State) {
     let p = s.side_search.preview
     let op = p.op.clone()
     let text = preview_arguments(p)
-    if s.book.session.is_empty() {
+    if s.book.session.is_empty() || s.side_search.file_run.is_some() {
         s.side_search.preview = Preview { op: op.clone(), path: p.path.clone() }
     }
     s.side_search.failure = ""

@@ -1,0 +1,214 @@
+namespace desktop
+
+@derive(Eq)
+priv struct FileRun {
+    session: str = ""
+    branch: str = ""
+    run: str = ""
+    folder: str = ""
+    root: str = ""
+}
+
+@derive(Copy)
+priv struct FileAttempt {
+    last: Option<ToolStatus> = .None
+    succeeded: bool = false
+}
+
+priv struct FileRequest {
+    path: str
+    read: FileAttempt = FileAttempt {}
+    write: FileAttempt = FileAttempt {}
+}
+
+priv struct FileActivity {
+    scope: FileRun = FileRun {}
+    rows: Vec<FileRequest> = []
+}
+
+priv fn file_request_scope(c: agent.Session) -> FileRun {
+    FileRun { session: c.id.clone(), branch: c.branch.clone(), run: c.run.clone(),
+        folder: c.folder.clone(), root: c.root.clone() }
+}
+
+priv fn activity_path(folder: str, path: str) -> bool {
+    if !mention_path(folder, path) || path.trim() != path { return false }
+    for cp in std.text.chars(path) {
+        if cp < 32 || (cp >= 0x7f && cp <= 0x9f) || cp == 0x061c || (cp >= 0x200b && cp <= 0x200f) ||
+            (cp >= 0x2028 && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x206f) || cp == 0xfeff { return false }
+    }
+    true
+}
+
+// Index only the calls admitted to the current transcript. The arguments are
+// the original request, not evidence of a disk change or a plugin's final path.
+priv fn record_file_request(mut files: FileActivity, chat: Conversation, i: u64, item: ToolCallItem) {
+    let call = item.call
+    if call.name != "read" && call.name != "write" && call.name != "edit" { return }
+    let .Some(c) = chat.view else { return }
+    let m = chat.messages[i]
+    if m.role != "assistant" || m.run.is_empty() || m.run != c.run || call.id.is_empty() ||
+        c.id.is_empty() || c.archived || c.readonly || c.review { return }
+    let .Some(args) = decode_opt<SearchArgs>(call.arguments) else { return }
+    if !activity_path(c.folder, args.path) { return }
+    let status = item.status
+    if item.receipt is .Some(j) {
+        status = if chat.messages[j].tool_outcome is .Some(outcome) { .Settled(outcome) } else { .Missing }
+    } else if c.pending is .Some(p) && (p.name != call.name || p.arguments != call.arguments) {
+        status = .Missing
+    } else if status != .Missing {
+        // A pair of conflicting receipts has no trustworthy pending phase either.
+        for j in i + 1..chat.messages.len() {
+            let reply = chat.messages[j]
+            if reply.role != "tool" || reply.run != m.run { break }
+            if reply.call_id == call.id { status = .Missing; break }
+        }
+    }
+    let matches = 0u64
+    for other in m.calls { if other.id == call.id { matches += 1 } }
+    if matches != 1 { status = .Missing }
+    if files.rows.is_empty() { files.scope = file_request_scope(c) }
+    let at = for k in 0..files.rows.len() {
+        if files.rows[k].path == args.path { break k }
+    } else { files.rows.len() }
+    if at == files.rows.len() { files.rows.push(FileRequest { path: args.path.clone() }) }
+    if call.name == "read" {
+        files.rows[at].read.last = .Some(status)
+        if status == .Settled(.Succeeded) { files.rows[at].read.succeeded = true }
+    } else {
+        files.rows[at].write.last = .Some(status)
+        if status == .Settled(.Succeeded) { files.rows[at].write.succeeded = true }
+    }
+}
+
+priv fn current_file_requests(s: State) -> bool {
+    let files = s.conversation.feed.files
+    if files.rows.is_empty() || s.conversation.stale || reading_history(s) || s.offset != 0 ||
+        !s.book.chat || s.book.right_pane != "list" { return false }
+    s.conversation.view is .Some(c) && !c.readonly && !c.review && !c.archived &&
+        s.book.session == c.id && s.book.folder == c.folder && s.book.branch == c.branch &&
+        files.scope == file_request_scope(c)
+}
+
+priv fn successful_request(files: FileActivity, path: str) -> bool {
+    for row in files.rows { if row.path == path { return row.read.succeeded || row.write.succeeded } }
+    false
+}
+
+priv fn active_file_requests(s: State) -> bool {
+    let .Some(scope) = s.side_search.file_run else { return false }
+    let files = s.conversation.feed.files
+    current_file_requests(s) && files.scope == scope &&
+        (s.side_search.preview.op.is_empty() || successful_request(files, s.side_search.preview.path))
+}
+
+priv fn close_file_requests(mut side: SideSearch) {
+    side.pending = .None
+    side.preview = Preview {}
+    side.file_run = .None
+    side.failure = std.mem.take(mut side.directory_error)
+}
+
+priv fn sync_file_requests(mut s: State) {
+    if s.side_search.file_run.is_some() && !active_file_requests(s) { close_file_requests(mut s.side_search) }
+}
+
+priv fn show_file_requests(mut s: State, scope: FileRun, path: str) {
+    if !current_file_requests(s) || scope != s.conversation.feed.files.scope ||
+        s.side_search.pending.is_some() || !s.side_search.preview.op.is_empty() { return }
+    if path.is_empty() {
+        if s.side_search.file_run.is_some() { return }
+        s.side_search.file_run = .Some(scope.clone())
+        s.side_search.directory_error = std.mem.take(mut s.side_search.failure)
+        return
+    }
+    if !active_file_requests(s) || !successful_request(s.conversation.feed.files, path) { return }
+    s.side_search.preview = Preview { op: "read", path: path.clone() }
+    reload_side_preview(mut s)
+}
+
+priv fn file_request_result(attempt: FileAttempt, verb: str) -> str {
+    let .Some(status) = attempt.last else { return "" }
+    if status == .Settled(.Succeeded) { return "${verb}成功" }
+    let state = match status {
+        .Missing | .Legacy => "结果未知"
+        .Settled(.Reconciled) => "已核对"
+        .Settled(.Denied) => "被拒绝"
+        _ => tool_status_label(status, false)
+    }
+    if attempt.succeeded { "${verb}成功 · 最近${state}" } else { "$verb$state" }
+}
+
+priv fn file_request_state(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, label: str, attempt: FileAttempt) {
+    let .Some(status) = attempt.last else { return }
+    let ink = if status == .Settled(.Succeeded) { t.muted } else { tool_status_ink(status, t) }
+    v.text_box(key, label, .Hug, .Hug, v.style(ui.Style {
+        font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM }
+        color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+    }))
+}
+
+priv fn file_request_path(mut v: ui.View<Msg>, t: bloodlineui.Theme, root: str, path: str, room: f32, current: bool) {
+    let parent = std.path.parent(path) ?? ""
+    let folder = visible_name(if parent.is_empty() || parent == "." { project(root) } else { parent })
+    let title = nav_label(mut v, visible_name(project(path)), room, ui.Font { size_pt: 13.0 })
+    let detail = nav_label(mut v, if current { "当前文件 · $folder" } else { folder }, room, ui.Font { size_pt: 11.5 })
+    v.col("path", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+        line(mut v, "name", title, t.text, 13.0, false)
+        line(mut v, "parent", detail, t.muted, 11.5, false)
+    }
+}
+
+priv fn file_request_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: FileRequest) {
+    let key = "request:${row.path}"
+    let can_open = row.read.succeeded || row.write.succeeded
+    let read = file_request_result(row.read, "读取")
+    let write = file_request_result(row.write, "修改")
+    let result = if read.is_empty() { write.clone() } else if write.is_empty() { read.clone() } else { "$read，$write" }
+    let font = ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM }
+    let room = RIGHT_SIDEBAR_WIDTH - 72.0 - std.f32.max(v.measure_text(read, font), v.measure_text(write, font))
+    let style = if can_open { ui.Style { radius: row_radius(s), hover_bg: .Some(glass_hover_bg(t)),
+        pressed_bg: .Some(glass_pressed_bg(t)), focus_for: v.scope_id().child(key) } } else { ui.Style {} }
+    v.row(key, ui.Box { h: .Fixed { pt: 46.0 }, align: .Center, gap: 9.0, pad: ui.Insets.xy(8.0, 0.0),
+        style: v.style(style) }) { mut v =>
+        icons.icon(mut v, "icon", .File, 15.0, t.muted)
+        file_request_path(mut v, t, s.book.folder, row.path, room, false)
+        v.col("result", ui.Box { w: .Hug, align: .End, gap: 5.0 }) { mut v =>
+            file_request_state(mut v, t, "read", read, row.read)
+            file_request_state(mut v, t, "write", write, row.write)
+        }
+        v.decorative()
+    }
+    let action = if can_open { "，预览当前文件" } else { "" }
+    if can_open { v.on_click(side_msg(.FileRequests { scope: s.conversation.feed.files.scope.clone(), path: row.path.clone() })) }
+    v.describe_label("${visible_name(row.path)}，$result$action")
+    hint_for(mut v, "${visible_name(row.path)}$action", t, key)
+}
+
+priv fn right_file_requests(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let files = s.conversation.feed.files
+    let reads = 0u64
+    let writes = 0u64
+    let unavailable = false
+    for row in files.rows {
+        if row.read.succeeded { reads += 1 }
+        if row.write.succeeded { writes += 1 }
+        if !row.read.succeeded && !row.write.succeeded { unavailable = true }
+    }
+    v.row("requests", ui.Box { h: .Fixed { pt: 38.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+        icon_button(mut v, "back", .Back, "返回目录", t, bloodlineui.Action { kind: .Ghost, height: 24.0 }, side_msg(.Back))
+        line(mut v, "title", "本轮请求", t.text, 13.0, true)
+        v.text_box("counts", "读取成功 $reads  ·  修改成功 $writes", .Hug, .Hug, v.style(ui.Style {
+            font: ui.Font { size_pt: 12.0 }, color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+        }))
+        hint_for(mut v, "成功回执按本页原始路径去重。插件可能改写请求，实际文件以磁盘为准。", t, "counts")
+    }
+    v.scroll("requests:${files.scope.run}", ui.Box { h: .Fill, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+        for row in files.rows { file_request_row(s, mut v, t, row) }
+        v.col("note", ui.Box { pad: ui.Insets.xy(8.0, 12.0) }) { mut v =>
+            let note = if reads + writes == 0 { "暂无成功回执" }
+                else if unavailable { "点按成功项可预览当前文件" } else { "点按可预览当前文件" }
+            line(mut v, "scope", if s.more { "仅显示本页请求  ·  $note" } else { note }, t.muted, 11.5, false)
+        }
+    }
+}
