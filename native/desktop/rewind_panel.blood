@@ -5,7 +5,6 @@ priv struct RewindTimelineState {
     run: str = ""
     checkpoints: Vec<agent.Checkpoint> = []
     selected_turn: u64 = 0
-    session_refs: Vec<agent.SessionRef> = []
     error: str = ""
 }
 

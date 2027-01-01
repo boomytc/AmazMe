@@ -4,18 +4,28 @@ priv fn list_scope(s: State) -> str {
     if s.navigation.attention { "attention" } else { "" }
 }
 
+priv fn missing_send_support(p: Outgoing, images: bool, references: bool) -> str {
+    if !references && requires_references(p) { return "会话引用" }
+    if !images && requires_image_inputs(p) { return "图片" }
+    ""
+}
+
 priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     if s.busy || now < s.backoff { return .None }
     if probe_connection(s) { return .Some(agent.Request { op: "config" }) }
     if s.book.outgoing is .Some(p) {
         if s.dirty || save_failed(s) { return .None }
-        if requires_image_inputs(p) && !s.conversation.image_inputs { return .Some(agent.Request { op: "config" }) }
+        if !missing_send_support(p, s.conversation.image_inputs, s.conversation.session_references).is_empty() {
+            return .Some(agent.Request { op: "config" })
+        }
         // Keep a fast send from overtaking the user's pending title preference.
         if p.request.op == "send" && s.controls.pending_rpc.any(title_write) && next_control_rpc(s) is .Some(ctrl) {
             return .Some(ctrl)
         }
         return .Some(p.request.clone())
     }
+    if s.source_visit is .Some(p) { return .Some(p.request.clone()) }
+    if current_excerpt(s) && s.excerpts.pending is .Some(request) { return .Some(request.clone()) }
     if next_control_rpc(s) is .Some(ctrl) { return .Some(ctrl) }
     if finding_text(s) && s.lookup.pending is .Some(query) { return .Some(query.clone()) }
     if inspecting(s) && s.inspector.pending is .Some(query) { return .Some(query.clone()) }
@@ -420,17 +430,23 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
             !inspecting(s) || !(s.inspector.pending is .Some(p) && req == p)))) { return }
     if (names || catalog) && (revision != s.revision || !(completion_request(s) is .Some(q) && q == req)) { return }
     if req.op == "queue" && !current_inbox(s, req, revision) { return }
+    if req.op == "session_preview" && req.expected == "locate" {
+        source_received(mut s, req, revision, reply)
+        return
+    }
+    if req.op == "session_preview" && !excerpt_match(s, req, revision) { return }
     let finding = text_retrieval(req.op)
     if finding && !lookup_matches(s, req, revision) { return }
     // Reconnects can reach an older server. Never drop an unconfirmed ticket
-    // or dispatch its create/goal prelude until image support is confirmed.
+    // or dispatch its create/goal prelude until all inputs are supported.
     if req.op == "config" && reply.status != "offline" && reply.status != "version" &&
-        (reply.status != "ok" || !reply.image_inputs) &&
-        s.book.outgoing is .Some(p) && requires_image_inputs(p) {
-        if reply.status == "ok" || reply.message.is_empty() {
-            reply.message = "待确认的消息含有图片，请更新并重启本地服务后重试。"
+        s.book.outgoing is .Some(p) {
+        let ok = reply.status == "ok"
+        let missing = missing_send_support(p, ok && reply.image_inputs, ok && reply.session_references)
+        if !missing.is_empty() {
+            if ok || reply.message.is_empty() { reply.message = "待确认的消息含有$missing，请更新并重启本地服务后重试。" }
+            reply.status = "version"
         }
-        reply.status = "version"
     }
     reachability(mut s, reply.status)
     let workspace_request = req.op == "inspect" || req.op == "changes" || req.op == "preview" ||
@@ -438,6 +454,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     // A worker refusal (including failed skill expansion) is a reply.
     // Only transport or protocol loss leaves delivery unconfirmed.
     if reply.status == "offline" || reply.status == "version" {
+        if req.op == "session_preview" { receive_excerpts(mut s.excerpts, req, reply) }
         if req.op == "fetch_balance" { receive_balance(mut s, req, reply) }
         if req.op == "bg_read" && !req.expected.is_empty() { control_rpc_received(mut s, req, reply.clone()) }
         if showing_inbox(s) { reset_inbox(mut s) }
@@ -461,6 +478,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     if catalog { completion_reply(mut s, req, revision, reply); return }
     if req.op == "queue" { inbox_received(mut s, move reply, now); return }
     if req.op == "usage" { usage_response(mut s, req, revision, reply); return }
+    if req.op == "session_preview" { receive_excerpts(mut s.excerpts, req, reply); return }
     if finding { lookup_received(mut s, req, move reply); return }
     if req.op == "graph" { graph_received(mut s, req, revision, move reply, now); return }
     if is_control_rpc_op(req.op) {
@@ -481,6 +499,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     if req.op == "config" {
         s.conversation.config_known = true
         s.conversation.image_inputs = reply.status == "ok" && reply.image_inputs
+        s.conversation.session_references = reply.status == "ok" && reply.session_references
         s.conversation.configured = reply.configured
         s.conversation.config_text = reply.message.clone()
         s.conversation.due_config = now + (if reply.configured { 60_000_000_000 } else { 5_000_000_000 })
@@ -525,6 +544,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
                 s.session_more = reply.more
             }
             sync_conversation_row(mut s, true)
+            refresh_mention_sessions(mut s)
         } else { s.notice = problem(reply) }
         return
     }
@@ -586,6 +606,7 @@ priv fn watch_connected(mut s: State, seq: u64) {
 priv fn watch_disconnected(mut s: State) {
     s.watch_live = false
     s.conversation.image_inputs = false
+    s.conversation.session_references = false
     s.conversation.due_config = 0
     s.due_list = 0
     if s.conversation.archive { s.conversation.archived_due = 0 }

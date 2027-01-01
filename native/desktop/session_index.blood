@@ -20,6 +20,8 @@ priv fn session_prompts(s: State) -> Vec<u64> {
     move out
 }
 
+priv const REFERENCE_RECALL_NOTICE: str = "历史引用仅恢复为文字，如需检索请重新选择会话。"
+
 /// Empty-composer Up/Down recall for the current session. Never hijacks a
 /// non-empty user draft, IME composition, or an active completion menu.
 priv fn recall_prompt_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) -> bool {
@@ -44,11 +46,13 @@ priv fn recall_prompt_key(mut s: State, key: ui.KeyIn, mods: ui.Mods) -> bool {
     }
     let focused = s.note.focused
     clear_draft_images(mut s)
+    if s.notice == REFERENCE_RECALL_NOTICE { s.notice = "" }
     if next < prompts.len() {
         let prompt = s.conversation.messages[prompts[next]]
         s.conversation.prompt_cursor = .Some(next)
         s.note = editor(prompt.text)
         s.media_preview.items = prompt.images.clone()
+        if !prompt.references.is_empty() { s.notice = REFERENCE_RECALL_NOTICE }
     } else {
         s.conversation.prompt_cursor = .None
         s.note = editor("")

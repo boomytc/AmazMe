@@ -1,0 +1,339 @@
+namespace desktop
+
+// A human preview uses one selected branch. Neither a search nor a preview
+// creates a model request, a grant, a new conversation or a stored copy.
+priv const EXCERPT_MAX: u64 = 12
+priv const EXCERPT_UNITS: u64 = 20_000
+
+@derive(Copy)
+priv enum ExcerptMode { Results, Reading, Preview }
+
+priv struct Excerpts {
+    open: bool = false
+    epoch: u64 = 0
+    visit: u64 = 0
+    generation: u64 = 0
+    key: str = ""
+    item: agent.SessionMention = agent.SessionMention {}
+    query: str = ""
+    before: u64 = 0
+    pages: Vec<u64> = []
+    pending: Option<agent.Request> = .None
+    page: agent.ReferencePage = agent.ReferencePage {}
+    rows: u64 = 2
+    selected: Vec<agent.ReferenceEntry> = []
+    saved: Map<str, Vec<agent.ReferenceEntry>> = Map.new()
+    cursor: u64 = 0
+    scroll: f32 = 0.0
+    list_offset: f32 = 0.0
+    detail: Option<agent.ReferenceEntry> = .None
+    mode: ExcerptMode = .Results
+    previous_scroll: f32 = 0.0
+    segment: u64 = 0
+    offset: u64 = 0
+    error: str = ""
+    warning: str = ""
+}
+
+priv enum ExcerptAction {
+    Open { item: agent.SessionMention, generation: u64 }
+    Close, Back, Retry, Remove, Insert, Preview
+    Change { delta: i64 }
+    Search { text: str }
+    Page { older: bool }
+    Step { down: bool }
+    Scroll { offset: f32 }
+    Toggle { seq: u64, offset: u64 }
+    Read { seq: u64, offset: u64 }
+}
+
+priv fn excerpt_msg(epoch: u64, move action: ExcerptAction) -> Msg {
+    .Excerpt { epoch, action: move action }
+}
+
+priv fn excerpt_card() -> ui.Id {
+    ui.key("root").child("excerpt-host").child("shade").child("card")
+}
+
+priv fn excerpt_field() -> ui.Id {
+    excerpt_card().child("search").child("query")
+}
+
+priv fn current_excerpt(s: State) -> bool {
+    let e = s.excerpts
+    e.open && e.visit == s.revision && e.generation == s.book.generation && e.key == draft_key(s.book) &&
+        s.book.chat && s.book.intent == "send" && s.note.references.contains(e.item) && !blocked(s)
+}
+
+priv fn reset_excerpts(mut s: State) {
+    s.excerpts = Excerpts { epoch: s.excerpts.epoch + 1 }
+}
+
+priv fn close_excerpts(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    reset_excerpts(mut s)
+    s.focus_on_open = false
+    cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+}
+
+priv fn load_excerpts(mut s: State, seq: u64 = 0, offset: u64 = 0) {
+    let id = next_control_id(mut s, "excerpt")
+    s.excerpts.error = ""
+    s.excerpts.scroll = 0.0
+    s.excerpts.pending = .None
+    s.excerpts.mode = if seq > 0 { .Reading } else { .Results }
+    s.excerpts.segment = seq
+    s.excerpts.offset = offset
+    if seq == 0 {
+        s.excerpts.cursor = 0
+        s.excerpts.list_offset = 0.0
+        s.excerpts.detail = .None
+        s.excerpts.page = agent.ReferencePage {}
+    }
+    let query = if seq == 0 { s.excerpts.query.trim() } else { "" }
+    if !s.online { s.excerpts.error = "重新连接后可查看原文。"; return }
+    if query.len() > 512 { s.excerpts.error = "关键词过长，请缩短后重试。"; return }
+    let q = agent.ReferenceQuery {
+        session: s.excerpts.item.target_sid.clone(), query: move query, entry: seq, offset
+        before: if seq == 0 { s.excerpts.before } else { 0 }
+    }
+    s.excerpts.pending = .Some(agent.Request { op: "session_preview", id, session: s.book.session.clone(),
+        branch: s.excerpts.item.branch.clone(), text: std.json.encode(q) })
+}
+
+priv fn excerpt_match(s: State, req: agent.Request, revision: u64) -> bool {
+    current_excerpt(s) && s.revision == revision && s.excerpts.pending is .Some(r) && r == req
+}
+
+priv fn excerpt_end(entry: agent.ReferenceEntry) -> u64 {
+    entry.offset.saturating_add(agent.reference_units(entry.text))
+}
+
+priv fn valid_excerpt_page(page: agent.ReferencePage, q: agent.ReferenceQuery, target: agent.SessionMention) -> bool {
+    if page.session != target.target_sid || page.branch != target.branch || page.entries.len() > q.limit { return false }
+    if q.entry != 0 && (page.entries.len() != 1 || page.entries[0].seq != q.entry || page.before != 0) { return false }
+    if q.before != 0 && page.before >= q.before { return false }
+    let last = if q.before > 0 { q.before } else { std.u64.MAX }
+    for entry in page.entries {
+        if entry.seq == 0 || entry.seq >= last || entry.seq < page.before ||
+            (entry.role != "user" && entry.role != "assistant") ||
+            entry.text.is_empty() || entry.offset >= entry.length || excerpt_end(entry) > entry.length { return false }
+        if q.entry != 0 && (entry.offset > q.offset || q.offset - entry.offset > 1) { return false }
+        last = entry.seq
+    }
+    true
+}
+
+priv fn receive_excerpts(mut e: Excerpts, req: agent.Request, reply: agent.Reply) {
+    e.pending = .None
+    let .Some(q) = decode_opt<agent.ReferenceQuery>(req.text) else { e.error = "无法读取会话，请重试。"; return }
+    if reply.status != "ok" {
+        e.error = if reply.message.is_empty() { "无法读取来源会话，请重试。" } else { reply.message.clone() }
+        return
+    }
+    let .Some(page) = decode_opt<agent.ReferencePage>(reply.content) else { e.error = "会话预览不完整，请重试。"; return }
+    if !valid_excerpt_page(page, q, e.item) { e.error = "会话或分支已变化，请重新选择。"; return }
+    if q.entry == 0 {
+        e.rows = std.num.max(2, page.entries.len())
+        e.page = move page
+        e.cursor = 0
+    } else { e.detail = .Some(page.entries[0].clone()) }
+}
+
+priv fn excerpt_count(entries: [agent.ReferenceEntry]) -> u64 {
+    let units = 0u64
+    for entry in entries { units += agent.reference_units(entry.text) }
+    units
+}
+
+priv fn excerpt_toggle(mut e: Excerpts, item: agent.ReferenceEntry) {
+    if e.selected.contains(item) {
+        e.selected.retain(|entry: agent.ReferenceEntry| -> bool { entry != item })
+        return
+    }
+    // The same message can reappear as a search result or a longer excerpt.
+    // Replace intersecting slices so no text is pasted twice.
+    let next = Vec.new<agent.ReferenceEntry>()
+    for prev in e.selected {
+        if prev.seq != item.seq || prev.offset >= excerpt_end(item) || item.offset >= excerpt_end(prev) {
+            next.push(prev.clone())
+        }
+    }
+    next.push(item.clone())
+    if next.len() > EXCERPT_MAX || excerpt_count(next.view_of()) > EXCERPT_UNITS {
+        e.warning = "一次最多选 12 段，共 20,000 字符。"
+        return
+    }
+    next.sort_by { a, b =>
+        if a.seq < b.seq || (a.seq == b.seq && a.offset < b.offset) { .Less }
+        else if a.seq == b.seq && a.offset == b.offset { .Equal } else { .Greater }
+    }
+    e.selected = move next
+}
+
+priv fn excerpt_text(e: Excerpts) -> str {
+    if e.selected.is_empty() { return "" }
+    let label = visible_name(e.item.title)
+    let text = "「$label」摘录"
+    for row in e.selected {
+        let who = if row.role == "user" { "用户" } else { "助手" }
+        let body = normalized_input(row.text).trim().replace("\n", "\n> ")
+        text.push("\n\n> $who\n> $body")
+    }
+    text.push("\n\n")
+    move text
+}
+
+priv fn excerpt_index(s: State) -> u64 {
+    for i in 0..s.note.references.len() { if s.note.references[i] == s.excerpts.item { return i } }
+    0
+}
+
+priv fn begin_excerpt(mut s: State, item: agent.SessionMention, mut cmds: ui.Cmds<Msg>) {
+    let saved = std.mem.take(mut s.excerpts.saved)
+    if s.excerpts.open { saved.insert(s.excerpts.item.target_sid.clone(), std.mem.take(mut s.excerpts.selected)) }
+    let chosen = saved.get(item.target_sid) ?? []
+    s.excerpts = Excerpts {
+        open: true, epoch: s.excerpts.epoch + 1, visit: s.revision, key: draft_key(s.book)
+        generation: s.book.generation, item: item.clone(), selected: move chosen, saved: move saved
+    }
+    close_composer_popovers(mut s)
+    s.slash = Slash {}
+    s.note.focused = false
+    s.note.clip = .None
+    s.note.drag = false
+    s.focus_on_open = false
+    s.hint = HintState {}
+    load_excerpts(mut s)
+    cmds.focus(excerpt_field())
+}
+
+priv fn excerpt_action(mut s: State, epoch: u64, action: ExcerptAction, mut cmds: ui.Cmds<Msg>) {
+    if action is .Open { item, generation } {
+        s.note.drag = false
+        if s.excerpts.open || epoch != s.revision || generation != s.book.generation ||
+            !s.note.references.contains(item) || !s.book.chat || s.book.intent != "send" ||
+            !conversation_page(s) || blocked(s) || composing(s.note) || s.voice.phase != .Idle { return }
+        begin_excerpt(mut s, item, mut cmds)
+        return
+    }
+    if epoch != s.excerpts.epoch || !current_excerpt(s) { return }
+    if s.excerpts.mode is .Preview && !(action is .Close | .Back | .Insert | .Scroll { .. }) { return }
+    s.excerpts.warning = ""
+    match action {
+        .Open { .. } => {}
+        .Close => close_excerpts(mut s, mut cmds)
+        .Preview => {
+            if s.excerpts.selected.is_empty() || s.excerpts.pending.is_some() { return }
+            s.excerpts.previous_scroll = s.excerpts.scroll
+            s.excerpts.scroll = 0.0
+            s.excerpts.mode = .Preview
+            cmds.focus(excerpt_card().child("title").child("back"))
+        }
+        .Back => {
+            if s.excerpts.mode is .Preview {
+                s.excerpts.scroll = s.excerpts.previous_scroll
+                if s.excerpts.detail.is_some() {
+                    s.excerpts.mode = .Reading
+                    cmds.focus(excerpt_card().child("title").child("back"))
+                } else {
+                    s.excerpts.mode = .Results
+                    cmds.focus(excerpt_field())
+                }
+            } else if s.excerpts.mode is .Reading {
+                s.excerpts.pending = .None
+                s.excerpts.mode = .Results
+                s.excerpts.detail = .None
+                s.excerpts.error = ""
+                cmds.focus(excerpt_field())
+            } else if !s.excerpts.query.is_empty() {
+                s.excerpts.query = ""
+                s.excerpts.pages.clear()
+                s.excerpts.before = 0
+                load_excerpts(mut s)
+                cmds.focus(excerpt_field())
+            } else { close_excerpts(mut s, mut cmds) }
+        }
+        .Retry => load_excerpts(mut s, s.excerpts.segment, s.excerpts.offset)
+        .Remove | .Insert => {
+            let key = s.excerpts.key.clone()
+            let item = s.excerpts.item.clone()
+            let generation = s.excerpts.generation
+            let ok = if action is .Remove {
+                remove_draft_reference(mut s, key, generation, item)
+            } else {
+                if s.excerpts.selected.is_empty() { return }
+                let text = excerpt_text(s.excerpts)
+                replace_reference_excerpt(mut s, key, generation, item, text)
+            }
+            if ok { close_excerpts(mut s, mut cmds) }
+            else { s.excerpts.warning = if s.notice.is_empty() { "草稿已变化，请重新选择引用。" } else { s.notice.clone() } }
+        }
+        .Change { delta } => {
+            let n = s.note.references.len().to_i64()
+            let next = (excerpt_index(s).to_i64() + n + delta) % n
+            let item = s.note.references[next.to_u64()].clone()
+            begin_excerpt(mut s, item, mut cmds)
+        }
+        .Search { text } => {
+            if s.excerpts.mode is .Reading || text == s.excerpts.query { return }
+            s.excerpts.query = text.clone()
+            s.excerpts.pages.clear()
+            s.excerpts.before = 0
+            load_excerpts(mut s)
+        }
+        .Page { older } => {
+            if s.excerpts.pending.is_some() || s.excerpts.mode is .Reading { return }
+            if older {
+                if s.excerpts.page.before == 0 { return }
+                s.excerpts.pages.push(s.excerpts.before)
+                s.excerpts.before = s.excerpts.page.before
+            } else { s.excerpts.before = s.excerpts.pages.pop() catch { std.NotFound {} => return } }
+            load_excerpts(mut s)
+            cmds.focus(excerpt_field())
+        }
+        .Scroll { offset } => {
+            if !(s.excerpts.mode is .Results) { s.excerpts.scroll = std.f32.max(0.0, offset) }
+            else { s.excerpts.list_offset = offset }
+        }
+        .Step { down } => {
+            let n = s.excerpts.page.entries.len()
+            if s.excerpts.mode is .Reading || n == 0 { return }
+            let at = s.excerpts.cursor
+            let next = if down { std.num.min(n - 1, at + 1) } else { at.saturating_sub(1) }
+            let rows = excerpt_capacity(s.conversation.viewport_h)
+            let first = next.saturating_sub(rows - 1).to_f32() * EXCERPT_ROW
+            s.excerpts.list_offset = std.f32.max(first, std.f32.min(next.to_f32() * EXCERPT_ROW, s.excerpts.list_offset))
+            s.excerpts.cursor = next
+        }
+        .Toggle { seq, offset } => {
+            if s.excerpts.pending.is_some() || !s.excerpts.error.is_empty() { return }
+            if s.excerpts.mode is .Reading {
+                if s.excerpts.detail is .Some(row) && row.seq == seq && row.offset == offset {
+                    let selected = row.clone()
+                    excerpt_toggle(mut s.excerpts, selected)
+                }
+                return
+            }
+            for i in 0..s.excerpts.page.entries.len() {
+                let row = s.excerpts.page.entries[i]
+                if row.seq != seq || row.offset != offset { continue }
+                let value = row.clone()
+                s.excerpts.cursor = i
+                excerpt_toggle(mut s.excerpts, value)
+                cmds.focus(excerpt_field())
+                return
+            }
+        }
+        .Read { seq, offset } => {
+            if s.excerpts.mode is .Reading && seq != s.excerpts.segment { return }
+            if s.excerpts.pending.is_some() { return }
+            for row in s.excerpts.page.entries {
+                if row.seq != seq || offset >= row.length { continue }
+                s.excerpts.detail = .None
+                load_excerpts(mut s, seq, offset)
+                cmds.focus(excerpt_card().child("title").child("back"))
+                return
+            }
+        }
+    }
+}

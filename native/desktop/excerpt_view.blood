@@ -1,0 +1,323 @@
+namespace desktop
+
+priv const EXCERPT_ROW: f32 = 57.0
+priv const EXCERPT_LINE: f32 = 21.0
+
+priv const EXCERPT_CHROME: f32 = 175.0
+
+priv fn excerpt_capacity(height: f32) -> u64 {
+    std.num.min(8, std.f32.max(1.0, (height - 72.0 - EXCERPT_CHROME) / EXCERPT_ROW).to_u64())
+}
+
+priv fn excerpt_search(e: Excerpts, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let epoch = e.epoch
+    let idle = e.pending.is_none()
+    let active = if e.cursor < e.page.entries.len() { e.page.entries[e.cursor].seq } else { 0u64 }
+    let at = if active != 0 { e.page.entries[e.cursor].offset } else { 0u64 }
+    let page = bloodlineui.Action { kind: .Ghost, height: 28.0 }
+    v.row("search", ui.Box { h: .Fixed { pt: 38.0 }, gap: 6.0, align: .Center }) { mut v =>
+        v.spacer("inset", .Fixed { pt: 3.0 }, .Hug)
+        icons.icon(mut v, "icon", .Search, 15.0, t.muted)
+        v.field("query", "搜索这段会话", e.query, ui.FieldSpec {
+            h: .Fixed { pt: 34.0 }, style: v.style(ui.Style { overlay: true, font: ui.Font { size_pt: 14.0 },
+                color: .Some(bloodlineui.color(if e.query.is_empty() { t.muted } else { t.text })),
+                caret_ink: .Some(bloodlineui.color(t.accent)), bg: .Some(ui.Color.clear()) })
+        }) { move value => excerpt_msg(epoch, .Search { text: move value }) }
+        v.on_input { move ev =>
+            if ev.mods.ctrl || ev.mods.shift || ev.mods.opt { return .Pass }
+            match ev.kind {
+                .Key { key: .Up, .. } => .Send(excerpt_msg(epoch, .Step { down: false }))
+                .Key { key: .Down, .. } => .Send(excerpt_msg(epoch, .Step { down: true }))
+                .Key { key: .Escape, .. } => .Send(excerpt_msg(epoch, .Back))
+                .Key { key: .Enter, repeat } => {
+                    if repeat || !idle || active == 0 { return .Take }
+                    .Send(excerpt_msg(epoch, if ev.mods.cmd { .Read { seq: active, offset: at } }
+                        else { .Toggle { seq: active, offset: at } }))
+                }
+                _ => .Pass
+            }
+        }
+        if !e.query.is_empty() {
+            icon_button(mut v, "clear", .Close, "清空关键词", t, page, excerpt_msg(epoch, .Back))
+        }
+        if e.page.before > 0 || !e.pages.is_empty() {
+            icon_button(mut v, "newer", .ChevronUp, "更新的消息", t,
+                bloodlineui.Action { disabled: !idle || e.pages.is_empty(), ..page }, excerpt_msg(epoch, .Page { older: false }))
+            icon_button(mut v, "older", .ChevronDown, "更早的消息", t,
+                bloodlineui.Action { disabled: !idle || e.page.before == 0, ..page }, excerpt_msg(epoch, .Page { older: true }))
+        }
+    }
+}
+
+priv fn excerpt_term(query: str) -> str {
+    let folded = std.text.lower(query.trim()).replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    for word in folded.split(" ") { if !word.is_empty() { return word.clone() } }
+    ""
+}
+
+priv fn excerpt_hit(text: str, term: str) -> Option<u64> {
+    if term.is_empty() { return .None }
+    let folded = std.text.lower(text)
+    let hit = folded.find(term) catch { std.NotFound {} => return .None }
+    let end = hit + term.len()
+    // A Unicode case mapping can change byte offsets. Never paint a
+    // different part of the source or cut through a grapheme.
+    if end > text.len() || !text.is_char_boundary(hit) || !text.is_char_boundary(end) ||
+        ui.doc.boundary(text, hit, .Before) != hit || ui.doc.boundary(text, end, .After) != end ||
+        std.text.lower(text[hit..end]) != term { return .None }
+    .Some(hit)
+}
+
+priv fn excerpt_snippet(mut v: ui.View<Msg>, text: str, term: str, width: f32, font: ui.Font) -> str {
+    let label = text.replace("\n", " ").replace("\r", " ").replace("\t", " ").trim()
+    if v.measure_text(label, font) <= width { return label.clone() }
+    if excerpt_hit(label, term) is .Some(at) {
+        let start = at
+        for _ in 0..9 {
+            if start == 0 { break }
+            start = step(label, start, false, .Grapheme)
+        }
+        if start > 0 { return nav_label(mut v, "…${label[start..label.len()]}", width, font, true) }
+    }
+    nav_label(mut v, label, width, font, true)
+}
+
+priv fn excerpt_copy(mut v: ui.View<Msg>, t: bloodlineui.Theme, label: str, term: str, font: ui.Font) {
+    v.row("summary", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 }, align: .Center }) { mut v =>
+        if excerpt_hit(label, term) is .Some(at) {
+            let left = v.measure_text(label[0..at], font)
+            let right = v.measure_text(label[0..at + term.len()], font)
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect { x: left - 1.0, y: 0.0, w: std.f32.max(1.0, right - left + 2.0), h: 17.0 },
+                pin_y: .Center, fill: ui.Color.from_rgb(t.accent, if t.dark { 0.3 } else { 0.16 }), radius: 3.5
+            })
+        }
+        v.text_box("body", label, .Fill, .Hug, v.style(ui.Style {
+            font, text_trim: .Cap, color: .Some(bloodlineui.color(t.text))
+        }))
+    }
+}
+
+priv fn excerpt_row(e: Excerpts, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f32, i: u64) {
+    let row = e.page.entries[i]
+    let active = i == e.cursor
+    let checked = e.selected.contains(row)
+    let who = if row.role == "user" { "我" } else { "助手" }
+    let detail = if row.offset > 0 || excerpt_end(row) < row.length { "$who  ·  片段" } else { who.clone() }
+    let term = excerpt_term(e.query)
+    let font = ui.Font { size_pt: 13.0 }
+    let text = excerpt_snippet(mut v, row.text, term, width - 92.0, font)
+    let owner = v.scope_id().child("message:${row.seq}").child("select")
+    v.row("message:${row.seq}", ui.Box {
+        h: .Fixed { pt: EXCERPT_ROW - 3.0 }, align: .Center, gap: 6.0, pad: ui.Insets { right: 5.0 }
+        style: v.style(ui.Style { radius: 10.0, corners: .Squircle, squircle: true,
+            bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() }), hover_bg: .Some(glass_hover_bg(t)) })
+    }) { mut v =>
+        v.row("select", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 9.0 }, gap: 9.0, align: .Center,
+            style: v.style(ui.Style { focus_for: owner, radius: 8.0 }) }) { mut v =>
+            v.row("check", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center,
+                style: v.style(ui.Style { radius: 5.0, border_w: 1.0,
+                    border: .Some(if checked { bloodlineui.color(t.accent) } else { ui.Color.from_rgb(t.text, 0.32) }),
+                    bg: .Some(if checked { bloodlineui.color(t.accent) } else { ui.Color.clear() }) }) }) { mut v =>
+                if checked { icons.icon(mut v, "mark", .Check, 12.5, t.on_accent) }
+            }
+            v.decorative()
+            v.col("copy", ui.Box { w: .Fill, gap: 6.0, justify: .Center }) { mut v =>
+                line(mut v, "who", detail, if active { t.accent } else { t.muted }, 11.5, true)
+                excerpt_copy(mut v, t, text, term, font)
+            }
+        }
+        v.on_click(excerpt_msg(e.epoch, .Toggle { seq: row.seq, offset: row.offset }))
+        v.describe_label(if checked { "取消选择，$who，$text" } else { "选中，$who，$text" })
+        v.describe(ui.SELECTABLE | (if checked { ui.SELECTED } else { 0u8 }), "")
+        icon_button(mut v, "read", .ChevronRight, "阅读消息 ${row.seq}", t, bloodlineui.Action { kind: .Ghost, height: 28.0 },
+            excerpt_msg(e.epoch, .Read { seq: row.seq, offset: row.offset }), "⌘回车")
+    }
+}
+
+priv fn excerpt_scroll(mut v: ui.View<Msg>, epoch: u64, offset: f32, end: f32) {
+    v.on_input { move ev =>
+        if ev.kind is .Wheel { dy, .. } {
+            let next = std.f32.max(0.0, std.f32.min(end, offset + dy))
+            return .Send(excerpt_msg(epoch, .Scroll { offset: next }))
+        }
+        .Pass
+    }
+}
+
+priv fn excerpt_list(e: Excerpts, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f32, height: f32) {
+    let count = e.page.entries.len()
+    let bottom = std.f32.max(0.0, count.to_f32() * EXCERPT_ROW - height)
+    let scroll = std.f32.max(0.0, std.f32.min(bottom, e.list_offset))
+    let at = visible_rows(count, scroll, EXCERPT_ROW, height)
+    v.list("items", ui.Box { h: .Fixed { pt: height } }, at) { mut v =>
+        for i in at.first..at.end {
+            v.col("row:$i", ui.Box { h: .Fixed { pt: EXCERPT_ROW }, justify: .Center }) { mut v =>
+                excerpt_row(e, mut v, t, width, i)
+            }
+        }
+    }
+    excerpt_scroll(mut v, e.epoch, scroll, bottom)
+}
+
+priv fn excerpt_detail(e: Excerpts, row: agent.ReferenceEntry, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f32, height: f32) {
+    let columns = std.f32.max(2.0, (width - 24.0) / reading_unit(row.text)).to_u64()
+    let lines = Vec.new<str>()
+    let pos = 0u64
+    while pos < row.text.len() {
+        let start = pos
+        lines.push(reading_line(row.text, columns, mut pos))
+        if pos <= start { break }
+    }
+    let term = excerpt_term(e.query)
+    let room = (height / EXCERPT_LINE).floor() * EXCERPT_LINE
+    let bottom = std.f32.max(0.0, lines.len().to_f32() * EXCERPT_LINE - room)
+    let offset = std.f32.min(bottom, e.scroll)
+    let at = visible_rows(lines.len(), offset, EXCERPT_LINE, room)
+    v.col("reading", ui.Box { h: .Fixed { pt: height }, justify: .Center }) { mut v =>
+        v.list("detail", ui.Box { h: .Fixed { pt: room } }, at) { mut v =>
+            for i in at.first..at.end {
+                v.row("line:$i", ui.Box { h: .Fixed { pt: EXCERPT_LINE }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                    excerpt_copy(mut v, t, lines[i], term, ui.Font { size_pt: 13.5 })
+                }
+            }
+        }
+        excerpt_scroll(mut v, e.epoch, offset, bottom)
+    }
+    let jump = std.f32.max(EXCERPT_LINE, room - EXCERPT_LINE)
+    v.key(.PageDown, ui.Mods {}, excerpt_msg(e.epoch, .Scroll { offset: std.f32.min(bottom, offset + jump) }))
+    v.key(.PageUp, ui.Mods {}, excerpt_msg(e.epoch, .Scroll { offset: std.f32.max(0.0, offset - jump) }))
+    v.key(.Down, ui.Mods {}, excerpt_msg(e.epoch, .Scroll { offset: std.f32.min(bottom, offset + EXCERPT_LINE) }))
+    v.key(.Up, ui.Mods {}, excerpt_msg(e.epoch, .Scroll { offset: std.f32.max(0.0, offset - EXCERPT_LINE) }))
+}
+
+priv fn excerpt_segment(e: Excerpts, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    v.row("segment", ui.Box { h: .Fixed { pt: 38.0 }, gap: 6.0, align: .Center }) { mut v =>
+        let .Some(row) = e.detail else { return }
+        let who = if row.role == "user" { "我" } else { "助手" }
+        let last = excerpt_end(row)
+        let partial = row.offset > 0 || last < row.length
+        let sub = if partial { "$who    ${row.offset + 1}–$last / ${row.length}" } else { "$who    ${row.length} 字符" }
+        line(mut v, "label", sub, t.muted, 12.5, false)
+        if partial {
+            icon_button(mut v, "prev", .ChevronLeft, "上一段", t,
+                bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: row.offset == 0 },
+                excerpt_msg(e.epoch, .Read { seq: row.seq, offset: row.offset.saturating_sub(9000) }))
+            icon_button(mut v, "next", .ChevronRight, "下一段", t,
+                bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: last == row.length },
+                excerpt_msg(e.epoch, .Read { seq: row.seq, offset: last }))
+        }
+        let checked = e.selected.contains(row)
+        bloodlineui.action(mut v, "select", if checked { "取消选择" } else if partial { "选择本段" } else { "选择这条" },
+            t, bloodlineui.Action { kind: .Secondary, selected: checked, height: 30.0 },
+            excerpt_msg(e.epoch, .Toggle { seq: row.seq, offset: row.offset }))
+    }
+}
+
+priv fn excerpt_caption(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f32) {
+    let e = s.excerpts
+    let n = s.note.references.len()
+    let nav = n > 1 && e.mode is .Results
+    let icon = bloodlineui.Action { kind: .Ghost, height: 28.0 }
+    v.row("title", ui.Box { h: .Fixed { pt: 40.0 }, gap: 8.0, align: .Center }) { mut v =>
+        if !(e.mode is .Results) {
+            let label = if e.mode is .Preview { "返回摘录选择" } else { "返回消息列表" }
+            icon_button(mut v, "back", .Back, label, t, icon, excerpt_msg(e.epoch, .Back))
+        } else { icons.icon(mut v, "icon", .Chat, 18.0, t.muted) }
+        let room = width - (if nav { 212.0f32 } else { 88.0f32 })
+        let title = nav_label(mut v, visible_name(e.item.title), room, ui.Font { size_pt: 15.0, face: ui.FACE_SEMIBOLD })
+        let detail = nav_label(mut v, "会话引用  ·  ${visible_name(e.item.branch)}", room, ui.Font { size_pt: 11.5 })
+        v.col("source", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            line(mut v, "title", title, t.text, 15.0, true)
+            line(mut v, "branch", detail, t.muted, 11.5, false)
+        }
+        if nav {
+            icon_button(mut v, "prev", .ChevronLeft, "上一个引用", t, icon, excerpt_msg(e.epoch, .Change { delta: -1 }))
+            icon_caption(mut v, "position", "${excerpt_index(s) + 1} / $n", t.muted, 12.0, false)
+            icon_button(mut v, "next", .ChevronRight, "下一个引用", t, icon, excerpt_msg(e.epoch, .Change { delta: 1 }))
+        }
+        icon_button(mut v, "close", .Close, "关闭会话预览", t, icon, excerpt_msg(e.epoch, .Close), "Esc")
+    }
+}
+
+priv fn excerpt_content(e: Excerpts, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f32, height: f32) {
+    if e.mode is .Preview {
+        v.row("explain", ui.Box { h: .Fixed { pt: 38.0 }, align: .Center }) { mut v =>
+            line(mut v, "label", "以下文字将替换草稿中的会话引用", t.muted, 12.5, false)
+        }
+        excerpt_detail(e, agent.ReferenceEntry { text: excerpt_text(e) }, mut v, t, width, height)
+        return
+    }
+    if e.mode is .Results { excerpt_search(e, mut v, t) }
+    else { excerpt_segment(e, mut v, t) }
+    if e.pending.is_some() || !e.error.is_empty() || (e.page.entries.is_empty() && e.mode is .Results) {
+        let label = if e.pending.is_some() { "正在读取会话…" } else if !e.error.is_empty() { e.error.clone() }
+            else if e.page.before > 0 { "本页没有匹配，可以继续向前查找。" }
+            else if e.query.trim().is_empty() { "还没有可摘录的消息。" } else { "没有匹配的消息。" }
+        let status = nav_label(mut v, label, width - 24.0, ui.Font { size_pt: 13.0 })
+        v.col("notice", ui.Box { h: .Fixed { pt: height }, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+            icon_caption(mut v, "status", status, t.muted, 13.0, false)
+            v.describe_live_polite()
+            if !e.error.is_empty() {
+                bloodlineui.action(mut v, "retry", "重试", t, bloodlineui.Action { kind: .Secondary }, excerpt_msg(e.epoch, .Retry))
+            }
+        }
+    } else if e.mode is .Reading && e.detail is .Some(row) { excerpt_detail(e, row, mut v, t, width, height) }
+    else { excerpt_list(e, mut v, t, width, height) }
+}
+
+priv fn excerpt_footer(e: Excerpts, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f32) {
+    bloodlineui.divider(mut v, "rule", t, false)
+    v.row("foot", ui.Box { h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center }) { mut v =>
+        if e.mode is .Preview {
+            bloodlineui.action(mut v, "edit", "继续选择", t, bloodlineui.Action { kind: .Ghost }, excerpt_msg(e.epoch, .Back))
+        } else {
+            bloodlineui.action(mut v, "remove", "移除引用", t, bloodlineui.Action { kind: .Ghost }, excerpt_msg(e.epoch, .Remove))
+        }
+        let empty = e.selected.is_empty()
+        let copy = if !e.warning.is_empty() { e.warning.clone() }
+            else if !empty { "已选 ${e.selected.len()} 段  ·  ${excerpt_count(e.selected.view_of())} 字符" }
+            else if e.mode is .Reading { "仅替换草稿中的引用" }
+            else { "↩  选择     ⌘↩  阅读原文" }
+        let label = nav_label(mut v, copy, width - 234.0, ui.Font { size_pt: 12.0 })
+        if !empty && e.warning.is_empty() && !(e.mode is .Preview) {
+            v.row("count", ui.Box { h: .Fixed { pt: 30.0 }, gap: 5.0, align: .Center, pad: ui.Insets.xy(7.0, 0.0),
+                style: v.style(ui.Style { hover_bg: .Some(glass_hover_bg(t)), radius: 7.0 }) }) { mut v =>
+                icon_caption(mut v, "selected", label, t.muted, 12.0, false)
+                icons.icon(mut v, "next", .ChevronRight, 11.0, t.muted)
+            }
+            if e.pending.is_none() { v.on_click(excerpt_msg(e.epoch, .Preview)) }
+            v.describe_label("$label，预览摘录")
+            v.describe_live_polite()
+            v.spacer("space", .Fill, .Hug)
+        } else {
+            line(mut v, "count", label, if e.warning.is_empty() { t.muted } else { t.warning }, 12.0, false)
+            v.describe_live_polite()
+        }
+        bloodlineui.action(mut v, "insert", "用摘录替换", t, bloodlineui.Action { kind: .Primary, disabled: empty },
+            excerpt_msg(e.epoch, .Insert))
+    }
+}
+
+priv fn excerpt_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let e = s.excerpts
+    let room = std.f32.min(640.0, v.width() - 56.0)
+    let capacity = excerpt_capacity(v.height())
+    let rows = if !(e.mode is .Results) { capacity } else { std.num.min(capacity, e.rows) }
+    let height = EXCERPT_CHROME + rows.to_f32() * EXCERPT_ROW
+    let top = (v.height() - EXCERPT_CHROME - capacity.to_f32() * EXCERPT_ROW) * 0.5
+    let host = v.style(ui.Style { overlay: true, transition: .Snap })
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, transition: .Snap,
+        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.36 } else { 0.14 })) })
+    v.col("excerpt-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
+        v.col("shade", ui.Box { w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, pad: ui.Insets { top }, style: shade }) { mut v =>
+            v.key(.Escape, ui.Mods {}, excerpt_msg(e.epoch, .Back))
+            v.col("card", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: height }, gap: 8.0,
+                pad: ui.Insets.all(14.0), style: v.style(solid_popover_style(s, t)) }) { mut v =>
+                excerpt_caption(s, mut v, t, room - 28.0)
+                excerpt_content(e, mut v, t, room - 28.0, height - EXCERPT_CHROME)
+                excerpt_footer(e, mut v, t, room - 28.0)
+            }
+        }
+    }
+}

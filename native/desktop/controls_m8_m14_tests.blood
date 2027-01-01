@@ -37,7 +37,6 @@ priv fn drain_rpc(mut s: State) -> Vec<agent.Request> {
                 }]
                 agent.Reply { status: "ok", content: std.json.encode(items) }
             }
-            "session_refs" => agent.Reply { status: "ok", content: "[]" }
             "rewind" => agent.Reply { status: "ok", content: "{}" }
             "bg_jobs" => {
                 let items: Vec<agent.BgJob> = [agent.BgJob {

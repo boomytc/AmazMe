@@ -27,24 +27,29 @@ priv struct Slash {
 priv struct Completion {
     name: str
     label: str
+    source_id: str = ""
+    source: str = ""
     kind: str = "命令"
     shortcut: str = ""
-    source: str = ""
     rank: u64 = 0
 }
 
-priv fn can_complete(s: State) -> bool {
+priv fn can_edit_send(s: State) -> bool {
     if !s.book.chat || !s.conversation.panel.is_empty() || s.book.intent != "send" ||
-        s.book.folder.is_empty() || s.nav || s.conversation.search_focused || blocked(s) { return false }
+        s.buffer.is_some() || blocked(s) { return false }
     if s.book.session.is_empty() { return s.conversation.view.is_none() }
     s.conversation.view is .Some(c) && c.id == s.book.session && c.branch == s.book.branch &&
         c.folder == s.book.folder && !s.conversation.stale && !c.readonly && !c.archived &&
         !agent.active(c) && c.phase != "unknown"
 }
 
+priv fn can_complete(s: State, mention: bool = false) -> bool {
+    (mention || !s.book.folder.is_empty()) && !s.nav && !s.conversation.search_focused && can_edit_send(s)
+}
+
 priv fn same_composer(s: State) -> bool {
     s.slash.ticket != 0 && s.slash.revision == s.revision && s.slash.folder == s.book.folder &&
-        s.slash.key == draft_key(s.book) && can_complete(s)
+        s.slash.key == draft_key(s.book) && can_complete(s, s.slash.mention)
 }
 
 priv fn completing(s: State) -> bool {
@@ -163,10 +168,11 @@ priv fn candidates(mut menu: Slash, bound: bool) {
 }
 
 priv fn refresh_slash(mut s: State, edit_at: u64) {
-    if !can_complete(s) || composing(s.note) || s.note.selected.anchor != s.note.selected.caret || attached(s) > 0 {
+    if !can_complete(s, true) || composing(s.note) || s.note.selected.anchor != s.note.selected.caret || attached(s) > 0 {
         s.slash = Slash {}
         return
     }
+    if s.book.folder.is_empty() { refresh_mention(mut s, edit_at); return }
     let caret = s.note.selected.caret
     let .Some((start, query)) = word_before(s.note.doc.text(), caret) else { refresh_mention(mut s, edit_at); return }
     let bound = !s.book.session.is_empty()

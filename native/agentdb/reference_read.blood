@@ -156,9 +156,36 @@ priv fn reference_query(mut db: bsqlite.Database, source: agent.Session, through
 }
 
 // Local human preview is independent of the model's per-input grant.
+// Resolve the immutable label on the clicked row. Reusing a session name
+// after deletion must never redirect a historical link to its replacement.
+priv fn locate_reference(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    if req.at == 0 || !agentcore.identifier(req.session) { return reference_denied() }
+    let link = std.json.decode<agent.SessionMention>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if link.origin.is_none() || link.through == 0 || link.target_sid == req.session ||
+        !agentcore.identifier(link.target_sid) || !agentcore.identifier(link.branch) { return reference_denied() }
+    let destination = load(mut db, req.session)?
+    if destination.view.branch != req.branch || !reference_owner(destination.view) { return reference_denied() }
+    let rows = db.query_params("""
+        SELECT m.body FROM history h JOIN messages m ON h.sid=m.sid AND h.seq=m.seq
+        WHERE h.sid=? AND h.branch=? AND h.seq=?
+        """, [text(req.session), text(req.branch), num(req.at)])?
+    if rows.is_empty() { return reference_denied() }
+    let message = decode<agent.Message>(cell(rows, 0, 0)?)?
+    if message.role != "user" || !message.references.contains(link) { return reference_denied() }
+    let source = load(mut db, link.target_sid)?
+    let v = source.view
+    if !reference_owner(v) || v.seq < link.through || v.branch != link.branch ||
+        reference_origin(mut db, link.target_sid)? != link.origin { return reference_denied() }
+    agent.Reply { status: "ok", view: .Some(agent.Session {
+        id: v.id.clone(), folder: v.folder.clone(), branch: v.branch.clone(), seq: v.seq
+    }) }
+}
+
 priv fn preview_session(mut db: bsqlite.Database, req: agent.Request) -> agent.Reply
     needs { std.sys.Fs } fails { bsqlite.Error } {
     if req.text.len() > 4096 || !agentcore.identifier(req.branch) { return refusal("invalid") }
+    if req.expected == "locate" { return locate_reference(mut db, req)? }
     let q = std.json.decode<agent.ReferenceQuery>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
     if !agentcore.identifier(q.session) || q.session == req.session { return reference_denied() }
     if !req.session.is_empty() && (!agentcore.identifier(req.session) || !reference_owner(load(mut db, req.session)?.view)) {

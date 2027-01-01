@@ -1,0 +1,77 @@
+namespace desktop
+
+priv fn source_fixture(width: f32, title: str = "滚动记录") -> State {
+    let s = seeded_chat(agent.Session { id: "dest", folder: "/demo", phase: "done", seq: 8 })
+    s.conversation.viewport = width
+    s.conversation.viewport_h = 580.0
+    let token = agent.reference_token(title)
+    let item = agent.SessionMention { target_sid: "source", branch: "feature", title: title.clone(),
+        start: 0, end: token.len(), through: 7, origin: .Some(100) }
+    s.conversation.messages = [
+        agent.Message { role: "user", text: "$token 对照这次修改。", seq: 3, references: [item] },
+        agent.Message { role: "user", text: "$token 同名的普通文字。", seq: 4 }
+    ]
+    act(mut s, .Typed { value: "保留我的草稿" })
+    rebuild_feed(mut s, width)
+    s
+}
+
+priv fn source_click(s: State) -> Msg {
+    .SourceVisit { revision: s.revision, seq: 3, item: s.conversation.messages[0].references[0].clone() }
+}
+
+priv fn source_place() -> agent.Reply {
+    agent.Reply { status: "ok", view: .Some(agent.Session { id: "source", branch: "feature", folder: "/else", seq: 9 }) }
+}
+
+test "wrapped sent labels are links and plain lookalikes are not, even when the source left the sidebar" {
+    for width in [600.0f32, 1120.0f32] {
+        for n in [0u64, 1] {
+            let stem = std.text.repeat("空白点击与选区", 6)
+            let s = source_fixture(width, "复盘 · $stem")
+            let revision = s.revision
+            let scene = ui.Scene.open<Msg>(4096, width, 580.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let sh = ui.FakeShell {}
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            let body = ui.key("root").child("body").child("dialogue")
+            let link = body.child("row:0").child("bubble").child("line:$n").child("source:0").child("link")
+            let plain = body.child("row:3").child("bubble").child("line:$n").child("source:0").child("link")
+            assert scene.rect_of(link).is_some() && scene.rect_of(plain).is_none()
+            click(mut scene, mut s, link)
+            let .Some(req) = chat_request(s, std.u64.MAX) else { assert false; return }
+            assert req.op == "session_preview" && req.expected == "locate" && req.session == "dest" && req.at == 3
+            assert s.book.session == "dest" && !blocked(s)
+            chat_received(mut s, req, revision, source_place(), 1)
+            assert s.book.session == "source" && s.book.folder == "/else" && s.book.branch == "feature"
+            assert s.switcher.previous == "dest" && !blocked(s)
+            navigate(mut s, "dest", "/demo")
+            assert s.note.doc.text() == "保留我的草稿"
+        }
+    }
+}
+
+test "a draft change, stale click, superseding navigation or unavailable source cannot redirect the editor" {
+    for mode in ["edit", "replace", "branch", "deny", "leave"] {
+        let s = source_fixture(600.0)
+        let msg = source_click(s)
+        let revision = s.revision
+        act(mut s, msg)
+        let .Some(req) = chat_request(s, std.u64.MAX) else { assert false; return }
+        assert req.expected == "locate"
+        let reply = source_place()
+        if mode == "edit" { act(mut s, .Typed { value: "继续" }) }
+        if mode == "replace" { s.conversation.messages[0].references.clear() }
+        if mode == "deny" { reply = agent.Reply { status: "denied" } }
+        if mode == "branch" { reply = agent.Reply { status: "ok", view: .Some(agent.Session { id: "source", seq: 99 }) } }
+        if mode == "leave" { navigate(mut s, "other", "/new") }
+        chat_received(mut s, req, revision, reply, 1)
+        assert s.source_visit.is_none() && s.book.session != "source" && !blocked(s)
+        if mode == "edit" { assert s.note.doc.text() == "保留我的草稿继续" }
+        if mode == "branch" || mode == "deny" { assert s.notice.contains("来源会话") }
+        navigate(mut s, "another", "/later")
+        act(mut s, msg)
+        assert s.source_visit.is_none()
+    }
+}

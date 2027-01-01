@@ -251,9 +251,10 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
     let hovering = image_drop_hover(s)
     let drop_note = false
     let context = ordinary && !local_command && !in_ime && ext_enabled(s, "amazme.context-monitor")
+    let refs = ordinary && !in_ime && !s.note.references.is_empty()
     let detach = ordinary && !in_ime && !active && attached(s) > 0
     let followup = ordinary && !in_ime && !pending && active && !has_draft_images(s.media_preview) &&
-        !s.note.doc.text().trim().is_empty() &&
+        s.note.references.is_empty() && !s.note.doc.text().trim().is_empty() &&
         choice.is_none() && s.conversation.view is .Some(c) && c.pause_id.is_empty() && c.run != c.plan && c.budget > 0
     let hint = if pending { "等待确认" } else if in_ime { "正在输入" } else { "" }
     if !ordinary {
@@ -282,7 +283,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         }
         if send_options { room -= bloodlineui.CONTROL_HEIGHT + gap }
         if send_options && s.book.goal_mode { room -= bloodlineui.CONTROL_HEIGHT + gap }
-        for show in [voice, context, in_ime, detach] {
+        for show in [voice, context, in_ime, detach, refs] {
             if show { room -= bloodlineui.CONTROL_HEIGHT + gap }
         }
         if followup { room -= bloodlineui.action_width(mut v, "插话") + bloodlineui.action_width(mut v, "排队") + gap * 2.0 }
@@ -330,7 +331,11 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         line(mut v, "help", hint, t.muted, 12.5, false)
         v.describe_live_polite()
     }
-    // Right controls: Voice (idle) · Context Ring · Send / Stop
+    if refs {
+        icon_button(mut v, "references", .Link, "查看会话引用与摘录", t,
+            bloodlineui.Action { kind: .Ghost, selected: true, disabled: pending || s.voice.phase != .Idle },
+            excerpt_msg(s.revision, .Open { item: s.note.references[0].clone(), generation: s.book.generation }), reference_disclosure(s))
+    }
     if voice {
         icon_button(mut v, "voice-btn", .Mic, "离线语音输入", t,
             bloodlineui.Action { kind: .Ghost }, control(.ToggleVoice), "⌥⇧V")
@@ -362,7 +367,9 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
             guarded_icon_button(mut v, run_control(s, "command", true), .Play, "运行扩展命令 ${bound.name}", t,
                 bloodlineui.Action { kind: .Primary, disabled }, move action, "$shortcut · 运行扩展命令")
         } else if active || ordinary {
-            let shortcut = if active { "⌘." } else if s.book.command_enter { "⌘回车" } else { "回车发送，⇧回车换行" }
+            let shortcut = if active { "⌘." }
+                else if refs && !reference_send_error(s).is_empty() { reference_send_error(s) }
+                else if s.book.command_enter { "⌘回车" } else { "回车发送，⇧回车换行" }
             let key = if active { run_control(s, "stop") } else { run_control(s, "send", true) }
             guarded_icon_button(mut v, key, if active { .Stop } else { .ArrowUp }, if active { "停止" } else { "发送" }, t,
                 bloodlineui.Action { kind: if active { .Secondary } else { .Primary }, disabled }, move action, shortcut)

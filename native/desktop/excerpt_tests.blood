@@ -1,0 +1,256 @@
+namespace desktop
+
+test "an inserted session mention has an accessible review action without exposing unbound lookalikes" {
+    let s = reference_demo()
+    s.conversation.viewport = 600.0
+    s.conversation.viewport_h = 520.0
+    act(mut s, .Typed { value: "对照 " })
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let bar = ui.key("root").child("body").child("composer").child("commands")
+    let review = bar.child("references")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(review).is_none()
+    assert insert_draft_reference(mut s, mention_source())
+    let saved = std.json.encode(s.book)
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(review).is_some()
+    click(mut scene, mut s, review)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert !can_post(s) && std.json.encode(s.book) == saved
+    let .Some(req) = chat_request(s, std.u64.MAX) else { assert false; return }
+    assert req.op == "session_preview" && req.branch == "feature"
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert std.json.encode(s.book) == saved && s.conversation.plan.is_none()
+    assert scene.focused() == ui.key("root").child("body").child("composer").child("note")
+}
+
+priv fn excerpt_demo(two: bool = false) -> State {
+    let s = reference_demo()
+    assert insert_draft_reference(mut s, mention_source())
+    if two { assert insert_draft_reference(mut s, mention_source("other")) }
+    act(mut s, .Typed { value: "请对照这段实现" })
+    s
+}
+
+priv fn excerpt_open(mut s: State) {
+    let open = excerpt_msg(s.revision, .Open { item: s.note.references[0].clone(), generation: s.book.generation })
+    act(mut s, open)
+    assert current_excerpt(s)
+}
+
+priv fn excerpt_line(seq: u64, text: str = "旧方案", offset: u64 = 0, length: u64 = 0) -> agent.ReferenceEntry {
+    agent.ReferenceEntry { seq, role: if seq % 2 == 0 { "assistant" } else { "user" }, text: text.clone(),
+        offset, length: if length == 0 { offset + agent.reference_units(text) } else { length } }
+}
+
+priv fn excerpt_ready(mut s: State, move rows: Vec<agent.ReferenceEntry>, before: u64 = 0) {
+    let .Some(q) = s.excerpts.pending.clone() else { assert false; return }
+    let revision = s.revision
+    let page = agent.ReferencePage {
+        session: s.excerpts.item.target_sid.clone(), branch: s.excerpts.item.branch.clone(), entries: move rows, before
+    }
+    chat_received(mut s, q, revision, agent.Reply { status: "ok", content: std.json.encode(page) }, 1)
+    assert s.excerpts.pending.is_none() && s.excerpts.error.is_empty()
+}
+
+test "preview keys, Return and a pointer change only the selected draft reference" {
+    for w in [600.0f32, 824.0f32, 1120.0f32] {
+        let h = if w == 600.0 { 520.0f32 } else { 720.0f32 }
+        let s = excerpt_demo(true)
+        s.conversation.viewport = w
+        s.conversation.viewport_h = h
+        let scene = ui.Scene.open<Msg>(4096, w, h)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let note = ui.key("root").child("body").child("composer").child("note")
+        let card = excerpt_card()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let .Some(r) = scene.rect_of(note) else { assert false; return }
+        let x = r.x + bloodlineui.CONTROL_INSET + 18.0
+        let y = r.y + EDITOR_INSET + 7.0
+        scene.input(mut s, .Down { x, y })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Move { x: x + 15.0, y })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Up { x: x + 15.0, y })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert !s.excerpts.open && !s.note.drag && s.note.selected.anchor != s.note.selected.caret
+        scene.input(mut s, .Down { x, y })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Up { x, y })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert current_excerpt(s) && scene.focused() == excerpt_field() && !s.note.drag
+        let saved = std.json.encode(s.book)
+        excerpt_ready(mut s, [excerpt_line(8), excerpt_line(5, "具体做法"), excerpt_line(2), excerpt_line(1)])
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let .Some(foot) = scene.rect_of(card.child("foot")) else { assert false; return }
+        assert foot.bottom() < h && foot.right() < w
+        scene.input(mut s, .Key { key: .Down })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.excerpts.cursor == 1
+        scene.input(mut s, .Key { key: .Enter })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.excerpts.selected == [excerpt_line(5, "具体做法")] && std.json.encode(s.book) == saved
+        scene.input(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.excerpts.mode is .Reading && s.excerpts.segment == 5
+        excerpt_ready(mut s, [excerpt_line(5, "具体做法")])
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(card.child("reading").child("detail")).is_some()
+        click(mut scene, mut s, card.child("foot").child("count"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.excerpts.mode is .Preview && std.json.encode(s.book) == saved
+        scene.input(mut s, .Key { key: .Escape })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.excerpts.mode is .Reading && s.excerpts.detail.is_some()
+        scene.input(mut s, .Key { key: .Escape })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert current_excerpt(s) && s.excerpts.mode is .Results && scene.focused() == excerpt_field()
+        click(mut scene, mut s, card.child("title").child("next"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.excerpts.item.target_sid == "other" && s.excerpts.selected.is_empty()
+        click(mut scene, mut s, card.child("title").child("prev"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.excerpts.selected.len() == 1 && std.json.encode(s.book) == saved
+        click(mut scene, mut s, card.child("foot").child("insert"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert !s.excerpts.open && scene.focused() == note && s.note.references.len() == 1
+        assert s.note.doc.text().contains("> 用户\n> 具体做法") && s.note.doc.text().ends_with("@索引 🧭 请对照这段实现")
+        assert s.note.references[0].target_sid == "other" && !blocked(s)
+    }
+}
+
+test "a quick click without a redraw between down and up opens a bound label exactly once" {
+    let s = excerpt_demo()
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    s.conversation.viewport = 600.0
+    s.conversation.viewport_h = 520.0
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let note = ui.key("root").child("body").child("composer").child("note")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let .Some(r) = scene.rect_of(note) else { assert false; return }
+    let x = r.x + bloodlineui.CONTROL_INSET + 17.0
+    let y = r.y + EDITOR_INSET + 6.0
+    scene.input(mut s, .Down { x, y })
+    scene.input(mut s, .Up { x, y })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert current_excerpt(s) && !s.note.drag && scene.focused() == excerpt_field()
+}
+
+test "the entire painted last glyph is clickable and empty editor padding is not" {
+    for inside in [false, true] {
+        let s = excerpt_demo()
+        let end = s.note.references[0].end
+        let row = LineRange { start: 0, end: s.note.doc.text().len() }
+        s.note.stops = [DraftStops { row, bytes: [0, end - "🧭".len(), end, end + 1], xs: [0.0, 50.0, 69.0, 74.0] }]
+        let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+        defer scene.close()
+        s.conversation.viewport = 600.0
+        s.conversation.viewport_h = 520.0
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let note = ui.key("root").child("body").child("composer").child("note")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let .Some(r) = scene.rect_of(note) else { assert false; return }
+        let x = r.x + bloodlineui.CONTROL_INSET + (if inside { 67.0f32 } else { -3.0f32 })
+        let y = r.y + EDITOR_INSET + 7.0
+        scene.input(mut s, .Down { x, y })
+        scene.input(mut s, .Up { x, y })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert current_excerpt(s) == inside && !s.note.drag
+    }
+}
+
+test "search, branch changes, late responses and keyboard cancellation cannot restore an obsolete excerpt" {
+    let s = excerpt_demo()
+    let saved = std.json.encode(s.book)
+    excerpt_open(mut s)
+    let epoch = s.excerpts.epoch
+    let revision = s.revision
+    let .Some(first) = s.excerpts.pending.clone() else { assert false; return }
+    act(mut s, excerpt_msg(epoch, .Search { text: "本地" }))
+    let .Some(current) = s.excerpts.pending.clone() else { assert false; return }
+    assert current.id != first.id
+    chat_received(mut s, first, revision, agent.Reply { status: "offline" }, 2)
+    assert s.online && s.excerpts.pending == .Some(current.clone()) && s.excerpts.error.is_empty()
+    let invalid = agent.ReferencePage { session: "source", branch: "elsewhere", entries: [excerpt_line(2)] }
+    chat_received(mut s, current, revision, agent.Reply { status: "ok", content: std.json.encode(invalid) }, 3)
+    assert s.excerpts.error.contains("分支") && s.excerpts.page.entries.is_empty()
+    act(mut s, excerpt_msg(epoch, .Retry))
+    excerpt_ready(mut s, [excerpt_line(8, "本地")], 8)
+    act(mut s, excerpt_msg(epoch, .Toggle { seq: 8, offset: 0 }))
+    act(mut s, excerpt_msg(epoch, .Back))
+    assert s.excerpts.query.is_empty() && s.excerpts.selected.len() == 1
+    let .Some(later) = s.excerpts.pending.clone() else { assert false; return }
+    act(mut s, excerpt_msg(epoch, .Back))
+    assert !s.excerpts.open && s.excerpts.selected.is_empty() && s.excerpts.saved.is_empty()
+    excerpt_open(mut s)
+    chat_received(mut s, later, revision, agent.Reply { status: "offline" }, 4)
+    act(mut s, excerpt_msg(epoch, .Remove))
+    assert s.online && current_excerpt(s) && s.excerpts.selected.is_empty() && std.json.encode(s.book) == saved
+    let opened = s.excerpts.epoch
+    navigate(mut s, "target", "/project")
+    act(mut s, excerpt_msg(opened, .Insert))
+    assert !s.excerpts.open && s.note.references.is_empty() && !blocked(s)
+}
+
+test "pagination passes scan cursors even for empty pages and never sends a hidden selection" {
+    let s = excerpt_demo()
+    excerpt_open(mut s)
+    let epoch = s.excerpts.epoch
+    let original = std.json.encode(s.book)
+    excerpt_ready(mut s, [], 90)
+    act(mut s, excerpt_msg(epoch, .Page { older: true }))
+    assert s.excerpts.before == 90 && s.excerpts.pages.len() == 1
+    excerpt_ready(mut s, [excerpt_line(30, "早期资料")], 30)
+    act(mut s, excerpt_msg(epoch, .Toggle { seq: 30, offset: 0 }))
+    act(mut s, excerpt_msg(epoch, .Page { older: true }))
+    excerpt_ready(mut s, [excerpt_line(16, "更早的资料")])
+    act(mut s, excerpt_msg(epoch, .Toggle { seq: 16, offset: 0 }))
+    act(mut s, excerpt_msg(epoch, .Page { older: false }))
+    assert s.excerpts.before == 90
+    excerpt_ready(mut s, [excerpt_line(30, "早期资料")], 30)
+    act(mut s, excerpt_msg(epoch, .Page { older: false }))
+    assert s.excerpts.before == 0 && s.excerpts.pages.is_empty()
+    excerpt_ready(mut s, [], 90)
+    act(mut s, excerpt_msg(epoch, .Preview))
+    act(mut s, .Start)
+    act(mut s, .Return { mods: ui.Mods { cmd: true }, stamp: 100 })
+    assert !blocked(s) && std.json.encode(s.book) == original && s.excerpts.mode is .Preview
+    assert s.excerpts.selected.len() == 2 && s.excerpts.selected[0].seq == 16
+    assert excerpt_text(s.excerpts).contains("更早的资料\n\n> 助手\n> 早期资料")
+    act(mut s, excerpt_msg(epoch, .Back))
+    act(mut s, excerpt_msg(epoch, .Remove))
+    assert !s.excerpts.open && s.note.doc.text() == "请对照这段实现" && s.note.references.is_empty()
+}
+
+test "overlapping selections replace duplicate slices and enforce twelve entries and UTF-16 units" {
+    let e = Excerpts {}
+    let first = excerpt_line(7, "🧭", 4, 10)
+    assert excerpt_end(first) == 6
+    excerpt_toggle(mut e, first)
+    excerpt_toggle(mut e, excerpt_line(7, "ABCD🧭", 0, 10))
+    assert e.selected.len() == 1 && e.selected[0].offset == 0
+    excerpt_toggle(mut e, excerpt_line(7, "EFGH", 6, 10))
+    assert e.selected.len() == 2 && excerpt_count(e.selected.view_of()) == 10
+    for seq in 8..18 { excerpt_toggle(mut e, excerpt_line(seq)) }
+    assert e.selected.len() == 12 && e.warning.is_empty()
+    excerpt_toggle(mut e, excerpt_line(18))
+    assert e.warning.contains("12") && e.selected.len() == 12
+    let g = Excerpts {}
+    for seq in 1..3 { excerpt_toggle(mut g, excerpt_line(seq, std.text.repeat("🧭", 4500))) }
+    excerpt_toggle(mut g, excerpt_line(3, std.text.repeat("测", 2000)))
+    assert excerpt_count(g.selected.view_of()) == 20_000 && g.warning.is_empty()
+    excerpt_toggle(mut g, excerpt_line(4, "x"))
+    assert g.warning.contains("20,000") && g.selected.len() == 3
+}

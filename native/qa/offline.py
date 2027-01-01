@@ -130,6 +130,7 @@ def build(dest, kinds=("pause",)):
 
 def acceptance(clients):
     import history_search_test
+    import excerpt_window_test
     import model_window_test
     import pause_test
     import plan_test
@@ -144,6 +145,7 @@ def acceptance(clients):
         queue_test.window(fixture, clients)
         pause_test.window(fixture, clients)
         pause_test.question_window(fixture, clients)
+        excerpt_window_test.window(fixture, clients)
         model_window_test.window(fixture, clients)
         plan_test.window(fixture, clients)
         history_search_test.check(fixture, clients, True)

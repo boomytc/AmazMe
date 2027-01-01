@@ -7,6 +7,8 @@ priv struct Draft {
     parts: Vec<Attached> = []
     @std.Json(omit_empty)
     images: Vec<DraftImage> = []
+    @std.Json(omit_empty)
+    references: Vec<agent.SessionMention> = []
     // Text and each image have independent ownership across an outstanding send.
     @std.Json(omit_empty) command: Option<DraftCommand> = .None
     generation: u64
@@ -60,6 +62,7 @@ priv struct Book {
 }
 
 priv enum Msg {
+    Excerpt { epoch: u64, action: ExcerptAction }
     QuickSwitch { token: u64, action: SwitchAction }
     JobLog { session: str, revision: u64, generation: u64, action: LogAction }
     Projects { action: ProjectAction }
@@ -87,6 +90,7 @@ priv enum Msg {
     RestartService, ChangeMode, Chat { cmd: ChatCmd }, Browse { action: Browse }
     Tick, Focus, Blur, CancelMark, Release, Pick, Start, Stop { session: str, run: str }, Refresh, Theme, Sidebar, ToggleSidebar, ToggleRightPane, SetRightPane { tab: str }, Side { action: SideAction }, New,
     Visit { session: str, folder: str }
+    SourceVisit { revision: u64, seq: u64, item: agent.SessionMention }
     Page { offset: u64 }, Sessions { offset: u64 }, Filter, Inspect { path: str }, Copy { value: str }
     Edit { key: ui.KeyIn, mods: ui.Mods }
     Compose { text: str, stamp: u64 }
@@ -96,6 +100,8 @@ priv enum Msg {
 }
 
 priv struct State {
+    excerpts: Excerpts = Excerpts {}
+    source_visit: Option<SourceVisit> = .None
     reopen: Option<ReopenTarget> = .None
     creation: Option<NewProject> = .None
     projects: ProjectMenu = ProjectMenu {}
@@ -222,6 +228,7 @@ priv fn draft_editor(b: Book) -> Editor {
     for d in b.drafts {
         if d.key != key { continue }
         let note = editor(d.note)
+        if b.chat && b.intent == "send" { note.references = d.references.clone() }
         if b.chat && b.intent == "send" && !b.session.is_empty() && d.command is .Some(c) && command_prefix(d.note, c) {
             note.commands.active = .Some(c.clone())
         }
@@ -265,7 +272,8 @@ priv fn remember(mut s: State, image_edit: bool = false) {
     if image_edit { sync_draft_images(mut images, s.media_preview.items.view_of(), s.book.generation) }
     s.book.drafts.retain(|d: Draft| -> bool { d.key != key })
     if s.note.doc.len() > 0 || !images.is_empty() {
-        s.book.drafts.push(Draft { key: key.clone(), note: s.note.doc.to_str(), parts: move parts, images: move images, command: move command, generation })
+        s.book.drafts.push(Draft { key: key.clone(), note: s.note.doc.to_str(), parts: move parts, images: move images,
+            references: draft_references(s), command: move command, generation })
     }
     s.dirty = true
 }
@@ -279,7 +287,9 @@ priv fn clear_page(mut s: State) {
 }
 
 priv fn navigate(mut s: State, session: str, folder: str) {
+    s.source_visit = .None
     s.reopen = .None
+    reset_excerpts(mut s)
     finish_navigation(mut s)
     s.nav = false
     s.feedback = .None
@@ -507,6 +517,8 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
 }
 
 priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if s.source_visit.is_some() && !(msg is .Tick | .Blur | .Release | .Hint { .. }) { s.source_visit = .None }
+    if s.excerpts.open && !current_excerpt(s) { reset_excerpts(mut s) }
     if s.switcher.open && !switch_allowed(s) { close_switcher(mut s) }
     if msg is .QuickSwitch { token, action } { switch_action(mut s, token, action, mut cmds); return }
     if s.switcher.open && !(msg is .Blur | .Release | .CancelMark) { return }
@@ -529,6 +541,10 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             return
         }
         if s.bg_terminals.reader.open && !(msg is .Blur | .Release | .CancelMark | .Hint { .. }) { return }
+    }
+    if !has_plugin_dialog(s) && !showing_gallery(s) {
+        if msg is .Excerpt { epoch, action } { excerpt_action(mut s, epoch, action, mut cmds); return }
+        if s.excerpts.open && !(msg is .Blur | .Release | .CancelMark) { return }
     }
     if msg is .PluginUi { action } {
         if action is .AnsiFocus { owner, .. } && owner != ui.Id.none() {
@@ -588,7 +604,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let was_answer = s.book.intent == "answer"
     match msg {
         .CreateProject { .. } | .Draft { .. } | .Confirm { .. } | .PluginUi { .. } | .Connection { .. } | .PickText { .. } | .ContextMenu { .. } => {}
-        .Hint { .. } | .QuickSwitch { .. } | .PluginTerminal { .. } | .JobLog { .. } | .Picture { .. } => {}
+        .Hint { .. } | .Excerpt { .. } | .QuickSwitch { .. } | .PluginTerminal { .. } | .JobLog { .. } | .Picture { .. } => {}
         .Control { action } => control_action(mut s, action)
         .ExtensionNavigation { action } => navigate_extensions(mut s, action, mut cmds)
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
@@ -657,6 +673,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             navigate(mut s, "", folder)
             if s.book.chat || !s.book.folder.is_empty() { cmds.focus(ui.key("root").child("body").child("composer").child("note")) }
         }
+        .SourceVisit { revision, seq, item } => visit_source(mut s, revision, seq, item)
         .Visit { session, folder } => if !composing(s.note) && !blocked(s) {
             if inspecting(s) { close_inspector(mut s) }
             navigate(mut s, session, folder)

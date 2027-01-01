@@ -67,6 +67,7 @@ priv struct Conversation {
     due_config: u64 = 0
     config_known: bool = false
     image_inputs: bool = false
+    session_references: bool = false
     configured: bool = false
     config_text: str = ""
     archive: bool = false
@@ -194,7 +195,7 @@ priv fn current_review(s: State, c: agent.Session, call: agent.Call) -> bool {
 }
 
 priv fn writable(s: State) -> bool {
-    if showing_plugin_terminal(s) { return false }
+    if s.excerpts.open || showing_plugin_terminal(s) { return false }
     if save_failed(s) || showing_inbox(s) || s.conversation.panel == "authors" || in_settings(s) || showing_evidence(s) { return false }
     if !s.book.chat || inspecting(s) || showing_graph(s) || s.conversation.search_focused || s.side_search.focused || !s.online || blocked(s) || composing(s.note) { return false }
     if s.book.session.is_empty() { return true }
@@ -206,7 +207,7 @@ priv fn can_post(s: State) -> bool {
     if finding_text(s) || completing(s) || !s.plugin_ui.focused_ansi_key.is_empty() ||
         compact_panels_shown(s, s.conversation.viewport) { return false }
     if !writable(s) || std.text.trim(s.note.doc.text()).is_empty() { return false }
-    if !image_send_error(s).is_empty() { return false }
+    if !image_send_error(s).is_empty() || !reference_send_error(s).is_empty() { return false }
     if s.book.intent == "answer" { return s.conversation.view is .Some(c) && answering(s, c) }
     if s.book.intent == "resolve" {
         return s.conversation.view is .Some(c) && c.phase == "unknown" && c.pending is .Some(p) && current_review(s, c, p)
@@ -228,8 +229,9 @@ priv fn start_input(mut s: State) {
         return
     }
     if !can_post(s) {
-        if writable(s) && has_draft_images(s.media_preview) {
+        if writable(s) {
             let error = image_send_error(s)
+            if error.is_empty() { error = reference_send_error(s) }
             if !error.is_empty() { s.notice = move error }
         }
         return
@@ -261,7 +263,7 @@ priv fn start_input(mut s: State) {
         "compact" => agent.Request { op: "compact", session: session.clone(), text: text.clone() }
         "child" => agent.Request { op: "delegate", session: session.clone(), text: text.clone(), budget: s.book.budget, rounds: s.book.rounds }
         "send" => agent.Request { op: "send", session: session.clone(), text: text.clone(),
-            branch: s.book.branch.clone(), images: s.media_preview.items.clone(),
+            branch: s.book.branch.clone(), images: s.media_preview.items.clone(), references: draft_references(s),
             budget: s.book.budget, rounds: s.book.rounds }
         _ => return
     }
@@ -444,6 +446,7 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
                 s.notice = "图片仅支持普通消息，请在当前任务结束后发送。"
                 return
             }
+            if !s.note.references.is_empty() { s.notice = "会话引用仅支持普通消息，请在当前任务结束后发送。"; return }
             if s.conversation.view is .Some(c) && c.run == run && c.pause_id.is_empty() && agent.active(c) {
                 s.conversation.submitted_generation = s.book.generation
                 s.conversation.plan = .Some(agent.Request { op: if steer { "steer" } else { "followup" },

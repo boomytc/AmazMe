@@ -210,7 +210,7 @@ test "mention matches grouped session references capped to 5, excludes active an
     let all = matching_session_mentions(s, "")
     assert all.len() == 5
     for r in all {
-        assert r.kind == "会话" && r.name != "session:s" && r.name != "session:arc-1"
+        assert r.kind == "会话" && r.source_id != "s" && r.source_id != "arc-1"
     }
 
     // Query filters sessions and integrates cleanly after project files in mention_reply.
@@ -219,15 +219,15 @@ test "mention matches grouped session references capped to 5, excludes active an
     deliver_names(mut s)
     assert s.slash.rows.len() == 3
     assert s.slash.rows[0].kind == "文件" && s.slash.rows[1].kind == "文件"
-    assert s.slash.rows[2].kind == "会话" && s.slash.rows[2].name == "session:pin-auth"
-    assert s.slash.rows[2].label == "会话 · 鉴权排查"
+    assert s.slash.rows[2].kind == "会话" && s.slash.rows[2].source_id == "pin-auth"
+    assert s.slash.rows[2].label == "鉴权排查"
 
-    // Selecting the session row inserts @session:pin-auth cleanly, supports undo and tracks SessionRef.
+    // The visible label does not contain the source ID. Only its selected range binds the grant.
     act(mut s, .Edit { key: .Down, mods: ui.Mods {} })
     act(mut s, .Edit { key: .Down, mods: ui.Mods {} })
     act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
-    assert !completing(s) && s.note.doc.text() == "参考 @session:pin-auth "
-    assert s.rewind.session_refs.len() == 1 && s.rewind.session_refs[0].target_sid == "pin-auth"
+    assert !completing(s) && s.note.doc.text() == "参考 @鉴权排查 "
+    assert s.note.references.len() == 1 && s.note.references[0].target_sid == "pin-auth"
     act(mut s, .Edit { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
-    assert s.note.doc.text() == "参考 @鉴权"
+    assert s.note.doc.text() == "参考 @鉴权" && s.note.references.is_empty()
 }

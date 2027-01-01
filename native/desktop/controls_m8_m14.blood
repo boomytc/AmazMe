@@ -461,7 +461,7 @@ priv fn is_control_rpc_op(op: str) -> bool {
         "set_model" | "set_prefs" | "prefs" | "usage_detail" | "attach_image" |
         "providers_status" | "test_provider" | "fetch_balance" | "extensions_list" |
         "policy" | "policy_audit" | "set_policy" | "revoke_policy" |
-        "checkpoints" | "rewind" | "session_refs" |
+        "checkpoints" | "rewind" |
         "bg_jobs" | "bg_read" | "bg_write" | "bg_stop" |
         "swarm_list" | "swarm_show" | "swarm_board" | "swarm_cancel" |
         "schedules" | "schedule_save" | "schedule_delete" |
@@ -1004,11 +1004,6 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             let width = s.conversation.viewport
             rebuild_feed(mut s, width)
             if s.book.right_pane == "changes" { s.controls.right_git_pending = true }
-        }
-        "session_refs" => {
-            if decode_opt<Vec<agent.SessionRef>>(reply.content) is .Some(refs) {
-                s.rewind.session_refs = move refs
-            }
         }
         "bg_jobs" | "bg_read" => {
             // A snapshot belongs to one process. Older services may fall back to their saved list.

@@ -1,0 +1,361 @@
+namespace desktop
+
+priv fn mention_source(id: str = "source") -> agent.Session {
+    agent.Session { id: id.clone(), branch: "feature", title: "索引 🧭", folder: "/project", seq: 6, phase: "done" }
+}
+
+priv fn reference_demo() -> State {
+    let s = slash_state()
+    s.conversation.session_references = true
+    s.conversation.sessions = [mention_source(), mention_source("other")]
+    s
+}
+
+test "chat only mentions never probe files, accept a live list and require manual excerpts" {
+    for sid in ["", "chat"] {
+        let s = chat_demo()
+        navigate(mut s, sid, "")
+        if !sid.is_empty() {
+            install_chat(mut s, agent.Reply { status: "ok", view: .Some(agent.Session {
+                id: sid.clone(), root: agent.CHAT_ONLY, phase: "done", seq: 2
+            }) })
+        }
+        act(mut s, .Typed { value: "对照 @" })
+        assert completing(s) && !s.slash.loading && !s.slash.failure && !mention_bound(s.book)
+        assert completion_request(s).is_none() && mention_request(s).is_none()
+        let revision = s.revision
+        chat_received(mut s, agent.Request { op: "list" }, revision, agent.Reply {
+            status: "ok", sessions: [mention_source(), agent.Session { id: "sub", parent: "owner" },
+                agent.Session { id: "review", review: true }, agent.Session { id: "mirror", readonly: true }]
+        }, 1)
+        assert s.slash.rows.len() == 1 && mention_detail_text(s).contains("摘录")
+        act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+        assert s.note.doc.text() == "对照 @索引 🧭 " && !can_post(s)
+        act(mut s, .Start)
+        assert s.notice.contains("纯聊天") && reference_disclosure(s).contains("摘录") && !blocked(s)
+        let key = draft_key(s.book)
+        let gen = s.book.generation
+        let selected = s.note.references[0].clone()
+        assert !replace_reference_excerpt(mut s, key, gen, selected, "  ")
+        assert replace_reference_excerpt(mut s, key, gen, selected, "用户说\r\n已确认")
+        assert s.note.doc.text() == "对照 用户说\n已确认 " && draft_references(s).is_empty() && can_post(s)
+        act(mut s, .Edit { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+        assert s.note.doc.text() == "对照 @索引 🧭 " && s.note.references.is_empty()
+        act(mut s, .Start)
+        assert s.conversation.plan is .Some(plan) && plan.references.is_empty()
+    }
+}
+
+test "file replies preserve explicit session focus while path lookalikes remain ordinary files" {
+    for file in [true, false] {
+        let s = reference_demo()
+        act(mut s, .Typed { value: "@" })
+        assert completing(s) && s.slash.loading && s.slash.rows.len() == 2
+        assert s.slash.rows[0].shortcut != s.slash.rows[1].shortcut
+        act(mut s, .Edit { key: .Down, mods: ui.Mods {} })
+        let chosen = s.slash.rows[s.slash.index].clone()
+        let .Some(req) = completion_request(s) else { assert false; return }
+        let revision = s.revision
+        chat_received(mut s, req, revision, agent.Reply { status: "ok", entries: [
+            agent.Inspection { path: "session:source" }, agent.Inspection { path: "资料" }, agent.Inspection { path: "zzz" }
+        ] }, 1)
+        assert s.slash.rows.len() == 5 && s.slash.index == 3 && s.slash.rows[3].name == chosen.name
+        if file {
+            act(mut s, .Complete { name: "session:source", generation: s.book.generation })
+            assert s.note.doc.text() == "session:source " && draft_references(s).is_empty()
+        } else {
+            act(mut s, .Return { mods: ui.Mods {}, stamp: 1 })
+            assert s.note.references.len() == 1 && s.note.references[0].target_sid == chosen.source_id
+        }
+    }
+    let s = reference_demo()
+    act(mut s, .Typed { value: "@索引" })
+    let stale = Msg.Complete { name: s.slash.rows[0].name.clone(), generation: s.book.generation }
+    let revision = s.revision
+    chat_received(mut s, agent.Request { op: "list" }, revision, agent.Reply {
+        status: "ok", sessions: [agent.Session { branch: "new", ..mention_source("other") }, mention_source()]
+    }, 1)
+    act(mut s, stale)
+    assert s.note.references.is_empty() && s.note.doc.text() == "@索引"
+    assert !insert_draft_reference(mut s, mention_source("other"))
+}
+
+test "editing equal UTF-8 labels never moves or resurrects an authorization" {
+    let s = reference_demo()
+    assert insert_draft_reference(mut s, mention_source())
+    assert !insert_draft_reference(mut s, mention_source())
+    assert insert_draft_reference(mut s, mention_source("other"))
+    assert s.note.doc.text() == "@索引 🧭 @索引 🧭 " && draft_references(s).len() == 2
+    let gen = s.book.generation
+    let key = draft_key(s.book)
+    let old = s.note.references[0].clone()
+    act(mut s, .Position { at: 0, extend: false })
+    let prefix = "👨‍👩‍👧‍👦 对照 "
+    act(mut s, .Typed { value: prefix.clone() })
+    assert s.note.references[0].start == prefix.len() && s.note.references[0].end == prefix.len() + old.end
+    assert !remove_draft_reference(mut s, key, gen, old)
+    let first = s.note.references[0].clone()
+    let fresh = s.book.generation
+    assert !replace_reference_excerpt(mut s, "other", fresh, first, "错误")
+    assert !remove_draft_reference(mut s, key, fresh, old)
+    assert remove_draft_reference(mut s, key, fresh, first)
+    assert s.note.doc.text() == "$prefix@索引 🧭 " && s.note.references.len() == 1
+    assert s.note.references[0].start == prefix.len() && s.note.references[0].target_sid == "other"
+    act(mut s, .Edit { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert s.note.doc.text() == "$prefix@索引 🧭 @索引 🧭 " && s.note.references.len() == 1
+    let remaining = s.note.references[0].clone()
+    assert remaining.start > prefix.len() && remaining.target_sid == "other"
+    act(mut s, .Position { at: remaining.end, extend: false })
+    act(mut s, .Edit { key: .Backspace, mods: ui.Mods {} })
+    assert s.note.references.is_empty()
+    act(mut s, .Edit { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert s.note.references.is_empty() && new_state(s.book.clone()).note.references.is_empty()
+}
+
+test "draft grants follow intent and branch but never survive excerpting, plain text or history recall" {
+    provide { std.sys.MemFs } {
+        let s = reference_demo()
+        let source = mention_source()
+        assert insert_draft_reference(mut s, source)
+        let grant = s.note.references[0].clone()
+        let body = s.note.doc.to_str()
+        assert reference_disclosure(s).contains("本轮") && reference_disclosure(s).contains("分支")
+        save_book("/draft.json", mut s, 1)
+        let .Some(book) = load_book("/draft.json") else { assert false; return }
+        assert export_texts(book, "/export.json")
+        let export = std.sys.Fs.read("/export.json")?.to_str()?
+        assert export.contains(body) && !export.contains("target_sid") && !export.contains(source.id)
+        assert new_state(move book).note.references == s.note.references
+        act(mut s, chat(.Intent { name: "rename" }))
+        assert draft_references(s).is_empty() && !insert_draft_reference(mut s, source)
+        act(mut s, chat(.Intent { name: "send" }))
+        assert s.note.references.len() == 1 && s.note.references[0] == grant
+        for (branch, seq) in [("forked", 7u64), ("main", 8u64)] {
+            install_chat(mut s, agent.Reply { status: "ok", view: .Some(agent.Session {
+                id: "s", folder: "/demo", phase: "done", branch: branch.clone(), seq
+            }) })
+            assert s.note.references.is_empty() == (branch == "forked")
+        }
+        let key = draft_key(s.book)
+        let old = s.book.generation
+        assert add_draft_image(mut s, draft_image_fixture("a"))
+        assert !replace_reference_excerpt(mut s, key, old, grant, "迟到的确认")
+        let generation = s.book.generation
+        assert replace_reference_excerpt(mut s, key, generation, grant, agent.reference_token(source.title))
+        assert s.note.doc.text() == body && s.note.references.is_empty() && s.book.generation > generation
+        assert new_state(s.book.clone()).note.references.is_empty() && s.media_preview.items.len() == 1
+        let fresh = slash_state()
+        fresh.conversation.messages = [agent.Message { role: "user", seq: 1, text: body.clone(),
+            references: [agent.SessionMention { through: 6, ..grant.clone() }] }]
+        act(mut fresh, .Edit { key: .Up, mods: ui.Mods {} })
+        assert fresh.note.references.is_empty() && fresh.notice.contains("重新选择")
+        assert fresh.note.doc.text() == body && can_post(fresh)
+        act(mut fresh, .Start)
+        assert fresh.conversation.plan is .Some(plan) && plan.references.is_empty()
+    }
+}
+
+test "combined image and reference sends wait for both capabilities before create and replay the exact ticket" {
+    let s = mention_demo()
+    s.conversation.image_inputs = true
+    s.conversation.session_references = true
+    s.conversation.sessions = [mention_source()]
+    act(mut s, .Typed { value: "比对图片 " })
+    assert insert_draft_reference(mut s, mention_source())
+    assert add_draft_image(mut s, draft_image_fixture("a"))
+    stage_image_send(mut s, "send")
+    let .Some(create) = chat_request(s, 0) else { assert false; return }
+    assert create.op == "create" && create.references.is_empty() && create.images.is_empty()
+    let resumed = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+    let config = agent.Request { op: "config" }
+    let ready = agent.Reply { status: "ok", configured: true, session_references: true, image_inputs: true }
+    for missing in ["图片", "会话引用"] {
+        assert chat_request(resumed, std.u64.MAX) == .Some(config.clone())
+        chat_received(mut resumed, config, 0, agent.Reply {
+            session_references: missing == "图片", image_inputs: missing == "会话引用", ..ready.clone()
+        }, 1)
+        assert !resumed.online && resumed.connection.contains(missing) && resumed.book.outgoing.is_some()
+    }
+    chat_received(mut resumed, config, 0, ready.clone(), 2)
+    assert chat_request(resumed, 3) == .Some(create.clone())
+    chat_received(mut resumed, create, 0, agent.Reply { status: "ok", view: .Some(agent.Session { id: "created" }) }, 4)
+    resumed.dirty = false
+    let .Some(send) = chat_request(resumed, 5) else { assert false; return }
+    assert send.op == "send" && send.references.len() == 1 && send.references == s.note.references
+    assert send.images == s.media_preview.items && send.text == s.note.doc.text()
+    chat_received(mut resumed, agent.Request { references: [], ..send.clone() }, 0, agent.Reply { status: "ok" }, 6)
+    assert blocked(resumed)
+    chat_received(mut resumed, send, 0, agent.Reply { status: "offline" }, 7)
+    assert chat_request(resumed, std.u64.MAX) == .Some(config.clone())
+    chat_received(mut resumed, config, 0, ready, 8)
+    assert chat_request(resumed, 9) == .Some(send.clone())
+    chat_received(mut resumed, send, 0, agent.Reply { status: "denied", message: "来源不可用" }, 10)
+    assert !blocked(resumed) && resumed.notice == "来源不可用" && resumed.note.references == send.references
+    assert new_state(resumed.book.clone()).note.references == send.references
+    chat_received(mut s, create, 0, agent.Reply { status: "conflict" }, 11)
+    assert s.book.session.is_empty() && new_state(s.book.clone()).note.references == send.references
+}
+
+test "send grants survive a failed goal prelude and only a matching generation is consumed on success" {
+    for change in ["none", "changed", "failed"] {
+        let s = reference_demo()
+        assert insert_draft_reference(mut s, mention_source())
+        s.book.goal_mode = true
+        act(mut s, .Start)
+        let .Some(plan) = std.mem.replace(mut s.conversation.plan, .None) else { assert false; return }
+        submit_agent(mut s, move plan, "send", "", "")
+        s.dirty = false
+        let .Some(goal) = chat_request(s, 0) else { assert false; return }
+        assert goal.op == "goal" && goal.references.is_empty()
+        watch_disconnected(mut s)
+        assert chat_request(s, 0) is .Some(q) && q.op == "config"
+        s.conversation.session_references = true
+        if change == "failed" {
+            chat_received(mut s, goal, 0, agent.Reply { status: "conflict" }, 1)
+            assert !blocked(s) && s.note.references.len() == 1 && new_state(s.book.clone()).note.references.len() == 1
+            continue
+        }
+        chat_received(mut s, goal, 0, agent.Reply { status: "ok" }, 1)
+        s.dirty = false
+        let .Some(send) = chat_request(s, 2) else { assert false; return }
+        assert send.op == "send" && send.references.len() == 1
+        if change == "changed" { act(mut s, .Typed { value: "补充" }) }
+        chat_received(mut s, send, 0, agent.Reply { status: "ok" }, 3)
+        assert !blocked(s) && s.note.references.is_empty() == (change == "none")
+        assert new_state(s.book.clone()).note.references == s.note.references
+        if change == "changed" { assert s.note.doc.text().ends_with("补充") }
+    }
+}
+
+test "incompatible routing, queued instructions and resume with note never downgrade grants to text" {
+    let s = reference_demo()
+    assert insert_draft_reference(mut s, mention_source())
+    s.conversation.session_references = false
+    act(mut s, .Start)
+    assert !blocked(s) && s.notice.contains("本地服务")
+    s.conversation.session_references = true
+    for command in ["!echo test ", "/skill:review ", "/prompt:summary "] {
+        let b = s.clone()
+        act(mut b, .Position { at: 0, extend: false })
+        act(mut b, .Typed { value: command.clone() })
+        act(mut b, .Start)
+        assert !blocked(b) && b.notice.contains("普通消息")
+    }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(queued_chat()) })
+    for steer in [true, false] {
+        act(mut s, chat(.Queue { run: "r", steer }))
+        assert !blocked(s) && s.notice.contains("普通消息")
+    }
+    let paused = suspended()
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(paused.clone()) })
+    let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let area = ui.key("root").child("body").child("composer")
+    let commands = area.child("commands")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(commands.child(run_control(s, "signal", true))).is_none()
+    let .Some(frame) = scene.rect_of(area) else { assert false; return }
+    let .Some(hint) = scene.rect_of(commands.child("help").child("text")) else { assert false; return }
+    assert aligned(hint.x, frame.x + MESSAGE_INSET)
+    act(mut s, resume_button(paused, s.book.generation, true))
+    assert !blocked(s) && s.notice.contains("保留草稿")
+    act(mut s, resume_button(paused, s.book.generation, false))
+    assert s.conversation.plan is .Some(p) && p.op == "resume" && p.text.is_empty() && p.references.is_empty()
+    assert s.note.references.len() == 1
+}
+
+test "session rows fit the shared completion menu and click and Tab insert the displayed source" {
+    provide { ui.WindowHost } {
+        for width in [600.0f32, 824.0f32, 1080.0f32] {
+            let win = ui.Window.open(width, 520.0, "Session references", .Light, .Headless { scale: .Scale1x })
+            defer win.close()
+            let s = mention_demo()
+            if width == 600.0 { navigate(mut s, "", "") }
+            if width == 1080.0 { s.book.right_pane = "overview" }
+            s.book.dark = width == 824.0
+            s.conversation.viewport = width
+            let source = agent.Session {
+                title: "整理本周运行报告并验证终端的中英文混排、工具调用授权和快捷键 🧭"
+                folder: "/工作区/桌面开发与测试", branch: "改善补全候选与编辑交互", ..mention_source()
+            }
+            s.conversation.sessions = [source.clone(), agent.Session { title: "任务面板", ..mention_source("other") }]
+            let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let body = ui.key("root").child("body")
+            let field = body.child("composer").child("note")
+            let _ = scene.step_host(s, mut win)
+            click(mut scene, mut s, field)
+            let _ = scene.step_host(s, mut win)
+            scene.input(mut s, .Commit { text: "参考 @" })
+            if !s.book.folder.is_empty() { deliver_names(mut s) }
+            scene.invalidate()
+            let _ = scene.step_host(s, mut win)
+            let menu = body.child("slash")
+            let row = menu.child("option:${session_choice_key(source)}")
+            let frame = box(scene, row)
+            let title = box(scene, row.child("name"))
+            let context = box(scene, row.child("shortcut"))
+            assert frame.y + frame.h <= box(scene, body.child("composer")).y
+            assert title.x + title.w <= context.x && context.x + context.w <= frame.x + frame.w
+            if s.book.folder.is_empty() { assert scene.rect_of(row.child("kind")).is_none() }
+            else {
+                let kind = box(scene, row.child("kind"))
+                assert context.x + context.w <= kind.x && kind.x + kind.w <= frame.x + frame.w
+            }
+            assert aligned(title.y + title.h / 2.0, context.y + context.h / 2.0)
+            if width == 600.0 {
+                scene.input(mut s, .Key { key: .Down })
+                scene.input(mut s, .Key { key: .Tab })
+            } else { click(mut scene, mut s, row) }
+            assert !completing(s) && !blocked(s) && s.note.references.len() == 1
+            assert s.note.references[0].target_sid == source.id && s.note.references[0].title == source.title
+        }
+    }
+}
+
+test "failed inbox takes preserve existing grants while plugin-provided text never creates one" {
+    let s = reference_demo()
+    assert insert_draft_reference(mut s, mention_source())
+    let selected = draft_references(s)
+    let body = s.note.doc.to_str()
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(queued_chat()) })
+    open_inbox(mut s)
+    act(mut s, inbox_take(s))
+    submit_inbox(mut s, "take")
+    let restored = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+    let .Some(req) = chat_request(restored, 1) else { assert false; return }
+    assert req.references.is_empty() && restored.note.references == selected && restored.note.doc.text().ends_with("已退回")
+    chat_received(mut restored, req, 1, agent.Reply { status: "conflict" }, 2)
+    assert restored.note.doc.text() == body && restored.note.references == selected
+    apply_plugin_views_payload(mut restored, PluginViewsPayload { editor_actions: [
+        PluginEditorAction { id: 12, session_id: "s", action: "set", text: body.clone() }
+        PluginEditorAction { id: 13, session_id: "s", action: "paste", text: body.clone() }
+    ] })
+    assert restored.note.doc.text() == "$body$body" && restored.note.references.is_empty()
+    assert new_state(restored.book.clone()).note.references.is_empty()
+}
+
+test "the reference cap and excerpt size are transactional and composing text stays provisional" {
+    let s = reference_demo()
+    s.conversation.sessions.clear()
+    for i in 0..agent.MAX_SEND_REFERENCES + 1 {
+        let source = mention_source("source-$i")
+        s.conversation.sessions.push(source.clone())
+        assert insert_draft_reference(mut s, source) == (i < agent.MAX_SEND_REFERENCES)
+    }
+    assert s.note.references.len() == agent.MAX_SEND_REFERENCES && matching_session_mentions(s, "").is_empty()
+    let key = draft_key(s.book)
+    let generation = s.book.generation
+    let item = s.note.references[0].clone()
+    let original = s.note.doc.to_str()
+    assert !replace_reference_excerpt(mut s, key, generation, item, std.text.repeat("x", PROMPT_BYTES))
+    assert s.book.generation == generation && s.note.doc.text() == original && s.notice.contains("上限")
+    act(mut s, .Compose { text: "xuan", stamp: 100 })
+    assert !remove_draft_reference(mut s, key, generation, item)
+    act(mut s, .Compose { text: "", stamp: 101 })
+    assert remove_draft_reference(mut s, key, generation, item)
+    assert s.note.references.len() == agent.MAX_SEND_REFERENCES - 1 && matching_session_mentions(s, "").len() == 2
+    assert agent.reference_request_error(s.note.doc.text(), s.note.references.view_of()).is_empty()
+}

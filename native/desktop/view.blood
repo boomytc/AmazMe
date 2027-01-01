@@ -374,7 +374,7 @@ priv fn composer(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         style: v.style(glass_composer_style(s, t, s.note.focused)) }) { mut v =>
         let width = draft_width_for(s, v.width())
         draw_note(s.note, mut v, t, width, if s.book.chat { "对话输入" } else { "检查备注" },
-            if image_drop_hover(s) { IMAGE_DROP_HINT } else if s.book.chat { prompt_hint(s.book) } else { "添加检查备注（可选）" }, completing(s))
+            if image_drop_hover(s) { IMAGE_DROP_HINT } else if s.book.chat { prompt_hint(s.book) } else { "添加检查备注（可选）" }, completing(s), s.revision, s.book.generation)
         let gap = commands_gap(s, v.width())
         v.row("commands", ui.Box { gap, align: .Center }) { mut v =>
             if s.book.chat { chat_controls(s, mut v, t, gap) }
@@ -446,6 +446,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         else if s.creation.is_some() { creation_dialog(s, mut v, t) }
         else if has_plugin_dialog(s) { plugin_dialog_overlay(s, mut v, t) }
         else if showing_gallery(s) { gallery_overlay(s, mut v, t) }
+        else if s.excerpts.open { excerpt_overlay(s, mut v, t) }
         else if s.bg_terminals.reader.open { log_overlay(s, mut v, t) }
         else if s.switcher.open && switch_allowed(s) { switcher_view(s, mut v, t) }
         else if showing_plugin_terminal(s) { plugin_terminal_overlay(s, mut v, t) }
@@ -504,7 +505,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         }
     }
     if s.buffer.is_some() || connection_alert(s) || s.safety.closing || s.confirm.is_some() || s.creation.is_some() ||
-        has_plugin_dialog(s) || s.switcher.open || showing_plugin_terminal(s) || s.bg_terminals.reader.open || showing_gallery(s) { return }
+        has_plugin_dialog(s) || s.switcher.open || showing_plugin_terminal(s) || s.bg_terminals.reader.open || showing_gallery(s) || s.excerpts.open { return }
     let cmd = ui.Mods { cmd: true }
     if logs_key_available(s) { v.key(.Char { ch: 'j' }, cmd, log_action(s, .Open)) }
     punctuation_command(mut v, '\\', .ToggleSidebar)

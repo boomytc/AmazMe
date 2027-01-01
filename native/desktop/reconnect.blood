@@ -8,6 +8,7 @@ priv fn reachability(mut s: State, status: str) {
     if !lost || status == "version" { s.startup_error = "" }
     if lost {
         s.conversation.image_inputs = false
+        s.conversation.session_references = false
         s.conversation.due_config = 0
         s.hint = HintState {}
         s.feedback = .None

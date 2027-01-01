@@ -4,6 +4,7 @@ namespace desktop
 priv struct Editor {
     doc: ui.doc.Document
     commands: CommandHistory = CommandHistory {}
+    references: Vec<agent.SessionMention> = []
     selected: ui.doc.Selection
     marked: str = ""
     preedit_end: u64 = 0
@@ -29,6 +30,7 @@ priv fn apply_edit(mut e: Editor, move change: ui.doc.Edit) {
     let base = e.doc.rev()
     if e.doc.apply(base, change) is .Some(delta) {
         remap_command(mut e.commands, e.doc, change, delta)
+        if !e.references.is_empty() { remap_references(mut e.references, e.doc.text(), delta) }
         e.stops.clear()
         e.wrapped.clear()
         e.selected = cursor(ui.doc.boundary(e.doc.text(), delta.at + delta.inserted_len, .After))
@@ -195,7 +197,8 @@ priv fn input_cursor(s: State, info: ui.WindowInfo, window: ui.Window, scene: ui
         ui.edit_utf16(bytes, 0, doc.len(), selection.start()), ui.edit_utf16(bytes, 0, doc.len(), selection.end()))
 }
 
-priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f32, label: str, hint: str, menu: bool = false) {
+priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f32, label: str, hint: str,
+    menu: bool = false, visit: u64 = 0, generation: u64 = 0) {
     let editing = composing(e)
     let presented = editor_display(e)
     let visible = editor_selection(e)
@@ -205,11 +208,30 @@ priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f
     let font = editor_font()
     let field = ""
     let visual_caret = 0u64
+    let links = Vec.new<(u64, ui.Rect)>()
     for i in top..std.num.min(top + EDITOR_ROWS, rows.len()) {
         let row = rows[i]
         if i != top { field.push("\n") }
         if i == current { visual_caret = field.len() + visible.caret - row.start }
         field.push(presented[row.start..row.end])
+        if !editing {
+            for index in 0..e.references.len() {
+                let item = e.references[index]
+                if item.start >= item.end || item.end > presented.len() || !presented.is_char_boundary(item.start) || !presented.is_char_boundary(item.end) { continue }
+                let first = std.num.max(item.start, row.start)
+                let last = std.num.min(item.end, row.end)
+                if last <= first { continue }
+                let a = draft_x(e, row, first) ?? v.measure_text(presented[row.start..first], font)
+                let b = draft_x(e, row, last) ?? v.measure_text(presented[row.start..last], font)
+                let rect = ui.Rect { x: MESSAGE_INSET + std.f32.min(a, b) - 1.5, y: editor_y(i - top) + 0.5,
+                    w: (b - a).abs() + 3.0, h: EDITOR_LINE - 1.0 }
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: rect, fill: ui.Color.from_rgb(t.accent, if t.dark { 0.22 } else { 0.12 }), radius: 4.0
+                })
+                // Paint uses composer coordinates. Pointer events use the field's origin.
+                links.push((index, rect.offset(bloodlineui.CONTROL_INSET - MESSAGE_INSET, -COMPOSER_PAD)))
+            }
+        }
         if !e.focused { continue }
         let low = std.num.max(visible.start(), row.start)
         let high = std.num.min(visible.end(), row.end)
@@ -251,6 +273,16 @@ priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f
         match ev.kind {
             .Down { button: .Left, .. } if !editing => .Send(.Position { at: note_hit(e, rows.view_of(), top, ev.x, ev.y), extend: ev.mods.shift })
             .Move if e.drag && !editing => .Send(.Position { at: note_hit(e, rows.view_of(), top, ev.x, ev.y), extend: true })
+            .Up { button: .Left } if e.drag && !editing && !menu && !ev.mods.shift && e.selected.anchor == e.selected.caret &&
+                !e.references.is_empty() => {
+                let at = note_hit(e, rows.view_of(), top, ev.x, ev.y)
+                for (index, area) in links {
+                    if area.contains(ev.x, ev.y) && at == e.selected.caret {
+                        return .Send(excerpt_msg(visit, .Open { item: e.references[index].clone(), generation }))
+                    }
+                }
+                .Send(.Release)
+            }
             .Up { .. } | .Cancel if e.drag => .Send(.Release)
             .Key { key: .Escape, .. } if editing => .Send(.CancelMark)
             .Key { key, repeat } if menu && (key is .Tab | .Escape) &&

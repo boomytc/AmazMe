@@ -101,6 +101,7 @@ priv fn consume_draft(mut s: State, p: Outgoing) {
         if d.generation <= p.generation {
             d.note = ""
             d.parts.clear()
+            d.references.clear()
         }
         d.images.retain(|image: DraftImage| -> bool {
             image.generation > p.generation || !p.request.images.contains(image.item)

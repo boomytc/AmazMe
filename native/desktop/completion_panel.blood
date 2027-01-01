@@ -22,8 +22,17 @@ priv fn menu_size(s: State, height: f32, width: f32) -> f32 {
 priv fn mention_detail_text(s: State) -> str {
     let menu = s.slash
     let count = menu.rows.len()
-    if menu.loading { return "正在查找文件…" }
-    if menu.failure { return if s.online { "请重新选择项目目录" } else { "无法查找项目文件" } }
+    if count == 0 && s.note.references.len() >= agent.MAX_SEND_REFERENCES && !menu.loading {
+        return "最多引用 ${agent.MAX_SEND_REFERENCES} 个会话"
+    }
+    if s.book.folder.is_empty() {
+        return if count == 0 { "未找到会话，按 Esc 保留原文" } else { "纯聊天 · 可预览并摘录" }
+    }
+    if menu.loading { return if count == 0 { "正在查找文件…" } else { "会话引用 · 正在查找文件…" } }
+    if menu.failure {
+        if count > 0 { return "会话引用 · 文件不可用" }
+        return if s.online { "请重新选择项目目录" } else { "无法查找项目文件" }
+    }
     if count == 0 { return "未找到文件或会话，按 Esc 保留原文" }
     let has_files = false
     let has_sessions = false
@@ -76,17 +85,16 @@ priv fn kind_badge_ink(kind: str, selected: bool, t: bloodlineui.Theme) -> u32 {
     match kind {
         "技能" => t.accent
         "模板" => t.success
-        "会话" => t.warning
         _ => t.muted
     }
 }
 
-priv fn completion_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Completion, selected: bool, generation: u64) {
+priv fn completion_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Completion, selected: bool, generation: u64, sessions_only: bool) {
     let file = row.kind == "文件"
     let session = row.kind == "会话"
     let has_shortcut = !row.shortcut.is_empty() && !file
-    let shortcut_slot = if has_shortcut { 46.0f32 } else { 0.0f32 }
-    let badge_slot = if file { 0.0f32 } else if session { 64.0f32 } else { 44.0f32 }
+    let shortcut_slot = if session { 106.0f32 } else if has_shortcut { 46.0f32 } else { 0.0f32 }
+    let badge_slot = if file || sessions_only { 0.0f32 } else if session { 64.0f32 } else { 44.0f32 }
     let room = std.f32.max(140.0, content_width_for(s, v.width()) - 64.0 - shortcut_slot - badge_slot)
     let name_font = if session { ui.Font { size_pt: bloodlineui.BODY_SIZE, face: ui.FACE_MEDIUM } }
         else { ui.Font { size_pt: bloodlineui.BODY_SIZE, face: ui.FACE_MONO } }
@@ -114,7 +122,7 @@ priv fn completion_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
         pad: ui.Insets.xy(bloodlineui.SPACE_MD, 0.0), style
     }) { mut v =>
         if session {
-            icons.icon(mut v, "glyph", .Chat, 13.0, if selected { t.accent } else { t.warning })
+            icons.icon(mut v, "glyph", .Chat, 13.0, if selected { t.accent } else { t.muted })
         }
         v.text_box("name", name, if session { .Fill } else { .Fixed { pt: width } }, .Hug, v.style(ui.Style {
             color: .Some(bloodlineui.color(if selected { t.accent } else { t.text })), font: name_font, text_trim: .Cap
@@ -123,12 +131,14 @@ priv fn completion_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
             line(mut v, "description", label, t.muted, bloodlineui.META_SIZE, false)
         }
         if has_shortcut {
-            v.text_box("shortcut", row.shortcut, .Hug, .Hug, v.style(ui.Style {
-                font: tabular_font(11.0, false)
+            let font = if session { label_font } else { tabular_font(11.0, false) }
+            let detail = if session { nav_label(mut v, row.shortcut, shortcut_slot, font) } else { row.shortcut.clone() }
+            v.text_box("shortcut", detail, .Hug, .Hug, v.style(ui.Style {
+                font
                 color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
             }))
         }
-        if !file {
+        if !file && !sessions_only {
             let ink = kind_badge_ink(row.kind, selected, t)
             let badge_label = if session { "会话引用" } else { row.kind.clone() }
             v.row("kind", ui.Box {
@@ -148,11 +158,11 @@ priv fn completion_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
     v.on_click(Msg.Complete { generation, name: row.name.clone() })
     let clipped = name != display_name || label != display_desc
     let hint = if file { visible_name(row.name) }
-        else if session { "${row.label} · @${row.name}" }
+        else if session { "${row.label} · ${row.shortcut}" }
         else if clipped || row.kind == "技能" || row.kind == "模板" { "${row.name} · ${row.label}" }
         else { "" }
     if file { v.describe_click_label("插入路径 $hint") }
-    else if session { v.describe_click_label("引用 ${row.label}") }
+    else if session { v.describe_click_label("引用 ${row.label}，${row.shortcut}") }
     else { v.describe_click_label("${row.kind} ${row.name} ${row.label}") }
 
     // Only the first input handler on a node is active. Keep hover and wheel
@@ -177,6 +187,7 @@ priv fn slash_menu(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let menu = s.slash
     let count = menu.rows.len()
     if count == 0 { return }
+    let sessions_only = menu.mention && !menu.rows[0].source_id.is_empty()
     let limit = menu_count(s, v.height(), v.width())
     let first = std.num.min(menu.index.saturating_sub(limit / 2), count.saturating_sub(limit))
     let style = v.style(glass_slash_style(s, t))
@@ -184,7 +195,7 @@ priv fn slash_menu(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         h: .Fixed { pt: menu_size(s, v.height(), v.width()) }, pad: ui.Insets.xy(6.0, 5.0), style
     }) { mut v =>
         for i in first..std.num.min(first + limit, count) {
-            completion_row(s, mut v, t, menu.rows[i], i == menu.index, menu.generation)
+            completion_row(s, mut v, t, menu.rows[i], i == menu.index, menu.generation, sessions_only)
         }
         let suggestions = plugin_regions(s, v.width(), v.height()).menu
         if suggestions > 0.0 {

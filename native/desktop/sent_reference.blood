@@ -1,0 +1,86 @@
+namespace desktop
+
+priv struct SourceVisit {
+    request: agent.Request
+    source: agent.SessionMention
+    revision: u64
+    generation: u64
+}
+
+priv fn valid_source_label(text: str, item: agent.SessionMention) -> bool {
+    item.origin.is_some() && item.through > 0 && !item.target_sid.is_empty() && !item.branch.is_empty() &&
+        item.start < item.end && item.end <= text.len() && text.is_char_boundary(item.start) && text.is_char_boundary(item.end) &&
+        text[item.start..item.end] == agent.reference_token(item.title)
+}
+
+priv fn source_present(s: State, seq: u64, link: agent.SessionMention) -> bool {
+    if !switch_allowed(s) || s.switcher.open || s.book.session.is_empty() || link.target_sid == s.book.session ||
+        importing_images(s.media_preview) || !s.online || save_failed(s) { return false }
+    for m in s.conversation.messages {
+        if m.seq == seq && m.role == "user" && m.references.contains(link) && valid_source_label(m.text, link) { return true }
+    }
+    false
+}
+
+priv fn visit_source(mut s: State, revision: u64, seq: u64, link: agent.SessionMention) {
+    if revision != s.revision || !source_present(s, seq, link) { return }
+    let id = next_control_id(mut s, "source")
+    let request = agent.Request { op: "session_preview", id, expected: "locate",
+        session: s.book.session.clone(), branch: s.book.branch.clone(), at: seq, text: std.json.encode(link) }
+    s.source_visit = .Some(SourceVisit { request, source: link.clone(), revision, generation: s.book.generation })
+}
+
+priv fn source_received(mut s: State, req: agent.Request, revision: u64, reply: agent.Reply) {
+    if !(s.source_visit is .Some(p) && p.request == req && revision == p.revision) { return }
+    let .Some(p) = s.source_visit.take() else { return }
+    if revision != s.revision || s.book.generation != p.generation || req.session != s.book.session ||
+        req.branch != s.book.branch || !source_present(s, req.at, p.source) { return }
+    if reply.status == "ok" && reply.view is .Some(v) && v.id == p.source.target_sid &&
+        v.branch == p.source.branch && v.seq >= p.source.through && agent.reference_session(v) {
+        navigate(mut s, v.id, v.folder)
+        if s.book.branch != v.branch {
+            s.book.branch = v.branch.clone()
+            restore_draft(mut s)
+        }
+        return
+    }
+    s.notice = if reply.status == "offline" { "服务连接已中断，连接后可重试。" } else { "来源会话不可用，或分支已变化。" }
+}
+
+// Leave each line intact so a label cannot change wrapping or the baseline.
+// Only the portion painted on this row participates in hit testing.
+priv fn source_line(mut v: ui.View<Msg>, t: bloodlineui.Theme, bubble: Bubble, m: MessageActions,
+    line_index: u64, revision: u64, font: ui.Font, ink: ui.StyleId) {
+    let label = bubble.lines[line_index]
+    let from = bubble.starts[line_index]
+    let to = from + label.len()
+    v.stack("line:$line_index", ui.Box { h: .Fixed { pt: REQUEST_ROW } }) { mut v =>
+        v.text_box("text", label, .Fill, .Fixed { pt: REQUEST_ROW }, ink)
+        if to > m.text.len() || !m.text.is_char_boundary(from) || !m.text.is_char_boundary(to) ||
+            m.text[from..to] != label { return }
+        for i in 0..bubble.sources.len() {
+            let item = bubble.sources[i]
+            let start = std.num.max(item.start, from)
+            let end = std.num.min(item.end, to)
+            if start >= end { continue }
+            let a = v.measure_text(label[0..start - from], font)
+            let b = v.measure_text(label[0..end - from], font)
+            let left = std.f32.min(a, b)
+            let width = (b - a).abs()
+            v.row("source:$i", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left }, align: .Center }) { mut v =>
+                let owner = v.scope_id().child("link")
+                let style = v.style(ui.Style { radius: 4.0, focus_for: owner,
+                    bg: .Some(ui.Color.from_rgb(t.accent, 0.08)), hover_bg: .Some(ui.Color.from_rgb(t.accent, 0.17)),
+                    pressed_bg: .Some(ui.Color.from_rgb(t.accent, 0.25)) })
+                v.row("link", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: REQUEST_ROW - 2.0 }, style }) { mut v =>
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 17.0, w: width, h: 1.0 },
+                        fill: ui.Color.from_rgb(t.accent, 0.55) })
+                }
+                v.on_click(Msg.SourceVisit { revision, seq: m.seq, item: item.clone() })
+                let title = visible_name(item.title)
+                v.describe_label("打开来源会话 $title")
+                hint_target(mut v, owner, "打开来源会话 $title", "${visible_name(item.branch)}")
+            }
+        }
+    }
+}

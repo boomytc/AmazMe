@@ -71,3 +71,31 @@ test "precise source read is bounded, scalar-safe and skips expanded or interrup
     m.role = "user"
     assert quoted_message(std.json.encode(m))?.is_none()
 }
+
+test "a sent label resolves only the recorded source incarnation on its current branch" {
+    provide { std.sys.MemFs } {
+        let d = open("/locate.db")?
+        defer close(move d)
+        ref_fixture(mut d)?
+        let sent = send_references(mut d, ref_command(), agent.ModelSelection {}, 13)?
+        assert sent.status == "ok"
+        let first = take(mut d, "model")?
+        assert complete(mut d, first, answer("完成"), 14)?
+        let msg = first.messages[0]
+        let link = msg.references[0].clone()
+        let req = agent.Request { op: "session_preview", expected: "locate", session: "to", branch: "main",
+            at: msg.seq, text: std.json.encode(link) }
+        let found = request(mut d, req, 15)?
+        assert found.status == "ok" && found.messages.is_empty() && found.content.is_empty()
+        assert found.view is .Some(src) && src.id == "from" && src.folder == "/from" && src.branch == "main"
+        assert !std.json.encode(found).contains("source-only-marker")
+        assert request(mut d, agent.Request { branch: "old", ..req.clone() }, 16)?.status != "ok"
+        assert request(mut d, agent.Request { at: msg.seq + 1, ..req.clone() }, 16)?.status != "ok"
+        assert request(mut d, agent.Request { text: std.json.encode(agent.SessionMention { origin: .None, ..link }), ..req.clone() }, 16)?.status != "ok"
+        assert request(mut d, agent.Request { op: "archive", session: "from", id: "hide" }, 17)?.status == "ok"
+        assert request(mut d, req, 18)?.status != "ok"
+        let _ = request(mut d, agent.Request { op: "delete", session: "from", id: "gone" }, 19)?
+        start_session(mut d, "from", "/new", "1:44")?
+        assert request(mut d, req, 20)?.status != "ok"
+    }
+}

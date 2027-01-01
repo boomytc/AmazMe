@@ -39,7 +39,7 @@ priv fn log_index(panel: BgTerminalPanel) -> Option<u64> {
 }
 
 priv fn may_open_logs(s: State) -> bool {
-    conversation_page(s) && !showing_gallery(s) && !s.switcher.open && !showing_plugin_terminal(s) && !blocked(s) && s.book.intent == "send" && !s.book.session.is_empty() &&
+    conversation_page(s) && !s.excerpts.open && !showing_gallery(s) && !s.switcher.open && !showing_plugin_terminal(s) && !blocked(s) && s.book.intent == "send" && !s.book.session.is_empty() &&
         !s.nav && !s.conversation.search_focused && !s.side_search.focused && !composing(s.note) &&
         !completing(s) && !has_open_popover(s) && !s.context_menu.open &&
         s.plugin_ui.focused_ansi_key.is_empty() && !has_plugin_dialog(s) && !s.safety.closing &&

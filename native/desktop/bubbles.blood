@@ -19,6 +19,7 @@ priv struct MessageActions {
 priv struct Bubble {
     lines: Vec<str> = []
     starts: Vec<u64> = []
+    sources: Vec<agent.SessionMention> = []
     y: f32
     count: u64
 }
@@ -34,6 +35,9 @@ priv fn request_segment(mut feed: Transcript, m: agent.Message, width: f32, expa
     let key = "request:${m.seq}"
     let shown = if expanded == key { count } else { std.num.min(count, REQUEST_PREVIEW) }
     let bubble = Bubble { count, y: feed.total }
+    for item in m.references {
+        if valid_source_label(m.text, item) { bubble.sources.push(item.clone()) }
+    }
     for i in 0..shown {
         bubble.lines.push(text.rows[i].label.clone())
         bubble.starts.push(text.rows[i].source_at)
@@ -108,7 +112,7 @@ priv fn turn_footer_row(s: State, mut v: ui.View<Msg>, key: str, row: Segment, t
 }
 
 priv fn request_row(mut v: ui.View<Msg>, key: str, row: Segment, bubble: Bubble, t: bloodlineui.Theme,
-    offset: f32, column_width: f32) {
+    offset: f32, column_width: f32, revision: u64 = 0) {
     let font = ui.Font { size_pt: 14.0 }
     let limit = bubble_limit(column_width)
     let n = bubble.lines.len()
@@ -146,7 +150,9 @@ priv fn request_row(mut v: ui.View<Msg>, key: str, row: Segment, bubble: Bubble,
             if first != 0 { v.spacer("above", .Fill, .Fixed { pt: first.to_f32() * REQUEST_ROW }) }
             let ink = v.style(ui.Style { font, text_trim: .Cap, color: .Some(bloodlineui.color(t.text)) })
             for i in first..last {
-                v.text_box("line:$i", bubble.lines[i], .Fill, .Fixed { pt: REQUEST_ROW }, ink)
+                if !bubble.sources.is_empty() && row.message is .Some(m) {
+                    source_line(mut v, t, bubble, m, i, revision, font, ink)
+                } else { v.text_box("line:$i", bubble.lines[i], .Fill, .Fixed { pt: REQUEST_ROW }, ink) }
             }
         }
     }

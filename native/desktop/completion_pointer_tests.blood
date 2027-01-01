@@ -5,7 +5,7 @@ priv fn check_completion_pointer(width: f32, key: str, child: str, typed: str) {
     s.conversation.viewport = width
     s.conversation.viewport_h = 520.0
     let file = key == "应用/代码 示例.blood"
-    let session = key == "session:other"
+    let session = key == "other"
     if file || session {
         s.conversation.sessions = [agent.Session {
             id: "other", folder: "/demo", title: std.text.repeat("很长的会话标题", 24)
@@ -22,7 +22,8 @@ priv fn check_completion_pointer(width: f32, key: str, child: str, typed: str) {
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    let option = ui.key("root").child("body").child("slash").child("option:$key")
+    let name = if session { session_choice_key(s.conversation.sessions[0]) } else { key.clone() }
+    let option = ui.key("root").child("body").child("slash").child("option:$name")
     let target = option.child(child)
     let initial = s.slash.index
     let draft = s.note.doc.to_str()
@@ -30,7 +31,7 @@ priv fn check_completion_pointer(width: f32, key: str, child: str, typed: str) {
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.hovered() == option && s.slash.index == initial
     if file { assert s.hint.text == key }
-    if session { assert s.hint.text.contains("很长的会话标题") && s.hint.text.contains("@session:other") }
+    if session { assert s.hint.text.contains("很长的会话标题") && s.hint.text.contains("demo") && !s.hint.text.contains("@session:other") }
     if key == "/history" { assert s.hint.text.is_empty() }
     if key == "/skill:review-code" { assert s.hint.text.contains(".agents/skills") }
     let r = box(scene, target)
@@ -44,7 +45,11 @@ priv fn check_completion_pointer(width: f32, key: str, child: str, typed: str) {
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert s.slash.index == initial && s.note.doc.text() == draft
     click(mut scene, mut s, target)
-    assert s.note.doc.text() == typed && !completing(s) && !blocked(s)
+    if session {
+        assert s.note.references.len() == 1 && s.note.references[0].target_sid == key
+        assert s.note.doc.text() == "${agent.reference_token(s.conversation.sessions[0].title)} "
+    } else { assert s.note.doc.text() == typed }
+    assert !completing(s) && !blocked(s)
     assert finding_text(s) == (key == "/history")
 }
 
@@ -59,6 +64,6 @@ test "file and resource hints leave the full row available for wheel and click" 
 test "command descriptions and session mentions stay selectable without committing on hover or wheel" {
     for width in [600.0f32, 1120.0f32] {
         check_completion_pointer(width, "/history", "description", "")
-        check_completion_pointer(width, "session:other", "name", "@session:other ")
+        check_completion_pointer(width, "other", "name", "")
     }
 }

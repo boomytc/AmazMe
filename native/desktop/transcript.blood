@@ -833,10 +833,10 @@ priv fn render_streaming_row(mut v: ui.View<Msg>, key: str, row: Segment, t: blo
 }
 
 priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64, expanded: str, branchable: bool, offset: f32,
-    card_w: f32, hint: HintState = HintState {}, pick: ReplyPick = ReplyPick {}) {
+    card_w: f32, hint: HintState = HintState {}, pick: ReplyPick = ReplyPick {}, revision: u64 = 0) {
     let key = "row:$index"
     if row.decor == "code-head" { render_code_head(mut v, key, row, t, card_w); return }
-    if row.bubble is .Some(b) { request_row(mut v, key, row, b, t, offset, card_w); return }
+    if row.bubble is .Some(b) { request_row(mut v, key, row, b, t, offset, card_w, revision); return }
     if row.kind == "gap" { v.spacer(key, .Fill, .Fixed { pt: row.height }); return }
     if row.kind == "thinking-head" { render_thinking_head(mut v, key, row, t, expanded, offset); return }
     if row.kind == "thinking-body" { render_thinking_body(mut v, key, row, t); return }
@@ -997,7 +997,7 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
             else if row.kind == "turn-footer" || row.kind == "user-footer" {
                 turn_footer_row(s, mut v, "row:$i", row, t, fork, row.kind == "user-footer")
             }
-            else { render_row(mut v, t, row, i, state.expanded, fork, offset, col_w, s.hint, s.pick) }
+            else { render_row(mut v, t, row, i, state.expanded, fork, offset, col_w, s.hint, s.pick, s.revision) }
         }
     }
     v.on_input { move ev =>

@@ -1,0 +1,142 @@
+namespace desktop
+
+// Only a user selection creates a reference. Track the committed editor splice
+// so equal labels, a paste or an undo cannot move a grant to another token.
+priv fn remap_references(mut refs: Vec<agent.SessionMention>, text: str, delta: ui.doc.EditDelta) {
+    for r in mut refs {
+        let span = ui.doc.ByteSpan { start: r.start, end: r.end }
+        if ui.doc.remap_span(span, delta, .After, .Before) is .Some(next) {
+            r.start = next.start
+            r.end = next.end
+        } else {
+            r.end = 0
+        }
+    }
+    refs.retain(|r: agent.SessionMention| -> bool {
+        r.start < r.end && r.end <= text.len() && text.is_char_boundary(r.start) && text.is_char_boundary(r.end) &&
+            ui.doc.boundary(text, r.start, .Before) == r.start && ui.doc.boundary(text, r.end, .After) == r.end &&
+            text[r.start..r.end] == agent.reference_token(r.title)
+    })
+}
+
+priv fn draft_references(s: State) -> Vec<agent.SessionMention> {
+    if !s.book.chat || s.book.intent != "send" { return [] }
+    s.note.references.clone()
+}
+
+priv fn reference_send_error(s: State) -> str {
+    if s.note.references.is_empty() { return "" }
+    if draft_command(s).is_some() { return "扩展命令无法携带会话引用，请移除引用或改用摘录。" }
+    if !s.book.chat || s.book.intent != "send" { return "会话引用仅支持普通消息。" }
+    if s.book.folder.is_empty() || (s.conversation.view is .Some(c) && c.root == agent.CHAT_ONLY) {
+        return "纯聊天请手动摘录。需要按需检索时，请先选择项目。"
+    }
+    if s.conversation.view is .Some(c) && !agent.reference_session(c) {
+        return "当前会话无法检索其他对话，请手动摘录。"
+    }
+    if !s.conversation.config_known { return "正在确认本地服务是否支持会话引用。" }
+    if !s.conversation.session_references { return "请更新本地服务后再发送会话引用，或改用摘录。" }
+    let text = s.note.doc.text()
+    if text.trim().starts_with("!") || text.starts_with("/skill:") || text.starts_with("/prompt:") {
+        return "会话引用仅支持普通消息，请移除指令或改用摘录。"
+    }
+    let error = agent.reference_request_error(text, s.note.references.view_of())
+    if !error.is_empty() { return move error }
+    for item in s.note.references {
+        if item.target_sid == s.book.session { return "无法引用当前会话，请移除该引用。" }
+    }
+    let spec = active_model_spec(s.model_picker)
+    if providers.dispatch_target(spec) != "native" || spec.source.starts_with("extension") {
+        return "请切换至原生模型，或改用手动摘录。"
+    }
+    ""
+}
+
+priv fn reference_disclosure(s: State) -> str {
+    if s.note.references.is_empty() { return "" }
+    let error = reference_send_error(s)
+    if !error.is_empty() { return move error }
+    "发送后，模型本轮可按需检索所选分支已有的用户消息和最终回复。"
+}
+
+priv fn requires_references(p: Outgoing) -> bool {
+    !p.request.references.is_empty() || (p.then_send is .Some(next) && !next.references.is_empty())
+}
+
+priv fn finish_reference_edit(mut s: State, move note: Editor) {
+    s.note = move note
+    s.slash = Slash {}
+    s.conversation.prompt_cursor = .None
+    s.notice = ""
+    remember(mut s)
+    s.focus_on_open = true
+    sync_plugin_state_broadcasts(mut s)
+}
+
+priv fn insert_draft_reference(mut s: State, source: agent.Session) -> bool {
+    if !can_edit_send(s) || composing(s.note) { return false }
+    if !agent.reference_session(source) || source.id == s.book.session ||
+        !(find_mention_session(s, source.id) is .Some(row) && row.title == source.title && row.branch == source.branch) {
+        s.notice = "来源会话已变化，请重新选择。"
+        return false
+    }
+    let start = s.note.selected.start()
+    let end = s.note.selected.end()
+    let old = s.note.doc.text()
+    let leading = if start > 0 && old.byte(start - 1) > 32 { " " } else { "" }
+    let trailing = if end == old.len() || old.byte(end) > 32 { " " } else { "" }
+    let token = agent.reference_token(source.title)
+    let value = "$leading$token$trailing"
+    if old.len() - (end - start) + value.len() > PROMPT_BYTES {
+        s.notice = "草稿过长，无法插入会话引用。"
+        return false
+    }
+    let at = start + leading.len()
+    let note = s.note.clone()
+    note.references.retain(|r: agent.SessionMention| -> bool { r.end <= start || r.start >= end })
+    insert(mut note, value)
+    note.selected = cursor(at + token.len() + trailing.len())
+    note.references.push(agent.SessionMention {
+        target_sid: source.id.clone(), title: source.title.clone(), branch: source.branch.clone()
+        start: at, end: at + token.len()
+    })
+    note.references.sort_by { a, b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { .Equal } }
+    let error = agent.reference_request_error(note.doc.text(), note.references.view_of())
+    if !error.is_empty() { s.notice = move error; return false }
+    finish_reference_edit(mut s, move note)
+    true
+}
+
+// Preview callbacks are tied to both the destination and the exact chip. The
+// replacement is ordinary visible text even when it contains the old label.
+priv fn replace_draft_reference(mut s: State, key: str, generation: u64, item: agent.SessionMention, value: str) -> bool {
+    if !s.book.chat || s.book.intent != "send" || composing(s.note) || blocked(s) ||
+        draft_key(s.book) != key || s.book.generation != generation || !s.note.references.contains(item) { return false }
+    let old = s.note.doc.text()
+    if !agent.reference_request_error(old, [item.clone()]).is_empty() { return false }
+    let end = item.end
+    if value.is_empty() && end < old.len() && old.byte(end) == 32 && (item.start == 0 || old.byte(item.start - 1) == 32) {
+        end += 1
+    }
+    let text = normalized_input(value)
+    if old.len() - (end - item.start) + text.len() > PROMPT_BYTES {
+        s.notice = "摘录后会超过输入上限，请减少所选内容。"
+        return false
+    }
+    let note = s.note.clone()
+    note.references.retain(|r: agent.SessionMention| -> bool { r != item })
+    note.selected = ui.doc.Selection { anchor: item.start, caret: end }
+    insert(mut note, text)
+    note.selected = cursor(ui.doc.boundary(note.doc.text(), item.start + text.len(), .After))
+    finish_reference_edit(mut s, move note)
+    true
+}
+
+priv fn remove_draft_reference(mut s: State, key: str, generation: u64, item: agent.SessionMention) -> bool {
+    replace_draft_reference(mut s, key, generation, item, "")
+}
+
+priv fn replace_reference_excerpt(mut s: State, key: str, generation: u64, item: agent.SessionMention, text: str) -> bool {
+    if text.trim().is_empty() { return false }
+    replace_draft_reference(mut s, key, generation, item, text)
+}

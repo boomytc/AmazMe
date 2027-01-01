@@ -414,7 +414,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
                     route_settings(mut win.session.scene, mut s)
                     win.session.invalidate()
                 }
-                if s.conversation.search_focused || s.side_search.focused || s.switcher.open { previous_cursor = ui.ImeCursor.inactive() }
+                if s.conversation.search_focused || s.side_search.focused || s.switcher.open || s.excerpts.open { previous_cursor = ui.ImeCursor.inactive() }
                 if s.cancel_ime && win.sh.set_ime_cursor(ui.ImeCursor.inactive()) {
                     s.cancel_ime = false
                     previous_cursor = ui.ImeCursor.inactive()
