@@ -806,8 +806,11 @@ def reference_scenario(lab, server):
         lab.agent("send", sid, "keyword 核对 " + token, "--id", "input")
         assert lab.agent("watch", sid)["view"]["phase"] == "done"
     query = dict(session=source, query="KEYWORD 核对")
-    preview = dict(op="session_preview", session="", branch="main", text=json.dumps(query))
-    peek = lab.ask("agent", flow=preview)["flow"]
+    source_generation = lab.agent("show", source)["view"]["generation"]
+    preview = dict(op="session_preview", session="", branch="main",
+                   text=json.dumps(dict(query, generation=source_generation)))
+    assert lab.ask("agent", flow=preview)["status"] == "invalid"
+    peek = lab.ask("agent_session_preview", flow=preview)["flow"]
     assert peek["status"] == "ok", peek["message"]
     page = json.loads(peek["content"])
     assert page["title"] == title and len(page["entries"]) == 1 and marker in page["entries"][0]["text"]
@@ -822,6 +825,8 @@ def reference_scenario(lab, server):
     def remote(op, flow):
         return raw_rpc(lab, dict(op=op, flow=flow), principal="web:viewer", scope="approve_and_send")["flow"]
 
+    destination_generation = rpc("show")["view"]["generation"]
+    assert destination_generation != source_generation
     assert rpc("config")["session_references"]
     assert not remote("agent", dict(op="config"))["session_references"]
     assert remote("agent", dict(preview, session=dest))["status"] == "denied"
@@ -830,7 +835,8 @@ def reference_scenario(lab, server):
 
     prefix, label = "请参考 ", "@" + title
     question = prefix + label + "，查找结论"
-    ref = dict(target_sid=source, title=title, branch="main", start=len(prefix.encode()), end=len((prefix + label).encode()))
+    ref = dict(target_sid=source, title=title, branch="main", generation=source_generation,
+               start=len(prefix.encode()), end=len((prefix + label).encode()))
     raw = png(1, 1)
     digest = hashlib.sha256(raw).hexdigest()
     cache = lab.home / "desktop" / "attachments"
@@ -838,27 +844,37 @@ def reference_scenario(lab, server):
     (cache / digest).write_bytes(raw)
     (cache / digest).chmod(0o600)
     image = dict(hash=digest, mime="image/png", width=1, height=1, bytes=len(raw))
-    command = dict(op="send", session=dest, id="selected", text=question, references=[ref], images=[image])
+    command = dict(op="send", session=dest, session_generation=destination_generation,
+                   id="selected", text=question, references=[ref], images=[image])
     lab.agent("create", str(lab.folder), "--session", "ref-conflict", "--id", "open")
-    collision = lab.ask("agent_references", flow=dict(command, session="ref-conflict"))["flow"]
+    conflict_id = lab.agent("show", "ref-conflict")["view"]["generation"]
+    collision = lab.ask("agent_references_v2", flow=dict(command, session="ref-conflict",
+                                                          session_generation=conflict_id))["flow"]
     assert collision["status"] == "denied" and "插件" in collision["message"], collision["message"]
-    assert remote("agent_references", command)["status"] == "denied"
-    for old in ("agent", "agent_images"):
+    assert remote("agent_references_v2", command)["status"] == "denied"
+    assert lab.ask("agent_references_v2", flow=dict(command, session_generation=""))["status"] == "denied"
+    for old in ("agent", "agent_images", "agent_references"):
         assert lab.ask(old, flow=command)["status"] == "invalid"
-    for bad in [dict(ref, through=1), dict(ref, title="错误标题"), dict(ref, branch="stale"), dict(ref, start=1)]:
-        result = lab.ask("agent_references", flow=dict(command, references=[bad]))["flow"]
+    for bad in [dict(ref, through=1), dict(ref, title="错误标题"), dict(ref, branch="stale"), dict(ref, start=1),
+                dict(ref, generation=destination_generation), dict(ref, generation="")]:
+        result = lab.ask("agent_references_v2", flow=dict(command, references=[bad]))["flow"]
         assert result["status"] in ("denied", "invalid") and result["message"]
     assert not rpc("show")["messages"] and len(server.ref_records) == 2
 
     server.ref_records.clear()
     server.ref_steps = [("session_search", query), ("session_read", dict(session=source, entry=entry)),
                         ("session_recent", dict(session=source)), ("session_recent", dict(session=other)), None]
-    ack = lab.ask("agent_references", flow=command)["flow"]
+    ack = lab.ask("agent_references_v2", flow=command)["flow"]
     assert ack["status"] == "ok", ack["message"]
     done = lab.agent("watch", dest)
     assert done["view"]["phase"] == "done" and not server.ref_steps, done["view"]["detail"]
     assert len(server.ref_records) == 5 and done["messages"][0]["text"] == question
-    assert done["messages"][0]["references"][0]["target_sid"] == source
+    link = done["messages"][0]["references"][0]
+    assert link["target_sid"] == source and link["generation"] == source_generation
+    locate = dict(op="session_preview", session=dest, expected="locate", branch="main",
+                  session_generation=destination_generation, at=done["messages"][0]["seq"], text=json.dumps(link))
+    assert lab.ask("agent_session_preview", flow=locate)["flow"]["view"]["generation"] == source_generation
+    assert lab.ask("agent_session_preview", flow=dict(locate, session_generation=""))["status"] == "denied"
     assert marker not in json.dumps(remote("agent", dict(op="show", session=dest)))
     assert rpc("session_recent", expected=source)["status"] == "denied"
     for index, packet in enumerate(server.ref_records):
@@ -866,6 +882,7 @@ def reference_scenario(lab, server):
         assert {"session_search", "session_read", "session_recent"} <= names
         serialized = json.dumps(packet, ensure_ascii=False)
         assert (marker in serialized) == (index > 0) and unrelated not in serialized
+        assert source_generation not in serialized and destination_generation not in serialized
         assert question in serialized and source in serialized and base64.b64encode(raw).decode() in serialized
     assert "无法读取" in server.ref_records[-1]["messages"][-1]["content"]
     observed = log.read_text()
@@ -876,7 +893,7 @@ def reference_scenario(lab, server):
     # reference record must not give a new model turn access.
     lab.stop()
     lab.start()
-    assert lab.ask("agent_references", flow=command)["flow"] == ack
+    assert lab.ask("agent_references_v2", flow=command)["flow"] == ack
     server.ref_records.clear()
     server.ref_steps = [("session_recent", dict(session=source)), None]
     assert rpc("send", id="manual", text=question)["status"] == "ok"
@@ -886,8 +903,17 @@ def reference_scenario(lab, server):
         assert marker not in json.dumps(packet) and unrelated not in json.dumps(packet)
     assert "unavailable" in server.ref_records[-1]["messages"][-1]["content"]
     assert lab.ask("agent", flow=dict(op="archive", id="archive", session=source))["status"] == "ok"
-    assert lab.ask("agent", flow=preview)["status"] == "denied"
-    assert lab.ask("agent_references", flow=dict(command, id="stale"))["status"] == "denied"
+    assert lab.ask("agent_session_preview", flow=preview)["status"] == "denied"
+    assert lab.ask("agent_references_v2", flow=dict(command, id="stale"))["status"] == "denied"
+    assert lab.ask("agent", flow=dict(op="delete", session=source, id="gone"))["status"] == "ok"
+    again = dict(op="create", session=source, id="open", title=title, folder=str(folder))
+    replacement = lab.ask("agent", flow=again)["flow"]
+    assert replacement["view"]["generation"] != source_generation
+    assert lab.ask("agent", flow=again)["flow"] == replacement
+    assert lab.ask("agent_session_preview", flow=preview)["status"] == "denied"
+    assert lab.ask("agent_session_preview", flow=locate)["status"] == "denied"
+    assert lab.ask("agent_references_v2", flow=dict(command, id="new-run"))["status"] == "denied"
+    assert lab.ask("agent_references_v2", flow=command)["flow"] == ack
     assert len(server.ref_records) == 2
 
 
@@ -903,9 +929,9 @@ def side_chat_scenario(lab, server):
         return lab.ask("agent", flow=flow)["flow"]
 
     def side(flow):
-        return lab.ask("agent_side_chat", flow=flow)["flow"]
+        return lab.ask("agent_side_chat_v2", flow=flow)["flow"]
 
-    def remote(flow, op="agent_side_chat"):
+    def remote(flow, op="agent_side_chat_v2"):
         return raw_rpc(lab, dict(op=op, flow=flow), principal="web:viewer", scope="approve_and_send")["flow"]
 
     def model(view):
@@ -915,8 +941,13 @@ def side_chat_scenario(lab, server):
                     initial_model=dict(provider="deepseek", model="deepseek-flash", thinking="high"))["view"]
     peer = ordinary(op="create", session="side-peer", id="peer", folder=str(folder))["view"]
     ordinary(op="create", session="side-outside", id="elsewhere", folder=str(lab.folder))
-    bind = dict(host=host["id"], host_branch=host["branch"], folder=str(folder), root=host["root"])
-    show = dict(op="show", session=peer["id"], call="ticket", side_chat=bind)
+    assert re.fullmatch(r"[a-f0-9]{32}", host["generation"]) and peer["generation"] != host["generation"]
+    bind = dict(host=host["id"], host_branch=host["branch"], host_generation=host["generation"],
+                folder=str(folder), root=host["root"])
+    show = dict(op="show", session=peer["id"], call="ticket",
+                side_chat=dict(bind, target_generation=peer["generation"]))
+    assert lab.ask("agent_side_chat", flow=show)["status"] == "invalid"
+    assert side(dict(show, side_chat=bind))["status"] == "denied"
     assert ordinary(op="config")["side_chat"] and not remote(dict(op="config"), "agent")["side_chat"]
     assert remote(show)["status"] == "denied" and ordinary(**show)["status"] == "invalid"
     assert side(dict(show, session=host["id"]))["status"] != "ok"
@@ -928,13 +959,15 @@ def side_chat_scenario(lab, server):
 
     def send(v, text):
         return dict(op="send", session=v["id"], branch=v["branch"], id="once", at=v["updated"], text=text,
-                    side_chat=dict(bind, seq=v["seq"], selection=model(v)))
+                    side_chat=dict(bind, seq=v["seq"], selection=model(v), target_generation=v["generation"]))
 
     first = send(current["view"], "普通消息")
     assert remote(first)["status"] == "denied" and ordinary(**first)["status"] == "invalid"
     missing = ordinary(op="create", session="side-unavailable", id="unavailable", folder=str(folder),
                        initial_model=dict(provider="qa-missing", model="unavailable"))["view"]
     assert side(send(missing, "模型不可用"))["status"] == "conflict"
+    for field in ("host_generation", "target_generation"):
+        assert side(dict(first, side_chat=dict(first["side_chat"], **{field: ""})))["status"] == "denied"
     assert side(dict(first, at=first["at"] - 1))["status"] == "conflict"
     assert side(dict(first, text="/skill:test"))["status"] == "invalid"
     assert side(dict(first, op="followup"))["status"] == "invalid"
@@ -967,6 +1000,7 @@ def side_chat_scenario(lab, server):
     assert made["status"] == "ok" and side(create) == made and len(server.ref_records) == 1
     v = made["view"]
     assert v["seq"] > 0 and v["branch"] == "main" and model(v) == choice and v["phase"] == "idle"
+    assert re.fullmatch(r"[a-f0-9]{32}", v["generation"]) and v["generation"] != host["generation"]
     second = send(v, "新会话")
     accepted = side(second)
     assert accepted["status"] == "ok" and lab.agent("watch", v["id"])["view"]["phase"] == "done"

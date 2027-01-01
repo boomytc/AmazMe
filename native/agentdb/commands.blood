@@ -76,7 +76,7 @@ priv fn delete_session_tx(mut db: bsqlite.Database, sid: str)
 }
 
 priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str, expansion: Option<str>,
-    reference_model: Option<agent.ModelSelection> = .None, title_candidate: str = "")
+    reference_model: Option<agent.ModelSelection> = .None, title_candidate: str = "", generation: str = "")
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if replay(mut db, req)? is .Some(prior) { return prior.clone() }
     // Only the scheduler can create an owned, budgeted child.
@@ -153,6 +153,9 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
         return agent.Reply { status: "ok", attention: attention_count(mut db)? }
     }
     if req.op == "create" {
+        // Service metadata is outside the caller's args. An identical retry
+        // returns the recorded identity even if the service has restarted.
+        state.view.generation = generation.clone()
         state.view.ancestors = dir_lineage(state.view.folder, state.view.root)
     }
     // Commit the title with the accepted message, its index and its receipt.
@@ -246,8 +249,9 @@ priv fn valid_request_bounds(req: agent.Request) -> bool {
 }
 
 pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", expansion: Option<str> = .None,
-    title_candidate: str = "")
+    title_candidate: str = "", generation: str = "")
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !req.session_generation.is_empty() && req.op != "session_preview" { return refusal("denied") }
     if !valid_request_bounds(req) { return refusal("invalid") }
     if req.side_chat.is_some() || !req.references.is_empty() { return refusal("denied") }
     if !req.images.is_empty() && req.op != "send" { return refusal("invalid") }
@@ -350,6 +354,6 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
     if req.op == "changes" || req.op == "preview" { return files(mut store.db, req)? }
     if !agent.mutates(req.op) { return refusal("invalid") }
     store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-        submit(mut db, req, now, root, expansion, .None, title_candidate)?
+        submit(mut db, req, now, root, expansion, .None, title_candidate, generation)?
     })?
 }

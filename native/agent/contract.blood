@@ -36,6 +36,8 @@ pub fn copy_model(mut target: Session, source: Session) {
 // the exact model shown in the pane and the target's current sequence.
 @derive(std.Json, Eq)
 pub struct SideChat {
+    @std.Json(omit_empty) pub host_generation: str = ""
+    @std.Json(omit_empty) pub target_generation: str = ""
     pub host: str
     pub host_branch: str
     pub folder: str
@@ -46,6 +48,8 @@ pub struct SideChat {
 
 @derive(std.Json, Eq)
 pub struct Request {
+    /// Destination of a session reference or preview. Never a create parameter.
+    @std.Json(omit_empty) pub session_generation: str = ""
     @std.Json(omit_empty) pub side_chat: Option<SideChat> = .None
     /// Only create may carry an initial selection. Older requests use the session defaults.
     pub initial_model: Option<ModelSelection> = .None
@@ -125,6 +129,8 @@ pub fn tool_receipt(messages: [Message], index: u64, id: str) -> Option<u64> {
 
 @derive(std.Json, Eq)
 pub struct Session {
+    /// Assigned by the service on create. An empty value identifies a legacy row only.
+    @std.Json(omit_empty) pub generation: str = ""
     /// ID of the pending or reached pause. It is a one-use resume target,
     /// independent of the run ID and of any approval or question.
     pub pause_id: str = ""

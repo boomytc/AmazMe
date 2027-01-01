@@ -1,0 +1,131 @@
+namespace desktop
+
+priv const PEER_PAD: f32 = 10.0
+priv const PEER_WIDTH: f32 = RIGHT_SIDEBAR_WIDTH - 2.0 * (PEER_PAD + MESSAGE_INSET)
+
+priv struct PeerEditor {
+    key: str
+    ticket: u64
+    generation: u64 = 0
+    field: Editor
+    error: str = ""
+}
+
+@derive(std.Json)
+priv struct PeerDraftKey {
+    host: str
+    host_branch: str
+    host_generation: str
+    folder: str
+    root: str
+    target: str
+    target_generation: str
+    branch: str
+}
+
+// Keep committed text with the existing local drafts. A target with a
+// reused name or a different directory identity must not inherit this text.
+priv fn peer_key(owner: agent.SideChat, target: str, branch: str) -> str {
+    let key = PeerDraftKey { host: owner.host.clone(), host_branch: owner.host_branch.clone(),
+        host_generation: owner.host_generation.clone(), folder: owner.folder.clone(), root: owner.root.clone(),
+        target: target.clone(), target_generation: owner.target_generation.clone(), branch: branch.clone() }
+    "peer:${std.json.encode(key)}"
+}
+
+priv fn peer_binding(n: PeerPanel) -> Option<agent.SideChat> {
+    let .Some(owner) = n.owner else { return .None }
+    .Some(agent.SideChat { target_generation: n.generation.clone(), ..owner.clone() })
+}
+
+priv fn peer_writable(s: State) -> bool {
+    current_peer(s) && !s.peer.picking && (s.peer.target.is_empty() || (s.peer.view.is_some() && s.peer.offset == 0))
+}
+
+priv fn focused_peer(s: State) -> bool {
+    peer_writable(s) && s.peer.draft is .Some(d) && d.field.focused
+}
+
+priv fn composing_peer(s: State) -> bool {
+    s.peer.draft is .Some(d) && composing(d.field)
+}
+
+priv fn peer_input_id(ticket: u64) -> ui.Id {
+    peer_root().child("pad").child("composer").child("text:$ticket").child("note")
+}
+
+priv fn restore_peer_editor(mut s: State) {
+    if !peer_writable(s) { return }
+    let .Some(binding) = peer_binding(s.peer) else { return }
+    let branch = if s.peer.view is .Some(c) { c.branch.clone() } else { "" }
+    let key = peer_key(binding,s.peer.target,branch)
+    if s.peer.draft is .Some(d) && d.key == key { return }
+    if composing_peer(s) { s.cancel_ime = true }
+    let (body,generation) = for item in s.book.drafts {
+        if item.key == key { break (item.note.clone(),item.generation) }
+    } else { ("",0u64) }
+    s.side_ticket += 1
+    s.peer.draft = .Some(PeerEditor { key: move key, ticket: s.side_ticket, generation, field: editor(body) })
+}
+
+priv fn remember_peer_editor(mut s: State, mut d: PeerEditor) {
+    let key = d.key.clone()
+    s.book.drafts.retain(|item: Draft| -> bool { item.key != key })
+    s.book.generation += 1
+    d.generation = s.book.generation
+    d.error = ""
+    if d.field.doc.len() > 0 {
+        s.book.drafts.push(Draft {key: move key,note: d.field.doc.to_str(),generation: d.generation})
+    }
+    s.dirty = true
+}
+
+priv fn peer_clipboard(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    if !focused_peer(s) || !(s.peer.draft is .Some(d) && d.field.clip.is_some()) { return }
+    let .Some(d) = s.peer.draft.take() else { return }
+    let before = d.field.doc.rev()
+    document_clipboard(mut d.field,mut d.error,mut runner)
+    if d.field.doc.rev() != before { remember_peer_editor(mut s,mut d) }
+    s.peer.draft = .Some(move d)
+}
+
+priv fn peer_edit_msg(ticket: u64, editor: u64, move msg: Msg) -> Msg {
+    let .Some(input) = document_input(move msg) else { return peer_msg(ticket,.Ignore) }
+    peer_msg(ticket,.Document { editor,input:move input })
+}
+
+priv fn peer_to_main(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.peer.draft.take() is .Some(d) {
+        if edit_document(mut d.field,.Blur,PEER_WIDTH) { s.cancel_ime = true }
+        s.peer.draft = .Some(move d)
+    }
+    s.note.focused = true
+    cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+}
+
+priv fn peer_edit(mut s: State, ticket: u64, input: FileAction, mut cmds: ui.Cmds<Msg>) {
+    if !peer_writable(s) || !(s.peer.draft is .Some(d) && d.ticket == ticket) { return }
+    let .Some(d) = s.peer.draft.take() else { return }
+    let before = d.field.doc.rev()
+    let send = false
+    if input is .Focus | .Point { .. } {
+        s.focus_on_open = false
+        s.note.focused = false
+        s.note.drag = false
+        s.note.clip = .None
+        s.side_search.focused = false
+        s.plugin_ui.focused_ansi_key = ""
+    }
+    if input is .Newline { mods, stamp } {
+        if d.field.focused && !confirming_ime(mut d.field,mods,stamp) {
+            if mods.shift || (s.book.command_enter && !mods.cmd) { insert(mut d.field,"\n") }
+            else { send = true }
+        }
+    } else if input is .Key { key: .Escape, .. } && !composing(d.field) {
+        s.peer.draft = .Some(move d)
+        peer_to_main(mut s,mut cmds)
+        return
+    } else if edit_document(mut d.field,input,PEER_WIDTH) { s.cancel_ime = true }
+    if d.field.doc.rev() != before { remember_peer_editor(mut s,mut d) }
+    s.peer.draft = .Some(move d)
+    if send { begin_peer_send(mut s) }
+}

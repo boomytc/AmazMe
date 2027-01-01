@@ -274,6 +274,7 @@ priv fn start_input(mut s: State) {
         "compact" => agent.Request { op: "compact", session: session.clone(), text: text.clone() }
         "child" => agent.Request { op: "delegate", session: session.clone(), text: text.clone(), budget: s.book.budget, rounds: s.book.rounds }
         "send" => agent.Request { op: "send", session: session.clone(), text: text.clone(),
+            session_generation: reference_destination_for_send(s),
             branch: s.book.branch.clone(), images: s.media_preview.items.clone(), references: draft_references(s),
             budget: s.book.budget, rounds: s.book.rounds }
         _ => return
@@ -503,6 +504,12 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
 }
 
 priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id: str, create_id: str) {
+    if !req.references.is_empty() &&
+        (req.session != s.book.session || reference_destination(s) != .Some(req.session_generation.clone())) {
+        s.notice = RESELECT_REFERENCE
+        return
+    }
+    if req.side_chat.is_some() { submit_peer(mut s,move req,id,session_id,create_id);return }
     let just_open = req.op == "create"
     let new_session = (req.op == "send" || req.op == "goal" || req.op == "plan" || just_open) && s.book.session.is_empty()
     if id.is_empty() || (new_session && (session_id.is_empty() || create_id.is_empty())) {

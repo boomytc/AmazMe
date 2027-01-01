@@ -9,6 +9,7 @@ priv struct Draft {
     images: Vec<DraftImage> = []
     @std.Json(omit_empty)
     references: Vec<agent.SessionMention> = []
+    @std.Json(omit_empty) reference_destination: str = ""
     // Text and each image have independent ownership across an outstanding send.
     @std.Json(omit_empty) command: Option<DraftCommand> = .None
     generation: u64
@@ -237,7 +238,10 @@ priv fn draft_editor(b: Book) -> Editor {
     for d in b.drafts {
         if d.key != key { continue }
         let note = editor(d.note)
-        if b.chat && b.intent == "send" { note.references = d.references.clone() }
+        if b.chat && b.intent == "send" {
+            note.references = d.references.clone()
+            note.reference_destination = d.reference_destination.clone()
+        }
         if b.chat && b.intent == "send" && !b.session.is_empty() && d.command is .Some(c) && command_prefix(d.note, c) {
             note.commands.active = .Some(c.clone())
         }
@@ -284,6 +288,7 @@ priv fn remember(mut s: State, image_edit: bool = false) {
     s.book.drafts.retain(|d: Draft| -> bool { d.key != key })
     if s.note.doc.len() > 0 || !images.is_empty() {
         s.book.drafts.push(Draft { key: key.clone(), note: s.note.doc.to_str(), parts: move parts, images: move images,
+            reference_destination: reference_destination_for_send(s),
             references: draft_references(s), command: move command, generation })
     }
     s.dirty = true
@@ -657,7 +662,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Checkpoint { visit, action } => checkpoint_action(mut s, visit, action, mut cmds)
         .EditFile { target, version } => open_buffer(mut s, target, version, mut cmds)
         .FileAction { .. } => {}
-        .Peer { ticket, action } => peer_action(mut s, ticket, action)
+        .Peer { ticket, action } => peer_action(mut s, ticket, action,mut cmds)
         .Turns { ticket, action } => turn_action(mut s, ticket, action, mut cmds)
         .Lookup { action } => lookup_action(mut s, action, mut cmds)
         .Keychain { action } => key_action(mut s, action)
@@ -838,7 +843,10 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         focus_picker(s, mut cmds)
     }
     if !planned && s.conversation.plan is .Some(req) && (req.op == "send" || req.op == "steer" || req.op == "followup") {
-        cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+        if req.side_chat.is_some() && s.peer.draft is .Some(d) {
+            s.focus_on_open = false
+            cmds.focus(peer_input_id(d.ticket))
+        } else { cmds.focus(ui.key("root").child("body").child("composer").child("note")) }
     }
     if s.note.doc.rev() != rev && (msg is .Typed { .. } | .Edit { .. } | .Return { .. }) {
         remember(mut s)

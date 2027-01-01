@@ -165,7 +165,8 @@ priv fn locate_reference(mut db: bsqlite.Database, req: agent.Request)
     if link.origin.is_none() || link.through == 0 || link.target_sid == req.session ||
         !agentcore.identifier(link.target_sid) || !agentcore.identifier(link.branch) { return reference_denied() }
     let destination = load(mut db, req.session)?
-    if destination.view.branch != req.branch || !reference_owner(destination.view) { return reference_denied() }
+    if destination.view.generation != req.session_generation || destination.view.branch != req.branch ||
+        !reference_owner(destination.view) { return reference_denied() }
     let rows = db.query_params("""
         SELECT m.body FROM history h JOIN messages m ON h.sid=m.sid AND h.seq=m.seq
         WHERE h.sid=? AND h.branch=? AND h.seq=?
@@ -175,10 +176,10 @@ priv fn locate_reference(mut db: bsqlite.Database, req: agent.Request)
     if message.role != "user" || !message.references.contains(link) { return reference_denied() }
     let source = load(mut db, link.target_sid)?
     let v = source.view
-    if !reference_owner(v) || v.seq < link.through || v.branch != link.branch ||
+    if !reference_owner(v) || v.generation != link.generation || v.seq < link.through || v.branch != link.branch ||
         reference_origin(mut db, link.target_sid)? != link.origin { return reference_denied() }
     agent.Reply { status: "ok", view: .Some(agent.Session {
-        id: v.id.clone(), folder: v.folder.clone(), branch: v.branch.clone(), seq: v.seq
+        id: v.id.clone(), generation: v.generation.clone(), folder: v.folder.clone(), branch: v.branch.clone(), seq: v.seq
     }) }
 }
 
@@ -188,10 +189,16 @@ priv fn preview_session(mut db: bsqlite.Database, req: agent.Request) -> agent.R
     if req.expected == "locate" { return locate_reference(mut db, req)? }
     let q = std.json.decode<agent.ReferenceQuery>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
     if !agentcore.identifier(q.session) || q.session == req.session { return reference_denied() }
-    if !req.session.is_empty() && (!agentcore.identifier(req.session) || !reference_owner(load(mut db, req.session)?.view)) {
-        return reference_denied()
+    if req.session.is_empty() {
+        if !req.session_generation.is_empty() { return reference_denied() }
+    } else {
+        if !agentcore.identifier(req.session) { return reference_denied() }
+        let dest = load(mut db, req.session)?.view
+        if !reference_owner(dest) || dest.generation != req.session_generation { return reference_denied() }
     }
     let src = load(mut db, q.session)?
-    if req.branch != src.view.branch || !reference_owner(src.view) { return reference_denied() }
+    if q.generation != src.view.generation || req.branch != src.view.branch || !reference_owner(src.view) {
+        return reference_denied()
+    }
     reference_query(mut db, src.view, src.view.seq, q)?
 }

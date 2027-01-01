@@ -409,6 +409,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         reap_children(mut s.children)
         file_clipboard(mut s, mut runner)
         dialog_clipboard(mut s.plugin_ui.dialog, mut runner)
+        peer_clipboard(mut s,mut runner)
         key_pump(mut s, mut runner, writes, saved)
         refresh_pick(mut s, mut runner)
         reveal_pending(mut s, mut runner)
@@ -433,6 +434,10 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
                 if s.plugin_ui.dialog.document.take() is .Some(e) {
                     if refresh_draft_stops(mut e, dialog_document_width(info.w), win.sh) { win.session.scene.invalidate() }
                     s.plugin_ui.dialog.document = .Some(move e)
+                }
+                if peer_writable(s) && s.peer.draft.take() is .Some(d) {
+                    if refresh_draft_stops(mut d.field, PEER_WIDTH, win.sh) { win.session.scene.invalidate() }
+                    s.peer.draft = .Some(move d)
                 }
                 let text_width = draft_width_for(s, info.w)
                 if refresh_draft_stops(mut s.note, text_width, win.sh) { win.session.scene.invalidate() }

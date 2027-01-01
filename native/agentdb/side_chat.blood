@@ -23,7 +23,7 @@ priv fn side_shape(req: agent.Request, side: agent.SideChat) -> bool {
         if !agentcore.identifier(req.id) { return false }
         plain.id = req.id.clone()
         if req.op == "create" {
-            if side.seq != 0 || req.session.starts_with("am-author-") || req.session.starts_with("member-") { return false }
+            if side.seq != 0 || !side.target_generation.is_empty() || req.session.starts_with("am-author-") || req.session.starts_with("member-") { return false }
             plain.folder = side.folder.clone()
             plain.expected = side.root.clone()
             plain.initial_model = .Some(side.selection.clone())
@@ -46,8 +46,8 @@ priv fn side_peer(v: agent.Session, side: agent.SideChat) -> bool {
 priv fn side_scope(mut db: bsqlite.Database, req: agent.Request, side: agent.SideChat, target: agent.Session)
     -> Option<agent.Reply> needs { std.sys.Fs } fails { bsqlite.Error } {
     let host = load(mut db, side.host)?.view
-    if !side_peer(host, side) || host.branch != side.host_branch ||
-        (req.op != "create" && !side_peer(target, side)) {
+    if !side_peer(host, side) || host.branch != side.host_branch || host.generation != side.host_generation ||
+        (req.op != "create" && (!side_peer(target, side) || target.generation != side.target_generation)) {
         return .Some(agent.Reply { status: "denied", message: "会话或项目已变化，请重新选择同项目的会话。" })
     }
     if req.op == "show" { return .None }
@@ -68,7 +68,7 @@ priv fn side_scope(mut db: bsqlite.Database, req: agent.Request, side: agent.Sid
 priv fn side_view(v: agent.Session) -> agent.Session {
     agent.Session {
         id: v.id.clone(), folder: v.folder.clone(), root: v.root.clone(), branch: v.branch.clone()
-        title: v.title.clone(), phase: v.phase.clone(), seq: v.seq, updated: v.updated
+        generation: v.generation.clone(), title: v.title.clone(), phase: v.phase.clone(), seq: v.seq, updated: v.updated
         provider: v.provider.clone(), model: v.model.clone(), thinking: v.thinking.clone()
         fast_mode: v.fast_mode, zdr: v.zdr
     }
@@ -117,13 +117,13 @@ pub fn prepare_side_chat(mut store: Store, req: agent.Request) -> Option<agent.R
 }
 
 pub fn commit_side_chat(mut store: Store, req: agent.Request, now: u64, root: str, expansion: Option<str> = .None,
-    title_candidate: str = "") -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    title_candidate: str = "", generation: str = "") -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     let .Some(side) = req.side_chat else { return refusal("denied") }
     if req.op == "show" || !side_shape(req, side) { return refusal("invalid") }
     if expansion is .Some(body) && (req.op != "send" || !side_text(body)) {
         return agent.Reply { status: "conflict", message: "插件改写后已不是普通文字，请检查插件设置。" }
     }
     store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-        submit(mut db, req, now, root, expansion, .None, title_candidate)?
+        submit(mut db, req, now, root, expansion, .None, title_candidate, generation)?
     })?
 }

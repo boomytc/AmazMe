@@ -1,0 +1,208 @@
+namespace desktop
+
+priv fn peer_input(mut s: State, move msg: Msg) {
+    let .Some(d) = s.peer.draft else { assert false; return }
+    let editor = d.ticket
+    let ticket = s.peer.ticket
+    act(mut s,peer_edit_msg(ticket,editor,move msg))
+}
+
+priv fn side_note(s: State) -> str {
+    if s.peer.draft is .Some(d) { d.field.doc.to_str() } else { "" }
+}
+
+priv fn stage_peer_for_test(mut s: State) -> agent.Request {
+    let .Some(plan) = s.conversation.plan.take() else { assert false; return agent.Request {} }
+    submit_agent(mut s,move plan,"side-send","peer-new","side-create")
+    let .Some(p) = s.book.outgoing else { assert false; return agent.Request {} }
+    p.request.clone()
+}
+
+test "a side field holds independent preedit, selection, undo and shortcuts through a host change" {
+    let s = peer_selected()
+    peer_input(mut s,.Focus)
+    assert focused_peer(s) && !s.note.focused
+    peer_input(mut s,.Compose {text:"ni",stamp:100_000_000})
+    assert composing_peer(s)
+    peer_input(mut s,.Return {mods:ui.Mods {},stamp:155_000_000})
+    assert !blocked(s)
+    peer_input(mut s,.Typed {value:"你",stamp:200_000_000})
+    peer_input(mut s,.Return {mods:ui.Mods {},stamp:205_000_000})
+    assert !blocked(s) && side_note(s) == "你"
+    peer_input(mut s,.EnterReleased)
+    peer_input(mut s,.Return {mods:ui.Mods {shift:true},stamp:245_000_000})
+    assert !blocked(s) && side_note(s) == "你\n"
+    peer_input(mut s,.Typed {value:"好"})
+    peer_input(mut s,.Edit {key:.Char {ch:'z'},mods:ui.Mods {cmd:true}})
+    assert side_note(s) == "你\n" && s.note.doc.text() == "主区草稿"
+    peer_input(mut s,.Edit {key:.Escape,mods:ui.Mods {}})
+    assert !focused_peer(s) && s.note.focused
+    act(mut s,.ToggleRightPane)
+    act(mut s,.ToggleRightPane)
+    assert sync_peer(mut s,33)
+    peer_answer(mut s,peer_page("b"))
+    assert side_note(s) == "你\n"
+    let ticket = s.peer.ticket
+    act(mut s,peer_msg(ticket,.New))
+    assert side_note(s).is_empty() && s.note.doc.text() == "主区草稿"
+    peer_input(mut s,.Focus)
+    peer_input(mut s,.Typed {value:"新的草稿"})
+    let saved = std.json.decode<Book>(std.json.encode(s.book))?
+    assert saved.drafts.len() == 3 && draft_for(saved) == "主区草稿"
+}
+
+test "peer sends refuse directives, stale model buttons, oversized text and guarded targets" {
+    for text in [" /clear", " !touch", "   ", std.text.repeat("中",12000)] {
+        let s = peer_selected()
+        peer_input(mut s,.Focus)
+        peer_input(mut s,.Typed {value:text.clone()})
+        peer_input(mut s,.Return {mods:ui.Mods {cmd:true},stamp:300_000_000})
+        assert !blocked(s) && s.note.doc.text() == "主区草稿"
+    }
+    let s = peer_selected()
+    peer_input(mut s,.Typed {value:"核对"})
+    let ticket = s.peer.ticket
+    let stamp = peer_send_stamp(s)
+    s.peer.view = .Some(agent.Session { model:"other",..test_peer("b") })
+    act(mut s,peer_msg(ticket,.Send {stamp}))
+    assert !blocked(s)
+    for phase in ["approval","paused","generating","unknown","question"] {
+        s.peer.view = .Some(agent.Session { phase:phase.clone(),..test_peer("b") })
+        assert peer_request(s).is_none() && side_note(s) == "核对"
+    }
+}
+
+test "a peer send clears its own unchanged text only and never installs the peer receipt in the host" {
+    for editing in [false,true] {
+        let s = peer_selected()
+        s.book.goal_mode = true
+        peer_input(mut s,.Focus)
+        peer_input(mut s,.Typed {value:"仅核对列名"})
+        peer_input(mut s,.Return {mods:ui.Mods {cmd:true},stamp:300_000_000})
+        let q = stage_peer_for_test(mut s)
+        assert q.op == "send" && q.session == "b" && q.branch == "main" && q.text == "仅核对列名"
+        assert q.side_chat is .Some(binding) && binding.host == "a" && binding.seq == 5 && q.at == 105
+        assert s.dirty && chat_request(s,0).is_none()
+        s.dirty = false
+        assert chat_request(s,0) == .Some(q.clone())
+        if editing { peer_input(mut s,.Typed {value:"和图片"}) }
+        chat_received(mut s,q,s.revision,peer_page("b",6),110)
+        assert s.book.outgoing.is_none() && s.book.session == "a" && s.note.doc.text() == "主区草稿"
+        assert s.conversation.view is .Some(v) && v.id == "a" && s.conversation.messages.is_empty()
+        assert side_note(s) == (if editing { "仅核对列名和图片" } else { "" })
+        assert s.peer.pending is .Some(p) && p.op == "show" && p.session == "b"
+        peer_answer(mut s,peer_page("b",6))
+        assert side_note(s) == (if editing { "仅核对列名和图片" } else { "" })
+    }
+}
+
+test "creating a new peer uses two durable requests and only rekeys the side draft after creation" {
+    provide { std.sys.MemFs } {
+        let s = peer_demo()
+        peer_input(mut s,.Focus)
+        peer_input(mut s,.Typed {value:"另开讨论"})
+        let original = std.json.encode(s.book)
+        peer_input(mut s,.Return {mods:ui.Mods {},stamp:300_000_000})
+        let .Some(plan) = s.conversation.plan.take() else { assert false; return }
+        let proposal = s.clone()
+        submit_agent(mut proposal,plan,"send-peer","peer-new","create-peer")
+        publish_request("/drafts",mut s,proposal.clone(),original.len())
+        assert s.book.outgoing.is_none() && !s.notice.is_empty() && side_note(s) == "另开讨论"
+        publish_request("/drafts",mut s,move proposal)
+        let .Some(start) = chat_request(s,0) else { assert false;return }
+        assert start.op == "create" && start.id == "create-peer" && start.session == "peer-new"
+        assert start.initial_model == .Some(agent.session_model(test_peer("a"))) && start.expected == "original"
+        let .Some(saved) = load_book("/drafts") else { assert false; return }
+        assert saved.session == "a" && saved.outgoing is .Some(p) && p.request == start && p.then_send.is_some()
+        let created = agent.Session { generation: "created",phase: "idle",..test_peer("peer-new",1) }
+        chat_received(mut s,start,s.revision,agent.Reply {status:"ok",seq:1,view:.Some(created.clone())},1)
+        assert s.dirty && chat_request(s,1).is_none() && s.book.session == "a" && side_note(s) == "另开讨论"
+        save_book("/drafts",mut s,2)
+        let .Some(q) = chat_request(s,2) else { assert false; return }
+        assert q.op == "send" && q.id == "send-peer" && q.at == created.updated
+        assert q.text == "另开讨论" && q.session == "peer-new" && q.branch == "main"
+        assert q.side_chat is .Some(binding) && binding.seq == 1 && binding.target_generation == "created"
+        assert s.book.outgoing is .Some(p) && s.peer.draft is .Some(d) && d.key == p.key
+        let .Some(stored) = load_book("/drafts") else {assert false;return}
+        let reopen = new_state(stored)
+        reopen.online = true
+        reopen.conversation.side_chat = true
+        assert chat_request(reopen,9) == .Some(q.clone())
+        let queued = agent.Session { phase:"queued",seq:2,..created }
+        chat_received(mut reopen,q,reopen.revision,agent.Reply {status:"ok",seq:2,view:.Some(queued)},10)
+        assert reopen.book.outgoing.is_none() && reopen.book.session == "a" && reopen.book.drafts.len() == 1
+        assert draft_for(reopen.book) == "主区草稿" && reopen.note.doc.text() == "主区草稿"
+    }
+}
+
+test "capability loss, rejected side sends and wrong creation receipts leave both drafts alone" {
+    for existing in [false,true] {
+        let s = if existing { peer_selected() } else { peer_demo() }
+        peer_input(mut s,.Focus)
+        peer_input(mut s,.Typed {value:"待核对"})
+        begin_peer_send(mut s)
+        let q = stage_peer_for_test(mut s)
+        s.dirty = false
+        s.conversation.side_chat = false
+        let .Some(config) = chat_request(s,0) else { assert false; return }
+        assert config.op == "config"
+        chat_received(mut s,config,s.revision,agent.Reply {status:"ok",side_chat:false},100)
+        assert !s.online && s.book.outgoing is .Some(p) && p.request == q && s.connection.contains("侧边")
+        s.online = true
+        s.backoff = 0
+        s.conversation.side_chat = true
+        assert chat_request(s,110) == .Some(q.clone())
+        let bad = if existing { agent.Reply { status:"conflict",message:"分支已变化" } }
+            else { agent.Reply { status:"ok",view:.Some(agent.Session {model:"other",..test_peer("peer-new")}) } }
+        chat_received(mut s,q,s.revision,move bad,115)
+        assert s.book.outgoing.is_none() && s.peer.draft is .Some(d) && !d.error.is_empty()
+        assert side_note(s) == "待核对" && s.note.doc.text() == "主区草稿" && s.book.session == "a"
+    }
+}
+
+test "the side field keeps keyboard focus after Return instead of routing subsequent text to the host" {
+    let s = peer_selected()
+    let .Some(d) = s.peer.draft else {assert false;return}
+    let id = peer_input_id(d.ticket)
+    let scene = ui.Scene.open<Msg>(4096,1120.0,520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s,mut sh,ui.OutlineText {})
+    click(mut scene,mut s,id)
+    let _ = scene.step_outline(s,mut sh,ui.OutlineText {})
+    assert scene.focused() == id && focused_peer(s)
+    scene.input(mut s,.Commit {text:"独立问题",composed:false})
+    let _ = scene.step_outline(s,mut sh,ui.OutlineText {})
+    scene.input(mut s,.Key {key:.Enter,mods:ui.Mods {cmd:true}})
+    let _ = scene.step_outline(s,mut sh,ui.OutlineText {})
+    assert s.conversation.plan is .Some(req) && req.side_chat.is_some() && req.text == "独立问题"
+    assert scene.focused() == id && focused_peer(s)
+    let q = stage_peer_for_test(mut s)
+    chat_received(mut s,q,s.revision,peer_page("b",6),110)
+    scene.invalidate()
+    let _ = scene.step_outline(s,mut sh,ui.OutlineText {})
+    scene.input(mut s,.Commit {text:"继续核对",composed:false})
+    assert side_note(s) == "继续核对" && s.note.doc.text() == "主区草稿"
+}
+
+test "the right pane shortcut closes the focused side field and restores the main draft" {
+    let s = peer_selected()
+    let .Some(d) = s.peer.draft else { assert false; return }
+    let id = peer_input_id(d.ticket)
+    let scene = ui.Scene.open<Msg>(4096,1120.0,520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s,mut sh,ui.OutlineText {})
+    click(mut scene,mut s,id)
+    let _ = scene.step_outline(s,mut sh,ui.OutlineText {})
+    scene.input(mut s,.Commit { text:"以后再写",composed:false })
+    let _ = scene.step_outline(s,mut sh,ui.OutlineText {})
+    scene.input(mut s,.Key { key:.Char { ch:'\\' },mods:ui.Mods {cmd:true,shift:true} })
+    let _ = scene.step_outline(s,mut sh,ui.OutlineText {})
+    assert s.book.right_pane.is_empty() && !focused_peer(s) && s.peer.ticket == 0
+    assert s.note.doc.text() == "主区草稿" && !blocked(s)
+    assert scene.focused() == ui.key("root").child("body").child("composer").child("note")
+    assert s.book.drafts.len() == 2
+}

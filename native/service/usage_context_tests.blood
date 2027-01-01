@@ -120,7 +120,9 @@ test "bounded context snapshots clear on archive, deletion and session ID reuse"
         }
         defer close_assistant(move a)
         let start = agent.Request { op: "create", id: "open", session: "s", expected: agent.CHAT_ONLY }
-        assert command(mut a, start)?.status == "ok"
+        assert command(mut a, start)?.status == "failed"
+        let ack = command(mut a, start, .None, false, false, "11111111111111111111111111111111")?
+        assert ack.status == "ok" && command(mut a, start)? == ack
         let known = "{\"tokens\":345}"
         assert usage_focus(mut a, "s").status == "ok"
         assert usage_push(mut a, "s", known).status == "ok"
@@ -143,7 +145,9 @@ test "bounded context snapshots clear on archive, deletion and session ID reuse"
         assert command(mut a, agent.Request { op: "delete", id: "drop", session: "s" })?.status == "ok"
         assert read_usage_state(mut a, "s").contains("\"value\":null")
         assert usage_push(mut a, "s", known).status == "ok"
-        assert command(mut a, agent.Request { id: "again", ..start.clone() })?.status == "ok"
+        let next = command(mut a, agent.Request { id: "again", ..start.clone() },
+            .None, false, false, "22222222222222222222222222222222")?
+        assert next.status == "ok" && next.view is .Some(v) && v.generation != "11111111111111111111111111111111"
         assert read_usage_state(mut a, "s", true).contains("\"usage.context\":null")
     }
 }

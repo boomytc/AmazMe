@@ -512,6 +512,13 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     if s.buffer.is_some() || connection_alert(s) || s.safety.closing || s.confirm.is_some() || s.creation.is_some() ||
         has_plugin_dialog(s) || s.switcher.open || showing_plugin_terminal(s) || s.bg_terminals.reader.open || showing_gallery(s) || s.excerpts.open { return }
     let cmd = ui.Mods { cmd: true }
+    if focused_peer(s) {
+        if !composing_peer(s) {
+            v.key(.Escape, ui.Mods {}, peer_msg(s.peer.ticket, .ToMain))
+            punctuation_command(mut v, '\\', peer_msg(s.peer.ticket, .Hide), true)
+        }
+        return
+    }
     if logs_key_available(s) { v.key(.Char { ch: 'j' }, cmd, log_action(s, .Open)) }
     punctuation_command(mut v, '\\', .ToggleSidebar)
     if right_pane_available(s, vw) {

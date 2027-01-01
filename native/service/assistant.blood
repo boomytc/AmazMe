@@ -813,7 +813,7 @@ priv fn restore_checkpoint(mut a: Assistant, req: agent.Request) -> agent.Reply
 }
 
 priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .None,
-    reference_send: bool = false, local_side: bool = false) -> agent.Reply
+    reference_send: bool = false, local_side: bool = false, generation: str = "") -> agent.Reply
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc, command.RewindMetadata } fails { bsqlite.Error } {
     // This synchronous dispatch includes plugin initialization and nested
     // callbacks. Never carry the restriction into a later primary command.
@@ -823,6 +823,10 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
     if req.side_chat is .Some(side) {
         if !local_side || expansion.is_some() { return agent.Reply { status: "denied", message: SIDE_CHAT_ERROR } }
         if check_side_chat(mut a, req, side)? is .Some(reply) { return move reply }
+    }
+    if req.op == "create" && generation.is_empty() {
+        if agentdb.receipt(mut a.db, req)? is .Some(prior) { return move prior }
+        return agent.Reply { status: "failed", message: "无法生成会话标识，请稍后重试。" }
     }
     if req.op == "checkpoint_diff" { return checkpoint_diff(mut a, req)? }
     if req.op == "turn_index" || req.op == "turn_locate" { return agentdb.request(mut a.db, req, wall())? }
@@ -1027,14 +1031,14 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
     let title = if req.op == "send" && req.text.len() <= 32_768 { providers.sanitize_title(req.text) } else { "" }
     let reply = if req.side_chat is .Some(side) {
         let root = project.authorize(side.folder, a.home)
-        agentdb.commit_side_chat(mut a.db, req, wall(), root, effective_exp, title)?
+        agentdb.commit_side_chat(mut a.db, req, wall(), root, effective_exp, title, generation)?
     } else if reference_model is .Some(selection) {
         agentdb.send_references(mut a.db, req, selection, wall(), title)?
     } else if effective_req.op == "rewind" { restore_checkpoint(mut a, effective_req)? } else {
         let root = if effective_req.op != "create" { "" }
             else if effective_req.folder.is_empty() && effective_req.expected == agent.CHAT_ONLY { agent.CHAT_ONLY }
             else { project.authorize(effective_req.folder, a.home) }
-        agentdb.request(mut a.db, effective_req, wall(), root, effective_exp, title)?
+        agentdb.request(mut a.db, effective_req, wall(), root, effective_exp, title, generation)?
     }
 
     // Post-command plugin lifecycle & state broadcasts

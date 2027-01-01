@@ -76,6 +76,7 @@ priv fn refresh_mention(mut s: State, edit_at: u64) {
     let ready = (s.online || (!s.conversation.config_known && s.connection.is_empty())) && mention_bound(s.book)
     let rows = matching_session_mentions(s, query)
     s.slash = Slash {
+        mention_destination: reference_destination(s)
         mention: true, ticket: s.book.generation, generation: s.book.generation, revision: s.revision
         key: draft_key(s.book), folder: s.book.folder.clone(), start, caret, query: move query, rows: move rows
         loading: ready, failure: !ready && !s.book.folder.is_empty()
@@ -113,7 +114,7 @@ priv fn find_mention_session(s: State, sid: str) -> Option<agent.Session> {
 // Absolute paths are never file choices. Binding the visible source snapshot
 // to the click also prevents a list refresh from redirecting it to a new branch.
 priv fn session_choice_key(c: agent.Session) -> str {
-    let identity: Vec<str> = [c.id.clone(), c.branch.clone(), c.title.clone()]
+    let identity: Vec<str> = [c.id.clone(), c.generation.clone(), c.branch.clone(), c.title.clone()]
     "/session/${std.json.encode(identity)}"
 }
 

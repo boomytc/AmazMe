@@ -1,0 +1,235 @@
+namespace desktop
+
+priv const REFERENCE_A: str = "0123456789abcdef0123456789abcdef"
+priv const REFERENCE_B: str = "11111111111111111111111111111111"
+
+priv fn reference_target(generation: str) -> agent.Session {
+    agent.Session { id: "s", folder: "/demo", seq: 3, phase: "done", generation: generation.clone() }
+}
+
+priv fn generation_fixture() -> State {
+    let s = seeded_chat(reference_target(REFERENCE_B))
+    s.conversation.session_references = true
+    s.conversation.sessions = [agent.Session { generation: REFERENCE_A.clone(), ..mention_source() }]
+    s
+}
+
+test "reusing a session ID cannot redirect a visible mention even when title and branch match" {
+    let s = generation_fixture()
+    act(mut s, .Typed { value: "@" })
+    let old = s.slash.rows[0].name.clone()
+    let click = Msg.Complete { name: old.clone(), generation: s.book.generation }
+    let replacement = agent.Session { generation: REFERENCE_B.clone(), ..mention_source() }
+    let revision = s.revision
+    chat_received(mut s, agent.Request { op: "list" }, revision,
+        agent.Reply { status: "ok", sessions: [replacement.clone()] }, 1)
+    act(mut s, click)
+    assert s.note.references.is_empty() && s.note.doc.text() == "@"
+    assert !insert_draft_reference(mut s, mention_source())
+    assert s.slash.rows[0].name != old
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.note.references.len() == 1 && s.note.references[0].generation == replacement.generation
+}
+
+test "saved reference drafts bind source and destination independently through edits and restarts" {
+    for dest in [REFERENCE_B, ""] {
+        let s = generation_fixture()
+        s.conversation.view = .Some(reference_target(dest))
+        let source = s.conversation.sessions[0].clone()
+        assert insert_draft_reference(mut s, source)
+        act(mut s, .Typed { value: "请对照" })
+        let restored = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+        restored.online = true
+        restored.conversation.config_known = true
+        restored.conversation.configured = true
+        restored.conversation.session_references = true
+        restored.conversation.view = .Some(reference_target(dest))
+        assert restored.note.references[0].generation == REFERENCE_A
+        assert reference_send_error(restored).is_empty()
+        restored.conversation.sessions = [mention_source()]
+        assert !reference_send_error(restored).is_empty()
+        restored.conversation.sessions.clear()
+        let other = if dest.is_empty() { REFERENCE_B } else { "" }
+        restored.conversation.view = .Some(reference_target(other))
+        act(mut restored, .Typed { value: "修改" })
+        assert !reference_send_error(restored).is_empty()
+        act(mut restored, .Start)
+        assert restored.conversation.plan.is_none() && restored.note.doc.text().ends_with("修改")
+        excerpt_open(mut restored)
+        assert restored.excerpts.pending.is_none() && !restored.excerpts.error.is_empty()
+        let epoch = restored.excerpts.epoch
+        act(mut restored, excerpt_msg(epoch, .Remove))
+        assert restored.note.references.is_empty() && restored.note.doc.text().contains("请对照")
+    }
+}
+
+test "preview search carries the original identities and ignores stale replies across a replaced destination" {
+    let s = generation_fixture()
+    let source = s.conversation.sessions[0].clone()
+    assert insert_draft_reference(mut s, source)
+    excerpt_open(mut s)
+    let epoch = s.excerpts.epoch
+    act(mut s, excerpt_msg(epoch, .Search { text: "混排" }))
+    let .Some(req) = s.excerpts.pending.clone() else { assert false; return }
+    let query = std.json.decode<agent.ReferenceQuery>(req.text)?
+    assert req.session_generation == REFERENCE_B && query.generation == REFERENCE_A && query.query == "混排"
+    s.conversation.view = .Some(reference_target(""))
+    let revision = s.revision
+    chat_received(mut s, req, revision, agent.Reply { status: "offline" }, 1)
+    assert s.online && !current_excerpt(s)
+    act(mut s, excerpt_msg(epoch, .Remove))
+    assert s.note.references.len() == 1
+}
+
+test "only a referenced send carries the destination generation through a goal prelude" {
+    let s = generation_fixture()
+    let source = s.conversation.sessions[0].clone()
+    assert insert_draft_reference(mut s, source)
+    s.book.goal_mode = true
+    act(mut s, .Start)
+    let .Some(r) = s.conversation.plan.take() else { assert false; return }
+    submit_agent(mut s, move r, "use", "", "")
+    s.dirty = false
+    let .Some(goal) = chat_request(s, 0) else { assert false; return }
+    assert goal.op == "goal" && goal.session_generation.is_empty()
+    chat_received(mut s, goal, 0, agent.Reply { status: "ok" }, 1)
+    s.dirty = false
+    let .Some(send) = chat_request(s, 2) else { assert false; return }
+    assert send.session_generation == REFERENCE_B && send.references[0].generation == REFERENCE_A
+    let plain = generation_fixture()
+    act(mut plain, .Typed { value: "普通消息" })
+    act(mut plain, .Start)
+    assert plain.conversation.plan is .Some(p) && p.session_generation.is_empty()
+}
+
+test "a new destination binds on create acknowledgment and preserves that exact send across retry" {
+    let s = mention_demo()
+    let source = agent.Session { generation: REFERENCE_A.clone(), ..mention_source() }
+    s.conversation.sessions = [source.clone()]
+    s.conversation.session_references = true
+    assert insert_draft_reference(mut s, source)
+    excerpt_open(mut s)
+    let .Some(preview) = s.excerpts.pending.clone() else { assert false; return }
+    assert preview.session.is_empty() && preview.session_generation.is_empty()
+    assert std.json.decode<agent.ReferenceQuery>(preview.text)?.generation == REFERENCE_A
+    let epoch = s.excerpts.epoch
+    act(mut s, excerpt_msg(epoch, .Close))
+    act(mut s, .Start)
+    let .Some(r) = s.conversation.plan.take() else { assert false; return }
+    submit_agent(mut s, move r, "use", "created", "open")
+    s.dirty = false
+    let .Some(create) = chat_request(s, 0) else { assert false; return }
+    assert create.op == "create" && create.session_generation.is_empty() && create.references.is_empty()
+    let created = agent.Session { id: "created", folder: "/demo", root: "1:42", generation: REFERENCE_B.clone() }
+    chat_received(mut s, create, 0, agent.Reply { status: "ok", view: .Some(created.clone()) }, 1)
+    let replay = std.json.decode<Book>(std.json.encode(s.book))?
+    let .Some(ticket) = replay.outgoing else { assert false; return }
+    let send = ticket.request.clone()
+    assert send.op == "send" && send.session_generation == REFERENCE_B && send.references[0].generation == REFERENCE_A
+    chat_received(mut s, agent.Request { session_generation: "", ..send.clone() }, 0, agent.Reply { status: "ok" }, 2)
+    assert blocked(s)
+    chat_received(mut s, send, 0, agent.Reply { status: "denied", message: "请重新选择。" }, 3)
+    s.conversation.view = .Some(created.clone())
+    assert !blocked(s) && reference_send_error(s).is_empty() && s.notice == "请重新选择。"
+    s.conversation.view = .Some(agent.Session { generation: "", ..created.clone() })
+    assert !reference_send_error(s).is_empty()
+}
+
+test "a sent reference revisits only the bound source and originating destination" {
+    for mode in ["different source", "different destination", "ok"] {
+        let s = source_fixture(600.0)
+        s.conversation.view = .Some(agent.Session { id: "dest", folder: "/demo", generation: REFERENCE_B.clone() })
+        s.conversation.messages[0].references[0].generation = REFERENCE_A.clone()
+        let msg = source_click(s)
+        let revision = s.revision
+        act(mut s, msg)
+        let .Some(req) = chat_request(s, std.u64.MAX) else { assert false; return }
+        let link = std.json.decode<agent.SessionMention>(req.text)?
+        assert link == s.conversation.messages[0].references[0] && req.session_generation == REFERENCE_B
+        let target = agent.Session { id: "source", seq: 9, branch: "feature", folder: "/else",
+            generation: if mode == "different source" { "" } else { REFERENCE_A.clone() } }
+        if mode == "different destination" { s.conversation.view = .Some(agent.Session { id: "dest", folder: "/demo" }) }
+        chat_received(mut s, req, revision, agent.Reply { status: "ok", view: .Some(move target) }, 1)
+        assert (s.book.session == "source") == (mode == "ok")
+        if mode != "ok" { assert s.note.doc.text() == "保留我的草稿" }
+    }
+}
+
+test "opening files binds an unsent reference draft to the new session without submitting it" {
+    let s = mention_demo()
+    let source = agent.Session { generation: REFERENCE_A.clone(), ..mention_source() }
+    s.conversation.sessions = [source.clone()]
+    s.conversation.session_references = true
+    assert insert_draft_reference(mut s, source)
+    open_inspector(mut s, "list")
+    let .Some(r) = s.conversation.plan.take() else { assert false; return }
+    submit_agent(mut s, move r, "open", "created", "create")
+    s.dirty = false
+    let .Some(create) = chat_request(s, 0) else { assert false; return }
+    let created = agent.Session { id: "created", folder: "/demo", root: "1:42", generation: REFERENCE_B.clone() }
+    chat_received(mut s, create, 0, agent.Reply { status: "ok", view: .Some(created.clone()) }, 1)
+    assert !blocked(s) && s.note.references.len() == 1
+    close_inspector(mut s)
+    s.conversation.view = .Some(created.clone())
+    assert reference_send_error(s).is_empty()
+    restore_draft(mut s)
+    assert reference_send_error(s).is_empty()
+    act(mut s, .Start)
+    assert s.conversation.plan is .Some(plan) && plan.session_generation == REFERENCE_B
+}
+
+test "a changed source invalidates a pending preview but leaves an obsolete chip removable" {
+    let s = generation_fixture()
+    let source = s.conversation.sessions[0].clone()
+    assert insert_draft_reference(mut s, source)
+    excerpt_open(mut s)
+    let .Some(req) = s.excerpts.pending.clone() else { assert false; return }
+    s.conversation.sessions = [mention_source()]
+    let revision = s.revision
+    let epoch = s.excerpts.epoch
+    chat_received(mut s, req, revision, agent.Reply { status: "offline" }, 1)
+    assert s.online && !current_excerpt(s)
+    act(mut s, excerpt_msg(epoch, .Remove))
+    assert !s.excerpts.open && s.note.references.len() == 1
+    excerpt_open(mut s)
+    assert s.excerpts.pending.is_none() && !s.excerpts.error.is_empty()
+    let opened = s.excerpts.epoch
+    act(mut s, excerpt_msg(opened, .Remove))
+    assert s.note.references.is_empty()
+}
+
+test "mismatched create and goal acknowledgments never rebind an authorized reference" {
+    for kind in ["create", "goal"] {
+        let s = if kind == "create" { mention_demo() } else { generation_fixture() }
+        let source = agent.Session { generation: REFERENCE_A.clone(), ..mention_source() }
+        s.conversation.sessions = [source.clone()]
+        s.conversation.session_references = true
+        assert insert_draft_reference(mut s, source)
+        s.book.goal_mode = kind == "goal"
+        act(mut s, .Start)
+        let .Some(r) = s.conversation.plan.take() else { assert false; return }
+        submit_agent(mut s, move r, "use", "created", "open")
+        s.dirty = false
+        let .Some(prelude) = chat_request(s, 0) else { assert false; return }
+        let changed = if kind == "create" {
+            agent.Session { id: "created", generation: REFERENCE_B.clone(), folder: "/demo", root: "1:43" }
+        } else { reference_target(REFERENCE_A) }
+        assert prelude.op == kind && prelude.session_generation.is_empty()
+        chat_received(mut s, prelude, 0, agent.Reply { status: "ok", view: .Some(move changed) }, 1)
+        assert !blocked(s) && s.notice.contains("重新选择") && s.note.references.len() == 1
+        assert new_state(s.book.clone()).note.references == s.note.references
+    }
+}
+
+test "an already open mention menu cannot cross a destination generation change" {
+    let s = generation_fixture()
+    act(mut s, .Typed { value: "@" })
+    let row = Msg.Complete { name: s.slash.rows[0].name.clone(), generation: s.book.generation }
+    let .Some(req) = completion_request(s) else { assert false; return }
+    let revision = s.revision
+    s.conversation.view = .Some(reference_target(""))
+    chat_received(mut s, req, revision, agent.Reply { status: "offline" }, 1)
+    assert s.online && !completing(s)
+    act(mut s, row)
+    assert s.note.references.is_empty() && s.note.doc.text() == "@"
+}

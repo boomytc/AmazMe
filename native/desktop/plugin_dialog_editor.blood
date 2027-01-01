@@ -14,6 +14,11 @@ priv fn dialog_document_width(width: f32) -> f32 {
 // Reuse the composer's multiline control. Scope every callback to this
 // request, including late composition, blur, pointer and key-up events.
 priv fn dialog_document_msg(ticket: u64, move msg: Msg) -> Msg {
+    let .Some(input) = document_input(move msg) else { return dialog_msg(ticket, .Ignore) }
+    dialog_msg(ticket, .Document { input: move input })
+}
+
+priv fn document_input(move msg: Msg) -> Option<FileAction> {
     let input: FileAction = match move msg {
         .Focus => .Focus
         .Blur => .Blur
@@ -25,19 +30,27 @@ priv fn dialog_document_msg(ticket: u64, move msg: Msg) -> Msg {
         .Position { at, extend } => .Point { at, extend }
         .Release => .Release
         .Edit { key, mods } => .Key { key, mods }
-        _ => return dialog_msg(ticket, .Ignore)
+        _ => return .None
     }
-    dialog_msg(ticket, .Document { input: move input })
+    .Some(move input)
 }
 
 priv fn edit_plugin_document(mut s: State, input: FileAction) {
     let .Some(e) = s.plugin_ui.dialog.document.take() else { return }
     let width = dialog_document_width(s.conversation.viewport)
+    if edit_document(mut e,input,width) { s.cancel_ime = true }
+    s.plugin_ui.dialog.document = .Some(move e)
+}
+
+// Plain text documents share caret movement, marked ranges, undo and clipboard
+// handling. The caller owns focus, submission and persistence.
+priv fn edit_document(mut e: Editor, input: FileAction, width: f32) -> bool {
+    let cancel = false
     if input is .Key { .. } | .Point { .. } | .Blur | .Cancel { e.confirmation = .None }
     match input {
         .Focus => e.focused = true
         .Blur | .Cancel => {
-            if composing(e) { s.cancel_ime = true }
+            if composing(e) { cancel = true }
             e.marked = ""
             e.drag = false
             if input is .Blur { e.focused = false; e.clip = .None }
@@ -58,12 +71,17 @@ priv fn edit_plugin_document(mut s: State, input: FileAction) {
         }
         _ => {}
     }
-    s.plugin_ui.dialog.document = .Some(move e)
+    cancel
 }
 
 priv fn dialog_clipboard(mut d: PluginDialogState, mut runner: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
     if !(d.document is .Some(current) && current.clip.is_some()) { return }
     let .Some(e) = d.document.take() else { return }
+    document_clipboard(mut e, mut d.error, mut runner)
+    d.document = .Some(move e)
+}
+
+priv fn document_clipboard(mut e: Editor, mut error: str, mut runner: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
     if take_clip(mut e) is .Some(q) {
         let _ = runner.with_window(ui.app.MAIN) { mut w =>
             if q.action == .Paste {
@@ -71,10 +89,9 @@ priv fn dialog_clipboard(mut d: PluginDialogState, mut runner: ui.app.Runner<ui.
             } else {
                 let written = w.clipboard_write(e.doc.text()[q.left..q.right])
                 let _ = copied(mut e, q, written)
-                if !written { d.error = "未能复制所选内容。" }
+                if !written { error = "未能复制所选内容。" }
             }
         }
         runner.invalidate_all()
     }
-    d.document = .Some(move e)
 }

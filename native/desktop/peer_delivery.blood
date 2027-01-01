@@ -1,0 +1,171 @@
+namespace desktop
+
+priv fn peer_model(s: State) -> agent.ModelSelection {
+    if s.peer.view is .Some(c) { return agent.session_model(c) }
+    if s.peer.target.is_empty() && s.conversation.view is .Some(c) { return agent.session_model(c) }
+    agent.ModelSelection { provider: "", model: "" }
+}
+
+priv fn peer_send_stamp(s: State) -> u64 {
+    let .Some(d) = s.peer.draft else { return 0 }
+    let id = ui.key("peer-send").index(s.peer.ticket).index(d.ticket).index(d.generation)
+    if s.peer.view is .Some(c) { id = id.index(c.seq).index(c.updated).child(c.branch) }
+    id.child(std.json.encode(peer_model(s))).hash()
+}
+
+priv fn peer_send_error(s: State) -> str {
+    if !peer_writable(s) || s.peer.draft.is_none() { return "请先选择侧边会话" }
+    if blocked(s) || save_failed(s) || has_plugin_dialog(s) || s.confirm.is_some() || s.safety.closing {
+        return "请等待当前操作完成"
+    }
+    if s.peer.view is .Some(c) {
+        if agent.needs_attention(c) { return "请在主区处理待办" }
+        if agent.active(c) { return "等待侧边会话回复" }
+        if s.peer.changed { return "会话有更新，请稍候" }
+    } else if pending_model_switch(s) { return "正在切换模型" }
+    let choice = peer_model(s)
+    if choice.model.is_empty() || choice.provider.is_empty() { return "请在主区选择模型" }
+    let .Some(d) = s.peer.draft else { return "请输入内容" }
+    let text = d.field.doc.text().trim()
+    if composing(d.field) || text.is_empty() { return "请输入内容" }
+    if text.starts_with("/") || text.starts_with("!") { return "请在主区使用命令" }
+    if text.len() > PROMPT_BYTES { return "内容过长，请精简后发送" }
+    if text.contains("\0") { return "请移除无效字符" }
+    ""
+}
+
+priv fn peer_request(s: State) -> Option<agent.Request> {
+    if !peer_send_error(s).is_empty() { return .None }
+    let .Some(binding) = peer_binding(s.peer) else { return .None }
+    let .Some(d) = s.peer.draft else { return .None }
+    let req = agent.Request { op: "send", session: s.peer.target.clone(), text: d.field.doc.text().trim() }
+    binding.selection = peer_model(s)
+    if s.peer.view is .Some(c) {
+        req.branch = c.branch.clone()
+        req.at = c.updated
+        binding.seq = c.seq
+    }
+    req.side_chat = .Some(move binding)
+    .Some(move req)
+}
+
+priv fn begin_peer_send(mut s: State) {
+    let .Some(request) = peer_request(s) else { return }
+    let .Some(d) = s.peer.draft else { return }
+    s.conversation.submitted_generation = d.generation
+    s.conversation.plan = .Some(move request)
+}
+
+// Only the durable outbox submits. Never let the primary send path adopt the
+// side text, apply its goal mode, or navigate to the newly created session.
+priv fn submit_peer(mut s: State, move req: agent.Request, id: str, session: str, create: str) {
+    if id.is_empty() || (req.session.is_empty() && (session.is_empty() || create.is_empty() || session == s.book.session)) {
+        s.notice = "未能生成侧边请求号，草稿已保留。"
+        return
+    }
+    if peer_request(s) != .Some(req.clone()) || !(s.peer.draft is .Some(d) &&
+        d.generation == s.conversation.submitted_generation) { return }
+    let .Some(owner) = req.side_chat.clone() else { return }
+    let .Some(d) = s.peer.draft else { return }
+    let key = d.key.clone()
+    let generation = d.generation
+    req.id = id.clone()
+    if req.session.is_empty() {
+        let start = agent.Request { op: "create", id: create.clone(), session: session.clone(),
+            folder: owner.folder.clone(), expected: owner.root.clone(),
+            initial_model: .Some(owner.selection.clone()), side_chat: .Some(owner.clone()) }
+        req.session = session.clone()
+        s.book.outgoing = .Some(Outgoing {request:move start,then_send:.Some(move req),generation,key})
+    } else {
+        s.book.outgoing = .Some(Outgoing {request:move req,generation,key})
+    }
+    s.dirty = true
+}
+
+priv fn peer_failure(mut s: State, p: Outgoing, error: str) {
+    if s.peer.draft.take() is .Some(d) {
+        let present = d.key == p.key && peer_writable(s)
+        if present { d.error = error.clone() }
+        s.peer.draft = .Some(move d)
+        if present {
+            if !s.peer.target.is_empty() { request_peer(mut s,0,true) }
+            return
+        }
+    }
+    s.notice = "侧边聊天 · $error"
+}
+
+priv fn peer_created(mut s: State, p: Outgoing, owner: agent.SideChat, v: agent.Session) {
+    let .Some(next) = p.then_send.clone() else { return }
+    if next.op != "send" || next.session != v.id || next.side_chat != .Some(owner.clone()) ||
+        next.id.is_empty() || next.at != 0 || !next.branch.is_empty() || v.branch != "main" ||
+        owner.seq != 0 || !owner.target_generation.is_empty() || agent.session_model(v) != owner.selection ||
+        p.key != peer_key(owner,"","") {
+        peer_failure(mut s,p,"新会话未确认所选模型，草稿已保留。")
+        return
+    }
+    let bound = agent.SideChat { seq:v.seq,target_generation:v.generation.clone(),..owner.clone() }
+    let key = peer_key(bound,v.id,v.branch)
+    for item in s.book.drafts {
+        if item.key == key { peer_failure(mut s,p,"目标会话已有草稿，请手动核对。"); return }
+    }
+    next.at = v.updated
+    next.branch = v.branch.clone()
+    next.side_chat = .Some(move bound)
+    for item in mut s.book.drafts {
+        if item.key == p.key { item.key = key.clone() }
+    }
+    for tabs in mut s.book.right_tabs {
+        if tabs.session == owner.host && tabs.items.contains("side-chat") && tabs.peer.is_none() {
+            tabs.peer = .Some(PeerDestination { id:v.id.clone(),folder:owner.folder.clone(),root:owner.root.clone(),
+                host_generation:owner.host_generation.clone(),target_generation:v.generation.clone() })
+        }
+    }
+    if s.peer.draft is .Some(current) && current.key == p.key && s.peer.target.is_empty() {
+        s.peer.target = v.id.clone()
+        s.peer.generation = v.generation.clone()
+        s.peer.view = .Some(v.clone())
+        s.peer.pending = .None
+        s.peer.choices.clear()
+        s.peer.next = 0
+        s.peer.offset = 0
+        if s.peer.draft.take() is .Some(d) {
+            d.key = key.clone()
+            s.peer.draft = .Some(move d)
+        }
+    }
+    s.book.outgoing = .Some(Outgoing {request:move next,key,generation:p.generation})
+}
+
+priv fn peer_acknowledged(mut s: State, p: Outgoing, reply: agent.Reply) {
+    let .Some(owner) = p.request.side_chat else { return }
+    if reply.status != "ok" { peer_failure(mut s,p,problem(reply)); return }
+    let .Some(c) = reply.view else { peer_failure(mut s,p,"未能确认目标，已保留侧边草稿。"); return }
+    if c.id != p.request.session || !peer_allowed(owner,c) || c.updated == 0 {
+        peer_failure(mut s,p,"目标会话不匹配，已保留侧边草稿。")
+        return
+    }
+    if p.request.op == "create" {
+        peer_created(mut s,p,owner,c)
+        return
+    }
+    if p.request.op != "send" || p.request.branch != c.branch || owner.target_generation != c.generation ||
+        p.key != peer_key(owner,c.id,c.branch) || c.seq <= owner.seq {
+        peer_failure(mut s,p,"侧边回执已过期，请重新核对。")
+        return
+    }
+    s.book.drafts.retain(|item: Draft| -> bool { item.key != p.key || item.generation != p.generation })
+    if s.peer.draft.take() is .Some(d) {
+        if d.key == p.key && d.generation == p.generation {
+            let focused = d.field.focused
+            d.field = editor("")
+            d.field.focused = focused
+            d.generation = 0
+            d.error = ""
+        }
+        s.peer.draft = .Some(move d)
+    }
+    if s.peer.target == c.id && s.peer.generation == c.generation && !s.peer.picking {
+        request_peer(mut s,0,true)
+    }
+}

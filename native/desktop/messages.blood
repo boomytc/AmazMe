@@ -4,7 +4,8 @@ priv fn list_scope(s: State) -> str {
     if s.navigation.attention { "attention" } else { "" }
 }
 
-priv fn missing_send_support(p: Outgoing, images: bool, references: bool) -> str {
+priv fn missing_send_support(p: Outgoing, images: bool, references: bool, side: bool) -> str {
+    if !side && p.request.side_chat.is_some() { return "侧边聊天" }
     if !references && requires_references(p) { return "会话引用" }
     if !images && requires_image_inputs(p) { return "图片" }
     ""
@@ -15,7 +16,7 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     if probe_connection(s) { return .Some(agent.Request { op: "config" }) }
     if s.book.outgoing is .Some(p) {
         if s.dirty || save_failed(s) { return .None }
-        if !missing_send_support(p, s.conversation.image_inputs, s.conversation.session_references).is_empty() {
+        if !missing_send_support(p, s.conversation.image_inputs, s.conversation.session_references,s.conversation.side_chat).is_empty() {
             return .Some(agent.Request { op: "config" })
         }
         // Keep a fast send from overtaking the user's pending title preference.
@@ -24,7 +25,7 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
         }
         return .Some(p.request.clone())
     }
-    if s.source_visit is .Some(p) { return .Some(p.request.clone()) }
+    if s.source_visit is .Some(p) && current_source_visit(s, p) { return .Some(p.request.clone()) }
     if current_turns(s) && s.turns.pending is .Some(q) && now >= s.turns.due { return .Some(q.clone()) }
     if current_excerpt(s) && s.excerpts.pending is .Some(request) { return .Some(request.clone()) }
     if next_control_rpc(s) is .Some(ctrl) { return .Some(ctrl) }
@@ -160,6 +161,7 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
     s.due_list = 0
     if s.conversation.archive { s.conversation.archived_due = 0 }
     s.due_view = 0
+    if req.side_chat.is_some() { peer_acknowledged(mut s,p,reply); return }
     if req.op == "take" || req.op == "withdraw" {
         inbox_acknowledged(mut s, p, reply)
         return
@@ -185,10 +187,15 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
             s.notice = "新会话未确认所选模型，草稿已保留。请核对模型后再发送。"
             return
         }
-        s.book.outgoing = .Some(Outgoing { request: next.clone(), generation: p.generation, key: p.key.clone() })
+        let send = next.clone()
+        if !bind_reference_send(mut s, p, reply, mut send) { s.notice = RESELECT_REFERENCE; return }
+        s.book.outgoing = .Some(Outgoing { request: move send, generation: p.generation, key: p.key.clone() })
         return
     }
     if req.op == "create" && req.session == s.book.session {
+        if !s.note.references.is_empty() && !(reply.view is .Some(c) && bind_created_references(mut s, p, c)) {
+            s.notice = RESELECT_REFERENCE
+        }
         let tab = s.inspector.tab.clone()
         open_inspector(mut s, tab)
         return
@@ -462,6 +469,8 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         return
     }
     if req.op == "session_preview" && !excerpt_match(s, req, revision) { return }
+    if req.op == "send" && !req.references.is_empty() &&
+        !(s.book.outgoing is .Some(p) && p.request == req) { return }
     let finding = text_retrieval(req.op)
     if finding && !lookup_matches(s, req, revision) { return }
     // Reconnects can reach an older server. Never drop an unconfirmed ticket
@@ -469,7 +478,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     if req.op == "config" && reply.status != "offline" && reply.status != "version" &&
         s.book.outgoing is .Some(p) {
         let ok = reply.status == "ok"
-        let missing = missing_send_support(p, ok && reply.image_inputs, ok && reply.session_references)
+        let missing = missing_send_support(p, ok && reply.image_inputs, ok && reply.session_references,ok && reply.side_chat)
         if !missing.is_empty() {
             if ok || reply.message.is_empty() { reply.message = "待确认的消息含有$missing，请更新并重启本地服务后重试。" }
             reply.status = "version"

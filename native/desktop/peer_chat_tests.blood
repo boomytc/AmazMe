@@ -154,3 +154,29 @@ test "a rejected or mismatched side show cannot leak content or take down the pr
     peer_answer(mut s,agent.Reply { status: "denied",message: "项目已变化" })
     assert s.peer.view.is_none() && s.peer.error == "项目已变化" && s.online
 }
+
+test "matching names and sequences cannot authorize a replacement peer or parent after deletion" {
+    let a = agent.Session { generation: "host-original", ..test_peer("a") }
+    let s = seeded_chat(a.clone())
+    s.conversation.side_chat = true
+    act(mut s,.SetRightPane { tab: "side-chat" })
+    assert sync_peer(mut s,1)
+    let b = agent.Session { generation: "peer-original", ..test_peer("b") }
+    peer_answer(mut s,agent.Reply { status: "ok",sessions: [b.clone()] })
+    let ticket = s.peer.ticket
+    let pick = peer_msg(ticket,.Pick { id: "b", generation: b.generation.clone() })
+    act(mut s,pick.clone())
+    let .Some(q) = s.peer.pending.clone() else { assert false; return }
+    assert q.side_chat is .Some(o) && o.host_generation == a.generation && o.target_generation == b.generation
+    let replacement = agent.Session { generation: "recreated", ..b.clone() }
+    peer_answer(mut s,agent.Reply { view:.Some(replacement.clone()),..peer_page("b") })
+    assert s.peer.view.is_none() && s.peer.messages.is_empty() && !s.peer.error.is_empty()
+    let next = s.peer.ticket
+    act(mut s,peer_msg(next,.Picker))
+    peer_answer(mut s,agent.Reply { status: "ok",sessions: [replacement] })
+    act(mut s,peer_msg(next,.Pick { id: "b", generation: b.generation.clone() }))
+    assert s.peer.pending.is_none() && s.peer.picking
+    s.conversation.view = .Some(agent.Session { generation: "host-recreated", ..a })
+    assert !current_peer(s) && sync_peer(mut s,20)
+    assert s.peer.target.is_empty() && s.peer.pending is .Some(query) && query.op == "list"
+}

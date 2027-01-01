@@ -3,7 +3,7 @@ namespace service
 priv fn wall() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
 
 priv fn run_loop(listener: std.os.Fd, ep: wire.Endpoint, mut db: journal.Store, mut a: Assistant, worker: str, home: str)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc, command.RewindMetadata }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.sys.Random, std.os.Libc, command.RewindMetadata }
     fails { std.sys.IoError, std.os.Errno, bsqlite.Error } {
     let jobs = Vec.new<Job>()
     defer stop_all(move jobs)

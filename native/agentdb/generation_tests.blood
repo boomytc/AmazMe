@@ -1,0 +1,94 @@
+namespace agentdb
+
+priv const BIRTH_A: str = "11111111111111111111111111111111"
+priv const BIRTH_B: str = "22222222222222222222222222222222"
+
+test "session generation never treats missing legacy fields as wildcards" {
+    provide { std.sys.MemFs } {
+        let d = open("/legacy-ids.db")?
+        defer close(move d)
+        ref_fixture(mut d)?
+        let cmd = ref_command()
+        cmd.references[0].generation = BIRTH_A
+        assert send_references(mut d, cmd, agent.ModelSelection {}, 11)?.status == "denied"
+        cmd.references[0].generation = ""
+        cmd.session_generation = BIRTH_B
+        assert send_references(mut d, cmd, agent.ModelSelection {}, 12)?.status == "denied"
+        let q = agent.ReferenceQuery { session: "from", generation: BIRTH_A }
+        let peek = agent.Request { op: "session_preview", text: std.json.encode(q), branch: "main" }
+        assert request(mut d, peek, 13)?.status == "denied"
+        cmd.session_generation = ""
+        assert send_references(mut d, cmd, agent.ModelSelection {}, 14)?.status == "ok"
+        assert show_one(mut d, "from")?.generation.is_empty()
+    }
+}
+
+test "side chat generation blocks a stale target before user input" {
+    provide { std.sys.MemFs } {
+        let d = open("/side-ids.db")?
+        defer close(move d)
+        start_session(mut d, "host")?
+        start_session(mut d, "peer")?
+        let req = peer_send(show_one(mut d, "peer")?)
+        let side = side_binding()
+        side.seq = 1
+        side.target_generation = BIRTH_A
+        req.side_chat = .Some(side.clone())
+        assert prepare_side_chat(mut d, req)? is .Some(block) && block.status == "denied"
+        assert commit_side_chat(mut d, req, 4, "1:123")?.status == "denied"
+        side.target_generation = ""
+        side.host_generation = BIRTH_B
+        req.side_chat = .Some(side.clone())
+        assert commit_side_chat(mut d, req, 5, "1:123")?.status == "denied"
+        assert claim(mut d, 6)?.is_none()
+    }
+}
+
+test "session generation survives idempotent creation and rejects a replacement in the same millisecond" {
+    provide { std.sys.MemFs } {
+        let d = open("/same-clock.db")?
+        defer close(move d)
+        start_session(mut d, "host")?
+        let create = agent.Request { op: "create", id: "open", session: "peer", folder: "/demo", title: "项目" }
+        let ack = request(mut d, create, 1, "1:123", .None, "", BIRTH_A)?
+        assert ack == request(mut d, create, 1, "1:123", .None, "", BIRTH_B)?
+        let old = show_one(mut d, "peer")?
+        assert old.generation == BIRTH_A
+        let send = peer_send(old)
+        let side = side_binding()
+        side.target_generation = old.generation.clone()
+        side.seq = old.seq
+        send.side_chat = .Some(side.clone())
+        assert prepare_side_chat(mut d, send)?.is_none()
+        let live_row = reference_origin(mut d.db, "peer")?
+        assert request(mut d, agent.Request { op: "delete", id: "gone", session: "peer" }, 1)?.status == "ok"
+        let fresh = request(mut d, create, 1, "1:123", .None, "", BIRTH_B)?
+        assert fresh.view is .Some(v) && v.generation == BIRTH_B && v.seq == old.seq && v.updated == old.updated
+        // The last events row can be reused. Neither it nor the timestamp
+        // alone distinguishes an old selection from its replacement.
+        assert reference_origin(mut d.db, "peer")? == live_row
+        assert prepare_side_chat(mut d, send)? is .Some(err) && err.status == "denied"
+        assert commit_side_chat(mut d, send, 2, "1:123")?.status == "denied"
+        assert claim(mut d, 3)?.is_none()
+    }
+}
+
+test "session generation is required before selection, not only after a reference grant is committed" {
+    provide { std.sys.MemFs } {
+        let d = open("/bound-source.db")?
+        defer close(move d)
+        start_session(mut d, "to")?
+        let create = agent.Request { op: "create", id: "open", session: "from", folder: "/demo", title: "项目" }
+        assert request(mut d, create, 1, "1:123", .None, "", BIRTH_A)?.status == "ok"
+        let cmd = ref_command()
+        cmd.references[0].generation = BIRTH_A
+        assert reference_destination(mut d, cmd)?.is_some()
+        assert request(mut d, agent.Request { op: "delete", id: "gone", session: "from" }, 1)?.status == "ok"
+        assert request(mut d, create, 1, "1:123", .None, "", BIRTH_B)?.status == "ok"
+        assert reference_destination(mut d, cmd)?.is_none()
+        assert send_references(mut d, cmd, agent.ModelSelection {}, 2)?.status == "denied"
+        assert claim(mut d, 3)?.is_none()
+        cmd.references[0].generation = BIRTH_B
+        assert send_references(mut d, cmd, agent.ModelSelection {}, 4)?.status == "ok"
+    }
+}

@@ -24,19 +24,27 @@ priv fn source_present(s: State, seq: u64, link: agent.SessionMention) -> bool {
 
 priv fn visit_source(mut s: State, revision: u64, seq: u64, link: agent.SessionMention) {
     if revision != s.revision || !source_present(s, seq, link) { return }
+    let .Some(destination) = reference_destination(s) else { return }
+    if !reference_source_current(s, link) { s.notice = "来源会话已变化，无法打开原引用。"; return }
     let id = next_control_id(mut s, "source")
     let request = agent.Request { op: "session_preview", id, expected: "locate",
+        session_generation: move destination,
         session: s.book.session.clone(), branch: s.book.branch.clone(), at: seq, text: std.json.encode(link) }
     s.source_visit = .Some(SourceVisit { request, source: link.clone(), revision, generation: s.book.generation })
+}
+
+priv fn current_source_visit(s: State, p: SourceVisit) -> bool {
+    p.revision == s.revision && s.book.generation == p.generation && p.request.session == s.book.session &&
+        p.request.branch == s.book.branch && reference_destination(s) == .Some(p.request.session_generation.clone()) &&
+        reference_source_current(s, p.source) && source_present(s, p.request.at, p.source)
 }
 
 priv fn source_received(mut s: State, req: agent.Request, revision: u64, reply: agent.Reply) {
     if !(s.source_visit is .Some(p) && p.request == req && revision == p.revision) { return }
     let .Some(p) = s.source_visit.take() else { return }
-    if revision != s.revision || s.book.generation != p.generation || req.session != s.book.session ||
-        req.branch != s.book.branch || !source_present(s, req.at, p.source) { return }
+    if !current_source_visit(s, p) { return }
     if reply.status == "ok" && reply.view is .Some(v) && v.id == p.source.target_sid &&
-        v.branch == p.source.branch && v.seq >= p.source.through && agent.reference_session(v) {
+        v.generation == p.source.generation && v.branch == p.source.branch && v.seq >= p.source.through && agent.reference_session(v) {
         navigate(mut s, v.id, v.folder)
         if s.book.branch != v.branch {
             s.book.branch = v.branch.clone()
@@ -44,7 +52,9 @@ priv fn source_received(mut s: State, req: agent.Request, revision: u64, reply: 
         }
         return
     }
-    s.notice = if reply.status == "offline" { "服务连接已中断，连接后可重试。" } else { "来源会话不可用，或分支已变化。" }
+    s.notice = if reply.status == "offline" { "服务连接已中断，连接后可重试。" }
+        else if reply.status == "denied" && !reply.message.is_empty() { reply.message.clone() }
+        else { "来源会话不可用，或分支已变化。" }
 }
 
 // Leave each line intact so a label cannot change wrapping or the baseline.

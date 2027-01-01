@@ -183,8 +183,12 @@ pub fn poll_notice(mut w: Watcher, timeout_ms: i32 = 0) -> WatchEvent
 pub fn ask(req: agent.Request) -> agent.Reply
     needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock } {
     let op = wire.agent_operation(req)
+    let protected = op == wire.SIDE_CHAT || op == wire.REFERENCE_SEND || op == wire.REFERENCE_PREVIEW
     let r = call(am.Request { op, flow: .Some(req.clone()) })
     if r.flow is .Some(answer) { return answer.clone() }
+    if r.status == "invalid" && protected {
+        return agent.Reply { status: "invalid", message: "当前服务无法核对会话身份，请重启配套版本的服务。" }
+    }
     agent.Reply { status: r.status.clone(), message: r.message.clone() }
 }
 

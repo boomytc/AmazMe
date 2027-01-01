@@ -49,8 +49,8 @@ priv fn check_reference_submission(mut a: Assistant, req: agent.Request, mut tar
     if agentdb.receipt(mut a.db, req)? is .Some(prior) { return .Some(move prior) }
     let error = agent.reference_request_error(req.text, req.references.view_of())
     if !error.is_empty() { return .Some(agent.Reply { status: "invalid", message: move error }) }
-    let .Some(v) = agentdb.reference_destination(mut a.db, req.session)? else {
-        return .Some(agent.Reply { status: "denied", message: REFERENCE_COMMAND_ERROR })
+    let .Some(v) = agentdb.reference_destination(mut a.db, req)? else {
+        return .Some(agent.Reply { status: "denied", message: "会话或引用来源已变化，请核对后重新选择。" })
     }
     if agent.active(v) || !agent.matches_branch(req, v.branch) {
         return .Some(agent.Reply { status: "conflict", message: "会话状态已变化，请刷新后再发送引用。" })

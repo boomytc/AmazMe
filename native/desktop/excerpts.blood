@@ -13,6 +13,8 @@ priv struct Excerpts {
     epoch: u64 = 0
     visit: u64 = 0
     generation: u64 = 0
+    destination: str = ""
+    invalid_source: bool = false
     key: str = ""
     item: agent.SessionMention = agent.SessionMention {}
     query: str = ""
@@ -62,6 +64,7 @@ priv fn excerpt_field() -> ui.Id {
 priv fn current_excerpt(s: State) -> bool {
     let e = s.excerpts
     e.open && e.visit == s.revision && e.generation == s.book.generation && e.key == draft_key(s.book) &&
+        reference_destination(s) == .Some(e.destination.clone()) && (e.invalid_source || reference_source_current(s, e.item)) &&
         s.book.chat && s.book.intent == "send" && s.note.references.contains(e.item) && !blocked(s)
 }
 
@@ -90,13 +93,19 @@ priv fn load_excerpts(mut s: State, seq: u64 = 0, offset: u64 = 0) {
         s.excerpts.page = agent.ReferencePage {}
     }
     let query = if seq == 0 { s.excerpts.query.trim() } else { "" }
+    if s.excerpts.invalid_source || s.excerpts.destination != s.note.reference_destination {
+        s.excerpts.error = RESELECT_REFERENCE
+        return
+    }
     if !s.online { s.excerpts.error = "重新连接后可查看原文。"; return }
     if query.len() > 512 { s.excerpts.error = "关键词过长，请缩短后重试。"; return }
     let q = agent.ReferenceQuery {
+        generation: s.excerpts.item.generation.clone()
         session: s.excerpts.item.target_sid.clone(), query: move query, entry: seq, offset
         before: if seq == 0 { s.excerpts.before } else { 0 }
     }
     s.excerpts.pending = .Some(agent.Request { op: "session_preview", id, session: s.book.session.clone(),
+        session_generation: s.excerpts.destination.clone(),
         branch: s.excerpts.item.branch.clone(), text: std.json.encode(q) })
 }
 
@@ -109,7 +118,8 @@ priv fn excerpt_end(entry: agent.ReferenceEntry) -> u64 {
 }
 
 priv fn valid_excerpt_page(page: agent.ReferencePage, q: agent.ReferenceQuery, target: agent.SessionMention) -> bool {
-    if page.session != target.target_sid || page.branch != target.branch || page.entries.len() > q.limit { return false }
+    if q.session != target.target_sid || q.generation != target.generation || page.session != target.target_sid ||
+        page.branch != target.branch || page.entries.len() > q.limit { return false }
     if q.entry != 0 && (page.entries.len() != 1 || page.entries[0].seq != q.entry || page.before != 0) { return false }
     if q.before != 0 && page.before >= q.before { return false }
     let last = if q.before > 0 { q.before } else { std.u64.MAX }
@@ -189,10 +199,13 @@ priv fn excerpt_index(s: State) -> u64 {
 }
 
 priv fn begin_excerpt(mut s: State, item: agent.SessionMention, mut cmds: ui.Cmds<Msg>) {
+    let .Some(destination) = reference_destination(s) else { return }
     let saved = std.mem.take(mut s.excerpts.saved)
-    if s.excerpts.open { saved.insert(s.excerpts.item.target_sid.clone(), std.mem.take(mut s.excerpts.selected)) }
-    let chosen = saved.get(item.target_sid) ?? []
+    if s.excerpts.open { saved.insert(std.json.encode(s.excerpts.item), std.mem.take(mut s.excerpts.selected)) }
+    let invalid_source = !reference_source_current(s, item)
+    let chosen = if invalid_source { [] } else { saved.get(std.json.encode(item)) ?? [] }
     s.excerpts = Excerpts {
+        destination, invalid_source
         open: true, epoch: s.excerpts.epoch + 1, visit: s.revision, key: draft_key(s.book)
         generation: s.book.generation, item: item.clone(), selected: move chosen, saved: move saved
     }

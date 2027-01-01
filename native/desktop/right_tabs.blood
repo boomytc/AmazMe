@@ -98,7 +98,7 @@ priv fn toggle_right_pane(mut s: State) {
 }
 
 priv fn set_right_pane(mut s: State, tab: str) {
-    if !right_pane_available(s, s.conversation.viewport) || composing(s.note) { return }
+    if !right_pane_available(s, s.conversation.viewport) || composing(s.note) || composing_peer(s) { return }
     if showing_task(s) { close_composer_popovers(mut s) }
     if s.book.right_pane == tab { return }
     if !tab.is_empty() && tab != "new" {

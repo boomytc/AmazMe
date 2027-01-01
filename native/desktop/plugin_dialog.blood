@@ -70,13 +70,13 @@ priv fn has_plugin_dialog(s: State) -> bool {
 }
 
 priv fn original_preedit(s: State) -> bool {
-    composing(s.note) || (s.buffer is .Some(b) && composing(b.field)) || s.plugin_ui.terminal.awaiting_commit
+    composing(s.note) || composing_peer(s) || (s.buffer is .Some(b) && composing(b.field)) || s.plugin_ui.terminal.awaiting_commit
 }
 
 // Keep the host's final text event in the field that owned the preedit.
 priv fn finish_dialog_preedit(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if !s.plugin_ui.dialog.waiting_for_commit || original_preedit(s) { return }
-    if !(msg is .Tick | .Typed { .. } | .Blur | .CancelMark |
+    if !(msg is .Tick | .Typed { .. } | .Blur | .CancelMark | .Peer { action: .Document { .. }, .. } |
         .FileAction { action: .Type { .. } | .Blur | .Cancel, .. }) { return }
     s.plugin_ui.dialog.waiting_for_commit = false
     focus_plugin_dialog(mut s, mut cmds)

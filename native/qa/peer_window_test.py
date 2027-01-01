@@ -1,4 +1,4 @@
-"""Compare two local conversations without changing either transcript."""
+"""Compare conversations and send into an isolated secondary editor."""
 import json
 import shutil
 
@@ -50,4 +50,74 @@ def window(fixture, clients):
             press("在主区打开侧边会话")
             until(lambda: json.loads(ui.book.read_text())["session"] == "reading", "peer in main")
         assert main == lab.agent("show", "main")["seq"] and reading == lab.agent("show", "reading")["seq"]
-    print("ok: project-scoped peer, history pages, main draft, restart and promotion without a send")
+
+        # Reopen the original host and use an explicit local worker. The
+        # initial read, paging and promotion above did not change either chat.
+        def focused():
+            return ui.info().get("focused", {}).get("description") == "侧边输入"
+
+        def focus_side():
+            for _ in range(48):
+                if focused():
+                    return
+                ui.act("tab")
+            raise AssertionError("side field not reachable with Tab")
+
+        def session_ids():
+            return {item["id"] for item in lab.agent("list")["sessions"]}
+
+        def replied(sid, question):
+            response = lab.agent("show", sid)
+            assert response["view"]["phase"] != "failed"
+            return (response["view"]["phase"] == "done" and response["messages"] and
+                    response["messages"][-1]["text"] == "已核对" + question)
+
+        with ui.open("--session", "main", "--width", "1152", "--height", "660", isolated=True):
+            if "展开右侧边栏" in ui.labels():
+                press("展开右侧边栏")
+            ui.visible("切换侧边会话，阅读位置")
+            focus_side()
+            ui.act("type", "核对列名")
+            ui.act("shift-return")
+            ui.act("type", "保留原文")
+            question = "核对列名\n保留原文"
+            until(lambda: ui.note() == question, "multiline draft")
+            ui.act("cmd-z")
+            until(lambda: ui.note() != question, "undo")
+            ui.act("cmd-shift-z")
+            until(lambda: ui.note() == question, "redo")
+            ui.act("repeat-return")
+            assert lab.agent("show", "reading")["seq"] == reading
+            ui.act("cmd-return")
+            until(lambda: replied("reading", question), "answer in the selected peer")
+            ui.visible("已核对核对列名")
+            until(lambda: ui.drafts() == ["主区草稿"], "unchanged main draft")
+            assert focused() and not ui.note()
+            ui.evidence("peer-answer")
+            press("新建侧边对话")
+            focus_side()
+            ui.act("type", "/clear")
+            ui.act("return")
+            assert ui.note() == "/clear" and session_ids() == {"main", "reading", "other"}
+            ui.act("select-all")
+            ui.act("type", "检查标点")
+            press("创建并发送侧边对话")
+            until(lambda: len(session_ids()) == 4, "one new session")
+            sid, = session_ids() - {"main", "reading", "other"}
+            until(lambda: replied(sid, "检查标点"), "answer in the new peer")
+            ui.visible("已核对检查标点")
+            assert focused() and not ui.note()
+            ui.act("type", "侧边草稿")
+            ui.act("escape")
+            until(lambda: ui.note() == "主区草稿", "escape to main field")
+            until(lambda: sorted(ui.drafts()) == ["主区草稿", "侧边草稿"], "independent drafts")
+        with ui.open("--width", "1240", "--height", "680", "--dark", isolated=True):
+            ui.visible("已核对检查标点")
+            focus_side()
+            until(lambda: ui.note() == "侧边草稿", "side draft restored")
+            ui.evidence("peer-two-drafts")
+            ui.act("cmd-shift-backslash")
+            ui.visible("展开右侧边栏")
+            until(lambda: ui.note() == "主区草稿", "main draft restored")
+        assert main == lab.agent("show", "main")["seq"] and len(session_ids()) == 4
+    print("ok: peer history, two scoped offline sends, focus, restart, main transcript and drafts")

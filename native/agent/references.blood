@@ -6,6 +6,7 @@ pub const MAX_SEND_REFERENCES: u64 = 8
 
 @derive(std.Json, Eq)
 pub struct SessionMention {
+    @std.Json(omit_empty) pub generation: str = ""
     pub target_sid: str = ""
     pub branch: str = ""
     pub title: str = ""
@@ -18,6 +19,7 @@ pub struct SessionMention {
 
 @derive(std.Json, Eq)
 pub struct ReferenceQuery {
+    @std.Json(omit_empty) pub generation: str = ""
     pub session: str = ""
     pub query: str = ""
     pub before: u64 = 0

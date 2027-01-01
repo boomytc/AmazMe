@@ -33,8 +33,8 @@ priv fn peer_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 }
 
 priv fn peer_choice(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
-    let active = s.peer.target == c.id
-    let key = "peer:${c.id}"
+    let active = s.peer.target == c.id && c.generation == s.peer.generation
+    let key = if c.generation.is_empty() { "peer:${c.id}" } else { "peer:${c.id}:${c.generation}" }
     let title = chat_title(c)
     let id = v.scope_id().child(key)
     v.row(key, ui.Box { h: .Fixed { pt: 44.0 }, align: .Center, gap: 9.0, pad: ui.Insets.xy(9.0,0.0),
@@ -51,7 +51,7 @@ priv fn peer_choice(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agen
         }
         if active || c.pinned > 0 { icons.icon(mut v,"mark",if active { .Check } else { .StarFilled },12.0,if active { t.accent } else { t.muted }) }
     }
-    v.on_click(peer_msg(s.peer.ticket,.Pick { id: c.id.clone() }))
+    v.on_click(peer_msg(s.peer.ticket,.Pick { id: c.id.clone(), generation: c.generation.clone() }))
     v.describe_label("在侧边打开，$title")
     v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "")
     hint_for(mut v,"$title\n${c.branch} · ${chat_phase(c)}",t)
@@ -165,6 +165,54 @@ priv fn peer_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     icon_button(mut v,"older",if choosing_peer(n) { .ChevronDown } else { .ChevronUp },
                         if choosing_peer(n) { "更多同项目会话" } else { "较早的侧边对话" },t,a,peer_msg(n.ticket,.Older))
                 }
+            }
+        }
+        if peer_writable(s) && n.draft is .Some(d) { peer_editor_view(s,mut v,t,d) }
+    }
+}
+
+priv fn peer_model_title(picker: ModelPickerState, choice: agent.ModelSelection) -> str {
+    for m in effective_picker_catalog(picker) {
+        if m.id == choice.model && providers.same_provider(m.provider,choice.provider) && !m.name.is_empty() {
+            return m.name.clone()
+        }
+    }
+    if choice.model.is_empty() { "尚未选择模型" } else { visible_name(choice.model) }
+}
+
+priv fn peer_editor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, d: PeerEditor) {
+    let ticket = s.peer.ticket
+    let editor = d.ticket
+    let stamp = peer_send_stamp(s)
+    let error = peer_send_error(s)
+    let choice = peer_model(s)
+    let model = peer_model_title(s.model_picker,choice)
+    let caption = if !d.error.is_empty() { d.error.clone() }
+        else if d.field.doc.len() > 0 && !error.is_empty() && !composing(d.field) && !blocked(s) { error.clone() }
+        else { model.clone() }
+    v.col("pad",ui.Box { pad: ui.Insets { left:PEER_PAD,right:PEER_PAD,bottom:BODY_BOTTOM,top:4.0 } }) { mut v =>
+        v.col("composer",ui.Box { gap: bloodlineui.SPACE_XS,pad: COMPOSER_INSETS,
+            style:v.style(glass_composer_style(s,t,d.field.focused)) }) { mut v =>
+            v.scope("text:$editor", |move msg: Msg| -> Msg { peer_edit_msg(ticket,editor,move msg) }) { mut field =>
+                draw_note(d.field,mut field,t,PEER_WIDTH,"侧边输入",
+                    if s.peer.target.is_empty() { "发起侧边对话…" } else { "回复侧边会话…" })
+            }
+            v.row("actions",ui.Box { h:.Fixed { pt:bloodlineui.CONTROL_HEIGHT },align:.Center,gap:6.0,pad:ui.Insets {left:bloodlineui.CONTROL_INSET} }) { mut v =>
+                let label = nav_label(mut v,caption,208.0,ui.Font {size_pt:12.0})
+                line(mut v,"model",label,t.muted,12.0,false)
+                let provider = live_provider_display_name(s.model_picker,choice.provider)
+                let info = if model != caption { caption.clone() } else {
+                    let effort = thinking_label(choice.thinking)
+                    let fast = if choice.fast_mode { " · 快速" } else { "" }
+                    let privacy = if choice.zdr { " · ZDR" } else { "" }
+                    "$provider · $model · $effort$fast$privacy"
+                }
+                hint_for(mut v,info,t)
+                let label = if s.peer.target.is_empty() { "创建并发送侧边对话" } else { "发送到侧边会话" }
+                let hint = if !error.is_empty() { error.clone() } else if s.book.command_enter { "⌘↩" } else { "↩" }
+                guarded_icon_button(mut v,"send:$stamp",.ArrowUp,label,t,
+                    bloodlineui.Action { kind:.Primary,height:30.0,disabled:!error.is_empty() },
+                    peer_msg(ticket,.Send {stamp}),hint)
             }
         }
     }

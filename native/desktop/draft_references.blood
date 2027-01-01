@@ -24,10 +24,35 @@ priv fn draft_references(s: State) -> Vec<agent.SessionMention> {
     s.note.references.clone()
 }
 
+// A missing view cannot authorize a legacy session. Only an uncreated
+// destination or a loaded legacy session has an explicitly empty generation.
+priv fn reference_destination(s: State) -> Option<str> {
+    if s.book.session.is_empty() && s.conversation.view.is_none() { return .Some("") }
+    if s.conversation.view is .Some(c) && c.id == s.book.session && c.branch == s.book.branch {
+        return .Some(c.generation.clone())
+    }
+    .None
+}
+
+priv fn reference_destination_for_send(s: State) -> str {
+    if !s.book.chat || s.book.intent != "send" || s.note.references.is_empty() { return "" }
+    s.note.reference_destination.clone()
+}
+
+// A source can legitimately leave the visible sidebar page. Only the service
+// can authorize an absent source, using the exact identity kept by the chip.
+priv fn reference_source_current(s: State, item: agent.SessionMention) -> bool {
+    if find_sidebar_session(s, item.target_sid) is .Some(c) { return c.generation == item.generation }
+    true
+}
+
+priv const RESELECT_REFERENCE: str = "会话已变化，请移除引用后重新选择。"
+
 priv fn reference_send_error(s: State) -> str {
     if s.note.references.is_empty() { return "" }
     if draft_command(s).is_some() { return "扩展命令无法携带会话引用，请移除引用或改用摘录。" }
     if !s.book.chat || s.book.intent != "send" { return "会话引用仅支持普通消息。" }
+    if reference_destination(s) != .Some(s.note.reference_destination.clone()) { return RESELECT_REFERENCE }
     if s.book.folder.is_empty() || (s.conversation.view is .Some(c) && c.root == agent.CHAT_ONLY) {
         return "纯聊天请手动摘录。需要按需检索时，请先选择项目。"
     }
@@ -44,6 +69,7 @@ priv fn reference_send_error(s: State) -> str {
     if !error.is_empty() { return move error }
     for item in s.note.references {
         if item.target_sid == s.book.session { return "无法引用当前会话，请移除该引用。" }
+        if !reference_source_current(s, item) { return RESELECT_REFERENCE }
     }
     let spec = active_model_spec(s.model_picker)
     if providers.dispatch_target(spec) != "native" || spec.source.starts_with("extension") {
@@ -63,6 +89,36 @@ priv fn requires_references(p: Outgoing) -> bool {
     !p.request.references.is_empty() || (p.then_send is .Some(next) && !next.references.is_empty())
 }
 
+// Both opening project files and sending the first message move an unbound
+// draft into the new session before its create acknowledgment arrives.
+priv fn bind_created_references(mut s: State, p: Outgoing, created: agent.Session) -> bool {
+    if created.id != p.request.session ||
+        (!created.folder.is_empty() && created.folder != p.request.folder) ||
+        (!p.request.expected.is_empty() && !created.root.is_empty() && created.root != p.request.expected) {
+        return false
+    }
+    for d in mut s.book.drafts {
+        if d.key == p.key && !d.references.is_empty() { d.reference_destination = created.generation.clone() }
+    }
+    if draft_key(s.book) == p.key && !s.note.references.is_empty() {
+        s.note.reference_destination = created.generation.clone()
+    }
+    true
+}
+
+priv fn bind_reference_send(mut s: State, p: Outgoing, reply: agent.Reply, mut next: agent.Request) -> bool {
+    if next.references.is_empty() { return true }
+    if next.op != "send" || next.session != p.request.session { return false }
+    if p.request.op != "create" {
+        return !(reply.view is .Some(c) && (c.id != next.session || c.branch != next.branch || c.generation != next.session_generation))
+    }
+    let .Some(created) = reply.view else { return false }
+    if created.branch != next.branch || (!next.session_generation.is_empty() && next.session_generation != created.generation) ||
+        !bind_created_references(mut s, p, created) { return false }
+    next.session_generation = created.generation.clone()
+    true
+}
+
 priv fn finish_reference_edit(mut s: State, move note: Editor) {
     s.note = move note
     s.slash = Slash {}
@@ -75,8 +131,9 @@ priv fn finish_reference_edit(mut s: State, move note: Editor) {
 
 priv fn insert_draft_reference(mut s: State, source: agent.Session) -> bool {
     if !can_edit_send(s) || composing(s.note) { return false }
+    let .Some(destination) = reference_destination(s) else { return false }
     if !agent.reference_session(source) || source.id == s.book.session ||
-        !(find_mention_session(s, source.id) is .Some(row) && row.title == source.title && row.branch == source.branch) {
+        !(find_mention_session(s, source.id) is .Some(row) && session_choice_key(row) == session_choice_key(source)) {
         s.notice = "来源会话已变化，请重新选择。"
         return false
     }
@@ -94,9 +151,15 @@ priv fn insert_draft_reference(mut s: State, source: agent.Session) -> bool {
     let at = start + leading.len()
     let note = s.note.clone()
     note.references.retain(|r: agent.SessionMention| -> bool { r.end <= start || r.start >= end })
+    if !note.references.is_empty() && note.reference_destination != destination {
+        s.notice = RESELECT_REFERENCE
+        return false
+    }
+    note.reference_destination = move destination
     insert(mut note, value)
     note.selected = cursor(at + token.len() + trailing.len())
     note.references.push(agent.SessionMention {
+        generation: source.generation.clone()
         target_sid: source.id.clone(), title: source.title.clone(), branch: source.branch.clone()
         start: at, end: at + token.len()
     })
