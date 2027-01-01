@@ -153,7 +153,7 @@ priv const FAST_ICON: f32 = 12.5
 
 priv fn composer_dropdown_trigger(s: State, mut v: ui.View<Msg>, key: str, label: str, open: bool,
     ink: u32, left_pad: f32, right_pad: f32, t: bloodlineui.Theme, move msg: Msg,
-    leading: Option<icons.Symbol> = .None, fast_bolt: bool = false, detail: str = "", available: f32 = 0.0)
+    leading: Option<icons.Symbol> = .None, fast_bolt: bool = false, detail: str = "", available: f32 = 0.0) -> f32
 {
     let owner = v.scope_id().child(key)
     let st = v.style(ui.Style {
@@ -194,6 +194,10 @@ priv fn composer_dropdown_trigger(s: State, mut v: ui.View<Msg>, key: str, label
     v.on_click(move msg)
     v.describe_label(label)
     v.describe(ui.SELECTABLE | (if open { ui.SELECTED } else { 0u8 }), detail)
+    // Only use spare room for a drop hint. Never shorten or shift controls
+    // to make space after the drag has already entered the composer.
+    if available <= 0.0 || !s.image_drop.hovering { return 0.0 }
+    available - chrome - reserve - v.measure_text(name, font).ceil()
 }
 
 // A release belongs to a role and its destination, not a position in the
@@ -244,6 +248,8 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
     let voice = (!compact_bar || (ordinary && !active)) && voice_available(s)
     let choice = draft_command(s)
     let local_command = choice.is_some() && !(s.conversation.view is .Some(c) && c.archived)
+    let hovering = image_drop_hover(s)
+    let drop_note = false
     let context = ordinary && !local_command && !in_ime && ext_enabled(s, "amazme.context-monitor")
     let detach = ordinary && !in_ime && !active && attached(s) > 0
     let followup = ordinary && !in_ime && !pending && active && !has_draft_images(s.media_preview) &&
@@ -282,8 +288,9 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         if followup { room -= bloodlineui.action_width(mut v, "插话") + bloodlineui.action_width(mut v, "排队") + gap * 2.0 }
         if !hint.is_empty() { room -= v.measure_text(hint, ui.Font { size_pt: 12.5 }).ceil() }
         if send_options {
-            icon_button(mut v, "attach-image", .Plus, "附带图片", t,
-                bloodlineui.Action { kind: .Ghost, disabled: pending || importing_images(s.media_preview) }, control(.PickImage))
+            icon_button(mut v, "attach-image", if hovering { .PlusCircle } else { .Plus }, "附带图片", t,
+                bloodlineui.Action { kind: .Ghost, selected: hovering, disabled: pending || importing_images(s.media_preview) },
+                control(.PickImage))
             if s.book.goal_mode {
                 icon_button(mut v, "goal-toggle", .Target, "目标验证：已开启", t,
                     bloodlineui.Action { kind: .Ghost, selected: true, disabled: pending }, chat(.ToggleGoalMode),
@@ -297,9 +304,12 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         let detail = if model_ready && s.model_picker.zdr_required {
             if effort.is_empty() || effort == "off" { "ZDR" } else { "${thinking_label(effort)} · ZDR" }
         } else if effort == "off" { "" } else { thinking_label(effort) }
-        composer_dropdown_trigger(s, mut v, "model", model_lbl, s.model_picker.open,
+        let spare = composer_dropdown_trigger(s, mut v, "model", model_lbl, s.model_picker.open,
             if model_ready { t.text } else { t.warning }, bloodlineui.CONTROL_INSET, TRIGGER_PAD, t, control(.ToggleModelPicker),
             .None, model_ready && s.model_picker.fast_mode && spec.fast_eligible, detail, room)
+        if hovering && s.note.doc.len() > 0 && hint.is_empty() {
+            drop_note = spare >= v.measure_text(IMAGE_DROP_HINT, ui.Font { size_pt: 12.5 }).ceil() + 6.0
+        }
         let info = if effort.is_empty() { model_lbl.clone() } else { "$model_lbl · 思考强度 ${thinking_label(effort)}" }
         hint_for(mut v, if model_ready && s.model_picker.zdr_required { "$info · ZDR" } else { info.clone() }, t, "model")
         if !in_ime && !s.book.folder.is_empty() {
@@ -307,12 +317,15 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
                 else if pol.mode == "workspace_auto" { t.success }
                 else if pol.mode == "isolated_auto" { t.accent }
                 else { t.text }
-            composer_dropdown_trigger(s, mut v, "policy-pill", pol_label, s.controls.policy_open, pol_ink,
+            let _ = composer_dropdown_trigger(s, mut v, "policy-pill", pol_label, s.controls.policy_open, pol_ink,
                 TRIGGER_PAD, TRIGGER_PAD, t, control(.TogglePolicyPopover), .Some(.Shield), false)
             hint_for(mut v, "权限模式：${policy_mode_label(pol.mode)} — 点击切换", t, "policy-pill")
         }
     }
-    if hint.is_empty() { v.spacer("help", .Fill, .Hug) }
+    if drop_note {
+        line(mut v, "drop-note", IMAGE_DROP_HINT, t.accent, 12.5, false)
+        v.describe_live_polite()
+    } else if hint.is_empty() { v.spacer("help", .Fill, .Hug) }
     else {
         line(mut v, "help", hint, t.muted, 12.5, false)
         v.describe_live_polite()

@@ -127,3 +127,21 @@ test "history recall cannot replace an image while it is in the import queue or 
         assert importing_images(s.media_preview) && s.note.doc.len() == 0
     }
 }
+
+test "pasting another image before send confirmation never queues an import that the receipt could discard" {
+    provide { ui.desktop.Host.Memory } {
+        let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "done" })
+        s.conversation.image_inputs = true
+        assert add_draft_image(mut s, draft_image_fixture("a"))
+        act(mut s, .Typed { value: "第一张" })
+        stage_image_send(mut s, "first")
+        let .Some(request) = chat_request(s, 0) else { assert false; return }
+        let data = image.png_encode(numbered_pixels())?
+        ui.desktop.clipboard_write_png(data.view_of())?
+        paste_clipboard_image(mut s)
+        assert s.notice.contains("确认") && !importing_images(s.media_preview)
+        chat_received(mut s, request, 0, agent.Reply { status: "ok" }, 1)
+        paste_clipboard_image(mut s)
+        assert s.media_preview.items.is_empty() && importing_images(s.media_preview)
+    }
+}

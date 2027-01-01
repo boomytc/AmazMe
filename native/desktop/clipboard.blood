@@ -43,6 +43,7 @@ priv fn copied(mut e: Editor, edit: ClipEdit, success: bool) -> Option<Feedback>
 }
 
 priv fn paste_clipboard_image(mut s: State) needs { ui.desktop.Host } {
+    if blocked(s) { s.notice = "正在等待发送确认，请稍后再粘贴图片。"; return }
     if !may_import_images(s) { return }
     let data = ui.desktop.clipboard_read_png() catch {
         ui.desktop.Error.Unsupported => return

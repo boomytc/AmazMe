@@ -80,7 +80,8 @@ priv fn cancel_imports(mut media: MediaPreviewState) {
 }
 
 priv fn may_import_images(s: State) -> bool {
-    s.book.chat && s.book.intent == "send" && s.buffer.is_none() && !in_settings(s) &&
+    s.book.chat && s.book.intent == "send" && !blocked(s) && s.buffer.is_none() && !in_settings(s) &&
+        draft_command(s).is_none() &&
         !inspecting(s) && !finding_text(s) && !s.safety.closing && !composing(s.note) &&
         s.media_preview.lightbox_index.is_none() && !(s.conversation.view is .Some(c) && (c.readonly || c.archived))
 }

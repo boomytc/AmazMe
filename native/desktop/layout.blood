@@ -455,7 +455,9 @@ priv fn glass_segmented_item_style(s: State, t: bloodlineui.Theme, active: bool,
 /// Elevated Liquid Glass composer capsule with crisp specular rim and calm focus highlight.
 /// Uses frosted blur with zeroed prismatic refraction so blur edges stay crisp without color fringe.
 priv fn glass_composer_style(s: State, t: bloodlineui.Theme, focused: bool) -> ui.Style {
+    let target = image_drop_hover(s)
     let base_hex = if t.dark { 0x1e1e24 } else { 0xffffff }
+    let base = ui.Color.from_rgb(base_hex, if t.dark { 0.86 } else { 0.90 })
     let edge = bloodlineui.color(base_hex).mix_srgb(bloodlineui.color(if focused { t.accent } else { t.text }),
         if focused { if t.dark { 0.52 } else { 0.34 } } else if t.dark { 0.15 } else { 0.19 })
     display_surface(s.host_reduced_transparency, ui.Style {
@@ -464,9 +466,9 @@ priv fn glass_composer_style(s: State, t: bloodlineui.Theme, focused: bool) -> u
         frost: if t.dark { 0.56 } else { 0.50 }
         glass_rim: .Some(ui.GlassRim { width: 0.50, glow: 0.0, sheen: 0.04, corner: 0.08, wash: 0.0, prism: 0.0 })
         shadow_blur: 9.0, shadow_dy: 3.0, shadow_alpha: if t.dark { 0.16 } else { 0.07 }
-        bg: .Some(ui.Color.from_rgb(base_hex, if t.dark { 0.86 } else { 0.90 }))
-        border_w: if focused { 1.25 } else { 1.0 }
-        border: .Some(edge)
+        bg: .Some(if target { base.mix_srgb(bloodlineui.color(t.accent), if t.dark { 0.12 } else { 0.06 }) } else { base })
+        border_w: if target { 2.0 } else if focused { 1.25 } else { 1.0 }
+        border: .Some(if target { bloodlineui.color(t.accent) } else { edge })
     })
 }
 

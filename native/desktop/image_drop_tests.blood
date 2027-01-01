@@ -1,0 +1,165 @@
+namespace desktop
+
+priv fn drop_packet(paths: Vec<str>) -> str { std.json.encode(paths) }
+
+priv fn hover_image_drop(mut s: State) {
+    s.image_drop = ImageDrop { owner: draft_key(s.book), epoch: s.media_preview.work.epoch, hovering: true }
+}
+
+test "a dropped local image takes the selected file worker path without submitting or replacing text" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, ui.WindowHost } {
+        std.test.with_temp_dir("am-drop") { tmp =>
+            let home = pixel_instance(tmp)?
+            let path = "$tmp/草 稿 #1.PNG"
+            std.sys.Fs.write(path, image.png_encode(numbered_pixels())?)?
+            let s = chat_demo()
+            act(mut s, .Typed { value: "保留正文" })
+            hover_image_drop(mut s)
+            assert image_drop_hover(s) && drop_capacity(s) == agent.MAX_SEND_IMAGES
+            accept_image_drop(mut s, drop_packet([path.clone()]))
+            assert !image_drop_hover(s) && s.media_preview.work.pending.len() == 1 && !s.file_picker.in_flight
+            assert s.media_preview.work.pending[0] is .Selected { path: file } && file == path
+            let .Some(job) = take_image_job(mut s) else { assert false; return }
+            let win = ui.Window.open(600.0, 520.0, "Drop", .Light, .Headless { scale: .Scale1x })
+            defer win.close()
+            receive_image(mut s, mut win, perform_image_job(home, move job))
+            assert s.note.doc.text() == "保留正文" && s.book.session.is_empty() && s.media_preview.items.len() == 1
+            assert s.conversation.plan.is_none() && s.book.outgoing.is_none() && !s.start
+            assert !std.json.encode(s.book).contains(path) && s.file_picker.last_paths.is_empty()
+        }?
+    }
+}
+
+test "no partial drop for a mixed batch, over-capacity packet, URI, invalid JSON or stale owner" {
+    let s = seeded_chat(agent.Session { id: "a", phase: "done", folder: "/demo" })
+    hover_image_drop(mut s)
+    let path = "/example.png"
+    let packet = drop_packet([path.clone()])
+    for invalid in ["[]", "[", drop_packet(["file:///a.jpg"]), drop_packet(["//host/image.png"]),
+        drop_packet(["https://host/image.png"]), drop_packet(["/example.png", "/example.pdf"]),
+        std.json.encode(Vec.filled<str>(agent.MAX_SEND_IMAGES + 1, path))] {
+        accept_image_drop(mut s, invalid)
+        assert s.media_preview.work.pending.is_empty()
+    }
+    act(mut s, .New)
+    assert s.book.session.is_empty() && !image_drop_hover(s)
+    accept_image_drop(mut s, packet)
+    assert s.media_preview.work.pending.is_empty()
+    navigate(mut s, "a", "/demo")
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(agent.Session { id: "a", phase: "done", folder: "/demo" }) })
+    assert s.image_drop.owner == draft_key(s.book) && !image_drop_owned(s)
+    accept_image_drop(mut s, packet)
+    assert s.media_preview.work.pending.is_empty() && s.book.drafts.is_empty()
+    hover_image_drop(mut s)
+    s.media_preview.items = Vec.filled<agent.ImageAttachment>(agent.MAX_SEND_IMAGES - 1, draft_image_fixture("b"))
+    assert drop_capacity(s) == 1
+    accept_image_drop(mut s, drop_packet(["/first.jpg", "/next.webp"]))
+    assert s.media_preview.work.pending.is_empty()
+}
+
+test "a sheet, picker, active run, plugin, composition or editor overlay suspends image drag acceptance" {
+    for block in ["confirm", "folder", "picker", "model", "menu", "plugin", "ansi", "ime", "dialog", "gallery",
+        "switcher", "logs", "terminal", "shutdown", "intent", "inbox", "readonly", "loading", "switching", "running"] {
+        let s = seeded_chat(agent.Session { id: "active", phase: "done", folder: "/demo" })
+        hover_image_drop(mut s)
+        assert image_drop_hover(s)
+        match block {
+            "confirm" => s.confirm = .Some(ConfirmTarget { kind: "archive" })
+            "folder" => s.picking = true
+            "picker" => { assert begin_file_pick(mut s.file_picker, "multi_file") }
+            "model" => s.model_picker.open = true
+            "menu" => s.context_menu.open = true
+            "plugin" => s.plugin_ui.dialogs.push(PluginDialogRequest {})
+            "ansi" => s.plugin_ui.focused_ansi_key = "plugin"
+            "ime" => s.note.marked = "拼"
+            "dialog" => s.connection = "离线"
+            "switcher" => s.switcher.open = true
+            "logs" => s.bg_terminals.reader.open = true
+            "terminal" => s.plugin_ui.terminal.view_id = "custom:busy"
+            "gallery" => s.media_preview.lightbox_index = .Some(0)
+            "shutdown" => s.safety.closing = true
+            "intent" => s.book.intent = "rename"
+            "inbox" => s.conversation.panel = "queue"
+            "readonly" => s.conversation.view = .Some(agent.Session { id: "active", readonly: true })
+            "loading" => s.conversation.view = .None
+            "switching" => s.conversation.view = .Some(agent.Session { id: "other" })
+            _ => s.conversation.view = .Some(agent.Session { id: "active", phase: "generating", run: "r" })
+        }
+        assert !image_drop_hover(s) && drop_capacity(s) == 0
+        accept_image_drop(mut s, drop_packet(["/never-read.png"]))
+        assert s.media_preview.work.pending.is_empty() && s.conversation.plan.is_none()
+    }
+}
+
+test "image hover preserves composer geometry and releases the accent when cancelled" {
+    provide { ui.WindowHost, ImageDropHost } {
+        for width in [600.0f32, 1120.0f32] {
+            let s = chat_demo()
+            s.book.dark = width > 600.0
+            let win = ui.Window.open(width, 520.0, "Drop", .Light, .Headless { scale: .Scale1x })
+            defer win.close()
+            let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let _ = scene.step_host(s, mut win)
+            let composer = ui.key("root").child("body").child("composer")
+            let prior = box(scene, composer)
+            let button = composer.child("commands").child("attach-image")
+            let before = box(scene, button)
+            let style = glass_composer_style(s, theme_for(s), s.note.focused)
+            hover_image_drop(mut s)
+            scene.invalidate()
+            let _ = scene.step_host(s, mut win)
+            assert box(scene, composer) == prior && box(scene, button) == before
+            let hover = glass_composer_style(s, theme_for(s), s.note.focused)
+            assert hover.border_w > style.border_w && hover.bg != style.bg
+            s.image_drop.hovering = false
+            let restored = glass_composer_style(s, theme_for(s), s.note.focused)
+            assert restored.border_w == style.border_w && restored.bg == style.bg
+            assert s.note.doc.len() == 0 && !s.dirty && s.media_preview.work.pending.is_empty()
+            assert ImageDropHost.poll(win.host_handle(), 0, 12, prior.x, prior.y, prior.w, prior.h,
+                std.bytes.of_str(IMAGE_FILE_TYPES), IMAGE_FILE_TYPES.len()) == 0
+            ImageDropHost.close()
+        }
+    }
+}
+
+test "a selected text-only plugin command never advertises an image destination" {
+    let s = command_state()
+    pick_extension(mut s)
+    hover_image_drop(mut s)
+    assert !may_import_images(s) && drop_capacity(s) == 0 && !image_drop_hover(s)
+    accept_image_drop(mut s, drop_packet(["/test.png"]))
+    assert s.media_preview.work.pending.is_empty() && draft_command(s).is_some()
+}
+
+test "drag feedback in a written message does not move text, model, attachment, or send controls" {
+    for w in [600.0f32, 824.0f32, 1120.0f32] {
+        let s = seeded_chat(agent.Session { id: "s", folder: "/demo", seq: 7, phase: "done" })
+        s.conversation.viewport = w
+        act(mut s, .Typed { value: "保留自己写下的文字" })
+        let scene = ui.Scene.open<Msg>(4096, w, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let composer = ui.key("root").child("body").child("composer")
+        let row = composer.child("commands")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let before = [box(scene, composer.child("note")), box(scene, row.child("attach-image")),
+            box(scene, row.child("model")), box(scene, row.child("policy-pill")), box(scene, row.child(run_control(s, "send", true)))]
+        let cue = row.child("drop-note")
+        assert scene.rect_of(cue).is_none()
+        hover_image_drop(mut s)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert image_drop_hover(s) && scene.rect_of(cue).is_some()
+        assert box(scene, cue).x >= before[3].right() && box(scene, cue).right() <= before[4].x
+        assert box(scene, composer.child("note")) == before[0] && box(scene, row.child("attach-image")) == before[1]
+        assert box(scene, row.child("model")) == before[2] && box(scene, row.child("policy-pill")) == before[3]
+        assert box(scene, row.child(run_control(s, "send", true))) == before[4]
+        s.image_drop.hovering = false
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(cue).is_none() && s.note.doc.text() == "保留自己写下的文字"
+    }
+}

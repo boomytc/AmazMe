@@ -95,7 +95,7 @@ priv fn take_actions(file: str, mut s: State, mut runner: ui.app.Runner<ui.app.M
         let paths = ui.desktop.open_files(ui.desktop.OpenFileOptions {
             title: .Some("选择图片附件"), prompt: .Some("附带"), can_choose_files: true, can_choose_directories: false
             directory: if s.book.folder.is_empty() { .None } else { .Some(s.book.folder.clone()) }
-            allows_multiple: true, allowed_extensions: ["png", "jpg", "jpeg", "gif", "webp"]
+            allows_multiple: true, allowed_extensions: std.text.split(IMAGE_FILE_TYPES, ",")
         }) catch { ui.desktop.Error.Unsupported | ui.desktop.Error.Failed { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.InvalidUrl { .. } => { s.notice = "无法打开图片选择器。"; .None } }
         finish_file_pick(mut s.file_picker, paths)
         if !s.file_picker.cancelled {
@@ -372,9 +372,10 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
     signals: std.sync.Channel<WatchSignal>, writes: std.sync.Channel<KeyWrite>, saved: std.sync.Channel<KeyOutcome>,
     voice_cmds: std.sync.Channel<VoiceCmd>, voice_events: std.sync.Channel<VoiceEvent>,
     images: std.sync.Channel<ImageJob>, pixels: std.sync.Channel<ImageResult>) -> u8
-    needs { DisplayHost, IconHost, ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs, std.sys.ProcSys, std.sys.Clock } {
+    needs { DisplayHost, IconHost, ImageDropHost, ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs, std.sys.ProcSys, std.sys.Clock } {
     let runner = ui.app.Runner.open<ui.app.Main, Msg>()
     defer runner.close()
+    defer ImageDropHost.close()
     runner.set_quit_policy(.Ask)
     let icon_output = IconOutput {}
     let shown = false
@@ -393,6 +394,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
             tick = false
             if apply_display_options(mut s, DisplayHost.flags()) { runner.invalidate_all() }
         }
+        image_drop_pump(mut s, mut runner)
         if icon_pump(mut s, mut icon_output, mut runner) { runner.invalidate_all() }
         refresh_hint(mut s.hint, mut runner)
         shown = true
@@ -500,7 +502,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
 }
 
 priv fn live(mut s: State, file: str) -> u8
-    needs { DisplayHost, IconHost, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+    needs { DisplayHost, IconHost, ImageDropHost, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     let requests = std.sync.Channel.new<Query>(1)
     let responses = std.sync.Channel.new<Response>(1)
     let stop_watch = std.sync.Channel.new<bool>(1)
@@ -593,7 +595,7 @@ priv fn snapshot(mut s: State, file: str) -> u8
 }
 
 priv fn launch(opts: Options, file: str, root: str) -> u8
-    needs { DisplayHost, IconHost, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Stdio, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+    needs { DisplayHost, IconHost, ImageDropHost, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Stdio, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     let .Some(book) = load_book(file) else { std.sys.Stdio.eprintln("无法读取工作台草稿，已保留原文件。"); return 2 }
     let s = loaded_state(move book, opts)
     s.voice.asr_available = voice_binary().is_some()
@@ -626,7 +628,7 @@ priv fn launch(opts: Options, file: str, root: str) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { DisplayHost, IconHost, std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.ProcSys, std.sys.SystemFs, std.sys.Clock.Live,
+    provide { DisplayHost, IconHost, ImageDropHost, std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.ProcSys, std.sys.SystemFs, std.sys.Clock.Live,
         std.sys.Unix.Live, std.os.Libc, std.sys.Net.Live, std.sys.Random.Live, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         let .Some(opts) = options(std.os.args().view_of()) else {
             std.sys.Stdio.eprintln("用法：desktop [--check] [--folder 目录绝对路径 | --session 会话号] [--snap 文件] [--dark] [--width 宽] [--height 高]")

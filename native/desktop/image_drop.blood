@@ -1,0 +1,74 @@
+namespace desktop
+
+priv const IMAGE_DROP_HINT: str = "松开以附带图片"
+priv const IMAGE_FILE_TYPES: str = "png,jpg,jpeg,gif,webp"
+
+priv extern service ImageDropHost {
+    fn poll(host: u64, reset: u64, capacity: u64, x: f32, y: f32, w: f32, h: f32,
+        @ptr types: [u8], length: u64) -> u64 = "amazme_drop_poll"
+    fn take(host: u64, @ptr mut bytes: [u8], length: u64) -> u64 = "amazme_drop_take"
+    fn close() = "amazme_drop_close"
+}
+
+// Transient ownership of a drag, including a visit back to the same draft.
+priv struct ImageDrop {
+    owner: str = ""
+    epoch: u64 = 0
+    hovering: bool = false
+}
+
+priv fn drop_capacity(s: State) -> u64 {
+    if s.switcher.open || s.bg_terminals.reader.open || showing_plugin_terminal(s) ||
+        !may_import_images(s) || !show_composer_insert(s) || blocked(s) || importing_images(s.media_preview) ||
+        s.picking || s.media_preview.picking_image || s.file_picker.in_flight || !s.pending_project.is_empty() ||
+        s.creation.is_some() || s.confirm.is_some() || connection_alert(s) || has_plugin_dialog(s) ||
+        !s.plugin_ui.focused_ansi_key.is_empty() || s.context_menu.open || has_open_popover(s) ||
+        completing(s) || showing_inbox(s) || (!s.book.session.is_empty() && s.conversation.view.is_none()) ||
+        (s.conversation.view is .Some(c) && c.id != s.book.session) { return 0 }
+    agent.MAX_SEND_IMAGES.saturating_sub(s.media_preview.items.len())
+}
+
+priv fn image_drop_owned(s: State) -> bool {
+    s.image_drop.epoch == s.media_preview.work.epoch && s.image_drop.owner == draft_key(s.book)
+}
+
+priv fn image_drop_hover(s: State) -> bool {
+    s.image_drop.hovering && drop_capacity(s) > 0 && image_drop_owned(s)
+}
+
+priv fn accept_image_drop(mut s: State, packet: str) {
+    let slots = drop_capacity(s)
+    if slots == 0 || !image_drop_owned(s) { return }
+    let .Some(paths) = decode_opt<Vec<str>>(packet) else { return }
+    if paths.is_empty() || paths.len() > slots { return }
+    let allowed = std.text.split(IMAGE_FILE_TYPES, ",")
+    for path in paths {
+        if !path.starts_with("/") || path.starts_with("//") || path.contains("\0") ||
+            !allowed.contains(std.text.ascii_lower_str(std.path.extension(path) ?? "")) { return }
+    }
+    queue_image_files(mut s, move paths)
+}
+
+priv fn image_drop_pump(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>) needs { ImageDropHost } {
+    let host = runner.window_handle(ui.app.MAIN)
+    let rect = ui.Rect.zero()
+    if runner.find_slot(ui.app.MAIN) is .Some(i) && runner.take_slot(i) is .Some(win) {
+        defer runner.restore_slot(i, move win)
+        rect = win.session.scene.rect_of(ui.key("root").child("body").child("composer")) ?? ui.Rect.zero()
+    }
+    let slots = if rect.w > 0.0 && rect.h > 0.0 { drop_capacity(s) } else { 0u64 }
+    let owner = if slots == 0 { "" } else { draft_key(s.book) }
+    let epoch = s.media_preview.work.epoch
+    let reset = s.image_drop.owner != owner || s.image_drop.epoch != epoch
+    let size = ImageDropHost.poll(host, if reset { 1 } else { 0 }, slots, rect.x, rect.y, rect.w, rect.h,
+        std.bytes.of_str(IMAGE_FILE_TYPES), IMAGE_FILE_TYPES.len())
+    let hovering = size == 1 && slots > 0 && !reset
+    let changed = hovering != s.image_drop.hovering
+    s.image_drop = ImageDrop { owner: move owner, epoch, hovering }
+    if size > 1 && size <= 65_536 && slots > 0 && !reset {
+        let bytes = Vec.filled<u8>(size, 0)
+        let dst = bytes.view_of_mut()
+        if ImageDropHost.take(host, mut dst, size) == size { accept_image_drop(mut s, bytes.to_str() ?? "") }
+    }
+    if changed || size > 1 { runner.invalidate_all() }
+}

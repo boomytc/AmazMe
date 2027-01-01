@@ -115,6 +115,7 @@ priv struct State {
     model_picker: ModelPickerState = ModelPickerState {}
     context_monitor: ContextMonitorState = ContextMonitorState {}
     media_preview: MediaPreviewState = MediaPreviewState {}
+    image_drop: ImageDrop = ImageDrop {}
     dismissed_question: Option<QuestionTarget> = .None
     file_picker: FilePickerState = FilePickerState {}
     rewind: RewindTimelineState = RewindTimelineState {}
