@@ -30,7 +30,9 @@ pub fn prepare_delivery(mut store: Store, req: agent.Request) -> Option<agent.Re
     needs { std.sys.Fs } fails { bsqlite.Error } {
     if !delivery_shape(req) { return .Some(refusal("invalid")) }
     if replay(mut store.db, req)? is .Some(prior) { return .Some(move prior) }
-    delivery_error(req, load(mut store.db, req.session)?.view)
+    let v = load(mut store.db, req.session)?.view
+    if delivery_error(req, v) is .Some(error) { return .Some(move error) }
+    model_submission_error(mut store.db, req.op, v.provider)?
 }
 
 // submit repeats the identity check inside the write transaction. Preserve

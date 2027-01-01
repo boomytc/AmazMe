@@ -1258,10 +1258,22 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Env, std.sys.Clock, std.sys.F
         ensure_enabled_service_plugins(mut a)?
         let referenced = has_references(w)
         if referenced { ensure_session_plugins(mut a, w.session, w.folder)? }
-        let (reg, _) = build_provider_registry(mut a)?
+        // Never fall back to an enabled default if settings cannot be read.
+        let raw = agentdb.load_prefs_json(mut a.db)?
+        let prefs = std.json.decode<providers.ModelPrefs>(raw) catch {
+            std.json.Bad { .. } => {
+                let _ = agentdb.complete(mut a.db, w, local_failure(providers.INVALID_PREFS), wall())?
+                return
+            }
+        }
+        let (reg, _) = registry_with_prefs(a, move prefs)
         let fallback_prov = default_provider_from_prefs(reg.prefs)
         let prov = providers.canonical_provider_id(if w.provider.is_empty() { fallback_prov } else { w.provider.clone() })
         let (contract, spec, allow_custom_https) = model_spec_from_registry(reg, prov, w.model)
+        if !contract.model_filter.enabled || !providers.provider_enabled(reg.prefs, prov) {
+            let _ = agentdb.complete(mut a.db, w, local_failure(providers.PROVIDER_DISABLED), wall())?
+            return
+        }
         let with_images = has_local_images(w)
         if referenced {
             let reason = reference_route_error(a, w.session, contract, spec)

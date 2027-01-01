@@ -340,6 +340,11 @@ def scenario(lab, server):
     live = until(progress, "streamed prefix before provider completion")
     assert live["view"]["title"] == ack["view"]["title"]
     assert live["view"]["preview"] == PREFIX and live["view"]["steps"] == DONE
+    # Toggle from another client while a response is in flight. Do not
+    # cancel a transmitted request or issue a new one on this provider.
+    prior = lab.ask("agent", flow=dict(op="prefs"))["flow"]["content"]
+    off = dict(json.loads(prior), providers=[dict(id="deepseek", enabled=False)])
+    assert lab.ask("agent", flow=dict(op="set_prefs", id="off", text=json.dumps(off)))["flow"]["status"] == "ok"
     server.release.set()
     assert len(server.records) == 3
     for request in server.records:
@@ -380,6 +385,10 @@ def scenario(lab, server):
     lab.start()
     assert lab.agent(*cmd) == ack
     assert lab.agent("show", "s") == final and len(server.records) == 3
+    denied = lab.ask("agent", flow=dict(op="send", session="s", id="held", text="保留草稿"))["flow"]
+    assert denied["status"] == "denied" and "停用" in denied["message"]
+    assert lab.agent("show", "s") == final and len(server.records) == 3
+    assert lab.ask("agent", flow=dict(op="set_prefs", id="restore", text=prior))["flow"]["status"] == "ok"
 
     # Multi-protocol tool-calling loops over real loopback TLS (OpenAI Responses, Anthropic Messages, Google Gemini)!
     for sid, prov, model_id, proto_key, expected_prefix in [

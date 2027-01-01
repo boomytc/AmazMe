@@ -63,6 +63,21 @@ priv fn local_titles_enabled(mut db: bsqlite.Database) -> bool
     title.title_model != "off"
 }
 
+// Check the current selection again on commit. A second window or a
+// callback can change preferences between preflight and acceptance.
+priv fn model_submission_error(mut db: bsqlite.Database, op: str, provider: str)
+    -> Option<agent.Reply> needs { std.sys.Fs } fails { bsqlite.Error } {
+    if op != "send" && op != "followup" && op != "retry" && op != "auto_compact" { return .None }
+    let record = get_prefs(mut db, agent.Request {})?
+    let prefs = std.json.decode<providers.ModelPrefs>(record.content) catch {
+        std.json.Bad { .. } => return .Some(agent.Reply { status: "denied", message: providers.INVALID_PREFS })
+    }
+    if !providers.provider_enabled(prefs, provider) {
+        return .Some(agent.Reply { status: "denied", message: providers.PROVIDER_DISABLED })
+    }
+    .None
+}
+
 pub fn load_prefs_json(mut store: Store, key: str = "model_prefs")
     -> str needs { std.sys.Fs } fails { bsqlite.Error } {
     let rows = store.db.query_params("SELECT value FROM provider_prefs WHERE key=?", [text(key)])?

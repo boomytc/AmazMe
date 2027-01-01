@@ -724,6 +724,9 @@ priv fn find_provider_config(providers: [ProviderConfig], id: str) -> Option<Pro
     .None
 }
 
+pub const PROVIDER_DISABLED: str = "当前模型供应商已停用，请重新启用或切换模型。"
+pub const INVALID_PREFS: str = "无法读取模型设置，请检查后重试。"
+
 pub fn provider_enabled(prefs: ModelPrefs, id: str) -> bool {
     for cfg in prefs.providers {
         if same_provider(cfg.id, id) { return cfg.enabled }

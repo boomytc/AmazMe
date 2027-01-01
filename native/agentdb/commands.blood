@@ -154,6 +154,7 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
         if !reason.is_empty() { return agent.Reply { status: "invalid", message: reason.clone() } }
     }
     if decision != "ok" { return refusal(decision) }
+    if model_submission_error(mut db, req.op, state.view.provider)? is .Some(error) { return move error }
     // A side-pane transform is ordinary plugin text, never a file expansion.
     if expansion.is_some() && req.side_chat.is_none() {
         for message in mut out { if message.role == "user" { message.reference_hidden = .Some(true) } }

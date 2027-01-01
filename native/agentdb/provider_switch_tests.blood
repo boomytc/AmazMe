@@ -1,0 +1,66 @@
+namespace agentdb
+
+test "disabled providers refuse uncommitted messages, preserve old receipts and never select another provider" {
+    provide { std.sys.MemFs } {
+        let d = open("/disabled.db")?
+        defer close(move d)
+        let init = agent.Request {
+            op: "create", id: "setup", session: "work", folder: "/demo"
+            initial_model: .Some(agent.ModelSelection { provider: "google", model: "fixture" })
+        }
+        assert request(mut d, init, 1, "root")?.status == "ok"
+        let send = agent.Request { op: "send", session: "work", text: "原始消息", id: "ask" }
+        let disabled = providers.ModelPrefs { providers: [providers.ProviderConfig { id: "gemini", enabled: false }] }
+        assert save_prefs_json(mut d, "model_prefs", std.json.encode(disabled), 2)?
+        let before = show_one(mut d, "work")?
+        let rejected = request(mut d, send, 3, "", .None, "不要命名")?
+        assert rejected.status == "denied" && rejected.message.contains("供应商") && rejected.message.contains("停用")
+        assert show_one(mut d, "work")? == before && receipt(mut d, send)?.is_none() && claim(mut d, 4)?.is_none()
+        assert save_prefs_json(mut d, "model_prefs", "{}", 5)?
+        let ack = request(mut d, send, 6, "", .None, "手记")?
+        assert ack.status == "ok" && ack.view is .Some(v) && v.provider == "google" && v.title == "手记"
+        let first = take_at(mut d, 7)?
+        assert first.provider == "google" && first.model == "fixture"
+        assert save_prefs_json(mut d, "model_prefs", std.json.encode(disabled), 8)?
+        assert request(mut d, send, 9)? == ack
+        let follow = agent.Request { op: "followup", session: "work", id: "queued", expected: "ask", text: "再问" }
+        assert request(mut d, follow, 10)?.status == "denied" && receipt(mut d, follow)?.is_none()
+        assert complete(mut d, first, agent.Result { failed: true, detail: "离线测试", usage_known: true }, 11)?
+        let retry = agent.Request { op: "retry", id: "again", session: "work", expected: "ask" }
+        assert request(mut d, retry, 12)?.status == "denied"
+        assert request(mut d, agent.Request { op: "auto_compact", id: "short", session: "work" }, 13)?.status == "denied"
+        assert claim(mut d, 14)?.is_none() && show_one(mut d, "work")?.provider == "google"
+        assert request(mut d, agent.Request { op: "set_model", id: "other", session: "work", model: "ollama:local" }, 15)?.status == "ok"
+        assert request(mut d, retry, 16)?.status == "ok" && take_at(mut d, 17)?.provider == "ollama"
+    }
+}
+
+test "a provider disabled during input hooks blocks commit but not goal updates, stop or prior receipts" {
+    provide { std.sys.MemFs } {
+        let d = open("/during-hook.db")?
+        defer close(move d)
+        let create = agent.Request { op: "create", id: "open", session: "same", folder: "/demo" }
+        assert request(mut d, create, 1, "1:123", .None, "", BIRTH_A)?.status == "ok"
+        let send = delivery_fixture("send", BIRTH_A)
+        let before = show_one(mut d, "same")?
+        assert prepare_delivery(mut d, send)?.is_none()
+        let prefs = providers.ModelPrefs { providers: [providers.ProviderConfig { id: before.provider.clone(), enabled: false }] }
+        let off = std.json.encode(prefs)
+        for raw in [off.clone(), "{"] {
+            assert save_prefs_json(mut d, "model_prefs", raw, 2)?
+            assert prepare_delivery(mut d, send)? is .Some(error) && error.status == "denied"
+            assert commit_delivery(mut d, send, 3, .None, "未接受", .Some("改写"))?.status == "denied"
+            assert show_one(mut d, "same")? == before && receipt(mut d, send)?.is_none()
+        }
+        let goal = delivery_fixture("goal", BIRTH_A)
+        assert prepare_delivery(mut d, goal)?.is_none() && commit_delivery(mut d, goal, 4)?.status == "ok"
+        assert save_prefs_json(mut d, "model_prefs", "{}", 5)?
+        let ack = commit_delivery(mut d, send, 6)?
+        assert ack.status == "ok"
+        assert save_prefs_json(mut d, "model_prefs", off, 7)?
+        assert prepare_delivery(mut d, send)? == .Some(ack.clone()) && commit_delivery(mut d, send, 8)? == ack
+        let stop = agent.Request { op: "stop", session: "same", expected: send.id.clone(), id: "stop" }
+        assert request(mut d, stop, 9)?.status == "ok"
+        assert claim(mut d, 10)?.is_none()
+    }
+}

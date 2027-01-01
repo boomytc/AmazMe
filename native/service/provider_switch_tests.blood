@@ -1,0 +1,34 @@
+namespace service
+
+test "disabling an already queued provider prevents dispatch and retains the selected model" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc } {
+        std.test.with_temp_dir("am-no-dispatch") { tmp =>
+            let home = "$tmp/private"
+            std.os.mkdir(home, 0o700)?
+            let a = Assistant {
+                home: home.clone(), bin: home.clone(), db: agentdb.open("$home/test.db")?
+                plugins: new_plugin_manager(home), steps: Vec.new<Attempt>()
+            }
+            defer close_assistant(move a)
+            let create = agent.Request {
+                op: "create", id: "open", session: "s", expected: agent.CHAT_ONLY
+                initial_model: .Some(agent.ModelSelection { provider: "ollama", model: "local" })
+            }
+            assert agentdb.request(mut a.db, create, wall(), agent.CHAT_ONLY)?.status == "ok"
+            let send = agent.Request { op: "send", id: "first", session: "s", text: "本机示例" }
+            let ack = agentdb.request(mut a.db, send, wall())?
+            assert ack.status == "ok"
+            let prefs = providers.ModelPrefs { providers: [providers.ProviderConfig { id: "ollama", enabled: false }] }
+            assert agentdb.save_prefs_json(mut a.db, "model_prefs", std.json.encode(prefs), wall())?
+            // There is no model worker in this fixture. A spawn failure or
+            // a credential error must not mask a disabled provider.
+            dispatch(mut a)?
+            assert a.steps.is_empty() && agentdb.request(mut a.db, send, wall())? == ack
+            let shown = agentdb.request(mut a.db, agent.Request { op: "show", session: "s" }, wall())?
+            let .Some(view) = shown.view else { assert false; return }
+            assert view.phase == "failed" && view.detail.contains("供应商") && view.detail.contains("停用")
+            assert view.provider == "ollama" && view.model == "local" && view.input == 0 && view.output == 0
+            assert agentdb.claim(mut a.db, wall())?.is_none()
+        }?
+    }
+}

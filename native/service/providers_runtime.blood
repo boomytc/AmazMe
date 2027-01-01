@@ -224,8 +224,13 @@ priv fn load_model_prefs(mut a: Assistant) -> providers.ModelPrefs
 priv fn build_provider_registry(mut a: Assistant) -> (providers.ProviderRegistry, Vec<str>)
     needs { std.sys.Fs } fails { bsqlite.Error }
 {
-    let (mj_cfg, _, _, mj_errs) = load_models_json_file(a.home)
     let prefs = load_model_prefs(mut a)?
+    registry_with_prefs(a, move prefs)
+}
+
+priv fn registry_with_prefs(a: Assistant, move prefs: providers.ModelPrefs) -> (providers.ProviderRegistry, Vec<str>)
+    needs { std.sys.Fs } {
+    let (mj_cfg, _, _, mj_errs) = load_models_json_file(a.home)
     let ext_entries = a.plugins.service_providers.clone()
     let reg = providers.ProviderRegistry {
         extension_providers: move ext_entries
