@@ -403,8 +403,7 @@ priv fn close_composer_popovers(mut s: State) {
     s.context_monitor.quota.visible = false
     s.controls.policy_open = false
     s.controls.running_tasks_open = false
-    s.rewind.open = false
-    s.rewind.selected_turn = 0
+    close_rewind(mut s)
     s.child_preview = ChildPreview {}
     s.bg_terminals.selected = ""
     s.swarm_panel.lookup = .None
@@ -720,7 +719,6 @@ priv fn reset_controls_for_session(mut s: State) {
     close_composer_popovers(mut s)
     resolve_draft_model(mut s)
     clear_usage_detail(mut s.context_monitor, active_model_spec(s.model_picker).context_window)
-    s.rewind = RewindTimelineState {}
     if s.confirm is .Some(target) && (target.kind == "rewind" || target.kind == "swarm_cancel") { s.confirm = .None }
     if s.bg_terminals.reader.open { discard_log_read(mut s) }
     s.bg_terminals = BgTerminalPanel {}
@@ -773,8 +771,10 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
     if req.op == "bg_jobs" && reply.status != "ok" && s.bg_terminals.reader.open {
         s.bg_terminals.reader.error = "未能刷新任务列表"
     }
-    if req.op == "checkpoints" && (!s.rewind.open || req.at != s.rewind.selected_turn ||
-        req.call != s.rewind.run || req.branch != s.book.branch) { return }
+    if req.op == "checkpoints" {
+        if !current_checkpoints(s, req) { return }
+        s.rewind.pending = ""
+    }
     if reply.status != "ok" {
         if req.op == "checkpoints" {
             s.rewind.error = "无法读取检查点，请刷新后重试。"

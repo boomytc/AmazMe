@@ -3,6 +3,7 @@ namespace desktop
 priv struct RewindTimelineState {
     open: bool = false
     run: str = ""
+    pending: str = ""
     checkpoints: Vec<agent.Checkpoint> = []
     selected_turn: u64 = 0
     error: str = ""
@@ -16,14 +17,31 @@ priv fn checkpoint_index(rw: RewindTimelineState, turn: u64) -> Option<u64> {
     .None
 }
 
+priv fn close_rewind(mut s: State) {
+    if !s.rewind.pending.is_empty() {
+        let id = s.rewind.pending.clone()
+        s.controls.pending_rpc.retain(|q: agent.Request| -> bool { q.op != "checkpoints" || q.id != id })
+    }
+    s.rewind = RewindTimelineState {}
+}
+
+priv fn current_checkpoints(s: State, req: agent.Request) -> bool {
+    s.rewind.open && !s.rewind.pending.is_empty() && req.id == s.rewind.pending &&
+        req.at == s.rewind.selected_turn && req.call == s.rewind.run &&
+        req.session == s.book.session && req.branch == s.book.branch
+}
+
 priv fn refresh_checkpoints(mut s: State) {
-    if !s.rewind.open || s.rewind.selected_turn == 0 || s.book.session.is_empty() { return }
+    if !s.rewind.open || s.rewind.selected_turn == 0 || s.book.session.is_empty() || !s.rewind.pending.is_empty() { return }
     s.rewind.error = ""
-    if s.controls.pending_rpc.len() >= 16 {
+    if s.controls.pending_rpc.len() >= CONTROL_QUEUE_LIMIT {
         s.rewind.error = "正在处理其他请求，请稍后刷新。"
         return
     }
-    enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", session: s.book.session.clone(), at: s.rewind.selected_turn,
+    // Two visits to the same run may see different previews.
+    let id = next_control_id(mut s, "preview")
+    s.rewind.pending = id.clone()
+    enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", id, session: s.book.session.clone(), at: s.rewind.selected_turn,
         call: s.rewind.run.clone(), branch: s.book.branch.clone() })
 }
 
@@ -37,7 +55,6 @@ priv fn open_rewind(mut s: State, turn: u64) {
         s.rewind.open = true
         s.rewind.run = run
         s.rewind.selected_turn = turn
-        s.rewind.checkpoints.clear()
         refresh_checkpoints(mut s)
         return
     }
@@ -45,13 +62,14 @@ priv fn open_rewind(mut s: State, turn: u64) {
 
 priv fn restore_blocker(s: State, cp: agent.Checkpoint) -> str {
     if control_request_pending(s, "rewind", "") { return "正在恢复文件…" }
-    if control_request_pending(s, "checkpoints", "") { return "正在刷新检查点…" }
+    if !s.rewind.pending.is_empty() { return "正在刷新检查点…" }
     if !s.rewind.error.is_empty() { return s.rewind.error.clone() }
     let .Some(c) = s.conversation.view else { return "请先打开会话" }
     if !s.online || s.conversation.stale || s.book.session != c.id || cp.sid != c.id ||
         c.folder != s.book.folder || c.branch != s.book.branch { return "请刷新会话后重试" }
     if c.archived || c.readonly { return "当前会话仅可预览" }
     if agent.active(c) || c.phase == "unknown" { return "请等待当前任务结束" }
+    if cp.run != s.rewind.run { return "运行记录已变化，请重新打开。" }
     if cp.branch != c.branch { return "请先切换到分支 ${visible_name(cp.branch)}" }
     if blocked(s) || composing(s.note) || s.controls.pending_rpc.len() >= 16 { return "请等待当前操作完成" }
     let check = agent.validate_code_restore(cp, cp.previewed_at)
@@ -160,7 +178,7 @@ priv fn rewind_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let rw = s.rewind
     let card_w = RIGHT_SIDEBAR_WIDTH
     let selected = checkpoint_index(rw, rw.selected_turn)
-    let pending = control_request_pending(s, "checkpoints", "")
+    let pending = !rw.pending.is_empty()
     v.col("rewind-panel", ui.Box {
         w: .Fixed { pt: card_w }, h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0)
         style: v.style(task_detail_style(s, t, v.width()))

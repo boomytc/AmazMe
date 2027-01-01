@@ -45,6 +45,13 @@ priv fn pointer(dir: std.os.DirFd, name: str, text: str) -> str needs { std.os.L
     identity(before)
 }
 
+priv fn matches_git_blob(data: std.bytes.Bytes, object: str) -> bool {
+    let hash = std.crypto.Sha1.new()
+    hash.update("blob ${data.len()}\0")
+    hash.update(data.view_of())
+    std.enc.hex_str(hash.finish()) == object
+}
+
 // Ensure raw working bytes actually match every Git blob. Status alone may
 // suppress changes on the basis of timestamps, index flags or clean filters.
 priv fn exact_tree(path: str, id: str, items: [Tracked]) needs { std.os.Libc } fails { std.os.Errno } {
@@ -63,10 +70,7 @@ priv fn exact_tree(path: str, id: str, items: [Tracked]) needs { std.os.Libc } f
             base = move next
         }
         let data = verified_bytes(base, leaf, item.size, item.mode)?
-        let hash = std.crypto.Sha1.new()
-        hash.update("blob ${item.size}\0")
-        hash.update(data.view_of())
-        if std.enc.hex_str(hash.finish()) != item.object { fail unsafe_tree() }
+        if !matches_git_blob(data, item.object) { fail unsafe_tree() }
     }
 }
 

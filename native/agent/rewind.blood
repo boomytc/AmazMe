@@ -60,6 +60,13 @@ pub fn rewind_request(cp: Checkpoint, id: str = "") -> Request {
     }
 }
 
+// A newly visible file can predate the turn. The private index cannot
+// distinguish it from a new file once the ignore rules have changed.
+pub fn rewind_ignore_file(path: str) -> bool {
+    let name = std.text.lower(path)
+    name == ".gitignore" || name.ends_with("/.gitignore")
+}
+
 /// Validate safety invariants before applying a per-turn workspace undo or code rewind:
 /// - preview not expired (2 min TTL)
 /// - file count <= 300
@@ -78,6 +85,9 @@ pub fn validate_code_restore(cp: Checkpoint, now_ms: u64) -> RewindValidation {
         return RewindValidation { ok: false, reason: "受影响文件数超过 300 个安全上限，已拒绝自动还原。" }
     }
     for f in cp.files {
+        if rewind_ignore_file(f.path) {
+            return RewindValidation { ok: false, reason: "本轮更改了 .gitignore，仅可预览。" }
+        }
         if f.external_modified {
             return RewindValidation { ok: false, reason: "文件 ${f.path} 存在外部修改冲突，已保留现场并拒绝覆盖。" }
         }

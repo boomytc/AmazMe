@@ -242,6 +242,7 @@ test "only the message action loads its file preview, without moving dialogue or
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(rp.child("preview:2").child("diff")).is_some()
     let restore = rp.child("actions").child("restore")
+    let reviewed = s.rewind.checkpoints[0].clone()
     click(mut scene, mut s, restore)
     assert s.confirm is .Some(t) && t.kind == "rewind" && !t.detail.contains("移除") && next_control_rpc(s).is_none()
     scene.invalidate()
@@ -260,7 +261,8 @@ test "only the message action loads its file preview, without moving dialogue or
     assert s.controls.pending_rpc.len() == 1 && s.confirm.is_none() && !s.rewind.open
     let r2 = drain_rpc(mut s)
     assert r2.len() == 1 && r2[0].op == "rewind" && s.conversation.stamps[3].checkpoint == 0
-    assert r2[0] == agent.rewind_request(s.rewind.checkpoints[0], r2[0].id) && !r2[0].id.is_empty()
+    assert s.rewind.checkpoints.is_empty()
+    assert r2[0] == agent.rewind_request(reviewed, r2[0].id) && !r2[0].id.is_empty()
     assert s.feedback is .Some(flash) && flash.action == .FilesRestored
 }
 

@@ -1,0 +1,53 @@
+namespace service
+
+test "a run keeps the first Git tree through several commands, including a return to the baseline" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc } {
+        std.test.with_temp_dir("am-run-tree") { base =>
+            let repo = "$base/work"
+            std.os.mkdir(repo, 0o700)?
+            let git = std.sys.command("/usr/bin/git")
+            git.cwd = repo.clone()
+            git.env = .Some(["HOME=/var/empty", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"])
+            git.args = ["init", "-q"]
+            assert std.sys.Process.run_status(git)?.status is .Code { code: 0 }
+            let a = Assistant {
+                db: agentdb.open("$base/session.db")?, plugins: new_plugin_manager(base)
+                home: base.clone(), bin: "", steps: Vec.new<Attempt>()
+            }
+            defer close_assistant(move a)
+            let setup = agent.Request { op: "create", id: "open", session: "s", folder: repo.clone() }
+            assert agentdb.request(mut a.db, setup, 1, "root")?.status == "ok"
+            let w = agent.Work { kind: "tool", session: "s", branch: "main", run: "one", folder: repo.clone(),
+                attempt: 1, turn: 1, call: .Some(agent.Call { id: "write1", name: "write", arguments: "{}" }) }
+            let path = "$repo/work.txt"
+            std.sys.write_text(path, "start\n")?
+            let first = capture_before_tree(mut a, w)?
+            assert !first.is_empty()
+            std.sys.write_text(path, "during\n")?
+            record_after_tree_checkpoint(mut a, w, first, 10)?
+            let list = agent.Request { op: "checkpoints", session: "s" }
+            let preview = agentdb.request(mut a.db, list, 11)?
+            let checkpoints = std.json.decode<Vec<agent.Checkpoint>>(preview.content)?
+            assert checkpoints.len() == 1 && checkpoints[0].start_tree == first && checkpoints[0].end_tree != first
+            w.turn = 2
+            w.attempt = 2
+            let second = capture_before_tree(mut a, w)?
+            git.args = ["rev-parse", "--verify", "refs/amazme-rewind/s/1-pre"]
+            assert std.sys.Process.run_status(git)?.stdout.trim() == first
+            std.sys.write_text(path, "start\n")?
+            record_after_tree_checkpoint(mut a, w, second, 20)?
+            assert agentdb.request(mut a.db, list, 21)?.content == "[]"
+            w.turn = 3
+            w.attempt = 3
+            let third = capture_before_tree(mut a, w)?
+            std.sys.write_text(path, "final\n")?
+            record_after_tree_checkpoint(mut a, w, third, 30)?
+            let final = agentdb.request(mut a.db, list, 31)?
+            let updated = std.json.decode<Vec<agent.Checkpoint>>(final.content)?
+            assert updated.len() == 1 && updated[0].turn == 1 && updated[0].start_tree == first
+            assert updated[0].diff_preview.contains("+final") && updated[0].diff_preview.contains("-start")
+            assert !updated[0].diff_preview.contains("during") && !std.sys.Fs.exists("$repo/.git/index")?
+            assert std.sys.Process.run_status(git)?.stdout.trim() == first
+        }?
+    }
+}

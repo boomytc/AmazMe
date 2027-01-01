@@ -165,7 +165,7 @@ priv fn stamp_replies(mut db: bsqlite.Database, sid: str, branch: str, messages:
     if messages.is_empty() { return move stamps }
     let restores = db.query_params("""
         SELECT turn, COALESCE(json_extract(summary,'$.run'),'') FROM
-        (SELECT turn,summary FROM checkpoints WHERE sid=? AND branch=? AND backup_tree='' ORDER BY turn DESC LIMIT 64)
+        (SELECT turn,summary FROM checkpoints WHERE sid=? AND branch=? AND backup_tree='' AND start_tree<>end_tree ORDER BY turn DESC LIMIT 64)
         """, [text(sid),text(branch)])?
     for n in 0..restores.len() {
         let run = cell(restores, n, 1)?

@@ -334,6 +334,10 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
         }
     }
     if current.branch != s.book.branch {
+        if s.rewind.open {
+            close_rewind(mut s)
+            if s.confirm is .Some(target) && target.kind == "rewind" { s.confirm = .None }
+        }
         remember_place(mut s)
         s.slash = Slash {}
         if composing(s.note) { s.cancel_ime = true }
@@ -425,6 +429,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         return
     }
     // Only a query belonging to the still-open palette can change connectivity.
+    if req.op == "checkpoints" && !current_checkpoints(s, req) { return }
     let side = req.op == "inspect" && req.expected == "side"
     if side && (revision != s.revision || !side_search_target(s, req) || !(s.side_search.pending is .Some(p) && req == p)) { return }
     let names = !side && req.op == "inspect" && req.call == "find" && req.after != 0

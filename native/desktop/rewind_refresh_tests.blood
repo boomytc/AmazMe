@@ -1,0 +1,73 @@
+namespace desktop
+
+priv fn checkpoint_demo() -> State {
+    let s = grouped_reply(1120.0)
+    s.conversation.stamps[3].checkpoint = 2
+    rebuild_feed(mut s, 1120.0)
+    act(mut s, control(.OpenRewind { turn: 2 }))
+    move s
+}
+
+test "refreshing a run-bound checkpoint makes the previous preview read-only until that exact reply" {
+    let s = checkpoint_demo()
+    let requests = drain_rpc(mut s)
+    assert requests.len() == 1 && requests[0].op == "checkpoints" && requests[0].call == "one"
+    let cp = s.rewind.checkpoints[0].clone()
+    assert current_restore(s, agent.rewind_request(cp))
+    act(mut s, control(.RefreshCheckpoints))
+    let .Some(update) = next_control_rpc(s) else { assert false; return }
+    assert update.call == cp.run && update.at == cp.turn && update.branch == cp.branch
+    assert !current_restore(s, agent.rewind_request(cp))
+    assert restore_blocker(s, cp) == "正在刷新检查点…"
+    act(mut s, control(.ReviewRestore { request: agent.rewind_request(cp) }))
+    assert s.confirm.is_none()
+    act(mut s, control(.RefreshCheckpoints))
+    assert s.controls.pending_rpc.len() == 1
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 640.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let panel = ui.key("root").child("right-pane").child("rewind-panel")
+    assert scene.rect_of(panel.child("preview:2").child("diff")).is_some()
+    assert scene.rect_of(panel.child("actions").child("restore")).is_none()
+    control_rpc_received(mut s, update, agent.Reply { status: "missing" })
+    assert !s.rewind.error.is_empty() && s.rewind.checkpoints.is_empty() && !current_restore(s, agent.rewind_request(cp))
+}
+
+test "a late snapshot cannot replace the new visit to a checkpoint with the same run" {
+    let s = checkpoint_demo()
+    let .Some(first) = next_control_rpc(s) else { assert false; return }
+    act(mut s, control(.ClosePopovers))
+    act(mut s, control(.OpenRewind { turn: 2 }))
+    let .Some(second) = next_control_rpc(s) else { assert false; return }
+    assert first != second && first.at == second.at && first.call == second.call && !second.id.is_empty()
+    assert s.controls.pending_rpc.len() == 1
+    control_rpc_received(mut s, first, agent.Reply { status: "missing" })
+    assert s.rewind.open && s.rewind.error.is_empty() && s.controls.pending_rpc == [second.clone()]
+    let _ = drain_rpc(mut s)
+    assert s.rewind.checkpoints.len() == 1 && current_restore(s, agent.rewind_request(s.rewind.checkpoints[0]))
+    control_rpc_received(mut s, first, agent.Reply { status: "invalid" })
+    assert s.rewind.error.is_empty() && s.rewind.checkpoints.len() == 1
+}
+
+test "changing branches dismisses a restore prompt and an obsolete offline preview cannot interrupt the next branch" {
+    for reviewing in [true, false] {
+        let s = checkpoint_demo()
+        let .Some(req) = next_control_rpc(s) else { assert false; return }
+        let old = s.revision
+        if reviewing {
+            let _ = drain_rpc(mut s)
+            let q = agent.rewind_request(s.rewind.checkpoints[0])
+            act(mut s, control(.ReviewRestore { request: q }))
+            assert s.confirm.is_some()
+        }
+        let .Some(c) = s.conversation.view.clone() else { assert false; return }
+        c.branch = "other"
+        c.seq += 1
+        install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()) })
+        assert !s.rewind.open && s.rewind.checkpoints.is_empty() && s.confirm.is_none() && next_control_rpc(s).is_none()
+        chat_received(mut s, req, old, agent.Reply { status: "offline" }, 1)
+        assert s.online && s.book.branch == "other" && !s.rewind.open
+    }
+}

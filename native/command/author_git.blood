@@ -154,17 +154,21 @@ priv fn tracked(row: str, index: str) -> Tracked fails { Block } {
     Tracked { name: parts[1].clone(), mode: attrs[0].clone(), object: attrs[2].clone(), size }
 }
 
-priv fn filters(c: agent.Checkout, owner: i32, batch: [str])
-    needs { Cwd, std.sys.Clock, std.sys.Process } fails { Block }
-{
-    let data = git(c, owner, batch)?
+priv fn plain_attributes(data: str, count: u64) -> bool {
     let fields = data.split("\0")
-    if fields.len() != (batch.len-9)*15 + 1 { fail .Filter }
+    if fields.len() != count * 15 + 1 || !fields[fields.len()-1].is_empty() { return false }
     for i in 0..(fields.len()-1) {
         if i%3 != 2 || fields[i] == "unspecified" || fields[i] == "unset" { continue }
         if fields[i-1] == "eol" && fields[i] == "lf" { continue }
-        fail .Filter
+        return false
     }
+    true
+}
+
+priv fn filters(c: agent.Checkout, owner: i32, batch: [str])
+    needs { Cwd, std.sys.Clock, std.sys.Process } fails { Block }
+{
+    if !plain_attributes(git(c, owner, batch)?, batch.len-9) { fail .Filter }
 }
 
 priv fn clean(c: agent.Checkout, owner: i32) -> Vec<Tracked>

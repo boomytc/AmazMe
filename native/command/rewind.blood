@@ -55,14 +55,10 @@ priv fn snapshot_rewind_tree(repo: str, tmp_index: str) -> Option<str>
     let add = std.sys.command("/usr/bin/git")
     add.cwd = repo.clone()
     add.env = .Some(env_vars.clone())
-    add.args = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "add", "-A", "--ignore-errors"]
+    add.args = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "add", "-A"]
     let r1 = std.sys.Process.run_status(add) catch { std.sys.IoError { .. } => return .None }
-    if r1.timed_out { return .None }
-    let add_ok = match r1.status {
-        .Code { code: 0 } | .Code { code: 1 } => true
-        _ => false
-    }
-    if !add_ok { return .None }
+    // A partial tree would mistake unreadable files for additions or deletions.
+    if r1.timed_out || !(r1.status is .Code { code: 0 }) { return .None }
 
     let wt = std.sys.command("/usr/bin/git")
     wt.cwd = repo.clone()
@@ -111,61 +107,56 @@ priv fn safe_rel_path(path: str) -> bool {
     true
 }
 
-// Reject changed ownership, hard links and symlinks in the target or any parent.
-// A deletion can only be restored into a path that is still missing.
-priv fn safe_rewind_target(repo: str, f: agent.TurnFileChange) -> bool needs { std.os.Libc } {
-    if !safe_rel_path(f.path) || !agent.project_path(repo, f.path) { return false }
-    let parts = f.path.split("/")
-    let path = repo.clone()
-    for i in 0..parts.len() {
-        path.push("/${parts[i]}")
-        let raw = std.os.lstat(path) catch {
-            std.os.Errno { code } => return code == std.os.ENOENT && f.status == "D"
-        }
-        let st = std.sys.stat_meta(raw)
-        if i + 1 < parts.len() {
-            if !(st.kind is .Dir) { return false }
-        } else if f.status == "D" || !(st.kind is .File) || st.nlink != 1 ||
-            std.os.current_euid() != .Some(std.sys.stat_uid(raw)) { return false }
-    }
-    true
+// Only ordinary file deltas are eligible. Reopen the whole path through
+// directory descriptors when collecting each live snapshot.
+priv fn safe_rewind_target(repo: str, f: agent.TurnFileChange) -> bool {
+    safe_rel_path(f.path) && agent.project_path(repo, f.path) &&
+        (f.status == "A" || f.status == "M" || f.status == "D") &&
+        f.path != ".gitattributes" && !f.path.ends_with("/.gitattributes")
 }
 
 // Checkpoint summaries are for display. Derive the exact affected paths again
 // from the trees before accepting a destructive request, including new files.
-priv fn matches_rewind_files(repo: str, cp: agent.Checkpoint) -> bool needs { std.sys.Process, std.os.Libc } {
+priv fn rewind_files(repo: str, cp: agent.Checkpoint) -> Option<Vec<RewindFile>> needs { std.sys.Process } {
     if !valid_sha1_hex(cp.start_tree) || !valid_sha1_hex(cp.end_tree) ||
-        cp.files.is_empty() || cp.files.len() > agent.REWIND_MAX_FILES { return false }
-    let cmd = std.sys.command("/usr/bin/git")
-    cmd.cwd = repo.clone()
-    cmd.env = .Some(["GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"])
-    cmd.args = ["diff-tree", "-r", "--raw", "-z", "--no-renames", "--no-ext-diff",
-        cp.start_tree.clone(), cp.end_tree.clone(), "--"]
-    let r = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
-    if r.timed_out || !(r.status is .Code { code: 0 }) { return false }
-    let parts = r.stdout.split("\0")
-    if parts.len() != cp.files.len() * 2 + 1 || !parts[parts.len() - 1].is_empty() { return false }
+        cp.files.is_empty() || cp.files.len() > agent.REWIND_MAX_FILES { return .None }
+    let .Some(raw) = rewind_git(repo, ["diff-tree", "-r", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff",
+        cp.start_tree.clone(), cp.end_tree.clone(), "--"]) else { return .None }
+    let parts = raw.split("\0")
+    if parts.len() != cp.files.len() * 2 + 1 || !parts[parts.len() - 1].is_empty() { return .None }
+    let files = Vec.new<RewindFile>()
+    let names = Set.new<str>()
+    let used = 0u64
     for i in 0..cp.files.len() {
         let f = cp.files[i]
         let meta = parts[i * 2].split_whitespace()
+        used += f.path.len() + 1
         if meta.len() != 5 || parts[i * 2 + 1] != f.path || meta[4] != f.status ||
+            !valid_sha1_hex(meta[2]) || !valid_sha1_hex(meta[3]) || used > 60_000 ||
             (meta[0] != ":000000" && meta[0] != ":100644" && meta[0] != ":100755") ||
             (meta[1] != "000000" && meta[1] != "100644" && meta[1] != "100755") ||
-            !safe_rewind_target(repo, f) { return false }
+            !safe_rewind_target(repo, f) || agent.rewind_ignore_file(f.path) ||
+            !names.insert(agent.apfs_key(f.path, true)) { return .None }
+        files.push(RewindFile { path: f.path.clone(), start: meta[2].clone(), end: meta[3].clone(),
+            before: meta[0][1..meta[0].len()].clone(), after: meta[1].clone() })
     }
-    true
+    .Some(move files)
 }
 
 pub struct PreparedRestore {
     repo: str
     checkpoint: agent.Checkpoint
+    guard: RewindGuard
     pub backup: str
 }
 
 pub fn prepare_rewind_backup(repo: str, tmp_index: str, ref_name: str, cp: agent.Checkpoint) -> Option<PreparedRestore>
     needs { std.sys.Process, std.sys.Fs, std.os.Libc }
 {
-    if repo.is_empty() || tmp_index.is_empty() || !matches_rewind_files(repo, cp) { return .None }
+    if repo.is_empty() || tmp_index.is_empty() { return .None }
+    let .Some(files) = rewind_files(repo, cp) else { return .None }
+    if !bounded_rewind_source(repo, cp.start_tree, files.view_of()) { return .None }
+    let .Some(guard) = check_rewind(repo, move files) else { return .None }
     let .Some(tree) = snapshot_rewind_tree(repo, tmp_index) else { return .None }
     let cmd = std.sys.command("/usr/bin/git")
     cmd.cwd = repo.clone()
@@ -176,7 +167,7 @@ pub fn prepare_rewind_backup(repo: str, tmp_index: str, ref_name: str, cp: agent
     cmd.args = move args
     let r = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .None }
     if r.timed_out || !(r.status is .Code { code: 0 }) || !retain_rewind_tree(repo, ref_name, tree) { return .None }
-    .Some(PreparedRestore { repo: repo.clone(), checkpoint: cp.clone(), backup: move tree })
+    .Some(PreparedRestore { repo: repo.clone(), checkpoint: cp.clone(), guard: move guard, backup: move tree })
 }
 
 /// Populate only a disposable index. Git can then remove additions and restore
@@ -192,8 +183,8 @@ pub fn restore_rewind_files(move plan: PreparedRestore, tmp_index: str) -> bool
     let cmd = std.sys.command("/usr/bin/git")
     cmd.cwd = repo.clone()
     cmd.env = .Some(["GIT_INDEX_FILE=$tmp_index", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1",
-        "GIT_CONFIG_GLOBAL=/dev/null", "GIT_LITERAL_PATHSPECS=1"])
-    cmd.args = ["-c", "core.fsmonitor=false", "read-tree", cp.end_tree.clone()]
+        "GIT_CONFIG_GLOBAL=/dev/null", "GIT_LITERAL_PATHSPECS=1", "GIT_NO_REPLACE_OBJECTS=1"])
+    cmd.args = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "read-tree", cp.end_tree.clone()]
     let init = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
     if init.timed_out || !(init.status is .Code { code: 0 }) { return false }
     // Recheck live files against the end tree just before writing. A user may
@@ -203,15 +194,19 @@ pub fn restore_rewind_files(move plan: PreparedRestore, tmp_index: str) -> bool
     cmd.args = move verify
     let fresh = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
     if fresh.timed_out || !(fresh.status is .Code { code: 0 }) { return false }
-    let args: Vec<str> = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "restore",
+    let .Some(current) = check_rewind(repo, plan.guard.files.clone()) else { return false }
+    if current != plan.guard { return false }
+    // Only the child changes its mask. All paths and Git options stay in
+    // separate argv slots. Publish privately, then verify before restoring access.
+    cmd.program = "/bin/sh"
+    let args: Vec<str> = ["-c", "umask 077 && exec /usr/bin/git \"$$@\"", "restore",
+        "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "restore",
         "--worktree", "--no-overlay", "--source=${cp.start_tree}", "--"]
-    for f in cp.files {
-        if !safe_rewind_target(repo, f) { return false }
-        args.push(f.path.clone())
-    }
+    for f in cp.files { args.push(f.path.clone()) }
     cmd.args = move args
     let r = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
-    !r.timed_out && r.status is .Code { code: 0 }
+    if r.timed_out || !(r.status is .Code { code: 0 }) || rewind_head(repo) != .Some(current.head.clone()) { return false }
+    finish_rewind_files(repo, move current) catch { std.os.Errno { .. } => false }
 }
 
 /// Extract per-file change summaries from unified `git diff-tree -p --no-renames` output.

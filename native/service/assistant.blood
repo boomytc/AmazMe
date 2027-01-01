@@ -1374,7 +1374,10 @@ priv fn capture_before_tree(mut a: Assistant, w: agent.Work) -> str
     needs { std.sys.Fs, std.sys.Process } fails { bsqlite.Error }
 {
     if !is_writable_tool(w) { return "" }
-    let (turn_n, _) = agentdb.checkpoint_target(mut a.db, w)?
+    let (turn_n, prior) = agentdb.checkpoint_target(mut a.db, w)?
+    // This reference protects the first tree from Git's garbage collector.
+    // Another write in this run must not repoint it to an intermediate tree.
+    if !prior.is_empty() { return prior }
     let idx_path = "${a.home}/rewind-pre-${w.session}-${w.attempt}"
     let ref_pre = "refs/amazme-rewind/${w.session}/${turn_n}-pre"
     command.capture_rewind_tree(w.folder, idx_path, ref_pre) ?? ""
@@ -1389,16 +1392,17 @@ priv fn record_after_tree_checkpoint(mut a: Assistant, w: agent.Work, before_tre
     let ref_post = "refs/amazme-rewind/${w.session}/${turn_n}"
     if command.capture_rewind_tree(w.folder, idx_post, ref_post) is .Some(end_tree) {
         let start_tree = if prior.is_empty() { before_tree.clone() } else { prior.clone() }
-        if end_tree != start_tree {
-            let diff_raw = command.rewind_tree_diff(w.folder, start_tree, end_tree) ?? ""
-            let files = command.parse_diff_files(diff_raw)
-            let diff_preview = agent.clamp_diff_preview(diff_raw)
-            agentdb.record_auto_checkpoint(mut a.db, agent.Checkpoint {
-                sid: w.session.clone(), turn: turn_n, branch: w.branch.clone(), run: w.run.clone()
-                start_tree, end_tree, ref_name: ref_post, files, diff_preview
-                created: now_ms, previewed_at: now_ms
-            }, now_ms)?
-        }
+        // An inverse edit retires the previous diff. Keep the run's slot
+        // and baseline for later writes without offering a no-op restore.
+        let diff_raw = if end_tree == start_tree { "" }
+            else { command.rewind_tree_diff(w.folder, start_tree, end_tree) ?? "" }
+        let files = command.parse_diff_files(diff_raw)
+        let diff_preview = agent.clamp_diff_preview(diff_raw)
+        agentdb.record_auto_checkpoint(mut a.db, agent.Checkpoint {
+            sid: w.session.clone(), turn: turn_n, branch: w.branch.clone(), run: w.run.clone()
+            start_tree, end_tree, ref_name: ref_post, files, diff_preview
+            created: now_ms, previewed_at: now_ms
+        }, now_ms)?
     }
 }
 

@@ -422,6 +422,8 @@ def scenario(lab, server):
     index_before = subprocess.check_output(["/usr/bin/git", "diff", "--cached"], cwd=lab.folder, env=git_env, text=True)
 
     # 1. workspace_auto auto-approves in-workspace write AND captures zero-pollution Git rewind checkpoint!
+    # Both checkpoint captures require a complete tree.
+    (lab.folder / "unreadable").chmod(0o600)
     server.policy_file = "auto.txt"
     lab.agent("create", str(lab.folder), "--session", "s-auto", "--id", "open-auto")
     assert lab.ask("agent", flow=dict(op="set_policy", id="p-auto", session="s-auto", text=json.dumps({
@@ -438,9 +440,14 @@ def scenario(lab, server):
     assert "auto-written" in cps[0]["diff_preview"], cps[0]
     index_after = subprocess.check_output(["/usr/bin/git", "diff", "--cached"], cwd=lab.folder, env=git_env, text=True)
     assert index_after == index_before, "Git rewind checkpoint polluted user .git/index!"
-    # Real op=rewind actually restores workspace files from start_tree (removes newly added auto.txt)
-    # while leaving user's staged staged_keep.txt in .git/index 100% untouched!
-    rw_live = lab.ask("agent", flow=dict(op="rewind", id="rw-live-1", session="s-auto", at=cps[0]["turn"], text="code_only"))["flow"]
+    # Only the backup is incomplete. It must not authorize any restore.
+    (lab.folder / "unreadable").chmod(0)
+    restore = dict(op="rewind", id="rw-live-1", session="s-auto", at=cps[0]["turn"], text="code_only")
+    blocked = lab.ask("agent", flow=restore)["flow"]
+    assert blocked["status"] == "conflict" and (lab.folder / "auto.txt").read_text() == "auto-written\n"
+    assert subprocess.check_output(["/usr/bin/git", "diff", "--cached"], cwd=lab.folder, env=git_env, text=True) == index_before
+    (lab.folder / "unreadable").chmod(0o600)
+    rw_live = lab.ask("agent", flow=restore)["flow"]
     assert rw_live["status"] == "ok", rw_live
     assert not (lab.folder / "auto.txt").exists(), "op=rewind failed to restore workspace files!"
     assert (lab.folder / "staged_keep.txt").read_text() == "user-staged-v2\n"

@@ -1,0 +1,154 @@
+namespace command
+
+@derive(Eq)
+priv struct RewindFile {
+    path: str
+    start: str
+    end: str
+    before: str
+    after: str
+    parent: str = ""
+    live: Option<std.sys.Stat> = .None
+}
+
+@derive(Eq)
+priv struct RewindGuard {
+    root: str
+    head: str
+    files: Vec<RewindFile>
+}
+
+priv fn rewind_git(repo: str, move args: Vec<str>, optional: bool = false) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/git")
+    cmd.cwd = repo.clone()
+    cmd.env = .Some(["GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+        "GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0"])
+    cmd.args = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
+    for arg in args { cmd.args.push(arg.clone()) }
+    let r = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .None }
+    if r.timed_out { return .None }
+    if optional && r.status is .Code { code: 1 } && r.stdout.is_empty() { return .Some("") }
+    if r.status is .Code { code: 0 } { .Some(move r.stdout) } else { .None }
+}
+
+// Conversation branches have separate names. An unborn checkout has a
+// symbolic HEAD, while a detached checkout is identified by its commit.
+priv fn rewind_head(repo: str) -> Option<str> needs { std.sys.Process } {
+    let .Some(name) = rewind_git(repo, ["symbolic-ref", "-q", "HEAD"], true) else { return .None }
+    let .Some(commit) = rewind_git(repo, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], true) else { return .None }
+    if (!name.is_empty() && !name.starts_with("refs/heads/")) || (!commit.is_empty() && !valid_sha1_hex(commit.trim())) ||
+        (name.is_empty() && commit.is_empty()) { return .None }
+    .Some("$name$commit")
+}
+
+priv fn rewind_path_rules(repo: str, files: [RewindFile]) -> bool needs { std.sys.Process } {
+    let ignore: Vec<str> = ["check-ignore", "--no-index", "--"]
+    let attr: Vec<str> = ["check-attr", "-z", "filter", "working-tree-encoding", "ident", "eol", "crlf", "--"]
+    for f in files {
+        ignore.push("./${f.path}")
+        attr.push(f.path.clone())
+    }
+    if rewind_git(repo, move ignore, true) != .Some("") { return false }
+    let .Some(config) = rewind_git(repo, ["config", "--get-regexp", "^core\\.(autocrlf|eol)$$"], true) else { return false }
+    for line in config.lines() {
+        if !line.is_empty() && line != "core.autocrlf false" && line != "core.eol lf" { return false }
+    }
+    let .Some(data) = rewind_git(repo, move attr) else { return false }
+    plain_attributes(data, files.len)
+}
+
+// Check the size of content to be restored before allowing Git to write it.
+priv fn bounded_rewind_source(repo: str, tree: str, files: [RewindFile]) -> bool needs { std.sys.Process } {
+    let args: Vec<str> = ["--literal-pathspecs", "ls-tree", "-r", "-z", "-l", tree.clone(), "--"]
+    for f in files { args.push(f.path.clone()) }
+    let .Some(data) = rewind_git(repo, move args) else { return false }
+    let rows = data.split("\0")
+    let count = 0u64
+    let total = 0u64
+    for f in files {
+        if f.before == "000000" { continue }
+        if count >= rows.len() { return false }
+        let parts = rows[count].splitn("\t", 2)
+        if parts.len() != 2 || parts[1] != f.path { return false }
+        let meta = parts[0].split_whitespace()
+        if meta.len() != 4 || meta[0] != f.before || meta[1] != "blob" || meta[2] != f.start { return false }
+        let size = std.num.parse_u64(meta[3]) catch { std.Overflow {} | std.Malformed { .. } => return false }
+        if size > MAX_TREE - total { return false }
+        total += size
+        count += 1
+    }
+    rows.len() == count + 1 && rows[count].is_empty()
+}
+
+// Read only through held parents. Git compares normalized content and one
+// executable bit; the restore must also see the exact bytes and permissions.
+priv fn rewind_target(root: std.os.DirFd, mut f: RewindFile, mut total: u64, restored: bool)
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let parts = f.path.split("/")
+    let leaf = parts[parts.len()-1]
+    let dir = root.open_dir_at_nofollow(".")?
+    defer std.os.DirFd.close_quiet(move dir)
+    for i in 0..(parts.len()-1) {
+        let next = dir.open_dir_at_nofollow(parts[i]) catch {
+            std.os.Errno { code } if code == std.os.ENOENT && restored && f.before == "000000" => return
+            e => fail e
+        }
+        std.os.DirFd.close_quiet(move dir)
+        dir = move next
+        if projectfs.instance_dir(dir) { fail unsafe_tree() }
+    }
+    let parent = held(dir)?
+    if restored && f.parent != parent { fail unsafe_tree() }
+    f.parent = parent
+    let mode = if restored { f.before.clone() } else { f.after.clone() }
+    let raw = dir.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } if code == std.os.ENOENT && mode == "000000" => return
+        e => fail e
+    }
+    let st = std.sys.stat_meta(raw)
+    let access = st.mode & 0o7777
+    if mode == "000000" || !(st.kind is .File) || st.nlink != 1 || std.sys.stat_flags(raw) != 0 || st.len > MAX_TREE - total ||
+        (access != 0o600 && access != 0o644 && access != 0o700 && access != 0o755) ||
+        std.os.current_euid() != .Some(std.sys.stat_uid(raw)) ||
+        std.sys.stat_gid(raw) != std.sys.stat_gid(dir.borrow().fstat()?) { fail unsafe_tree() }
+    total += st.len
+    let data = verified_bytes(dir, leaf, st.len, mode)?
+    let blob = if restored { f.start.clone() } else { f.end.clone() }
+    if !matches_git_blob(data, blob) || std.sys.stat_meta(dir.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW)?) != st {
+        fail unsafe_tree()
+    }
+    if !restored { f.live = .Some(st); return }
+    let shared = f.live is .Some(old) && old.mode & 0o044 == 0o044
+    let wanted = if mode == "100755" { if shared { 0o755u16 } else { 0o700u16 } }
+        else { if shared { 0o644u16 } else { 0o600u16 } }
+    if access == wanted { return }
+    if !shared { fail unsafe_tree() }
+    let fd = dir.open_at_bytes(leaf, std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow() | std.os.O_NONBLOCK, 0)?
+    defer std.os.close_quiet(move fd)
+    if std.sys.stat_meta(fd.fstat()?) != st { fail unsafe_tree() }
+    std.os.fchmod(fd.borrow().raw_fd(), wanted.to_u32())?
+    let actual = std.sys.stat_meta(fd.fstat()?)
+    if actual.mode & 0o7777 != wanted || std.sys.stat_meta(dir.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW)?) != actual {
+        fail unsafe_tree()
+    }
+}
+
+priv fn check_rewind(repo: str, move files: Vec<RewindFile>) -> Option<RewindGuard> needs { std.sys.Process, std.os.Libc } {
+    let dir = root_dir(repo) catch { std.os.Errno { .. } => return .None }
+    defer std.os.DirFd.close_quiet(move dir)
+    let root = held(dir) catch { std.os.Errno { .. } => return .None }
+    if !rewind_path_rules(repo, files.view_of()) { return .None }
+    let .Some(head) = rewind_head(repo) else { return .None }
+    let total = 0u64
+    for f in mut files { rewind_target(dir, mut f, mut total, false) catch { std.os.Errno { .. } => return .None } }
+    .Some(RewindGuard { root, head, files: move files })
+}
+
+priv fn finish_rewind_files(repo: str, move guard: RewindGuard) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = root_dir(repo)?
+    defer std.os.DirFd.close_quiet(move dir)
+    if held(dir)? != guard.root { return false }
+    let total = 0u64
+    for f in mut guard.files { rewind_target(dir, mut f, mut total, true)? }
+    true
+}

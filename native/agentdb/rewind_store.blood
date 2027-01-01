@@ -35,12 +35,18 @@ priv fn valid_rewind_ref_name(r: str) -> bool {
     true
 }
 
+priv fn restored_turn(mut db: bsqlite.Database, sid: str, turn: u64) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    !db.query_params("SELECT 1 FROM checkpoints WHERE sid=? AND turn=? AND backup_tree<>''",
+        [text(sid), num(turn)])?.is_empty()
+}
+
 priv fn save_checkpoint(mut db: bsqlite.Database, req: agent.Request, now: u64)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     let state = load(mut db, req.session)?
     if state.view.seq == 0 { return refusal("missing") }
     let cp = std.json.decode<agent.Checkpoint>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
     if cp.turn == 0 || cp.start_tree.is_empty() || cp.end_tree.is_empty() { return refusal("invalid") }
+    if restored_turn(mut db, req.session, cp.turn)? { return refusal("conflict") }
     let branch = if cp.branch.is_empty() { state.view.branch.clone() } else { cp.branch.clone() }
     let ref_name = if cp.ref_name.is_empty() { "refs/amazme-rewind/${req.session}/${cp.turn}" } else { cp.ref_name.clone() }
     if !valid_rewind_ref_name(ref_name) { return refusal("invalid") }
@@ -100,6 +106,9 @@ pub fn prepare_rewind(mut store: Store, req: agent.Request, now: u64) -> RewindP
         [text(req.session), num(req.at)])?
     if rows.is_empty() { return .Done { reply: refusal("missing") } }
     let cp = decode<agent.Checkpoint>(cell(rows, 0, 0)?)?
+    if !cp.backup_tree.is_empty() {
+        return .Done { reply: agent.Reply { status: "conflict", message: "本轮文件已经恢复，请刷新会话。" } }
+    }
     if cp.sid != req.session || cp.turn != req.at || cp.branch != v.branch ||
         (!req.expected.is_empty() && req.expected != cp.end_tree) { return .Done { reply: refusal("conflict") } }
     if !req.seal.is_empty() || req.after != 0 || req.change != 0 {
@@ -118,11 +127,12 @@ pub fn finish_rewind(mut store: Store, req: agent.Request, checkpoint: agent.Che
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
         if replay(mut db, req)? is .Some(prior) { return prior.clone() }
+        if backup.is_empty() { return refusal("invalid") }
         let cp = checkpoint.clone()
         cp.backup_tree = backup.clone()
         let raw = std.json.encode(cp)
         let changed = db.exec_params("""
-            UPDATE checkpoints SET backup_tree=?, summary=? WHERE sid=? AND turn=? AND branch=? AND start_tree=? AND end_tree=?
+            UPDATE checkpoints SET backup_tree=?, summary=? WHERE sid=? AND turn=? AND branch=? AND start_tree=? AND end_tree=? AND backup_tree=''
             """, [text(backup), text(raw), text(req.session), num(req.at), text(cp.branch), text(cp.start_tree), text(cp.end_tree)])?
         if changed != 1 { return refusal("conflict") }
         let reply = agent.Reply { status: "ok", content: move raw }
@@ -139,7 +149,7 @@ pub fn record_auto_checkpoint(mut store: Store, cp: agent.Checkpoint, now: u64)
     if !valid_rewind_ref_name(ref_name) { return }
     store.db.transaction_immediate(|mut db: bsqlite.Database| {
         let state = load(mut db, cp.sid)?
-        if state.view.seq == 0 { return }
+        if state.view.seq == 0 || restored_turn(mut db, cp.sid, cp.turn)? { return }
         let item = cp.clone()
         item.ref_name = ref_name.clone()
         if item.branch.is_empty() { item.branch = state.view.branch.clone() }
@@ -157,9 +167,9 @@ priv fn list_checkpoints(mut db: bsqlite.Database, req: agent.Request, now: u64)
     let state = load(mut db, req.session)?
     if state.view.seq == 0 { return refusal("missing") }
     let rows = if req.at == 0 {
-        db.query_params("SELECT summary FROM checkpoints WHERE sid=? ORDER BY turn DESC LIMIT 64", [text(req.session)])?
+        db.query_params("SELECT summary FROM checkpoints WHERE sid=? AND start_tree<>end_tree ORDER BY turn DESC LIMIT 64", [text(req.session)])?
     } else {
-        db.query_params("SELECT summary FROM checkpoints WHERE sid=? AND turn=? AND branch=? AND json_extract(summary,'$.run')=?",
+        db.query_params("SELECT summary FROM checkpoints WHERE sid=? AND turn=? AND branch=? AND start_tree<>end_tree AND json_extract(summary,'$.run')=?",
             [text(req.session),num(req.at),text(req.branch),text(req.call)])?
     }
     let out = Vec.new<agent.Checkpoint>()

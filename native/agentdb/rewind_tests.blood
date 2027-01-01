@@ -83,3 +83,58 @@ test "message restore follows a single run across tool rounds and never reuses a
         assert request(mut store, q, 1004)?.content == "[]"
     }
 }
+
+test "returning to the original content retires every restore entry but keeps this run's immutable target" {
+    provide { std.sys.MemFs } {
+        let store = open("/same-tree.db", 1000)?
+        defer close(move store)
+        let _ = request(mut store, agent.Request { op: "create", id: "open", session: "s", folder: "/proj" }, 1000, "root")?
+        let cp = agent.Checkpoint { sid: "s", turn: 1, branch: "main", run: "first", start_tree: "a", end_tree: "b",
+            files: [agent.TurnFileChange { path: "note.txt" }], created: 1001, previewed_at: 1001 }
+        let m: Vec<agent.Message> = [agent.Message { role: "assistant", run: "first", seq: 4, text: "已完成。" }]
+        record_auto_checkpoint(mut store, cp, 1001)?
+        let old = agent.rewind_request(cp, "old")
+        let inspect = agent.Request { op: "checkpoints", session: "s", at: 1, branch: "main", call: "first" }
+        assert request(mut store, inspect, 1002)?.content.contains("note.txt")
+        assert stamp_replies(mut store.db, "s", "main", m)?[0].checkpoint == 1
+        cp.end_tree = "a"
+        cp.files.clear()
+        record_auto_checkpoint(mut store, cp, 1003)?
+        assert request(mut store, inspect, 1004)?.content == "[]"
+        assert request(mut store, agent.Request { op: "checkpoints", session: "s" }, 1004)?.content == "[]"
+        assert stamp_replies(mut store.db, "s", "main", m)?[0].checkpoint == 0
+        assert prepare_rewind(mut store, old, 1005)? is .Done { reply } && reply.status == "conflict"
+        let w = agent.Work { session: "s", branch: "main", run: "first" }
+        let (same, start) = checkpoint_target(mut store, w)?
+        assert same == 1 && start == "a"
+        w.run = "another"
+        let (next, empty) = checkpoint_target(mut store, w)?
+        assert next == 2 && empty.is_empty()
+    }
+}
+
+test "a completed file restore replays its receipt but another id cannot replace the backup" {
+    provide { std.sys.MemFs } {
+        let d = open("/restore-once.db", 10)?
+        defer close(move d)
+        let _ = request(mut d, agent.Request { op: "create", id: "new", session: "s", folder: "/proj" }, 10, "root")?
+        let cp = agent.Checkpoint { sid: "s", turn: 2, run: "r", start_tree: "a", end_tree: "b", created: 12, previewed_at: 12
+            files: [agent.TurnFileChange { path: "note.txt" }] }
+        record_auto_checkpoint(mut d, cp, 12)?
+        let original = agent.rewind_request(cp, "restore")
+        let .Ready { checkpoint, .. } = prepare_rewind(mut d, original, 13)? else { assert false; return }
+        let reply = finish_rewind(mut d, original, checkpoint, "safety")?
+        assert reply.status == "ok"
+        let .Done { reply: receipt } = prepare_rewind(mut d, original, 14)? else { assert false; return }
+        assert receipt.status == "ok" && receipt.content == reply.content
+        let again = agent.rewind_request(cp, "another")
+        let .Done { reply: denied } = prepare_rewind(mut d, again, 15)? else { assert false; return }
+        assert denied.status == "conflict"
+        assert finish_rewind(mut d, again, checkpoint, "wrong")?.status == "conflict"
+        let replace = agent.Request { op: "save_checkpoint", id: "overwrite", session: "s", text: std.json.encode(cp) }
+        assert request(mut d, replace, 16)?.status == "conflict"
+        record_auto_checkpoint(mut d, cp, 16)?
+        let list = request(mut d, agent.Request { op: "checkpoints", session: "s" }, 17)?
+        assert std.json.decode<Vec<agent.Checkpoint>>(list.content)?[0].backup_tree == "safety"
+    }
+}

@@ -1,0 +1,233 @@
+namespace command
+
+priv fn set_rewind_mode(path: str, mode: u32) needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = std.os.open(path, std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow(), 0)?
+    defer std.os.close_quiet(move fd)
+    std.os.fchmod(fd.borrow().raw_fd(), mode)?
+}
+
+priv fn guard_tree(repo: str, pin: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let tree = capture_rewind_tree(repo, "$repo/.git/guard-index", "refs/amazme-rewind/s/$pin") ?? ""
+    assert !tree.is_empty()
+    move tree
+}
+
+priv fn guard_checkpoint(repo: str, start: str) -> agent.Checkpoint needs { std.sys.Fs, std.sys.Process } {
+    let end = guard_tree(repo, "1")
+    let diff = rewind_tree_diff(repo, start, end) ?? ""
+    let files = parse_diff_files(diff)
+    assert !files.is_empty()
+    agent.Checkpoint { start_tree: start.clone(), end_tree: move end, files: move files }
+}
+
+priv fn guard_prepare(repo: str, cp: agent.Checkpoint) -> Option<PreparedRestore>
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+    prepare_rewind_backup(repo, "$repo/.git/guard-index", "refs/amazme-rewind/s/1-backup", cp)
+}
+
+test "rewind guard preserves ordinary private, readable and executable modes across a mixed restore" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+        std.test.with_temp_dir("rewind-mixed") { root =>
+            let _ = fixture_git(root, ["init", "-q", "-b", "main"])?
+            let _ = fixture_git(root, ["config", "core.filemode", "true"])?
+            let paths = ["public [1]", "private", "run", "private-run"]
+            let modes = [0o644u32, 0o600u32, 0o755u32, 0o700u32]
+            let changed = [0o755u32, 0o700u32, 0o644u32, 0o600u32]
+            for i in 0..4 {
+                std.sys.write_text("$root/${paths[i]}", "old\n")?
+                set_rewind_mode("$root/${paths[i]}", modes[i])?
+            }
+            std.sys.write_text("$root/gone", "deleted\n")?
+            let before = guard_tree(root, "1-pre")
+            for i in 0..4 {
+                std.sys.write_text("$root/${paths[i]}", "new\n")?
+                set_rewind_mode("$root/${paths[i]}", changed[i])?
+            }
+            std.os.unlink("$root/gone")?
+            std.sys.write_text("$root/added", "added\n")?
+            let cp = guard_checkpoint(root, before)
+            let .Some(plan) = guard_prepare(root, cp) else { assert false; return }
+            assert restore_rewind_files(move plan, "$root/.git/restore-index")
+            for i in 0..4 {
+                let file = "$root/${paths[i]}"
+                assert std.sys.Fs.read_text(file)? == "old\n"
+                assert (std.sys.stat_meta(std.os.lstat(file)?).mode & 0o7777).to_u32() == modes[i]
+            }
+            assert !std.sys.Fs.exists("$root/added")? && std.sys.Fs.read_text("$root/gone")? == "deleted\n"
+            assert std.sys.stat_meta(std.os.lstat("$root/gone")?).mode & 0o7777 == 0o600
+        }?
+    }
+}
+
+test "rewind guard rejects raw CRLF normalized by Git, permissions and special or linked files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+        std.test.with_temp_dir("rewind-raw") { root =>
+            let _ = fixture_git(root, ["init", "-q"])?
+            let file = "$root/app.txt"
+            std.sys.write_text("$root/.gitattributes", "app.txt text eol=lf\n")?
+            std.sys.write_text(file, "old\n")?
+            let before = guard_tree(root, "1-pre")
+            std.sys.write_text(file, "new\n")?
+            let cp = guard_checkpoint(root, before)
+            std.sys.write_text(file, "new\r\n")?
+            assert guard_prepare(root, cp).is_none()
+            assert std.sys.Fs.read_text(file)? == "new\r\n"
+            std.sys.write_text(file, "new\n")?
+            std.sys.write_text("$root/.gitattributes", "app.txt text eol=crlf\n")?
+            assert guard_prepare(root, cp).is_none()
+            std.sys.write_text("$root/.gitattributes", "app.txt text eol=lf\n")?
+            for mode in [0o400u32, 0o4644u32, 0o640u32] {
+                set_rewind_mode(file, mode)?
+                assert guard_prepare(root, cp).is_none()
+            }
+            set_rewind_mode(file, 0o600)?
+            if std.os.target() is .MacOs {
+                let flags = std.sys.command("/usr/bin/chflags")
+                flags.args = ["hidden", file.clone()]
+                assert std.sys.Process.run_status(flags)?.status is .Code { code: 0 }
+                assert guard_prepare(root, cp).is_none()
+                flags.args = ["nohidden", file.clone()]
+                assert std.sys.Process.run_status(flags)?.status is .Code { code: 0 }
+            }
+            std.os.link(file, "$root/other")?
+            assert guard_prepare(root, cp).is_none()
+            std.os.unlink("$root/other")?
+            std.os.rename(file, "$root/other")?
+            std.os.symlink("other", file)?
+            assert guard_prepare(root, cp).is_none()
+        }?
+    }
+}
+
+test "rewind guard rechecks head, file identity, mode and bytes immediately before writing" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+        std.test.with_temp_dir("rewind-live") { root =>
+            let _ = fixture_git(root, ["init", "-q", "-b", "main"])?
+            std.sys.write_text("$root/app.txt", "old\n")?
+            let before = guard_tree(root, "1-pre")
+            std.sys.write_text("$root/app.txt", "new\n")?
+            set_rewind_mode("$root/app.txt", 0o600)?
+            let cp = guard_checkpoint(root, before)
+            for change in ["branch", "mode", "replace", "link", "ignore"] {
+                let .Some(plan) = guard_prepare(root, cp) else { assert false; return }
+                if change == "branch" { let _ = fixture_git(root, ["symbolic-ref", "HEAD", "refs/heads/other"])? }
+                if change == "mode" { set_rewind_mode("$root/app.txt", 0o644)? }
+                if change == "replace" {
+                    std.sys.write_text("$root/saved", "new\n")?
+                    set_rewind_mode("$root/saved", 0o600)?
+                    std.os.rename("$root/saved", "$root/app.txt")?
+                }
+                if change == "link" { std.os.link("$root/app.txt", "$root/other")? }
+                if change == "ignore" { std.sys.write_text("$root/.gitignore", "app.txt\n")? }
+                assert !restore_rewind_files(move plan, "$root/.git/restore-index")
+                assert std.sys.Fs.read_text("$root/app.txt")? == "new\n"
+                if change == "link" { std.os.unlink("$root/other")? }
+            }
+        }?
+    }
+}
+
+test "rewind guard refuses deleted paths that reappear, are ignored or lose their parent" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+        std.test.with_temp_dir("rewind-delete") { root =>
+            let _ = fixture_git(root, ["init", "-q"])?
+            std.sys.Fs.make_dir_all("$root/dir")?
+            std.sys.write_text("$root/dir/old", "deleted\n")?
+            let before = guard_tree(root, "1-pre")
+            std.os.unlink("$root/dir/old")?
+            let cp = guard_checkpoint(root, before)
+            let .Some(plan) = guard_prepare(root, cp) else { assert false; return }
+            std.sys.write_text("$root/dir/old", "another file\n")?
+            assert !restore_rewind_files(move plan, "$root/.git/restore-index")
+            assert std.sys.Fs.read_text("$root/dir/old")? == "another file\n"
+            std.os.unlink("$root/dir/old")?
+            std.sys.write_text("$root/.gitignore", "dir/old\n")?
+            assert guard_prepare(root, cp).is_none()
+            std.os.unlink("$root/.gitignore")?
+            let .Some(changed) = guard_prepare(root, cp) else { assert false; return }
+            std.os.rename("$root/dir", "$root/moved")?
+            assert guard_prepare(root, cp).is_none()
+            std.sys.Fs.make_dir_all("$root/dir")?
+            assert !restore_rewind_files(move changed, "$root/.git/restore-index")
+            assert !std.sys.Fs.exists("$root/dir/old")?
+            std.os.rename("$root/dir", "$root/another")?
+            std.os.symlink("moved", "$root/dir")?
+            assert guard_prepare(root, cp).is_none()
+        }?
+    }
+}
+
+test "rewind guard removes only exact additions and preserves a mode-only restore" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+        std.test.with_temp_dir("rewind-added") { root =>
+            let _ = fixture_git(root, ["init", "-q"])?
+            let _ = fixture_git(root, ["config", "core.filemode", "true"])?
+            std.sys.write_text("$root/run", "same bytes\n")?
+            set_rewind_mode("$root/run", 0o700)?
+            let before = guard_tree(root, "1-pre")
+            std.sys.Fs.make_dir_all("$root/new")?
+            std.sys.write_text("$root/new/a[1]", "added\n")?
+            let addition = guard_checkpoint(root, before)
+            let .Some(stale) = guard_prepare(root, addition) else { assert false; return }
+            std.os.rename("$root/new/a[1]", "$root/new/a1")?
+            assert !restore_rewind_files(move stale, "$root/.git/restore-index")
+            std.sys.write_text("$root/new/a[1]", "added\n")?
+            let .Some(remove) = guard_prepare(root, addition) else { assert false; return }
+            assert restore_rewind_files(move remove, "$root/.git/restore-index")
+            assert !std.sys.Fs.exists("$root/new/a[1]")? && std.sys.Fs.read_text("$root/new/a1")? == "added\n"
+            std.os.unlink("$root/new/a1")?
+            set_rewind_mode("$root/run", 0o600)?
+            let changed = guard_checkpoint(root, before)
+            let .Some(mode) = guard_prepare(root, changed) else { assert false; return }
+            assert restore_rewind_files(move mode, "$root/.git/restore-index")
+            assert std.sys.stat_meta(std.os.lstat("$root/run")?).mode & 0o7777 == 0o700
+        }?
+    }
+}
+
+test "rewind refuses ignore rule changes without removing newly visible files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+        std.test.with_temp_dir("rewind-unignore") { root =>
+            let _ = fixture_git(root, ["init", "-q"])?
+            std.sys.Fs.make_dir_all("$root/sub")?
+            for prefix in ["", "sub/"] {
+                let rules = "${prefix}.gitignore"
+                let old = "${prefix}local.txt"
+                std.sys.write_text("$root/$rules", "local.txt\n")?
+                std.sys.write_text("$root/$old", "original\n")?
+                let before = guard_tree(root, "1-pre")
+                std.sys.write_text("$root/$rules", "")?
+                let cp = guard_checkpoint(root, before)
+                cp.sid = "s"
+                cp.turn = 1
+                cp.previewed_at = 1
+                assert cp.files.len() == 2 && cp.files[0].path == rules && cp.files[0].status == "M"
+                assert cp.files[1].path == old && cp.files[1].status == "A"
+                assert guard_prepare(root, cp).is_none()
+                assert !agent.validate_code_restore(cp, 1).ok
+                assert std.sys.Fs.read_text("$root/$old")? == "original\n"
+            }
+        }?
+    }
+}
+
+test "rewind rejects incomplete start, end and backup trees" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.os.Libc } {
+        std.test.with_temp_dir("rewind-unreadable") { root =>
+            let _ = fixture_git(root, ["init", "-q"])?
+            let _ = fixture_git(root, ["config", "add.ignoreErrors", "true"])?
+            std.sys.write_text("$root/app", "old\n")?
+            let before = guard_tree(root, "1-pre")
+            std.sys.write_text("$root/app", "new\n")?
+            let cp = guard_checkpoint(root, before)
+            std.sys.write_text("$root/private", "existing\n")?
+            set_rewind_mode("$root/private", 0)?
+            for pin in ["2-pre", "2"] {
+                assert capture_rewind_tree(root, "$root/.git/guard-index", "refs/amazme-rewind/s/$pin").is_none()
+                assert !std.sys.Fs.exists("$root/.git/refs/amazme-rewind/s/$pin")?
+            }
+            assert guard_prepare(root, cp).is_none()
+            assert std.sys.Fs.read_text("$root/app")? == "new\n"
+        }?
+    }
+}
