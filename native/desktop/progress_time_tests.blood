@@ -1,0 +1,117 @@
+namespace desktop
+
+priv fn timed_progress(phase: str, seq: u64, worked: u64, since: u64) -> agent.Reply {
+    let c = agent.Session { id: "active", run: "build", folder: "/demo", phase: phase.clone(), seq,
+        steps_run: "build", steps: [
+            agent.Step { title: "检查", status: "in_progress" }
+            agent.Step { title: "核对结果", status: "pending" }
+        ]
+    }
+    agent.Reply {
+        status: "ok", view: .Some(move c)
+        messages: [
+            agent.Message { role: "user", run: "earlier", seq: 1, text: "旧任务" }
+            agent.Message { role: "user", run: "build", seq: 2, text: "当前任务" }
+            agent.Message { role: "assistant", run: "build", seq: 3, text: "检查中" }
+        ]
+        stamps: [
+            agent.ReplyStamp { seq: 1, worked_ms: 600_000 }
+            agent.ReplyStamp { seq: 2, sent_ms: 1000, worked_ms: worked, active_since: since }
+            agent.ReplyStamp { seq: 3, sent_ms: 2000, worked_ms: worked, active_since: since }
+        ]
+    }
+}
+
+test "progress uses the service's active intervals once across waits, fresh windows and a resumed connection" {
+    let s = chat_demo()
+    s.book.session = "active"
+    s.wall_ms = 34_000
+    install_chat(mut s, timed_progress("executing", 4, 8000, 30_000), false, 1_000_000_000)
+    assert s.conversation.tracker.recorded && s.conversation.tracker.active_ms == 12_000
+    assert sync_tracker_timer(mut s, 3_000_000_000) && s.conversation.tracker.active_ms == 14_000
+    s.wall_ms = 36_000
+    install_chat(mut s, timed_progress("approval", 5, 14_000, 0), false, 3_000_000_000)
+    assert !sync_tracker_timer(mut s, 20_000_000_000) && s.conversation.tracker.active_ms == 14_000
+    s.wall_ms = 58_000
+    install_chat(mut s, timed_progress("executing", 6, 14_000, 54_000), false, 25_000_000_000)
+    assert s.conversation.tracker.active_ms == 18_000
+    s.wall_ms = 59_000
+    install_chat(mut s, timed_progress("question", 7, 19_000, 0), false, 26_000_000_000)
+    assert !sync_tracker_timer(mut s, 46_000_000_000) && s.conversation.tracker.active_ms == 19_000
+    let other = chat_demo()
+    other.book.session = "active"
+    let windows = [move s, move other]
+    for state in mut windows {
+        state.wall_ms = 87_000
+        install_chat(mut state, timed_progress("executing", 8, 19_000, 83_000), false, 54_000_000_000)
+        assert state.conversation.tracker.active_ms == 23_000
+        state.online = false
+        state.wall_ms = 117_000
+        assert !sync_tracker_timer(mut state, 84_000_000_000)
+        assert state.conversation.tracker.active_ms == 23_000
+        assert work_label(state, Segment { kind: "work", seq: 2, height: 32.0 }) == "已工作 23s"
+        state.online = true
+        let fresh = timed_progress("executing", 10, 27_000, 115_000)
+        install_chat(mut state, fresh.clone(), false, 84_000_000_000)
+        install_chat(mut state, fresh, false, 84_000_000_000)
+        assert state.conversation.tracker.active_ms == 29_000
+        assert sync_tracker_timer(mut state, 85_000_000_000) && state.conversation.tracker.active_ms == 30_000
+        assert !sync_tracker_timer(mut state, 85_000_000_000)
+    }
+}
+
+test "stale local progress freezes and never borrows a mismatched run or message clock" {
+    let s = chat_demo()
+    s.book.session = "active"
+    s.wall_ms = 30_000
+    let r = timed_progress("executing", 4, 6000, 10_000)
+    r.stamps[1].seq = 10
+    r.stamps[2].seq = 11
+    install_chat(mut s, r.clone(), false, 1_000_000_000)
+    assert !s.conversation.tracker.recorded && s.conversation.tracker.active_ms == 0
+    assert sync_tracker_timer(mut s, 3_500_000_000)
+    s.conversation.stale = true
+    assert !sync_tracker_timer(mut s, 41_000_000_000)
+    assert s.conversation.tracker.active_ms == 2500
+    install_chat(mut s, r.clone(), false, 45_000_000_000)
+    assert s.conversation.tracker.active_ms == 2500
+    assert sync_tracker_timer(mut s, 46_000_000_000) && s.conversation.tracker.active_ms == 3500
+    r.view = .Some(agent.Session { id: "active", run: "build", folder: "/demo", branch: "next", phase: "executing", seq: 5 })
+    install_chat(mut s, r, false, 48_000_000_000)
+    assert s.conversation.tracker.active_ms == 0
+}
+
+test "an unrelated reconnect does not restart the clock until the shown page is current" {
+    let s = chat_demo()
+    s.book.session = "active"
+    s.wall_ms = 34_000
+    install_chat(mut s, timed_progress("executing", 4, 8000, 30_000), false, 1_000_000_000)
+    let req = chat_page_request(s)
+    let rev = s.revision
+    chat_received(mut s, req, rev, agent.Reply { status: "offline" }, 1_000_000_000)
+    assert !sync_tracker_timer(mut s, 1_000_000_000)
+    s.online = true
+    assert !sync_tracker_timer(mut s, 13_000_000_000) && s.conversation.tracker.active_ms == 12_000
+    s.wall_ms = 48_000
+    chat_received(mut s, req, rev, agent.Reply { status: "unchanged" }, 15_000_000_000)
+    assert s.conversation.tracker.active_ms == 26_000
+    assert sync_tracker_timer(mut s, 16_000_000_000) && s.conversation.tracker.active_ms == 27_000
+    s.book.task_tracker = false
+    assert !sync_tracker_timer(mut s, 17_000_000_000) && s.conversation.tracker.active_ms == 28_000
+}
+
+test "the task card labels active time once, without attributing it to either step" {
+    let s = chat_demo()
+    s.book.session = "active"
+    install_chat(mut s, timed_progress("done", 5, 860, 0), false, 1_000_000_000)
+    let .Some(c) = s.conversation.view else { assert false; return }
+    assert tracker_elapsed_label(s, c) == "不到 1 秒"
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let index = progress_index(s.conversation.feed)
+    let card = ui.key("root").child("body").child("dialogue").child("row:$index")
+    assert scene.rect_of(card.child("header").child("elapsed")).is_some()
+    for i in 0..2u64 { assert scene.rect_of(card.child("step:$i").child("elapsed")).is_none() }
+}

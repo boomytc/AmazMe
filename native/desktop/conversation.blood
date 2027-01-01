@@ -23,6 +23,7 @@ priv enum ChatCmd {
     Question { revision: u64, target: QuestionTarget, action: QuestionAction }
     FillPlan, Parallel { n: u64 }, TaskInfo { key: str }
     OpenTask { run: str, key: str }
+    Progress { run: str, revision: u64, collapsed: bool }
     Intent { name: str, at: u64 = 0 }
     Queue { run: str, steer: bool }
     Command { request: agent.Request }
@@ -61,7 +62,7 @@ priv struct Conversation {
     documents: Vec<Document> = []
     preview: Document = Document {}
     feed: Transcript = Transcript {}
-    tracker: TrackerTimer = TrackerTimer {}
+    tracker: ProgressTracker = ProgressTracker {}
     prompt_cursor: Option<PromptCursor> = .None
     viewport: f32 = 1120.0
     viewport_h: f32 = 760.0
@@ -117,7 +118,7 @@ priv fn reset_conversation(mut s: State) {
     s.conversation.branches.clear()
     s.conversation.preview = Document {}
     s.conversation.feed = Transcript {}
-    s.conversation.tracker = TrackerTimer {}
+    s.conversation.tracker = ProgressTracker {}
     s.conversation.prompt_cursor = .None
     s.conversation.tail = true
     s.conversation.mark = .None
@@ -358,6 +359,12 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         .BranchName { value } => name_branch(mut s, value)
         .FocusSummary => s.conversation.search_focused = false
         .OpenTask { run, key } => open_task(mut s, run, key)
+        .Progress { run, revision, collapsed } => if revision == s.revision && run == s.conversation.tracker.run &&
+            progress_size(s) > 0 && collapsed != s.conversation.tracker.collapsed {
+            s.conversation.tracker.collapsed = collapsed
+            let width = s.conversation.viewport
+            rebuild_feed(mut s, width)
+        }
         .TaskInfo { key } => if showing_graph(s) {
             s.conversation.board.selected = if s.conversation.board.selected == key { "" } else { key.clone() }
         }

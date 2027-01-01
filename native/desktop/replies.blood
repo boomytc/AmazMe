@@ -68,11 +68,12 @@ priv fn work_label(s: State, row: Segment) -> str {
     let m = s.conversation.messages[row.seq]
     let timing = reply_stamp(s.conversation, row.seq)
     let ms = timing.worked_ms
-    if timing.active_since != 0 && !s.conversation.stale && s.conversation.view is .Some(c) &&
+    if s.conversation.view is .Some(c) && c.run == m.run && tracking_run(s.conversation.tracker, c) {
+        ms = s.conversation.tracker.active_ms
+    } else if timing.active_since != 0 && s.online && !s.conversation.stale && s.conversation.view is .Some(c) &&
         c.run == m.run && live_activity(c) {
         ms = ms.saturating_add(s.wall_ms.saturating_sub(timing.active_since))
     }
-    if ms == 0 && timing.sent_ms == 0 && s.conversation.tracker.run == m.run { ms = s.conversation.tracker.active_ms }
     if ms == 0 && timing.sent_ms == 0 { return "工作过程" }
     if ms < 1000 { return "已工作不到 1 秒" }
     let duration = if ms >= 60_000 && ms < 3_600_000 { "${ms / 60_000}m" } else { format_elapsed(ms) }

@@ -1,0 +1,201 @@
+namespace desktop
+
+test "a waiting task never looks like a running tool and a stopped step is distinct from pending" {
+    assert graph_row(agent.Node { phase: "approval" }).glyph == .Shield
+    assert graph_row(agent.Node { phase: "question" }).glyph == .Help
+    assert graph_row(agent.Node { phase: "paused" }).glyph == .Pause
+    assert graph_row(agent.Node { phase: "stopped" }).glyph == .Stop
+    assert graph_row(agent.Node { phase: "executing" }).glyph == .Busy
+    assert graph_row(agent.Node { phase: "unexpected" }).glyph != .Busy
+    let step = agent.Step { title: "检查", status: "in_progress" }
+    assert report_row(agent.Session { phase: "stopped" }, step).glyph == .Stop
+    assert report_row(agent.Session { phase: "failed" }, step).glyph == .AlertTriangle
+}
+
+test "folding progress keeps the selected tool, the reading position and the original keyboard focus" {
+    let s = chat_demo()
+    s.book.session = "active"
+    s.wall_ms = 34_000
+    install_chat(mut s, timed_progress("executing", 4, 8000, 30_000), false, 1_000_000_000)
+    s.conversation.expanded = "call:3:read"
+    s.conversation.tool_part = "result:4"
+    s.conversation.tool_page = 2
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let index = progress_index(s.conversation.feed)
+    let card = ui.key("root").child("body").child("dialogue").child("row:$index")
+    let head = card.child("header")
+    let first = card.child("step:0")
+    scene.input(mut s, .Focus { id: head })
+    scene.input(mut s, .Key { key: .Enter })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(first).is_none() && scene.focused() == head
+    assert s.conversation.tail && s.conversation.expanded == "call:3:read"
+    assert s.conversation.tool_part == "result:4" && s.conversation.tool_page == 2
+    scene.input(mut s, .Key { key: .Space })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(first).is_some() && scene.focused() == head
+    assert s.conversation.tail && s.controls.pending_rpc.is_empty()
+    for key in [ui.KeyIn.Left, .Left, .Right, .Right] {
+        scene.input(mut s, .Key { key })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(first).is_some() == (key is .Right)
+    }
+    let old = chat(.Progress { run: "build", revision: s.revision, collapsed: true })
+    scene.input(mut s, .Activate { id: head })
+    assert s.conversation.tracker.collapsed
+    let next = timed_progress("executing", 5, 1000, 33_000)
+    let .Some(c) = next.view.take() else { assert false; return }
+    next.view = .Some(agent.Session { run: "new", steps_run: "new", ..move c })
+    install_chat(mut s, move next, false, 2_000_000_000)
+    act(mut s, old)
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let next_index = progress_index(s.conversation.feed)
+    let latest = ui.key("root").child("body").child("dialogue").child("row:$next_index")
+    assert !s.conversation.tracker.collapsed && scene.rect_of(latest.child("step:0")).is_some()
+}
+
+test "a running task has a restrained beat without shifting text or running in reduced motion" {
+    for flags in [0u32, 1, 2, 3, 4] {
+        let s = chat_demo()
+        s.book.session = "active"
+        s.wall_ms = 34_000
+        s.book.reduced_motion = flags == 4
+        let _ = apply_display_options(mut s, flags & 3)
+        let start = 1_000_000_000u64
+        install_chat(mut s, timed_progress("executing", 4, 8000, 30_000), false, start)
+        let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+        defer scene.close()
+        scene.prefer(window_spec(s).motion)
+        let sh = ui.FakeShell {}
+        scene.input(mut s, .Tick { now_ns: start })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let index = progress_index(s.conversation.feed)
+        let row = ui.key("root").child("body").child("dialogue").child("row:$index").child("step:0")
+        let title = box(scene, row.child("title"))
+        let mark = row.child("mark")
+        assert sync_tracker_timer(mut s, start * 2)
+        scene.invalidate()
+        let low = 1.0f32
+        let between = false
+        for i in 0..22u64 {
+            scene.input(mut s, .Tick { now_ns: start * 2 + i * 16_666_667 })
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            let .Some(ix) = scene.slab.shown.find(mark) else { assert false; return }
+            low = std.f32.min(low, scene.slab.shown.alpha[ix])
+            if scene.slab.shown.alpha[ix] > 0.90 && scene.slab.shown.alpha[ix] < 0.99 { between = true }
+            assert box(scene, row.child("title")) == title
+        }
+        assert (low < 0.99) == (flags == 0) && low >= 0.80
+        assert between == (flags == 0)
+        assert !scene.wants_frame()
+        install_chat(mut s, timed_progress("paused", 5, 13_000, 0), false, 3_000_000_000)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(mark.child("dots")).is_none() && !sync_tracker_timer(mut s, 20_000_000_000)
+    }
+}
+
+test "a clipped step keeps its full title, status and run duration available without covering short rows" {
+    provide { ui.WindowHost } {
+        for width in [600.0f32, 824.0, 1080.0, 1120.0] {
+            let s = chat_demo()
+            s.book.session = "active"
+            s.wall_ms = 34_000
+            s.conversation.viewport = width
+            if width == RIGHT_BREAKPOINT { s.book.right_pane = "new" }
+            let page = timed_progress("executing", 4, 8000, 30_000)
+            let .Some(c) = page.view.take() else { assert false; return }
+            let long = std.text.repeat("视觉核对", 13)
+            c.steps[0].title = long.clone()
+            page.view = .Some(move c)
+            install_chat(mut s, move page, false, 1_000_000_000)
+            let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let win = ui.Window.open(width, 520.0, "Progress detail", .Light, .Headless { scale: .Scale1x })
+            defer win.close()
+            assert win.is_open()
+            let _ = scene.step_host(s, mut win)
+            let index = progress_index(s.conversation.feed)
+            let card = ui.key("root").child("body").child("dialogue").child("row:$index")
+            let head = card.child("header")
+            assert scene.a11y.speak(head).contains("12s")
+            let first = card.child("step:0")
+            let title = box(scene, first.child("title"))
+            let status = box(scene, first.child("status"))
+            assert title.x + title.w <= status.x && status.x + status.w < box(scene, card).x + box(scene, card).w
+            let .Some(node) = scene.a11y.node(first.child("title")) else { assert false; return }
+            let ax = scene.a11y.curr.name_bytes()
+            let label = node.label_at.to_u64()
+            let value = node.value_at.to_u64()
+            assert ax[label..label + node.label_len.to_u64()] == std.bytes.of_str(long)
+            assert ax[value..value + node.value_len.to_u64()] == std.bytes.of_str("助手报告 · 进行中")
+            scene.input(mut s, .Move { x: title.x + 8.0, y: title.y + 4.0 })
+            let _ = scene.step_host(s, mut win)
+            assert s.hint.owner == first && s.hint.text == long
+            let next = box(scene, card.child("step:1"))
+            scene.input(mut s, .Move { x: next.x + 20.0, y: next.y + 8.0 })
+            let _ = scene.step_host(s, mut win)
+            assert s.hint.text.is_empty()
+        }
+    }
+}
+
+test "a later accepted report updates progress in place above intervening tools" {
+    let s = chat_demo()
+    s.book.session = "active"
+    let page = timed_progress("executing", 7, 0, 1000)
+    page.stamps.clear()
+    page.messages = [
+        agent.Message { seq: 1, role: "user", run: "build", text: "检查页面" }
+        agent.Message { seq: 2, role: "assistant", run: "build", calls: [progress_call("p1", "update_plan")] }
+        agent.Message { seq: 3, role: "tool", run: "build", call_id: "p1", text: agent.STEPS_RECORDED }
+        agent.Message { seq: 4, role: "assistant", run: "build", calls: [progress_call("read", "read")] }
+        agent.Message { seq: 5, role: "tool", run: "build", call_id: "read", text: "检查内容" }
+    ]
+    install_chat(mut s, page.clone())
+    let first = progress_index(s.conversation.feed)
+    assert first > 0 && first < s.conversation.feed.rows.len() && displayed_tools(s) == ["call:4:read"]
+    page.messages.push(agent.Message { seq: 6, role: "assistant", run: "build", calls: [progress_call("p2", "update_plan")] })
+    page.messages.push(agent.Message { seq: 7, role: "tool", run: "build", call_id: "p2", text: agent.STEPS_RECORDED })
+    install_chat(mut s, page.clone())
+    assert progress_index(s.conversation.feed) == first && displayed_tools(s) == ["call:4:read"]
+    assert s.conversation.messages == page.messages
+}
+
+test "held activation never toggles progress back or steals the header hover" {
+    provide { ui.WindowHost } {
+        let s = chat_demo()
+        s.book.session = "active"
+        s.wall_ms = 34_000
+        install_chat(mut s, timed_progress("executing", 4, 8000, 30_000), false, 1_000_000_000)
+        let win = ui.Window.open(600.0, 520.0, "Progress", .Light, .Headless { scale: .Scale1x })
+        defer win.close()
+        assert win.is_open()
+        let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_host(s, mut win)
+        let index = progress_index(s.conversation.feed)
+        let header = ui.key("root").child("body").child("dialogue").child("row:$index").child("header")
+        let r = box(scene, header)
+        scene.input(mut s, .Move { x: r.x + 12.0, y: r.y + 10.0 })
+        assert s.hint.owner == header && s.hint.text.contains("本轮活跃时间")
+        scene.input(mut s, .Focus { id: header })
+        for key in [ui.engine.HOST_KEY_ENTER, ui.engine.HOST_KEY_SPACE] {
+            let press = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: key, b: 0, t_ns: 1 }
+            let _ = win.route_event(press, mut scene, mut s)
+            let _ = scene.step_host(s, mut win)
+            let folded = key == ui.engine.HOST_KEY_ENTER
+            assert s.conversation.tracker.collapsed == folded
+            let _ = win.route_event(ui.engine.HostEvent { mods: ui.engine.MOD_REPEAT, t_ns: 2, ..press }, mut scene, mut s)
+            let _ = scene.step_host(s, mut win)
+            assert s.conversation.tracker.collapsed == folded && scene.focused() == header
+        }
+    }
+}

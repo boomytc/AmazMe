@@ -4,54 +4,82 @@ priv const STEP_HEIGHT: f32 = 27.0
 priv const STEP_MARGIN: f32 = 7.0
 priv const PROGRESS_HEADER: f32 = 34.0
 priv const PROGRESS_DIVIDER: f32 = 1.0
+priv const PROGRESS_PAD: f32 = 10.0
+priv const STEP_PAD: f32 = 7.0
+priv const STEP_GAP: f32 = 10.0
+priv const STEP_MARK: f32 = 17.0
+priv const STEP_ARROW: f32 = 12.0
 
-priv struct TrackerTimer {
+priv struct ProgressTracker {
     session: str = ""
+    branch: str = ""
     run: str = ""
     active_ms: u64 = 0
     resumed_ns: u64 = 0
-    active: bool = false
+    detached: bool = false
+    recorded: bool = false
+    collapsed: bool = false
 }
 
-priv fn sync_tracker_timer(mut s: State, now_ns: u64) -> bool {
-    if now_ns == 0 { return false }
-    let before_sec = s.conversation.tracker.active_ms / 1000
+priv fn tracking_run(t: ProgressTracker, c: agent.Session) -> bool {
+    !c.run.is_empty() && t.session == c.id && t.branch == c.branch && t.run == c.run
+}
+
+// Reply stamps repeat the cumulative run total on each message. Read it
+// once per fresh page, never for a watch that retained the previous page.
+priv fn reported_time(chat: Conversation, c: agent.Session, wall_ms: u64) -> Option<u64> {
+    for i in 0..std.num.min(chat.messages.len(), chat.stamps.len()) {
+        let m = chat.messages[i]
+        let stamp = chat.stamps[i]
+        if m.run != c.run || m.seq == 0 || stamp.seq != m.seq { continue }
+        if stamp.active_since != 0 {
+            if !live_activity(c) || wall_ms < stamp.active_since { return .None }
+            return .Some(stamp.worked_ms.saturating_add(wall_ms - stamp.active_since))
+        }
+        if stamp.worked_ms != 0 { return .Some(stamp.worked_ms) }
+    }
+    .None
+}
+
+priv fn sync_tracker_timer(mut s: State, now_ns: u64, fresh: bool = false) -> bool {
     let .Some(c) = s.conversation.view else {
-        s.conversation.tracker.active = false
+        if !s.conversation.tracker.run.is_empty() { s.conversation.tracker = ProgressTracker {} }
+        return false
+    }
+    if !s.book.chat || c.run.is_empty() || c.id != s.book.session || c.branch != s.book.branch {
+        if !s.conversation.tracker.run.is_empty() { s.conversation.tracker = ProgressTracker {} }
+        return false
+    }
+    if !tracking_run(s.conversation.tracker, c) {
+        s.conversation.tracker = ProgressTracker { session: c.id.clone(), branch: c.branch.clone(), run: c.run.clone() }
+    }
+    if !s.online || s.conversation.stale {
         s.conversation.tracker.resumed_ns = 0
+        s.conversation.tracker.detached = true
         return false
     }
-    if c.run.is_empty() {
-        s.conversation.tracker = TrackerTimer {}
-        return false
-    }
+    if s.conversation.tracker.detached && !fresh { return false }
     let active = live_activity(c)
-    if s.conversation.tracker.session != c.id || s.conversation.tracker.run != c.run {
-        s.conversation.tracker = TrackerTimer {
-            session: c.id.clone(), run: c.run.clone()
-            active_ms: 0, resumed_ns: if active { now_ns } else { 0 }, active
-        }
-        return false
-    }
-    if active {
-        if !s.conversation.tracker.active {
-            s.conversation.tracker.active = true
-            s.conversation.tracker.resumed_ns = now_ns
-        } else if now_ns > s.conversation.tracker.resumed_ns {
-            let delta_ms = (now_ns - s.conversation.tracker.resumed_ns) / 1_000_000
-            if delta_ms > 0 {
-                s.conversation.tracker.active_ms += delta_ms
-                s.conversation.tracker.resumed_ns += delta_ms * 1_000_000
-            }
-        }
-    } else if s.conversation.tracker.active {
-        if now_ns > s.conversation.tracker.resumed_ns {
-            s.conversation.tracker.active_ms += (now_ns - s.conversation.tracker.resumed_ns) / 1_000_000
-        }
-        s.conversation.tracker.active = false
-        s.conversation.tracker.resumed_ns = 0
-    }
-    (s.conversation.tracker.active_ms / 1000) != before_sec
+    let before = s.conversation.tracker.active_ms / 1000
+    let anchor = s.conversation.tracker.resumed_ns
+    if !fresh && !active && anchor == 0 { return false }
+    if fresh { s.conversation.tracker.recorded = false }
+    if fresh && reported_time(s.conversation, c, s.wall_ms) is .Some(ms) {
+        s.conversation.tracker.active_ms = ms
+        s.conversation.tracker.resumed_ns = now_ns
+        s.conversation.tracker.recorded = true
+    } else if anchor != 0 && now_ns > anchor {
+        let delta_ms = (now_ns - anchor) / 1_000_000
+        s.conversation.tracker.active_ms = s.conversation.tracker.active_ms.saturating_add(delta_ms)
+        s.conversation.tracker.resumed_ns += delta_ms * 1_000_000
+    } else if anchor == 0 { s.conversation.tracker.resumed_ns = now_ns }
+    if !active { s.conversation.tracker.resumed_ns = 0 }
+    s.conversation.tracker.detached = false
+    if s.conversation.tracker.active_ms / 1000 == before || !conversation_page(s) { return false }
+    if progress_size(s) > 0 { return true }
+    if before >= 60 && s.conversation.tracker.active_ms / 60_000 == before / 60 { return false }
+    for row in s.conversation.feed.rows { if row.kind == "work" && row.key == c.run { return true } }
+    false
 }
 
 priv fn format_elapsed(ms: u64) -> str {
@@ -70,11 +98,12 @@ priv fn format_elapsed(ms: u64) -> str {
     "${hrs}h ${pad}m"
 }
 
-priv fn tracker_elapsed_label(s: State, c: agent.Session) -> str {
-    if s.conversation.tracker.session != c.id || s.conversation.tracker.run != c.run { return "" }
-    let dur = format_elapsed(s.conversation.tracker.active_ms)
-    if dur.is_empty() { return "" }
-    if agent.is_paused(c) || !c.pause_id.is_empty() { "${chat_phase(c)} · $dur" } else { move dur }
+priv fn tracker_elapsed_label(s: State, c: agent.Session, include_pause: bool = true) -> str {
+    if !tracking_run(s.conversation.tracker, c) { return "" }
+    let ms = s.conversation.tracker.active_ms
+    if ms == 0 { return "" }
+    let dur = if ms < 1000 { "不到 1 秒" } else { format_elapsed(ms) }
+    if include_pause && (agent.is_paused(c) || !c.pause_id.is_empty()) { "${chat_phase(c)} · $dur" } else { move dur }
 }
 
 // A user-defined graph is authoritative for its own run. An assistant report
@@ -121,9 +150,7 @@ priv struct Progress {
     status: str
     glyph: icons.Symbol
     muted: bool = false
-    warning: bool = false
     task: str = ""
-    elapsed: str = ""
 }
 
 priv fn report_row(c: agent.Session, step: agent.Step) -> Progress {
@@ -133,71 +160,114 @@ priv fn report_row(c: agent.Session, step: agent.Step) -> Progress {
     if agent.is_paused(c) || !c.pause_id.is_empty() {
         return Progress { title, status: chat_phase(c), glyph: .Pause }
     }
-    if !agent.active(c) { return Progress { title, status: "未报告完成", glyph: .Circle } }
-    if c.phase == "approval" || c.phase == "question" {
-        return Progress { title, status: chat_phase(c), glyph: if c.phase == "question" { .Help } else { .Shield }, warning: true }
+    let glyph = progress_glyph(c.phase)
+    if !agent.active(c) {
+        return Progress { title, status: "未报告完成", glyph: if c.phase == "done" { .Info } else { glyph } }
     }
-    Progress { title, status: "进行中", glyph: .Busy }
+    Progress { title, status: if glyph == .Busy { "进行中" } else { chat_phase(c) }, glyph }
 }
 
-priv fn graph_row(n: agent.Node) -> Progress {
-    let glyph: icons.Symbol = match n.phase {
-        "done" => icons.Symbol.CheckCircle
+priv fn progress_glyph(phase: str) -> icons.Symbol {
+    match phase {
+        "done" => .CheckCircle
         "pending" => .Circle
         "stopped" => .Stop
         "paused" => .Pause
-        "queued" => if n.session.is_empty() { .Circle } else { .Clock }
-        "failed" | "blocked" | "limited" | "interrupted" | "unknown" => .AlertTriangle
-        _ => .Busy
+        "queued" => .Clock
+        "approval" | "unknown" => .Shield
+        "question" => .Help
+        "generating" | "executing" | "preparing" | "waiting" => .Busy
+        "failed" | "blocked" | "limited" | "interrupted" => .AlertTriangle
+        _ => .Info
     }
-    Progress { title: visible_name(n.title), status: task_state(n), glyph, muted: n.phase == "done",
-        task: n.key.clone(), warning: glyph == .AlertTriangle }
 }
 
-priv fn progress_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Progress, run: str, index: u64, radius: f32) {
+priv fn graph_row(n: agent.Node) -> Progress {
+    Progress { title: visible_name(n.title), status: task_state(n), glyph: progress_glyph(n.phase),
+        muted: n.phase == "done", task: n.key.clone() }
+}
+
+// Each existing elapsed-second update gives the running mark a short, bounded
+// fade. No repeating timer or transition on the text, hit targets or row size.
+priv fn progress_mark(s: State, mut v: ui.View<Msg>, glyph: icons.Symbol, ink: u32) {
+    if glyph != .Busy || s.conversation.tracker.resumed_ns == 0 || reduced_motion(s) || s.host_reduced_transparency {
+        icons.icon(mut v, "mark", glyph, STEP_MARK, ink)
+        return
+    }
+    let fade = motion.Spring { duration: 0.18, bounce: 0.0 }
+    let bright = s.conversation.tracker.active_ms / 1000 % 2 == 0
+    let phase = v.spring("pulse", if bright { 1.0 } else { 0.0 }, motion.Token { enter: fade, exit: fade })
+    v.row("mark", ui.Box { w: .Fixed { pt: STEP_MARK }, h: .Fixed { pt: STEP_MARK },
+        style: v.style(ui.Style { opacity: 0.88 + phase * 0.12 }) }) { mut v =>
+        icons.icon(mut v, "dots", .Busy, STEP_MARK, ink)
+    }
+    v.decorative()
+}
+
+// A node has one input mask. Preserve tooltip crossing and focus while
+// consuming auto-repeat only, leaving the first press to the native button.
+priv fn progress_control(mut v: ui.View<Msg>, owner: ui.Id, text: str) {
+    let viewport = v.vp()
+    v.on_input_masked(hint_mask().with(.Key)) { move ev =>
+        if ev.kind is .Key { key: .Enter | .Space, repeat: true } { .Take }
+        else { hint_reply(move ev, owner, viewport, text) }
+    }
+}
+
+priv fn progress_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, move row: Progress, run: str, index: u64) {
     let key = "step:$index"
     let job = !row.task.is_empty()
-    let ink = if row.warning { t.warning }
+    let owner = v.scope_id().child(key)
+    let reveal = job && (v.hover_within(owner) || (s.hint.keyboard && s.hint.owner == owner))
+    if row.glyph == .Busy && (!s.online || s.conversation.stale || s.conversation.tracker.detached) {
+        row.glyph = .Clock
+        row.status = if s.online { "同步中" } else { "已离线" }
+    }
+    let ink = if row.glyph is .Shield | .Pause | .AlertTriangle { t.warning }
         else if row.glyph == .CheckCircle { t.success }
-        else if row.glyph == .Busy { t.accent }
+        else if row.glyph is .Busy | .Help { t.accent }
         else { t.muted }
-    let style = v.style(ui.Style { radius, squircle: true, corners: .Squircle,
+    let style = v.style(ui.Style { radius: row_radius(s), squircle: true, corners: .Squircle,
         hover_bg: if job { .Some(glass_hover_bg(t)) } else { .None },
-        focus_for: if job { v.scope_id().child(key) } else { ui.Id.none() }
+        focus_for: if job { owner } else { ui.Id.none() }
     })
-    let name = if job { "后台任务" } else { "助手报告" }
-    let description = if row.elapsed.is_empty() { "$name · ${row.status} · ${row.title}" }
-        else { "$name · ${row.status} · ${row.elapsed} · ${row.title}" }
-    v.row(key, ui.Box { h: .Fixed { pt: STEP_HEIGHT }, align: .Center, gap: 10.0, style,
-        pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
-        icons.icon(mut v, "mark", row.glyph, 17.0, ink)
+    let caption = !(row.glyph is .Circle | .CheckCircle)
+    let font = theme_font(s, 12.0, false)
+    let title_room = content_width_for(s, v.width()) - 2.0 * (PROGRESS_PAD + STEP_PAD) - STEP_MARK - STEP_GAP -
+        (if job { STEP_ARROW + STEP_GAP } else { 0.0 }) - (if caption { v.measure_text(row.status, font) + STEP_GAP } else { 0.0 })
+    let clipped = v.measure_text(row.title, ui.Font { size_pt: 13.5 }) > title_room
+    v.row(key, ui.Box { h: .Fixed { pt: STEP_HEIGHT }, align: .Center, gap: STEP_GAP, style,
+        pad: ui.Insets.xy(STEP_PAD, 0.0) }) { mut v =>
+        progress_mark(s, mut v, row.glyph, ink)
         line(mut v, "title", row.title, if row.muted { t.muted } else { t.text }, 13.5, false)
         if job { v.decorative() }
-        else { v.describe(0, description) }
-        if !row.elapsed.is_empty() {
-            v.text_box("elapsed", row.elapsed, .Hug, .Hug, v.style(ui.Style {
-                font: tabular_font(11.5)
-                color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+        else { v.describe(0, "助手报告 · ${row.status}") }
+        if caption {
+            v.text_box("status", row.status, .Hug, .Hug, v.style(ui.Style {
+                font, text_trim: .Cap
+                color: .Some(bloodlineui.color(if !t.dark && ink == t.warning { t.text } else { ink }))
             }))
             v.decorative()
         }
+        if reveal { icons.icon(mut v, "detail", .ChevronRight, STEP_ARROW, t.muted) }
+        else if job { v.spacer("gutter", .Fixed { pt: STEP_ARROW }, .Hug) }
     }
     if job {
         v.on_click(chat(.OpenTask { key: row.task.clone(), run: run.clone() }))
         v.describe_label("查看任务 ${row.title}")
         v.describe(0, row.status)
         v.describe_click_label("查看任务详情")
-    }
-    hint_for(mut v, description, t, key)
+        progress_control(mut v, owner, if clipped { "查看任务详情\n${row.title}" } else { "查看任务详情" })
+    } else if clipped { hint_for(mut v, row.title, t, key) }
 }
 
-priv fn progress_block(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64, offset: f32 = 0.0) {
+priv fn progress_block(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64) {
     let key = "row:$index"
     let .Some(c) = s.conversation.view else { return }
     if c.run != row.key || progress_size(s) == 0 { v.spacer(key, .Fill, .Fixed { pt: row.height }); return }
-    let elapsed = tracker_elapsed_label(s, c)
+    let collapsed = tracking_run(s.conversation.tracker, c) && s.conversation.tracker.collapsed
+    let elapsed = tracker_elapsed_label(s, c, collapsed || !agent.has_steps(c))
     let (done, total) = progress_counts(s, c)
-    let collapsed = s.conversation.expanded == "progress:card"
     let complete = total > 0 && done == total
     let track_w = 64.0f32
     let fill_w = if total > 0 { track_w * done.to_f32() / total.to_f32() } else { 0.0f32 }
@@ -205,10 +275,10 @@ priv fn progress_block(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
     let inner_r = row_radius(s)
     let badge_ink = if complete { t.success } else { t.accent }
     v.col(key, ui.Box { h: .Fixed { pt: row.height },
-        pad: ui.Insets.xy(10.0, STEP_MARGIN), style: v.style(ui.Style {
+        pad: ui.Insets.xy(PROGRESS_PAD, STEP_MARGIN), style: v.style(ui.Style {
             radius: outer_r, squircle: true, corners: .Squircle
-            bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.045 } else { 0.03 }))
-            border_w: 0.75, border: .Some(glass_hairline(t))
+            bg: .Some(bloodlineui.color(t.panel).mix_srgb(bloodlineui.color(t.raised), 0.48))
+            border_w: 0.75, border: .Some(bloodlineui.color(t.border))
         }) }) { mut v =>
         let head_id = v.scope_id().child("header")
         let head_style = v.style(ui.Style {
@@ -217,7 +287,7 @@ priv fn progress_block(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
             pressed_bg: .Some(glass_pressed_bg(t)), focus_for: head_id
         })
         v.row("header", ui.Box { h: .Fixed { pt: PROGRESS_HEADER }, align: .Center, gap: 8.0,
-            pad: ui.Insets.xy(7.0, 0.0), style: head_style }) { mut v =>
+            pad: ui.Insets.xy(STEP_PAD, 0.0), style: head_style }) { mut v =>
             icons.icon(mut v, "icon", if complete { .CheckCircle } else { .ListCheck }, 16.0, badge_ink)
             v.text_box("title", "任务进度", .Hug, .Hug, v.style(ui.Style {
                 font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD }
@@ -226,7 +296,7 @@ priv fn progress_block(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
             v.decorative()
             v.row("badge", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center,
                 pad: ui.Insets.xy(7.0, 0.0), style: v.style(ui.Style {
-                    radius: 999.0, bg: .Some(ui.Color.from_rgb(badge_ink, if t.dark { 0.16 } else { 0.10 }))
+                    radius: 999.0, bg: .Some(if complete { ui.Color.from_rgb(t.success, 0.08) } else { bloodlineui.color(t.accent_soft) })
                 }) }) { mut v =>
                 v.text_box("count", "$done/$total", .Hug, .Hug, v.style(ui.Style {
                     font: tabular_font(11.5)
@@ -253,32 +323,26 @@ priv fn progress_block(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
             }
             icons.icon(mut v, "chevron", if collapsed { .ChevronRight } else { .ChevronDown }, 14.0, t.muted)
         }
-        v.on_click(chat(.Expand { id: "progress:card", part: "", y: offset }))
-        v.describe(if collapsed { 0u8 } else { ui.EXPANDED }, "$done/$total")
+        let toggle_action = chat(.Progress { run: c.run.clone(), revision: s.revision, collapsed: !collapsed })
+        v.on_click(toggle_action.clone())
+        v.on_key(if collapsed { .Right } else { .Left }, ui.Mods {}, move toggle_action)
+        let source = if s.conversation.tracker.recorded { "本轮活跃时间" } else { "本窗口计时" }
+        let duration = if elapsed.is_empty() { "" } else { " · $source $elapsed" }
+        let toggle = if collapsed { "展开任务进度" } else { "收起任务进度" }
+        let kind = if agent.has_steps(c) { "助手报告" } else { "任务计划" }
+        v.describe(if collapsed { 0u8 } else { ui.EXPANDED }, "$done/$total$duration")
         v.describe_label("任务进度")
-        hint_for(mut v, if collapsed { "展开任务进度" } else { "收起任务进度" }, t, "header")
+        progress_control(mut v, head_id, if elapsed.is_empty() { "$toggle · $kind" } else { "$toggle · $kind · $source" })
         if collapsed { return }
         v.row("divider", ui.Box { h: .Fixed { pt: PROGRESS_DIVIDER },
-            style: v.style(ui.Style { bg: .Some(glass_hairline(t)) }) }) { mut _v => {} }
+            style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.border)) }) }) { mut _v => {} }
         if agent.has_steps(c) {
-            let stamped = false
             for i in 0..c.steps.len() {
-                let item = report_row(c, c.steps[i])
-                if !stamped && !elapsed.is_empty() && (c.steps[i].status == "in_progress" || i + 1 == c.steps.len()) {
-                    item.elapsed = elapsed.clone()
-                    stamped = true
-                }
-                progress_row(mut v, t, item, c.run, i, inner_r)
+                progress_row(s, mut v, t, report_row(c, c.steps[i]), c.run, i)
             }
         } else if s.conversation.board.graph is .Some(g) && live_graph(c, g) {
-            let stamped = false
             for i in 0..g.nodes.len() {
-                let item = graph_row(g.nodes[i])
-                if !stamped && !elapsed.is_empty() && (item.glyph == .Busy || item.glyph == .Pause || i + 1 == g.nodes.len()) {
-                    item.elapsed = elapsed.clone()
-                    stamped = true
-                }
-                progress_row(mut v, t, item, c.run, i, inner_r)
+                progress_row(s, mut v, t, graph_row(g.nodes[i]), c.run, i)
             }
         }
     }

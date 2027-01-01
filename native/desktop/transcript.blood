@@ -529,7 +529,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
     let rows = progress_size(s)
     let run = if rows > 0 && chat.view is .Some(c) { c.run.clone() } else { "" }
     let tasks = rows > 0 && chat.view is .Some(c) && current_graph(c)
-    let progress_collapsed = chat.expanded == "progress:card"
+    let progress_collapsed = chat.view is .Some(c) && tracking_run(chat.tracker, c) && chat.tracker.collapsed
     let insert_at = chat.messages.len()
     if rows > 0 {
         for i in 0..chat.messages.len() {
@@ -537,10 +537,13 @@ priv fn rebuild_feed(mut s: State, width: f32) {
             if m.run != run { continue }
             if insert_at == chat.messages.len() { insert_at = if !tasks && m.role == "user" { i + 1 } else { i } }
             if tasks { break }
-            for p in m.calls {
+            // Later plan updates replace the contents, not the first receipt's
+            // position relative to tools the user is already reading.
+            let recorded = for p in m.calls {
                 if p.name == "update_plan" && agent.tool_receipt(chat.messages.view_of(), i, p.id) is .Some(j) &&
-                    chat.messages[j].text == agent.STEPS_RECORDED { insert_at = i }
-            }
+                    chat.messages[j].text == agent.STEPS_RECORDED { break true }
+            } else { false }
+            if recorded { insert_at = i; break }
         }
     }
     let group = ReplyGroup {}
@@ -997,7 +1000,7 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
     v.list("dialogue", ui.Box { h: .Fill }, at) { mut v =>
         for i in at.first..at.end {
             let row = feed.rows[i]
-            if row.kind == "steps" { progress_block(s, mut v, t, row, i, offset) }
+            if row.kind == "steps" { progress_block(s, mut v, t, row, i) }
             else if row.kind == "work" { work_row(s, mut v, t, row, i, offset) }
             else if row.kind == "sent-images" { sent_image_row(s, mut v, row, t, col_w) }
             else if row.kind == "tasks" { reply_tasks_row(s, mut v, t, row, i) }

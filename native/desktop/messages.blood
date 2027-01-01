@@ -401,10 +401,10 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
     s.conversation.branches = move reply.branches
     s.more = reply.more
     s.conversation.view = move reply.view
-    let _ = sync_tracker_timer(mut s, now)
     let width = s.conversation.viewport
     rebuild_feed(mut s, width)
     s.conversation.stale = false
+    let _ = sync_tracker_timer(mut s, now, true)
     sync_file_requests(mut s)
     if move place is .Some(p) {
         restore_mark(mut s.conversation, move p.mark)
@@ -568,6 +568,9 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     if req.session != s.book.session || req.offset != s.offset || req.at != s.conversation.history.at { return }
     s.due_view = now + (if s.watch_live { 15_000_000_000 } else { 2_000_000_000 })
     if reply.status == "ok" { install_chat(mut s, move reply, req.expected == "watch", now) }
+    else if reply.status == "unchanged" && s.conversation.tracker.detached && !reading_history(s) {
+        let _ = sync_tracker_timer(mut s, now, true)
+    }
     else if reply.status == "conflict" && reading_history(s) {
         history_conflict(mut s)
         return

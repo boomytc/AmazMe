@@ -46,7 +46,7 @@ test "the latest progress replaces recorded calls, pending work never appears as
     for phase in ["stopped", "done", "failed", "interrupted"] {
         let frozen = agent.Session { phase: phase.clone(), ..c.clone() }
         let row = report_row(frozen, steps[1])
-        assert row.glyph == .Circle && row.status == "未报告完成"
+        assert row.glyph != .Busy && row.glyph != .CheckCircle && row.status == "未报告完成"
     }
     msgs.push(agent.Message { role: "tool", run: "r", seq: 5, call_id: "b", text: "file" })
     msgs.push(agent.Message { role: "tool", run: "r", seq: 6, call_id: "c", text: "Plan unchanged." })
@@ -107,13 +107,20 @@ test "the checklist replaces graph boilerplate, supports collapsing via header a
         // Collapse and expand the task tracker via its header.
         click(mut scene, mut s, group.child("header"))
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        assert s.conversation.expanded == "progress:card" && box(scene, group).h == expected_closed_h
+        assert s.conversation.tracker.collapsed && box(scene, group).h == expected_closed_h
         assert scene.rect_of(group.child("step:0")).is_none()
         click(mut scene, mut s, group.child("header"))
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        assert s.conversation.expanded.is_empty() && box(scene, group).h == expected_open_h
+        assert !s.conversation.tracker.collapsed && box(scene, group).h == expected_open_h
         act(mut s, chat(.OpenTask { key: "c", run: "old" }))
         assert !showing_graph(s)
+        let item = group.child("step:1")
+        let label = box(scene, item.child("title"))
+        assert scene.rect_of(item.child("detail")).is_none()
+        scene.input(mut s, .Move { x: label.x + 10.0, y: label.y + 5.0 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.hint.owner == item && s.hint.text.contains("查看任务详情")
+        assert scene.rect_of(item.child("detail")).is_some() && box(scene, item.child("title")) == label
         click(mut scene, mut s, group.child("step:2"))
         assert showing_graph(s) && s.conversation.board.selected == "c"
         assert s.note.doc.text() == "未发送" && s.conversation.plan.is_none()
