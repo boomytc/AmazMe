@@ -211,7 +211,7 @@ priv fn switch_option(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: Sw
     v.describe(ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }) | (if live.is_none() { ui.DISABLED } else { 0u8 }), c.folder)
 }
 
-priv fn switcher_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn switcher_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, entrance: f32) {
     let menu = s.switcher
     let token = menu.token
     let matches = menu.matches
@@ -219,10 +219,9 @@ priv fn switcher_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let room = std.f32.min(520.0, v.width() - 64.0)
     let top = std.f32.max(46.0, (v.height() - switch_room(v.height(), menu.rows.len()) - 106.0) * 0.36)
     let host = v.style(ui.Style { overlay: true, transition: .Snap })
-    let shade = v.style(ui.Style { overlay: true, blocks_input: true, transition: .Snap,
-        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.36 } else { 0.14 })) })
+    let shade = v.style(panel_shade(s, t, entrance))
     v.col("switcher", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
-        v.col("shade", ui.Box { w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, pad: ui.Insets { top }, style: shade }) { mut v =>
+        v.col("shade", ui.Box { w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, pad: ui.Insets { top: top + (1.0 - entrance) * 2.0 }, style: shade }) { mut v =>
             v.key(.Escape, ui.Mods {}, switch_msg(token, .Close))
             v.col("card", ui.Box { w: .Fixed { pt: room }, pad: ui.Insets.all(7.0), style: v.style(solid_popover_style(s, t)) }) { mut v =>
                 v.row("search", ui.Box { h: .Fixed { pt: 42.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>

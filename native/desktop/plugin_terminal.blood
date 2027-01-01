@@ -252,7 +252,7 @@ priv fn terminal_key(ticket: u64, ev: ui.InputEvent) -> ui.Reply<Msg> {
     }
 }
 
-priv fn plugin_terminal_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn plugin_terminal_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, entrance: f32) {
     let .Some(entry) = terminal_entry(s) else { return }
     let term = s.plugin_ui.terminal
     let ticket = term.ticket
@@ -267,11 +267,10 @@ priv fn plugin_terminal_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
     let heading = if !entry.title.trim().is_empty() { visible_name(entry.title) }
         else if !node.title.trim().is_empty() { visible_name(node.title) } else { "Pi 扩展" }
     let host = v.style(ui.Style { overlay: true, transition: .Snap })
-    let shade = v.style(ui.Style { overlay: true, blocks_input: true, transition: .Snap,
-        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.52 } else { 0.22 })) })
+    let shade = v.style(panel_shade(s, t, entrance, true))
     let card = v.style(solid_popover_style(s, t))
     v.col("pi-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
-        v.col("scrim", ui.Box { w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+        v.col("scrim", ui.Box { w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { top: (1.0 - entrance) * 4.0 }, style: shade }) { mut v =>
             v.key(.Escape, ui.Mods {}, close.clone())
             v.col("card", ui.Box { w: .Fixed { pt: width }, gap: 10.0, pad: ui.Insets.all(16.0), style: card }) { mut v =>
                 v.row("header", ui.Box { align: .Center, gap: 8.0, h: .Fixed { pt: 28.0 } }) { mut v =>

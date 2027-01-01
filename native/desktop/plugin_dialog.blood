@@ -1,0 +1,261 @@
+namespace desktop
+
+@derive(std.Json, Eq)
+priv struct PluginDialogRequest {
+    dialog_id: str = ""
+    plugin_id: str = ""
+    session_id: str = ""
+    kind: str = "confirm"
+    title: str = ""
+    message: str = ""
+    options: Vec<str> = []
+    placeholder: str = ""
+    prefill: str = ""
+    timeout_ms: u64 = 0
+    created_ms: u64 = 0
+}
+
+@derive(std.Json, Eq)
+priv struct PluginDialogsPayload {
+    dialogs: Vec<PluginDialogRequest> = []
+}
+
+@derive(Copy)
+priv struct DialogRelease { x: f32, y: f32, stamp: u64 }
+
+// A new ticket changes the native button identity. Apply the kit's 400 ms /
+// 4 pt multi-click boundary across that change, comparing releases only.
+priv fn repeated_dialog_click(previous: Option<DialogRelease>, next: Option<DialogRelease>) -> bool {
+    let .Some(a) = previous else { return false }
+    let .Some(b) = next else { return false }
+    if b.stamp < a.stamp || b.stamp - a.stamp > 400_000_000 { return false }
+    let x = b.x - a.x
+    let y = b.y - a.y
+    x * x + y * y <= 16.0
+}
+
+priv struct PluginDialogState {
+    ticket: u64 = 0
+    id: str = ""
+    selected: u64 = 0
+    input: str = ""
+    document: Option<Editor> = .None
+    focus: bool = false
+    waiting_for_commit: bool = false
+    origin: ui.Id = ui.Id.none()
+    error: str = ""
+    page: f32 = 0.0
+    thumb_y: f32 = 0.0
+    thumb_h: f32 = 0.0
+    last_reply: Option<DialogRelease> = .None
+}
+
+priv enum PluginDialogAction {
+    Ignore
+    Focus { owner: ui.Id }
+    Select { index: u64 }
+    Move { key: ui.KeyIn }
+    Page { forward: bool }
+    Edit { value: str }
+    Document { input: FileAction }
+    Reply { cancel: bool, pointer: Option<DialogRelease> = .None }
+}
+
+priv fn dialog_msg(ticket: u64, move action: PluginDialogAction) -> Msg {
+    .PluginDialog { ticket, action: move action }
+}
+
+priv fn has_plugin_dialog(s: State) -> bool {
+    !s.plugin_ui.dialogs.is_empty() && !s.plugin_ui.dialog.waiting_for_commit
+}
+
+priv fn original_preedit(s: State) -> bool {
+    composing(s.note) || (s.buffer is .Some(b) && composing(b.field)) || s.plugin_ui.terminal.awaiting_commit
+}
+
+// Keep the host's final text event in the field that owned the preedit.
+priv fn finish_dialog_preedit(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if !s.plugin_ui.dialog.waiting_for_commit || original_preedit(s) { return }
+    if !(msg is .Tick | .Typed { .. } | .Blur | .CancelMark |
+        .FileAction { action: .Type { .. } | .Blur | .Cancel, .. }) { return }
+    s.plugin_ui.dialog.waiting_for_commit = false
+    focus_plugin_dialog(mut s, mut cmds)
+}
+
+priv fn plugin_dialog_card(ticket: u64) -> ui.Id {
+    ui.key("root").child("plugin-dialog-host").child("plugin-dialog").child("card:$ticket")
+}
+
+priv fn dialog_file_origin() -> ui.Id {
+    ui.key("root").child("file-edit").child("surface").child("document")
+}
+
+// Reuse a draft only while the original request remains at the head of the
+// queue. A new ticket isolates field history and queued pointer/key callbacks.
+priv fn sync_active_dialog_draft(mut s: State, changed: bool = false) {
+    let prev = s.plugin_ui.dialog
+    let open = !s.plugin_ui.dialogs.is_empty()
+    if !changed && (if open { prev.id == s.plugin_ui.dialogs[0].dialog_id } else { prev.id.is_empty() }) { return }
+    let next = PluginDialogState { ticket: prev.ticket + 1, focus: true, origin: prev.origin, last_reply: prev.last_reply }
+    if open {
+        let dlg = s.plugin_ui.dialogs[0]
+        next.id = dlg.dialog_id.clone()
+        if next.origin.is_none() { next.origin = if s.buffer.is_some() { dialog_file_origin() } else { terminal_origin(s) } }
+        if dlg.kind == "editor" { next.document = .Some(editor(dlg.prefill)) }
+        if dlg.kind == "input" { next.input = dlg.prefill.clone() }
+        next.waiting_for_commit = original_preedit(s)
+    } else if prev.waiting_for_commit || !s.plugin_ui.terminal.view_id.is_empty() {
+        next.focus = false
+        next.origin = ui.Id.none()
+    }
+    s.focus_on_open = false
+    s.hint = HintState {}
+    s.pending_reveal = .None
+    s.plugin_ui.dialog = move next
+}
+
+priv fn apply_plugin_dialogs_payload(mut s: State, payload: PluginDialogsPayload) {
+    // An older poll may have finished after the user already answered.
+    for req in s.controls.pending_rpc { if req.op == "plugin_dialog_reply" { return } }
+    let session = s.book.session.clone()
+    let next = payload.dialogs.filter { dlg =>
+        !dlg.dialog_id.is_empty() && (dlg.session_id.is_empty() || dlg.session_id == session)
+    }
+    let changed = !next.is_empty() && !s.plugin_ui.dialogs.is_empty() && next[0] != s.plugin_ui.dialogs[0]
+    s.plugin_ui.dialogs = move next
+    sync_active_dialog_draft(mut s, changed)
+}
+
+priv fn dialog_entry(s: State) -> ui.Id {
+    let d = s.plugin_ui.dialog
+    let card = plugin_dialog_card(d.ticket)
+    let request = s.plugin_ui.dialogs[0]
+    match request.kind {
+        "input" => card.child("dialog-input")
+        "editor" => card.child("editor").child("content").child("note")
+        "select" if d.selected < request.options.len() => card.child("options").child("opt:${d.selected}")
+        _ => card.child("actions").child("cancel")
+    }
+}
+
+priv fn focus_plugin_dialog(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if !s.plugin_ui.dialog.focus || s.plugin_ui.dialog.waiting_for_commit { return }
+    s.plugin_ui.dialog.focus = false
+    if has_plugin_dialog(s) {
+        s.note.focused = false
+        s.note.clip = .None
+        s.note.drag = false
+        if s.buffer is .Some(b) { file_command(mut s, b.epoch, .Blur, mut cmds) }
+        cmds.focus(dialog_entry(s))
+    } else {
+        let owner = s.plugin_ui.dialog.origin
+        s.plugin_ui.dialog.origin = ui.Id.none()
+        if owner.is_none() || showing_plugin_terminal(s) { return }
+        // The field's focus callback can follow the first restored frame.
+        // Keep its caret and IME geometry in sync with the focus command.
+        if owner == dialog_file_origin() && s.buffer is .Some(b) { file_command(mut s, b.epoch, .Focus, mut cmds) }
+        if owner == ui.key("root").child("body").child("composer").child("note") { s.note.focused = true }
+        cmds.focus(owner)
+    }
+}
+
+priv fn plugin_reply_allowed(s: State) -> bool {
+    let dlg = s.plugin_ui.dialogs[0]
+    match dlg.kind {
+        "select" => s.plugin_ui.dialog.selected < dlg.options.len()
+        "editor" => s.plugin_ui.dialog.document is .Some(e) && !composing(e)
+        "input" | "confirm" => true
+        _ => false
+    }
+}
+
+@derive(std.Json)
+priv struct PluginDialogResult { dialog_id: str, cancelled: bool, confirmed: bool, value: str }
+
+@derive(std.Json)
+priv struct PluginDialogAck { dialog_id: str, accepted: bool }
+
+priv fn plugin_dialog_reply(mut s: State, cancel: bool, mut cmds: ui.Cmds<Msg>) {
+    if !cancel && !plugin_reply_allowed(s) { return }
+    if s.controls.pending_rpc.len() >= CONTROL_QUEUE_LIMIT {
+        s.plugin_ui.dialog.error = "请求队列已满，请稍后重试。"
+        return
+    }
+    let dlg = s.plugin_ui.dialogs[0]
+    let d = s.plugin_ui.dialog
+    let value = if cancel { "" } else {
+        match dlg.kind {
+            "select" => dlg.options[d.selected].clone()
+            "input" => d.input.clone()
+            "editor" => if d.document is .Some(e) { e.doc.to_str() } else { "" }
+            _ => ""
+        }
+    }
+    let text = std.json.encode(PluginDialogResult {
+        dialog_id: dlg.dialog_id.clone(), cancelled: cancel, confirmed: !cancel, value: move value
+    })
+    let id = next_control_id(mut s, "pdlg")
+    let req = agent.Request { op: "plugin_dialog_reply", id, session: s.book.session.clone(), text: move text }
+    if std.json.encode(req).len() > wire.MAX_REQUEST {
+        s.plugin_ui.dialog.error = "回复过长，请缩短后重试。"
+        return
+    }
+    enqueue_control_rpc(mut s, move req)
+    let _ = s.plugin_ui.dialogs.remove(0) ?? PluginDialogRequest {}
+    sync_active_dialog_draft(mut s, true)
+    focus_plugin_dialog(mut s, mut cmds)
+}
+
+priv fn plugin_dialog_received(mut s: State, req: agent.Request, reply: agent.Reply) {
+    if !s.controls.pending_rpc.contains(req) { return }
+    pop_matching_rpc(mut s, req)
+    if req.session != s.book.session { return }
+    s.plugin_ui.dialogs_dirty = true
+    s.plugin_ui.views_dirty = true
+    if reply.status != "ok" { s.notice = "插件答复未送达，正在刷新请求。"; return }
+    if decode_opt<PluginDialogAck>(reply.content) is .Some(ack) &&
+        decode_opt<PluginDialogResult>(req.text) is .Some(sent) && ack.dialog_id == sent.dialog_id {
+        if !ack.accepted { s.notice = "插件请求已失效，正在刷新。" }
+    } else { s.notice = "未能确认插件答复，正在刷新。" }
+}
+
+priv fn handle_plugin_dialog(mut s: State, ticket: u64, action: PluginDialogAction, mut cmds: ui.Cmds<Msg>) {
+    if !has_plugin_dialog(s) || ticket != s.plugin_ui.dialog.ticket { return }
+    let dlg = s.plugin_ui.dialogs[0]
+    if dlg.dialog_id != s.plugin_ui.dialog.id || (!dlg.session_id.is_empty() && dlg.session_id != s.book.session) { return }
+    let n = dlg.options.len()
+    let kind = dlg.kind
+    if !(action is .Ignore) { s.hint = HintState {} }
+    s.plugin_ui.dialog.focus = false
+    match action {
+        .Focus { owner } => cmds.focus(owner)
+        .Reply { cancel, pointer } => {
+            if repeated_dialog_click(s.plugin_ui.dialog.last_reply, pointer) {
+                s.plugin_ui.dialog.last_reply = pointer
+                cmds.focus(plugin_dialog_card(ticket).child("actions").child("cancel"))
+                return
+            }
+            plugin_dialog_reply(mut s, cancel, mut cmds)
+            if ticket != s.plugin_ui.dialog.ticket { s.plugin_ui.dialog.last_reply = pointer }
+        }
+        .Edit { value } if kind == "input" => s.plugin_ui.dialog.input = value.clone()
+        .Select { index } if kind == "select" && index < n => s.plugin_ui.dialog.selected = index
+        .Page { forward } => s.plugin_ui.dialog.page = if forward { 1.0 } else { -1.0 }
+        .Move { key } if kind == "select" && n > 0 => {
+            let at = s.plugin_ui.dialog.selected
+            let next = match key {
+                .Up => (at + n - 1) % n
+                .Down => (at + 1) % n
+                .Home => 0u64
+                .End => n - 1
+                _ => return
+            }
+            s.plugin_ui.dialog.selected = next
+            let owner = dialog_entry(s)
+            s.pending_reveal = .Some(ScrollTarget { viewport: plugin_dialog_card(ticket).child("options"), target: owner, start: next == 0 })
+            cmds.focus(owner)
+        }
+        .Document { input } if kind == "editor" => edit_plugin_document(mut s, input)
+        _ => {}
+    }
+}

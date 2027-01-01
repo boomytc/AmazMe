@@ -747,6 +747,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         s.controls.ui_save_failed = reply.status != "ok"
     }
     if req.op == "fetch_balance" { receive_balance(mut s, req, reply); return }
+    if req.op == "plugin_dialog_reply" { plugin_dialog_received(mut s, req, reply); return }
     if req.op == "usage_detail" && stale_usage(s, req, reply) { discard_usage(mut s, req); return }
     if req.op == "plugin_state_push" { pop_plugin_state_push(mut s, req) }
     if req.op == "plugin_commands_load" || req.op == "plugin_command_run" {
@@ -1353,7 +1354,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                 apply_plugin_dialogs_payload(mut s, payload)
             }
         }
-        "plugin_ui_event" | "plugin_dialog_reply" | "plugin_shortcut_trigger" => {
+        "plugin_ui_event" | "plugin_shortcut_trigger" => {
             s.plugin_ui.views_dirty = true
             s.plugin_ui.dialogs_dirty = true
         }

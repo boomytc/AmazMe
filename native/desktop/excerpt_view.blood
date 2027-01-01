@@ -299,7 +299,7 @@ priv fn excerpt_footer(e: Excerpts, mut v: ui.View<Msg>, t: bloodlineui.Theme, w
     }
 }
 
-priv fn excerpt_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn excerpt_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, entrance: f32) {
     let e = s.excerpts
     let room = std.f32.min(640.0, v.width() - 56.0)
     let capacity = excerpt_capacity(v.height())
@@ -307,10 +307,9 @@ priv fn excerpt_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let height = EXCERPT_CHROME + rows.to_f32() * EXCERPT_ROW
     let top = (v.height() - EXCERPT_CHROME - capacity.to_f32() * EXCERPT_ROW) * 0.5
     let host = v.style(ui.Style { overlay: true, transition: .Snap })
-    let shade = v.style(ui.Style { overlay: true, blocks_input: true, transition: .Snap,
-        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.36 } else { 0.14 })) })
+    let shade = v.style(panel_shade(s, t, entrance))
     v.col("excerpt-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
-        v.col("shade", ui.Box { w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, pad: ui.Insets { top }, style: shade }) { mut v =>
+        v.col("shade", ui.Box { w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, pad: ui.Insets { top: top + (1.0 - entrance) * 2.0 }, style: shade }) { mut v =>
             v.key(.Escape, ui.Mods {}, excerpt_msg(e.epoch, .Back))
             v.col("card", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: height }, gap: 8.0,
                 pad: ui.Insets.all(14.0), style: v.style(solid_popover_style(s, t)) }) { mut v =>

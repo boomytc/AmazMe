@@ -601,3 +601,19 @@ priv fn solid_popover_style(s: State, t: bloodlineui.Theme, tint: f32 = 0.0) -> 
     style.bg = .Some(bloodlineui.color(popover_surface(t)).mix_srgb(bloodlineui.color(t.accent), tint))
     style
 }
+
+// Sample at the persistent root before the panel mounts. Keep text and the
+// hit shield fully opaque, and only ease in the shade and the two-point inset.
+priv fn panel_entrance(s: State, mut v: ui.View<Msg>, open: bool) -> f32 {
+    if reduced_motion(s) { return 1.0 }
+    v.spring("panel-entrance", if open { 1.0 } else { 0.0 },
+        motion.Token { enter: motion.Spring { duration: 0.115, bounce: 0.0 },
+            exit: motion.Spring { duration: 0.01, bounce: 0.0 } })
+}
+
+priv fn panel_shade(s: State, t: bloodlineui.Theme, entrance: f32, dense: bool = false) -> ui.Style {
+    let target = if dense { if t.dark { 0.52f32 } else { 0.22f32 } } else if t.dark { 0.36f32 } else { 0.14f32 }
+    let amount = if s.host_reduced_transparency { target } else { target * (0.46 + 0.54 * entrance) }
+    ui.Style { overlay: true, blocks_input: true, transition: .Snap,
+        bg: .Some(ui.Color.from_rgb(0x0a0d12, amount)) }
+}

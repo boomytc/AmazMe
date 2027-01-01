@@ -71,6 +71,7 @@ priv enum Msg {
     Control { action: ControlAction }
     ExtensionNavigation { action: ExtensionNavigation }
     PluginUi { action: PluginUiAction }
+    PluginDialog { ticket: u64, action: PluginDialogAction }
     PluginTerminal { ticket: u64, action: PluginTerminalAction }
     ContextMenu { action: ContextMenuAction }
     PickText { index: u64, action: PickAction }
@@ -516,6 +517,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if msg is .Typed { .. } | .Tick | .CancelMark | .Blur { s.plugin_ui.terminal.awaiting_commit = false }
         }
         handle_input(mut s, msg, mut cmds)
+        if s.plugin_ui.dialog.waiting_for_commit { finish_dialog_preedit(mut s, msg, mut cmds) }
         if showing_plugin_terminal(s) { terminal_tick(mut s, mut cmds) }
     }
     if in_settings(s) { finish_navigation(mut s) }
@@ -545,15 +547,22 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.confirm.is_some() && !finishing_input(msg) { return }
     if msg is .CreateProject { action } { handle_creation(mut s, action, mut cmds); return }
     if s.creation.is_some() && !(msg is .Blur | .CancelMark | .Release) { return }
-    if showing_gallery(s) && !(msg is .Blur | .Release | .CancelMark | .Picture { .. }) { return }
-    if !has_plugin_dialog(s) {
-        if msg is .JobLog { session, revision, generation, action } {
-            if revision == s.revision { handle_log_action(mut s, session, generation, action, mut cmds) }
-            return
-        }
-        if s.bg_terminals.reader.open && !(msg is .Blur | .Release | .CancelMark | .Hint { .. }) { return }
+    if msg is .PluginDialog { ticket, action } {
+        handle_plugin_dialog(mut s, ticket, action, mut cmds)
+        return
     }
-    if !has_plugin_dialog(s) && !showing_gallery(s) {
+    if msg is .Tick && s.plugin_ui.dialog.focus { focus_plugin_dialog(mut s, mut cmds); return }
+    if has_plugin_dialog(s) {
+        if msg is .Hint { event } { update_hint(mut s.hint, event) }
+        return
+    }
+    if showing_gallery(s) && !(msg is .Blur | .Release | .CancelMark | .Picture { .. }) { return }
+    if msg is .JobLog { session, revision, generation, action } {
+        if revision == s.revision { handle_log_action(mut s, session, generation, action, mut cmds) }
+        return
+    }
+    if s.bg_terminals.reader.open && !(msg is .Blur | .Release | .CancelMark | .Hint { .. }) { return }
+    if !showing_gallery(s) {
         if msg is .Excerpt { epoch, action } { excerpt_action(mut s, epoch, action, mut cmds); return }
         if s.excerpts.open && !(msg is .Blur | .Release | .CancelMark) { return }
     }
@@ -568,7 +577,6 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         plugin_ui_action(mut s, action)
         return
     }
-    if has_plugin_dialog(s) && !finishing_input(msg) { return }
     if msg is .Picture { revision, action } {
         let was_open = showing_gallery(s)
         let original = if s.media_preview.album is .Some(album) { album.origin }
@@ -618,7 +626,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if msg is .Edit { .. } | .Position { .. } | .Blur | .CancelMark { s.note.confirmation = .None }
     match msg {
         .CreateProject { .. } | .Draft { .. } | .Confirm { .. } | .PluginUi { .. } | .Connection { .. } | .PickText { .. } | .ContextMenu { .. } => {}
-        .Hint { .. } | .Excerpt { .. } | .QuickSwitch { .. } | .PluginTerminal { .. } | .JobLog { .. } | .Picture { .. } => {}
+        .Hint { .. } | .Excerpt { .. } | .QuickSwitch { .. } | .PluginDialog { .. } | .PluginTerminal { .. } | .JobLog { .. } | .Picture { .. } => {}
         .Control { action } => {
             let capture = s.voice.phase
             control_action(mut s, action)

@@ -440,7 +440,7 @@ test "ctx.ui dialogs (confirm/select/input/editor), notify, status, title, edito
     defer scene.close()
     scene.prefer(.Instant)
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    let card = ui.key("root").child("plugin-dialog-host").child("plugin-dialog").child("card")
+    let card = plugin_dialog_card(s.plugin_ui.dialog.ticket)
     assert scene.rect_of(card).is_some()
     click(mut scene, mut s, card.child("options").child("opt:1"))
     scene.invalidate()
@@ -451,10 +451,10 @@ test "ctx.ui dialogs (confirm/select/input/editor), notify, status, title, edito
     } else { false }
     assert sent_sel
     // Second dialog ("dlg-2" input) automatically becomes active with prefill="v2.0"
-    assert s.plugin_ui.active_dialog_id == "dlg-2" && s.plugin_ui.dialog_input_draft == "v2.0"
+    assert s.plugin_ui.dialog.id == "dlg-2" && s.plugin_ui.dialog.input == "v2.0"
     s.controls.pending_rpc.clear()
-    act(mut s, plugin_ui(.DialogEdit { value: "v2.1" }))
-    act(mut s, plugin_ui(.DialogReply { dialog_id: "dlg-2", cancelled: false, confirmed: true, value: "v2.1" }))
+    act(mut s, dialog_msg(s.plugin_ui.dialog.ticket, .Edit { value: "v2.1" }))
+    act(mut s, dialog_msg(s.plugin_ui.dialog.ticket, .Reply { cancel: false }))
     assert !has_plugin_dialog(s)
     let sent_inp = for req in s.controls.pending_rpc {
         if req.op == "plugin_dialog_reply" && req.text.contains("\"dlg-2\"") && req.text.contains("\"value\":\"v2.1\"") { break true }
@@ -610,8 +610,8 @@ test "plugin editor actions, dialogs and custom messages belong to the current d
     apply_plugin_dialogs_payload(mut s, PluginDialogsPayload {
         dialogs: [PluginDialogRequest { dialog_id: "service", prefill: "当前" }]
     })
-    act(mut s, plugin_ui(.DialogReply { dialog_id: "other-1", cancelled: false, confirmed: true, value: "stale" }))
-    assert s.plugin_ui.active_dialog_id == "service" && s.controls.pending_rpc.is_empty()
+    act(mut s, dialog_msg(s.plugin_ui.dialog.ticket - 1, .Reply { cancel: false }))
+    assert s.plugin_ui.dialog.id == "service" && s.controls.pending_rpc.is_empty()
 }
 
 test "package manager (preview/confirm/import/trust/node) and 50-provider UI with OAuth/Refresh work at 600px" {

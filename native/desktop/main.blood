@@ -408,6 +408,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         shown = true
         reap_children(mut s.children)
         file_clipboard(mut s, mut runner)
+        dialog_clipboard(mut s.plugin_ui.dialog, mut runner)
         key_pump(mut s, mut runner, writes, saved)
         refresh_pick(mut s, mut runner)
         reveal_pending(mut s.pending_reveal, mut runner)
@@ -426,6 +427,12 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
                 if s.cancel_ime && win.sh.set_ime_cursor(ui.ImeCursor.inactive()) {
                     s.cancel_ime = false
                     previous_cursor = ui.ImeCursor.inactive()
+                }
+                if has_plugin_dialog(s) && !s.plugin_ui.dialogs[0].message.is_empty() &&
+                    sync_dialog_scroll(mut s.plugin_ui.dialog, mut win.session.scene) { win.session.scene.invalidate() }
+                if s.plugin_ui.dialog.document.take() is .Some(e) {
+                    if refresh_draft_stops(mut e, dialog_document_width(info.w), win.sh) { win.session.scene.invalidate() }
+                    s.plugin_ui.dialog.document = .Some(move e)
                 }
                 let text_width = draft_width_for(s, info.w)
                 if refresh_draft_stops(mut s.note, text_width, win.sh) { win.session.scene.invalidate() }
@@ -455,6 +462,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         }
         if move responses.try_recv() is .Ok(message) {
             let previous_terminal = visible_terminal_ticket(s)
+            let previous_dialog = s.plugin_ui.dialog.ticket
             match move message {
                 .Terminal { target, pid } => {
                     if pid != 0 { s.children.push(pid) }
@@ -473,9 +481,15 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
                     s.busy = false
                     if !s.book.chat { received(mut s, request, revision, move reply, now) }
                 }
-                .Dialog { request, revision, reply } => live_chat_reply(mut s, request, revision, move reply, now)
+                .Dialog { request, revision, reply } => {
+                    let owner = if request.op == "plugin_dialog_pending" && !has_plugin_dialog(s) {
+                        dialog_origin(mut runner)
+                    } else { ui.Id.none() }
+                    live_chat_reply(mut s, request, revision, move reply, now)
+                    if has_plugin_dialog(s) && !owner.is_none() { s.plugin_ui.dialog.origin = owner }
+                }
             }
-            if previous_terminal != visible_terminal_ticket(s) {
+            if previous_terminal != visible_terminal_ticket(s) || previous_dialog != s.plugin_ui.dialog.ticket {
                 let _ = runner.send(mut s, ui.app.MAIN, Msg.Tick, update)
             }
             runner.invalidate_all()

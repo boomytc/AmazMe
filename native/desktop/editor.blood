@@ -214,21 +214,31 @@ priv fn editor_y(relative: u64) -> f32 { COMPOSER_PAD + EDITOR_INSET + relative.
 /// controls only. Place the candidate window at this document's visible caret.
 priv fn input_cursor(s: State, info: ui.WindowInfo, window: ui.Window, scene: ui.Scene<Msg>) -> ui.ImeCursor needs { ui.WindowHost } {
     if connection_alert(s) { return ui.ImeCursor.inactive() }
+    if has_plugin_dialog(s) {
+        if s.plugin_ui.dialog.document is .Some(e) && e.focused && scene.rect_of(dialog_entry(s)) is .Some(field) {
+            return document_cursor(e, field, dialog_document_width(info.w), window)
+        }
+        return ui.ImeCursor.inactive()
+    }
     if s.buffer is .Some(b) { return file_cursor(b, info, window) }
     if s.book.chat && s.conversation.view is .Some(c) && c.readonly { return ui.ImeCursor.inactive() }
     if (!s.book.chat && s.book.folder.is_empty()) || !s.note.focused || (info.w < BREAKPOINT && s.nav) { return ui.ImeCursor.inactive() }
     let .Some(field) = scene.rect_of(ui.key("root").child("body").child("composer").child("note")) else { return ui.ImeCursor.inactive() }
-    let doc = s.note.doc.text()
+    document_cursor(s.note, field, draft_width_for(s, info.w), window)
+}
+
+priv fn document_cursor(e: Editor, field: ui.Rect, width: f32, window: ui.Window) -> ui.ImeCursor needs { ui.WindowHost } {
+    let doc = e.doc.text()
     let bytes = std.bytes.of_str(doc)
-    let selection = s.note.selected
-    let value = editor_display(s.note)
-    let caret = editor_selection(s.note).caret
-    let rows = draft_rows(s.note, value, draft_width_for(s, info.w))
+    let selection = e.selected
+    let value = editor_display(e)
+    let caret = editor_selection(e).caret
+    let rows = draft_rows(e, value, width)
     let current = line_for(rows.view_of(), caret)
     let top = editor_top(current, rows.len())
     let font = editor_font()
     let x = field.x + bloodlineui.CONTROL_INSET +
-        (draft_x(s.note, rows[current], caret) ?? window.measure_text(value[rows[current].start..caret], font.size_pt, font.face, ""))
+        (draft_x(e, rows[current], caret) ?? window.measure_text(value[rows[current].start..caret], font.size_pt, font.face, ""))
     let y = field.y + EDITOR_INSET + (current - top).to_f32() * EDITOR_LINE
     ui.ImeCursor.at(ui.Rect.new(x, y, 1.5, EDITOR_LINE),
         ui.edit_utf16(bytes, 0, doc.len(), selection.start()), ui.edit_utf16(bytes, 0, doc.len(), selection.end()))

@@ -71,26 +71,6 @@ priv struct PluginViewsPayload {
     custom_messages: Vec<PluginCustomMessageEntry> = []
 }
 
-@derive(std.Json, Eq)
-priv struct PluginDialogRequest {
-    dialog_id: str = ""
-    plugin_id: str = ""
-    session_id: str = ""
-    kind: str = "confirm"
-    title: str = ""
-    message: str = ""
-    options: Vec<str> = []
-    placeholder: str = ""
-    prefill: str = ""
-    timeout_ms: u64 = 0
-    created_ms: u64 = 0
-}
-
-@derive(std.Json, Eq)
-priv struct PluginDialogsPayload {
-    dialogs: Vec<PluginDialogRequest> = []
-}
-
 @derive(Eq, Hash)
 priv struct PluginControlTarget {
     session_revision: u64
@@ -133,9 +113,6 @@ priv enum PluginUiAction {
     AnsiResize { plugin_id: str, slot: str, view_id: str, node_id: str, width: u64, height: u64 }
     AnsiClose { plugin_id: str, slot: str, view_id: str, node_id: str }
     DismissNotification { id: u64 }
-    DialogSelect { index: u64 }
-    DialogEdit { value: str }
-    DialogReply { dialog_id: str, cancelled: bool, confirmed: bool, value: str }
     TriggerShortcut { key: str }
     RefreshViews
 }
@@ -154,9 +131,7 @@ priv struct PluginUiState {
     rendered_messages: Map<str, plugins.ViewNode> = Map.new<str, plugins.ViewNode>()
     requested_renders: Set<str> = Set.new<str>()
     dialogs: Vec<PluginDialogRequest> = []
-    active_dialog_id: str = ""
-    dialog_input_draft: str = ""
-    dialog_selected_index: u64 = 0
+    dialog: PluginDialogState = PluginDialogState {}
     last_seen_notif_id: u64 = 0
     input_drafts: Map<PluginControlTarget, PluginControlValue> = Map.new()
     last_value_request: Option<(PluginControlTarget, str)> = .None
@@ -239,15 +214,6 @@ priv fn has_slot_views(s: State, slot: str) -> bool {
         if in_slot(entry, slot, s.book.session) { return true }
     }
     false
-}
-
-priv fn has_plugin_dialog(s: State) -> bool {
-    !s.plugin_ui.dialogs.is_empty()
-}
-
-priv fn active_plugin_dialog(s: State) -> Option<PluginDialogRequest> {
-    if s.plugin_ui.dialogs.is_empty() { return .None }
-    .Some(s.plugin_ui.dialogs[0].clone())
 }
 
 priv fn plugin_settings_pages(s: State) -> Vec<PluginSlotEntry> {
@@ -431,23 +397,6 @@ priv fn plugin_ui_action(mut s: State, action: PluginUiAction) {
         .DismissNotification { id } => {
             s.plugin_ui.notifications.retain(|n: PluginNotification| -> bool { n.id != id })
         }
-        .DialogSelect { index } => {
-            s.plugin_ui.dialog_selected_index = index
-        }
-        .DialogEdit { value } => {
-            s.plugin_ui.dialog_input_draft = value.clone()
-        }
-        .DialogReply { dialog_id, cancelled, confirmed, value } => {
-            if dialog_id.is_empty() || dialog_id != s.plugin_ui.active_dialog_id { return }
-            s.plugin_ui.dialogs.retain(|d: PluginDialogRequest| -> bool { d.dialog_id != dialog_id })
-            sync_active_dialog_draft(mut s)
-            let body = "{\"dialog_id\":${std.json.encode(dialog_id)},\"cancelled\":${if cancelled { "true" } else { "false" }},\"confirmed\":${if confirmed { "true" } else { "false" }},\"value\":${std.json.encode(value)}}"
-            let id = next_control_id(mut s, "pdlg")
-            enqueue_control_rpc(mut s, agent.Request {
-                op: "plugin_dialog_reply", id, session: s.book.session.clone(), text: move body
-            })
-            if s.plugin_ui.dialogs.is_empty() { s.focus_on_open = true }
-        }
         .TriggerShortcut { key } => {
             if key.trim().is_empty() || s.book.session.is_empty() { return }
             let id = next_control_id(mut s, "pshort")
@@ -463,21 +412,6 @@ priv fn plugin_ui_action(mut s: State, action: PluginUiAction) {
     }
 }
 
-priv fn sync_active_dialog_draft(mut s: State) {
-    if s.plugin_ui.dialogs.is_empty() {
-        s.plugin_ui.active_dialog_id = ""
-        s.plugin_ui.dialog_input_draft = ""
-        s.plugin_ui.dialog_selected_index = 0
-        return
-    }
-    let first = s.plugin_ui.dialogs[0]
-    if s.plugin_ui.active_dialog_id != first.dialog_id {
-        s.plugin_ui.active_dialog_id = first.dialog_id.clone()
-        s.plugin_ui.dialog_input_draft = first.prefill.clone()
-        s.plugin_ui.dialog_selected_index = 0
-        s.note.focused = false
-    }
-}
 
 /// Apply a `plugin_views_list` payload idempotently,
 /// sync registered session shortcuts & custom message renderers, and request `plugin_render_message`
@@ -544,12 +478,6 @@ priv fn apply_plugin_views_payload(mut s: State, payload: PluginViewsPayload) {
             remember(mut s)
         }
     }
-}
-
-priv fn apply_plugin_dialogs_payload(mut s: State, payload: PluginDialogsPayload) {
-    let session = s.book.session.clone()
-    s.plugin_ui.dialogs = payload.dialogs.filter { dlg => dlg.session_id.is_empty() || dlg.session_id == session }
-    sync_active_dialog_draft(mut s)
 }
 
 /// Parses a `plugin_render_message` response `{"view": ViewNode | null}` and caches the ViewNode by entry id.
@@ -1103,109 +1031,6 @@ priv fn plugin_notifications_overlay(s: State, mut v: ui.View<Msg>, t: bloodline
                     icon_button(mut v, "dismiss", .Close, "关闭通知", t,
                         bloodlineui.Action { kind: .Ghost, height: 24.0 },
                         plugin_ui(.DismissNotification { id: n.id }))
-                }
-            }
-        }
-    }
-}
-
-/// Native modal dialog overlay for plugin `ctx.ui` dialogs (`select`, `confirm`, `input`, `editor`).
-priv fn plugin_dialog_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let .Some(dlg) = active_plugin_dialog(s) else { return }
-    let did = dlg.dialog_id.clone()
-    let host = v.style(ui.Style { overlay: true, transition: .Snap })
-    let shade = v.style(ui.Style {
-        overlay: true, blocks_input: true, transition: .Snap
-        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.52 } else { 0.22 }))
-    })
-    let panel = v.style(glass_dialog_style(s, t))
-    let card_w = std.f32.min(480.0, std.f32.max(296.0, v.width() - 32.0))
-    let cancel_msg = plugin_ui(.DialogReply { dialog_id: did.clone(), cancelled: true, confirmed: false, value: "" })
-    v.col("plugin-dialog-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
-        v.col("plugin-dialog", ui.Box {
-            w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, justify: .Center, style: shade
-        }) { mut v =>
-            v.key(.Escape, ui.Mods {}, cancel_msg.clone())
-            v.col("card", ui.Box {
-                w: .Fixed { pt: card_w }, gap: 12.0, pad: ui.Insets.all(18.0), style: panel
-            }) { mut v =>
-                v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    icons.icon(mut v, "ic", .Box, 17.0, t.accent)
-                    let title_txt = if dlg.title.is_empty() { "插件请求" } else { dlg.title.clone() }
-                    line(mut v, "title", title_txt, t.text, 15.5, true)
-                    v.describe_heading()
-                    v.describe_live_polite()
-                }
-                if !dlg.message.is_empty() {
-                    body_text(mut v, "message", dlg.message, t)
-                }
-                match dlg.kind {
-                    "select" => {
-                        let list_h = std.f32.min(240.0, std.f32.max(40.0, dlg.options.len().to_f32() * 34.0))
-                        v.scroll("options", ui.Box { h: .Fixed { pt: list_h }, gap: 4.0 }) { mut v =>
-                            for i in 0..dlg.options.len() {
-                                let opt = dlg.options[i]
-                                let selected = i == s.plugin_ui.dialog_selected_index
-                                v.row("opt:$i", ui.Box {
-                                    h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
-                                    style: v.style(ui.Style {
-                                        overlay: true, radius: row_radius(s), squircle: true, corners: .Squircle
-                                        bg: .Some(if selected { glass_accent_fill(t) } else { ui.Color.clear() })
-                                        hover_bg: .Some(glass_hover_bg(t))
-                                    })
-                                }) { mut v =>
-                                    if selected { icons.icon(mut v, "chk", .Check, 14.0, t.accent) }
-                                    else { v.spacer("sp", .Fixed { pt: 14.0 }, .Hug) }
-                                    v.text_box("lbl", opt, .Fill, .Hug, v.style(ui.Style {
-                                        overlay: true, font: theme_font(s, 13.0, selected)
-                                        color: .Some(bloodlineui.color(if selected { t.accent } else { t.text })), text_trim: .Cap
-                                    }))
-                                }
-                                v.on_click(plugin_ui(.DialogSelect { index: i }))
-                                v.describe_label(opt)
-                            }
-                        }
-                    }
-                    "input" | "editor" => {
-                        let h_pt = if dlg.kind == "editor" { 96.0f32 } else { 34.0f32 }
-                        v.field("dialog-input", dlg.placeholder, s.plugin_ui.dialog_input_draft,
-                            ui.FieldSpec { h: .Fixed { pt: h_pt }, style: bloodlineui.field_style(mut v, t, false) }) { move val =>
-                            plugin_ui(.DialogEdit { value: move val })
-                        }
-                    }
-                    _ => {}
-                }
-                v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                    if !dlg.plugin_id.is_empty() {
-                        v.text_box("src", dlg.plugin_id, .Fill, .Hug, v.style(ui.Style {
-                            overlay: true, font: tabular_font(11.0, false)
-                            color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-                        }))
-                    } else {
-                        v.spacer("space", .Fill, .Hug)
-                    }
-                    bloodlineui.action(mut v, "cancel", "取消", t,
-                        bloodlineui.Action { kind: .Ghost }, cancel_msg.clone())
-                    let submit_val = match dlg.kind {
-                        "select" => {
-                            if s.plugin_ui.dialog_selected_index < dlg.options.len() {
-                                dlg.options[s.plugin_ui.dialog_selected_index].clone()
-                            } else { "" }
-                        }
-                        "input" | "editor" => s.plugin_ui.dialog_input_draft.clone()
-                        _ => ""
-                    }
-                    let accept_lbl = match dlg.kind {
-                        "select" => "选择"
-                        "editor" => "保存"
-                        "input" => "提交"
-                        _ => "确认"
-                    }
-                    bloodlineui.action(mut v, "accept", accept_lbl, t,
-                        bloodlineui.Action { kind: .Primary },
-                        plugin_ui(.DialogReply {
-                            dialog_id: did.clone(), cancelled: false, confirmed: true, value: move submit_val
-                        }))
                 }
             }
         }

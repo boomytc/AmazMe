@@ -1,0 +1,80 @@
+namespace desktop
+
+priv fn dialog_origin(mut runner: ui.app.Runner<ui.app.Main, Msg>) -> ui.Id {
+    let .Some(ix) = runner.find_slot(ui.app.MAIN) else { return ui.Id.none() }
+    let .Some(win) = runner.take_slot(ix) else { return ui.Id.none() }
+    defer runner.restore_slot(ix, move win)
+    win.session.scene.focused()
+}
+
+priv fn dialog_document_width(width: f32) -> f32 {
+    dialog_width(width, "editor") - 36.0 - 2.0 * MESSAGE_INSET
+}
+
+// Reuse the composer's multiline control. Scope every callback to this
+// request, including late composition, blur, pointer and key-up events.
+priv fn dialog_document_msg(ticket: u64, move msg: Msg) -> Msg {
+    let input: FileAction = match move msg {
+        .Focus => .Focus
+        .Blur => .Blur
+        .Typed { value, stamp } => .Type { text: move value, stamp }
+        .Compose { text, stamp } => .Mark { text: move text, stamp }
+        .CancelMark => .Cancel
+        .Return { mods, stamp } => .Newline { mods, stamp }
+        .EnterReleased => .EnterReleased
+        .Position { at, extend } => .Point { at, extend }
+        .Release => .Release
+        .Edit { key, mods } => .Key { key, mods }
+        _ => return dialog_msg(ticket, .Ignore)
+    }
+    dialog_msg(ticket, .Document { input: move input })
+}
+
+priv fn edit_plugin_document(mut s: State, input: FileAction) {
+    let .Some(e) = s.plugin_ui.dialog.document.take() else { return }
+    let width = dialog_document_width(s.conversation.viewport)
+    if input is .Key { .. } | .Point { .. } | .Blur | .Cancel { e.confirmation = .None }
+    match input {
+        .Focus => e.focused = true
+        .Blur | .Cancel => {
+            if composing(e) { s.cancel_ime = true }
+            e.marked = ""
+            e.drag = false
+            if input is .Blur { e.focused = false; e.clip = .None }
+        }
+        .Type { text, stamp } => { note_commit(mut e, stamp); insert(mut e, text) }
+        .Mark { text, stamp } => mark_preedit(mut e, text, stamp)
+        .Newline { stamp, mods } => if !confirming_ime(mut e, mods, stamp) { insert(mut e, "\n") }
+        .EnterReleased => release_enter(mut e)
+        .Point { at, extend } if !composing(e) => { move_to(mut e, at, extend); e.drag = true; e.focused = true }
+        .Release => e.drag = false
+        .Key { key, mods } if !composing(e) => {
+            match ui.edit_key(key, mods) {
+                .Paste => request_clip(mut e, .Paste)
+                .Copy => request_clip(mut e, .Copy)
+                .Cut => request_clip(mut e, .Cut)
+                _ => edit_key(mut e, key, mods, width)
+            }
+        }
+        _ => {}
+    }
+    s.plugin_ui.dialog.document = .Some(move e)
+}
+
+priv fn dialog_clipboard(mut d: PluginDialogState, mut runner: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    if !(d.document is .Some(current) && current.clip.is_some()) { return }
+    let .Some(e) = d.document.take() else { return }
+    if take_clip(mut e) is .Some(q) {
+        let _ = runner.with_window(ui.app.MAIN) { mut w =>
+            if q.action == .Paste {
+                if w.clipboard_read() is .Some(value) && !value.is_empty() { insert(mut e, value) }
+            } else {
+                let written = w.clipboard_write(e.doc.text()[q.left..q.right])
+                let _ = copied(mut e, q, written)
+                if !written { d.error = "未能复制所选内容。" }
+            }
+        }
+        runner.invalidate_all()
+    }
+    d.document = .Some(move e)
+}

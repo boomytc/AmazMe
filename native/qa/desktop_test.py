@@ -1069,6 +1069,20 @@ def plugin_terminal(bindir):
             dict(name="overlay-test", version="1.0.0", pi=dict(extensions=["./entry.mjs"]))))
         (package / "entry.mjs").write_text(r"""
 export default function(pi) {
+    pi.registerCommand("review-notes", {
+        description: "编辑预览说明",
+        async handler(_args, ctx) {
+            if (!await ctx.ui.confirm("继续编辑说明？", "保存前可以复核。")) {
+                ctx.ui.setStatus("review", "已取消说明");
+                return;
+            }
+            const options = Array.from({ length: 18 }, (_, i) => "方案 " + (i + 1));
+            const selected = await ctx.ui.select("选择方案", options);
+            const title = await ctx.ui.input("说明标题", "简短标题");
+            const text = await ctx.ui.editor("编辑预览说明", "检查组件\n保留换行");
+            ctx.ui.setStatus("review", JSON.stringify({ selected, title, text }));
+        }
+    });
     pi.registerCommand("inspect-view", {
         description: "预览项目目录",
         async handler(_args, ctx) {
@@ -1146,6 +1160,41 @@ export default function(pi) {
             until(lambda: finished("已取消预览") and ui.note() == "保留输入", "cancelled and focused")
             ui.act("type", "继续")
             until(lambda: ui.drafts() == ["保留输入继续"], "resumed editing")
+            def review(counter):
+                flow("plugin_command_run", id=f"notes-{counter}", session="work",
+                     text=json.dumps(dict(name="review-notes", args="")))
+                ui.visible("继续编辑说明？")
+                until(lambda: ui.info().get("focused", {}).get("title") == "取消", "cancel receives focus")
+
+            def reviewed():
+                snapshot = json.loads(flow("plugin_views_list", session="work")["content"])
+                return next((entry["text"] for entry in snapshot["statuses"] if entry["key"] == "review"), "")
+
+            review(1)
+            ui.act("return")
+            until(lambda: reviewed() == "已取消说明" and ui.note() == "保留输入继续", "default cancellation")
+            review(2)
+            ui.act("tab")
+            until(lambda: ui.info().get("focused", {}).get("title") == "确认", "explicit confirmation")
+            ui.act("return")
+            ui.visible("选择方案")
+            for _ in range(10):
+                ui.act("down")
+            ui.visible("11 / 18", "方案 11")
+            ui.evidence("plugin-select")
+            ui.act("press", "选择")
+            ui.visible("说明标题")
+            ui.act("type", "复核")
+            until(lambda: ui.note() == "复核", "single line input")
+            ui.act("press", "提交")
+            ui.visible("编辑预览说明")
+            until(lambda: ui.note() == "检查组件\n保留换行", "multi-line prefill")
+            ui.act("return")
+            ui.act("type", "继续测试")
+            ui.evidence("plugin-editor")
+            ui.act("press", "保存")
+            until(lambda: ui.note() == "保留输入继续" and reviewed().startswith("{"), "return to prior draft")
+            assert json.loads(reviewed()) == dict(selected="方案 11", title="复核", text="检查组件\n保留换行\n继续测试")
             flow("plugin_command_run", id="no-capture", session="work",
                  text=json.dumps(dict(name="inspect-view", args="peek")))
             ui.visible("扩展面板")

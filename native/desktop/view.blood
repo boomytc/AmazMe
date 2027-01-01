@@ -440,16 +440,19 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         popover_overlay(s, mut v, t)
         context_menu_overlay(s, mut v, t)
         plugin_notifications_overlay(s, mut v, t)
+        let switching = s.switcher.open && switch_allowed(s)
+        let terminal = showing_plugin_terminal(s)
+        let entrance = panel_entrance(s, mut v, switching || terminal || s.excerpts.open)
         if s.safety.closing { draft_dialog(s, mut v, t) }
         else if connection_alert(s) { connection_dialog(s, mut v, t) }
         else if s.confirm.is_some() { confirm_dialog(s, mut v, t) }
         else if s.creation.is_some() { creation_dialog(s, mut v, t) }
         else if has_plugin_dialog(s) { plugin_dialog_overlay(s, mut v, t) }
         else if showing_gallery(s) { gallery_overlay(s, mut v, t) }
-        else if s.excerpts.open { excerpt_overlay(s, mut v, t) }
+        else if s.excerpts.open { excerpt_overlay(s, mut v, t, entrance) }
         else if s.bg_terminals.reader.open { log_overlay(s, mut v, t) }
-        else if s.switcher.open && switch_allowed(s) { switcher_view(s, mut v, t) }
-        else if showing_plugin_terminal(s) { plugin_terminal_overlay(s, mut v, t) }
+        else if switching { switcher_view(s, mut v, t, entrance) }
+        else if terminal { plugin_terminal_overlay(s, mut v, t, entrance) }
         else if s.feedback is .Some(item) { feedback_overlay(item, mut v, t, s.host_reduced_transparency) }
         else { hint_overlay(s.hint, mut v, t) }
         if s.buffer is .Some(b) { file_page(s, b, mut v, t); return }

@@ -1,0 +1,47 @@
+namespace desktop
+
+test "the session picker moves at most two points, never fades the text and accepts keys on the first frame" {
+    for flags in [0u32, 1, 2, 3] {
+        let s = switch_demo()
+        s.conversation.viewport = 600.0
+        s.conversation.viewport_h = 520.0
+        let _ = apply_display_options(mut s, flags)
+        let scene = ui.Scene.open<Msg>(8192, 600.0, 520.0)
+        defer scene.close()
+        scene.prefer(window_spec(s).motion)
+        let sh = ui.FakeShell {}
+        let shade = ui.key("root").child("switcher").child("shade")
+        let card = shade.child("card")
+        let query = card.child("search").child("query")
+        let note = ui.key("root").child("body").child("composer").child("note")
+        let start = 1_000_000_000u64
+        scene.input(mut s, .Tick { now_ns: start })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let resting = box(scene, note)
+        switch_key(mut scene, mut s)
+        let y = 0.0f32
+        let previous = 520.0f32
+        for step in 0..18u64 {
+            scene.input(mut s, .Tick { now_ns: start + step * 16_666_667 })
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            let panel = box(scene, card)
+            let .Some(ix) = scene.slab.shown.find(card) else { assert false; return }
+            assert scene.slab.shown.alpha[ix] == 1.0 && scene.focused() == query
+            assert box(scene, shade) == ui.Rect.new(0.0, 0.0, 600.0, 520.0)
+            assert box(scene, note) == resting
+            assert panel.y <= previous + 0.001
+            previous = panel.y
+            if step == 0 {
+                y = panel.y
+                scene.input(mut s, .Commit { text: "调整" })
+            }
+            if reduced_motion(s) { assert panel.y == y }
+        }
+        assert !scene.wants_frame() && s.switcher.query == "调整"
+        assert y - previous <= 2.01 && (reduced_motion(s) || y - previous > 1.0)
+        scene.input(mut s, .Key { key: .Escape })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(card).is_none() && scene.focused() == note
+        assert s.note.doc.text() == "保留原稿" && !blocked(s)
+    }
+}

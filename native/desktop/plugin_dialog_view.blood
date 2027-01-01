@@ -1,0 +1,213 @@
+namespace desktop
+
+priv const DIALOG_LINE: f32 = 20.0
+
+priv fn dialog_description(ticket: u64) -> ui.Id {
+    plugin_dialog_card(ticket).child("body").child("description")
+}
+
+// Use the scroll view's actual extent. A wheel gesture remains native and the
+// thumb never participates in layout, even while crossing a wrapping threshold.
+priv fn sync_dialog_scroll(mut d: PluginDialogState, mut scene: ui.Scene<Msg>) -> bool {
+    let id = dialog_description(d.ticket)
+    let .Some(r) = scene.scroll_range_of(id) else { return false }
+    let step = std.f32.max(DIALOG_LINE, r.height - DIALOG_LINE)
+    let moved = d.page != 0.0 && scene.eph.scroll_by(id, step * d.page, r.most, scene.now_ns)
+    d.page = 0.0
+    let h = if r.most > 0.5 { std.f32.max(18.0, r.height * r.height / (r.height + r.most)).round() } else { 0.0f32 }
+    let y = if h > 0.0 { ((r.height - h) * scene.scroll_of(id) / r.most).round() } else { 0.0f32 }
+    if h == d.thumb_h && y == d.thumb_y { return moved }
+    d.thumb_y = y
+    d.thumb_h = h
+    true
+}
+
+priv fn dialog_width(width: f32, kind: str) -> f32 {
+    let wanted = match kind { "select" => 480.0f32, "editor" => 528.0f32, _ => 424.0f32 }
+    std.f32.min(wanted, width - 40.0)
+}
+
+priv fn dialog_tabs(mut v: ui.View<Msg>, ticket: u64, previous: ui.Id, next: ui.Id) {
+    v.on_key(.Tab, ui.Mods {}, dialog_msg(ticket, .Focus { owner: next }))
+    v.on_key(.Tab, ui.Mods { shift: true }, dialog_msg(ticket, .Focus { owner: previous }))
+}
+
+priv fn dialog_reply_input(mut v: ui.View<Msg>, ticket: u64, cancel: bool) {
+    v.on_input_masked(ui.InputMask.of(.Key).with(.Down).with(.Up)) { move ev =>
+        match ev.kind {
+            .Key { key: .Enter | .Space, repeat: true } => .Take
+            .Down { button: .Left, .. } => .Take
+            .Up { button: .Left } => {
+                let p = DialogRelease { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y, stamp: ev.time_ns }
+                if ev.rect.contains(p.x, p.y) { .Send(dialog_msg(ticket, .Reply { cancel, pointer: .Some(p) })) } else { .Take }
+            }
+            _ => .Pass
+        }
+    }
+}
+
+priv fn dialog_options(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, dlg: PluginDialogRequest, room: f32) {
+    let d = s.plugin_ui.dialog
+    let ticket = d.ticket
+    let buttons = plugin_dialog_card(ticket).child("actions")
+    if dlg.options.is_empty() { body_text(mut v, "empty", "暂无可选项", t); return }
+    for key in [ui.KeyIn.Up, .Down, .Home, .End] {
+        v.key(key, ui.Mods {}, dialog_msg(ticket, .Move { key }))
+    }
+    let height = std.f32.min(room, dlg.options.len().to_f32() * 36.0 - 2.0)
+    let text_width = dialog_width(v.width(), dlg.kind) - 84.0
+    v.scroll("options", ui.Box { h: .Fixed { pt: height }, gap: 2.0 }) { mut v =>
+        for i in 0..dlg.options.len() {
+            let opt = dlg.options[i]
+            let selected = i == d.selected
+            let font = theme_font(s, 13.0, selected)
+            v.row("opt:$i", ui.Box {
+                h: .Fixed { pt: 34.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
+                style: v.style(ui.Style {
+                    radius: row_radius(s), squircle: true, corners: .Squircle
+                    bg: .Some(if selected { glass_accent_fill(t) } else { ui.Color.clear() })
+                    hover_bg: .Some(if selected { glass_accent_fill(t) } else { glass_hover_bg(t) })
+                })
+            }) { mut v =>
+                if selected { icons.icon(mut v, "chk", .Check, 14.0, t.accent) }
+                else { v.spacer("sp", .Fixed { pt: 14.0 }, .Hug) }
+                v.text_box("lbl", opt, .Fill, .Hug, v.style(ui.Style {
+                    font, color: .Some(bloodlineui.color(if selected { t.accent } else { t.text })), text_trim: .Cap
+                }))
+            }
+            v.on_click(dialog_msg(ticket, .Select { index: i }))
+            v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            v.describe_label(opt)
+            dialog_tabs(mut v, ticket, buttons.child("accept"), buttons.child("cancel"))
+            if v.measure_text(opt, font) > text_width { hint_for(mut v, opt, t, "opt:$i") }
+        }
+    }
+}
+
+priv fn dialog_fields(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, dlg: PluginDialogRequest, room: f32) {
+    let d = s.plugin_ui.dialog
+    let ticket = d.ticket
+    let buttons = plugin_dialog_card(ticket).child("actions")
+    let prompt = if dlg.placeholder.is_empty() { "请输入内容" } else { dlg.placeholder.clone() }
+    match dlg.kind {
+        "select" => dialog_options(s, mut v, t, dlg, room)
+        "input" => {
+            v.field("dialog-input", prompt, d.input,
+                ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move val =>
+                dialog_msg(ticket, .Edit { value: move val })
+            }
+            if !dlg.title.is_empty() { v.describe_label(dlg.title) }
+            dialog_tabs(mut v, ticket, buttons.child("accept"), buttons.child("cancel"))
+        }
+        "editor" => if d.document is .Some(e) {
+            let width = dialog_document_width(v.width())
+            v.col("editor", ui.Box {
+                h: .Fixed { pt: editor_height(EDITOR_ROWS) + COMPOSER_PAD * 2.0 }, pad: COMPOSER_INSETS
+                style: v.style(glass_composer_style(s, t, e.focused))
+            }) { mut v =>
+                v.scope("content", |move msg: Msg| -> Msg { dialog_document_msg(ticket, move msg) }) { mut field =>
+                    draw_note(e, mut field, t, width, if dlg.title.is_empty() { "编辑内容" } else { dlg.title.clone() }, prompt)
+                }
+                dialog_tabs(mut v, ticket, buttons.child("accept"), buttons.child("cancel"))
+            }
+            // The document shrinks to its text. Its surrounding writing area
+            // still belongs to that editor, without adding another tab stop.
+            let owner = dialog_entry(s)
+            v.on_input_masked(ui.InputMask.of(.Down)) { move ev =>
+                if ev.kind is .Down { button: .Left, .. } { .Send(dialog_msg(ticket, .Focus { owner })) } else { .Pass }
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn plugin_dialog_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if !has_plugin_dialog(s) { return }
+    let dlg = s.plugin_ui.dialogs[0]
+    let d = s.plugin_ui.dialog
+    let ticket = d.ticket
+    let host = v.style(ui.Style { overlay: true, transition: .Snap })
+    let shade = v.style(ui.Style {
+        overlay: true, blocks_input: true, transition: .Snap
+        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.52 } else { 0.22 }))
+    })
+    let panel = v.style(display_surface(true, glass_dialog_style(s, t)))
+    let card_w = dialog_width(v.width(), dlg.kind)
+    let content = std.f32.max(160.0, v.height() - 192.0)
+    let rows = std.f32.min(7.0, std.f32.min(dlg.options.len().to_f32(), ((content - 68.0) / 36.0).floor()))
+    let list = std.f32.max(1.0, rows) * 36.0 - 2.0
+    let controls = match dlg.kind { "select" => list, "editor" => 110.0f32, "input" => 34.0f32, _ => 0.0f32 }
+    let desc = std.f32.min(300.0, ((content - controls) / DIALOG_LINE).floor() * DIALOG_LINE)
+    let entry = dialog_entry(s)
+    let actions = plugin_dialog_card(ticket).child("actions")
+    let cancel = dialog_msg(ticket, .Reply { cancel: true })
+    let allowed = plugin_reply_allowed(s)
+    v.col("plugin-dialog-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
+        v.col("plugin-dialog", ui.Box {
+            w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, justify: .Center, style: shade
+        }) { mut v =>
+            if !(d.document is .Some(e) && composing(e)) { v.key(.Escape, ui.Mods {}, cancel.clone()) }
+            v.col("card:$ticket", ui.Box {
+                w: .Fixed { pt: card_w }, gap: 12.0, pad: ui.Insets.all(18.0), style: panel
+            }) { mut v =>
+                v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    icons.icon(mut v, "ic", .Box, 17.0, t.accent)
+                    let title = if dlg.title.is_empty() { "插件请求" } else { dlg.title.clone() }
+                    line(mut v, "title", title, t.text, 15.5, true)
+                    v.describe_heading()
+                    v.describe_live_polite()
+                    let counted = dlg.kind == "select" && dlg.options.len() > 7
+                    let room = if counted { card_w - 140.0 } else { card_w - 64.0 }
+                    if v.measure_text(title, theme_font(s, 15.5, true)) > room { hint_for(mut v, title, t) }
+                    if counted {
+                        bloodlineui.number(mut v, "position", "${d.selected + 1} / ${dlg.options.len()}", 12.0, t.muted, .Fixed { pt: 68.0 })
+                    }
+                }
+                if !dlg.message.is_empty() {
+                    v.key(.PageUp, ui.Mods {}, dialog_msg(ticket, .Page { forward: false }))
+                    v.key(.PageDown, ui.Mods {}, dialog_msg(ticket, .Page { forward: true }))
+                    v.col("body", ui.Box {}) { mut v =>
+                        if d.thumb_h > 0.0 {
+                            let _ = v.paint_rect(ui.PaintRect {
+                                at: ui.Rect.new(card_w - 39.0, d.thumb_y, 3.0, d.thumb_h)
+                                radius: 1.5, fill: ui.Color.from_rgb(t.muted, 0.55)
+                            })
+                        }
+                        v.scroll("description", ui.Box { max_h: desc, pad: ui.Insets { right: 10.0 } }) { mut v =>
+                            v.text_box("message", dlg.message, .Fill, .Hug, v.style(ui.Style {
+                                font: ui.Font { size_pt: 13.5, line_height: DIALOG_LINE }
+                                color: .Some(bloodlineui.color(t.text))
+                            }))
+                        }
+                    }
+                }
+                dialog_fields(s, mut v, t, dlg, list)
+                if !d.error.is_empty() {
+                    line(mut v, "error", d.error, t.warning, 12.5, false)
+                    v.describe_live_polite()
+                }
+                v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    if !dlg.plugin_id.is_empty() {
+                        line(mut v, "src", dlg.plugin_id, t.muted, 11.5, false)
+                        hint_for(mut v, "来自插件 ${dlg.plugin_id}", t)
+                    } else { v.spacer("space", .Fill, .Hug) }
+                    bloodlineui.action(mut v, "cancel", "取消", t, bloodlineui.Action { kind: .Ghost }, cancel.clone())
+                    dialog_reply_input(mut v, ticket, true)
+                    let prev = if entry != actions.child("cancel") || !allowed { entry } else { actions.child("accept") }
+                    dialog_tabs(mut v, ticket, prev, if allowed { actions.child("accept") } else { actions.child("cancel") })
+                    let label = match dlg.kind {
+                        "select" => "选择"
+                        "editor" => "保存"
+                        "input" => "提交"
+                        _ => "确认"
+                    }
+                    bloodlineui.action(mut v, "accept", label, t, bloodlineui.Action { kind: .Primary, disabled: !allowed },
+                        dialog_msg(ticket, .Reply { cancel: false }))
+                    if allowed { dialog_reply_input(mut v, ticket, false) }
+                    dialog_tabs(mut v, ticket, actions.child("cancel"), entry)
+                }
+            }
+        }
+    }
+    hint_overlay(s.hint, mut v, t)
+}
