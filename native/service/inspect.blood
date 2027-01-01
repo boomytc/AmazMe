@@ -355,8 +355,9 @@ priv fn begin_read(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>)
     if !reader.is_empty() { return inspection_error("请等待当前读取结束。") }
     if q.op == "test_provider" { return begin_probe(mut a, q, mut reader)? }
     if q.op == "fetch_balance" { return begin_balance(mut a, q, mut reader)? }
-    if q.op == "inspect" && q.session.is_empty() {
-        let work = if q.expected == "side" { draft_browse_work(q) } else { mention_work(q) }
+    if q.session.is_empty() && (q.op == "inspect" || q.op == "resources" || q.op == "expand") {
+        let work = if q.op != "inspect" { draft_resource_work(q) }
+            else if q.expected == "side" { draft_browse_work(q) } else { mention_work(q) }
         let .Some(w) = move work else { return inspection_error("请重新选择项目目录。") }
         if project.authorize(w.folder, a.home) != w.root { return inspection_error("请重新选择项目目录。") }
         return start_reader(a, q, w, mut reader)
@@ -464,6 +465,16 @@ priv fn end_read(mut a: Assistant, mut reader: Vec<Attempt>) -> Option<agent.Rep
         }
         let snap = providers.BalanceSnapshot { provider: w.provider.clone(), ok: false, error: err_code, fetched_at: now_ms }
         return .Some(agent.Reply { status: "ok", content: std.json.encode(snap), seq: st })
+    }
+    if w.run == "draft-resources" {
+        if project.authorize(w.folder, a.home) != w.root { return .Some(inspection_error("项目目录已变化，请重新选择。")) }
+        if state is .Finished && result is .Some(r) && !r.failed && r.inspection is .Some(view) && view.status == "ok" {
+            if w.call is .Some(call) && call.name == "resources" {
+                return .Some(agent.Reply { status: "ok", entries: view.entries.clone(), more: view.more })
+            }
+            return .Some(agent.Reply { status: "ok", message: view.message.clone() })
+        }
+        return .Some(inspection_error("无法读取项目技能或模板，请刷新后重试。"))
     }
     if w.run == "draft-preview" {
         if project.authorize(w.folder, a.home) != w.root { return .Some(inspection_error("项目目录已变化，请重新选择。")) }

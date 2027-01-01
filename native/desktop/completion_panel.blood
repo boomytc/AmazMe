@@ -47,10 +47,10 @@ priv fn completion_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme)
         else { "扩展命令 · 选择后填入草稿" }
     } else if menu.loading { "正在读取技能与模板…" } else if menu.failure { "暂时无法读取技能与模板" }
         else if offer_commands(s) { "未找到命令或资源" }
-        else if count == 0 { if s.book.session.is_empty() { "输入 /skills 浏览技能与模板" } else { "没有匹配项，按 Esc 保留原文" } }
+        else if count == 0 { "没有匹配项，按 Esc 保留原文" }
         else if menu.index < count && !menu.rows[menu.index].source.is_empty() { "扩展命令 · 选择后填入草稿" }
         else if menu.partial { "仅列出部分技能与模板" } else if menu.start > 0 { "技能会移到开头" }
-        else if s.book.session.is_empty() { "命令" } else { "命令、技能与模板" }
+        else if menu.catalog.is_empty() { "命令" } else { "命令、技能与模板" }
     line(mut v, "help", detail, t.muted, bloodlineui.META_SIZE, false)
     v.describe_live_polite()
     if count > 1 {
@@ -95,7 +95,10 @@ priv fn completion_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
         else if session { row.label.clone() }
         else { row.name.clone() }
     let display_desc = if session { "" } else { row.label.clone() }
-    let width = if (file && display_desc.is_empty()) || session { room } else { std.f32.min(room * 0.48, 260.0) }
+    // A shortcut spends space from its own description, not the command column.
+    let width = if (file && display_desc.is_empty()) || session { room }
+        else if file { std.f32.min(room * 0.48, 260.0) }
+        else { std.f32.min((room + shortcut_slot) * 0.42, 248.0) }
     let name = nav_label(mut v, display_name, width, name_font)
     let label = if display_desc.is_empty() { "" } else { nav_label(mut v, display_desc, std.f32.max(24.0, room - width), label_font) }
     let style = v.style(ui.Style {
@@ -143,16 +146,28 @@ priv fn completion_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
         }
     }
     v.on_click(Msg.Complete { generation, name: row.name.clone() })
-    if file {
-        let path = visible_name(row.name)
-        v.describe_click_label("插入路径 $path")
-        hint_for(mut v, path, t, "option:${row.name}")
-    } else if session {
-        v.describe_click_label("引用 ${row.label}")
-    } else { v.describe_click_label("${row.kind} ${row.name} ${row.label}") }
-    v.on_input_masked(ui.InputMask.of(.Wheel)) { move ev =>
+    let clipped = name != display_name || label != display_desc
+    let hint = if file { visible_name(row.name) }
+        else if session { "${row.label} · @${row.name}" }
+        else if clipped || row.kind == "技能" || row.kind == "模板" { "${row.name} · ${row.label}" }
+        else { "" }
+    if file { v.describe_click_label("插入路径 $hint") }
+    else if session { v.describe_click_label("引用 ${row.label}") }
+    else { v.describe_click_label("${row.kind} ${row.name} ${row.label}") }
+
+    // Only the first input handler on a node is active. Keep hover and wheel
+    // together on the whole row so text never intercepts the click.
+    let owner = v.scope_id().child("option:${row.name}")
+    let viewport = v.vp()
+    let mask = if hint.is_empty() { ui.InputMask.of(.Wheel) }
+        else { ui.InputMask.focus_change().with(.Move).with(.Leave).with(.Cancel).with(.Wheel) }
+    v.on_input_masked(mask) { move ev =>
         match ev.kind {
             .Wheel { dy, .. } if dy != 0.0 => .Send(.Edit { key: if dy > 0.0 { .Down } else { .Up }, mods: ui.Mods {} })
+            .Move | .Focus => .Send(.Hint { event: .Show { hint: HintState {
+                owner, anchor: ev.rect, text: hint.clone(), keyboard: ev.kind is .Focus, viewport
+            } } })
+            .Leave | .Blur | .Cancel => .Send(.Hint { event: .Hide { owner } })
             _ => .Pass
         }
     }

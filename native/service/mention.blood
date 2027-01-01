@@ -26,8 +26,7 @@ priv fn mention_work(q: agent.Request) -> Option<agent.Work> {
     })
 }
 
-// Before a conversation exists, only a local right-pane request may
-// browse the selected project. Never copy a client-provided worker or call.
+// Never copy a client-provided worker or call.
 priv fn draft_browse_work(q: agent.Request) -> Option<agent.Work> {
     if q.after == 0 || q.seal.is_empty() || q.seal == "invalid" || !agent.project_root(q.folder) ||
         q.text.len() > 8192 || q != (agent.Request {
@@ -52,6 +51,25 @@ priv fn draft_browse_work(q: agent.Request) -> Option<agent.Work> {
         run: if q.call == "read" { "draft-preview" } else { "side" }
         kind: "inspect", folder: q.folder.clone(), root: q.seal.clone(), readonly: true
         call: .Some(agent.Call { id: "side", name: q.call.clone(), arguments: move payload })
+    })
+}
+
+// Local draft discovery can list project metadata or preview one command.
+// The draft, template arguments, arbitrary paths and tool JSON never cross.
+priv fn draft_resource_work(q: agent.Request) -> Option<agent.Work> {
+    if q.seal.is_empty() || q.seal == "invalid" || !agent.project_root(q.folder) { return .None }
+    let op = match q.op {
+        "resources" if q.text.is_empty() => "resources"
+        "expand" if q.after == 0 && agent.resource_command(q.text) => "expand"
+        _ => return .None
+    }
+    if q != (agent.Request {
+        op: op.clone(), expected: "draft-resources", folder: q.folder.clone(),
+        seal: q.seal.clone(), after: q.after, text: q.text.clone()
+    }) { return .None }
+    .Some(agent.Work {
+        run: "draft-resources", kind: "inspect", folder: q.folder.clone(), root: q.seal.clone(), readonly: true
+        call: .Some(agent.Call { id: "inspect", name: op, arguments: q.text.clone() })
     })
 }
 

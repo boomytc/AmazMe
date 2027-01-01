@@ -1,5 +1,25 @@
 namespace service
 
+test "draft resource discovery is local, read-only and accepts no tool or template arguments" {
+    let q = agent.Request { op: "resources", folder: "/fixture", seal: "1:42", expected: "draft-resources", after: 8 }
+    let .Some(list) = draft_resource_work(q) else { assert false; return }
+    assert list.kind == "inspect" && list.session.is_empty() && list.readonly && list.root == "1:42"
+    assert list.call is .Some(c) && c.name == "resources" && c.arguments.is_empty()
+    let preview = agent.Request { op: "expand", text: "/skill:复核", after: 0, ..q.clone() }
+    let .Some(read) = draft_resource_work(preview) else { assert false; return }
+    assert read.readonly && read.call is .Some(call) && call.name == "expand" && call.arguments == preview.text
+    assert read.checkout.is_none() && read.restore.is_none() && read.messages.is_empty()
+    for bad in ["/skill:../escape", "/skill:.env", "/prompt:", "/prompt:name extra", "/prompt:name\nrm"] {
+        assert draft_resource_work(agent.Request { text: bad.clone(), ..preview.clone() }).is_none()
+    }
+    assert draft_resource_work(agent.Request { session: "bound", ..q.clone() }).is_none()
+    assert draft_resource_work(agent.Request { call: "read", ..q.clone() }).is_none()
+    assert draft_resource_work(agent.Request { seal: "", ..q.clone() }).is_none()
+    assert draft_resource_work(agent.Request { op: "send", ..preview.clone() }).is_none()
+    assert !remote_read_allowed(q) && !remote_read_allowed(preview)
+    assert remote_read_allowed(agent.Request { op: "resources", session: "bound" })
+}
+
 test "a local draft sidebar can only search names, list entries or preview the first text page" {
     let q = agent.Request {
         op: "inspect", call: "find", after: 3, folder: "/fixture", expected: "side", seal: "1:2",

@@ -114,7 +114,8 @@ priv fn valid_remote_scope(s: str) -> bool {
 }
 
 priv fn remote_read_allowed(req: agent.Request) -> bool {
-    if req.op == "inspect" && req.session.is_empty() && req.expected == "side" { return false }
+    if req.session.is_empty() && ((req.op == "inspect" && req.expected == "side") ||
+        req.op == "resources" || req.op == "expand") { return false }
     match req.op {
         "show" | "list" | "queue" | "search" | "locate" | "timeline" | "graph" | "changes" | "preview" |
         "artifacts" | "artifact" | "inspect" | "resources" | "expand" | "verify_artifact" |

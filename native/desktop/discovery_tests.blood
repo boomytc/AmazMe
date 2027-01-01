@@ -1,0 +1,188 @@
+namespace desktop
+
+priv fn project_catalog() -> agent.Reply {
+    agent.Reply { status: "ok", entries: [
+        agent.Inspection { path: "/skill:review-code", kind: "skill", status: ".agents/skills", text: "复核代码" }
+        agent.Inspection { path: "/prompt:release", kind: "prompt", status: ".amazme/prompts", text: "生成发布说明" }
+    ] }
+}
+
+test "first draft discovers project metadata without transmitting prose, creating a conversation or submitting" {
+    let s = mention_demo()
+    act(mut s, .Typed { value: "/" })
+    let .Some(query) = completion_request(s) else { assert false; return }
+    assert query.op == "resources" && query.after > 0 && query.folder == "/demo" && query.seal == "1:42"
+    assert query.session.is_empty() && query.text.is_empty() && query.id.is_empty()
+    act(mut s, .Typed { value: "复核" })
+    assert completion_request(s) == .Some(query.clone())
+    act(mut s, .Return { mods: ui.Mods {}, stamp: 20 })
+    assert !blocked(s) && s.note.doc.text() == "/复核"
+    chat_received(mut s, query, s.revision, project_catalog(), 5)
+    assert s.slash.rows.len() == 1 && s.slash.rows[0].name == "/skill:review-code"
+    assert s.slash.rows[0].label.contains(".agents/skills") && completion_request(s).is_none()
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.note.doc.text() == "/skill:review-code " && draft_for(s.book) == s.note.doc.text()
+    assert !blocked(s) && s.book.session.is_empty() && !inspecting(s)
+
+    let inline = mention_demo()
+    act(mut inline, .Typed { value: "请复核摘要 /Ｒｅｖ" })
+    let .Some(other) = completion_request(inline) else { assert false; return }
+    assert !std.json.encode(other).contains("复核摘要")
+    chat_received(mut inline, other, inline.revision, project_catalog(), 6)
+    act(mut inline, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert inline.note.doc.text() == "/skill:review-code 请复核摘要 " && !blocked(inline)
+    act(mut inline, .Edit { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert inline.note.doc.text() == "请复核摘要 /Ｒｅｖ" && !blocked(inline)
+}
+
+test "the first slash catalog never enables session commands or starts a conversation" {
+    let s = mention_demo()
+    act(mut s, .Typed { value: "/" })
+    let .Some(query) = completion_request(s) else { assert false; return }
+    chat_received(mut s, query, s.revision, project_catalog(), 1)
+    assert s.slash.rows[0].name == "/skills" && s.slash.rows[1].kind == "技能" && s.slash.rows[2].kind == "模板"
+    for row in s.slash.rows { assert row.name != "/archive" && row.name != "/files" && row.name != "/goal" }
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    let .Some(list) = chat_request(s, 2) else { assert false; return }
+    assert inspecting(s) && list.op == "resources" && list.after == 0 && !blocked(s)
+    assert s.book.session.is_empty() && s.book.outgoing.is_none()
+}
+
+test "preview and insertion are inert on a selected project before the first send" {
+    let s = mention_demo()
+    act(mut s, .Typed { value: "保留参数" })
+    act(mut s, browse(.Open { tab: "resources" }))
+    assert inspecting(s) && !blocked(s)
+    let .Some(list) = chat_request(s, 0) else { assert false; return }
+    assert list.op == "resources" && list.seal == "1:42" && list.folder == "/demo" && list.session.is_empty()
+    chat_received(mut s, list, s.revision, project_catalog(), 1)
+    act(mut s, browse(.Select { tab: "list" }))
+    assert s.inspector.tab == "resources" && s.inspector.pending.is_none()
+    act(mut s, browse(.Resource { name: "/prompt:release" }))
+    let .Some(read) = chat_request(s, 2) else { assert false; return }
+    assert read.op == "expand" && read.text == "/prompt:release" && read.seal == list.seal
+    assert read.folder == list.folder && read.session.is_empty() && read.id.is_empty()
+    chat_received(mut s, read, s.revision, agent.Reply { status: "ok", message: "只读样例正文" }, 3)
+    assert s.inspector.resources.doc.source == "只读样例正文" && !std.json.encode(s.book).contains("只读样例正文")
+    act(mut s, browse(.UseResource { name: "/prompt:release" }))
+    assert !inspecting(s) && s.note.doc.text() == "/prompt:release 保留参数"
+    assert s.book.session.is_empty() && !blocked(s) && draft_for(s.book) == s.note.doc.text()
+    // The first explicit send must still verify the project selected by the user.
+    act(mut s, .Start)
+    let .Some(plan) = std.mem.replace(mut s.conversation.plan, .None) else { assert false; return }
+    submit_agent(mut s, move plan, "send", "session", "create")
+    let .Some(out) = s.book.outgoing else { assert false; return }
+    assert out.request.op == "create" && out.request.expected == "1:42" && out.request.folder == "/demo"
+    assert out.then_send is .Some(send) && send.text == "/prompt:release 保留参数"
+}
+
+test "root changes, cancelled previews and malformed commands cannot populate the first draft" {
+    let s = mention_demo()
+    act(mut s, .Typed { value: "/技能" })
+    let .Some(old) = completion_request(s) else { assert false; return }
+    let revision = s.revision
+    remember_folder(mut s, "/demo", "1:99")
+    chat_received(mut s, old, revision, project_catalog(), 2)
+    assert !completing(s) && s.note.doc.text() == "/技能" && s.slash.catalog.is_empty()
+    act(mut s, browse(.Open { tab: "resources" }))
+    let .Some(list) = chat_request(s, 3) else { assert false; return }
+    let items = project_catalog()
+    items.entries.push(agent.Inspection { kind: "prompt", path: "/prompt:../other" })
+    items.entries.push(agent.Inspection { kind: "skill", path: "/skill:cmd arg" })
+    chat_received(mut s, list, s.revision, items, 4)
+    assert s.inspector.resources.all.len() == 2
+    act(mut s, browse(.Resource { name: "/skill:review-code" }))
+    let .Some(first) = chat_request(s, 5) else { assert false; return }
+    let current = s.revision
+    act(mut s, browse(.Back))
+    chat_received(mut s, first, current, agent.Reply { status: "offline" }, 6)
+    assert s.online && s.inspector.resources.doc.source.is_empty()
+    act(mut s, browse(.Resource { name: "/skill:review-code" }))
+    let .Some(next) = chat_request(s, 7) else { assert false; return }
+    let latest = s.revision
+    remember_folder(mut s, "/demo", "1:100")
+    chat_received(mut s, next, latest, agent.Reply { status: "ok", message: "过期内容" }, 8)
+    act(mut s, browse(.UseResource { name: "/skill:review-code" }))
+    assert !inspecting(s) && s.inspector.resources.all.is_empty() && s.inspector.resources.doc.source.is_empty()
+    assert s.note.doc.text() == "/技能" && !blocked(s)
+}
+
+test "first draft keyboard and pointer can filter, preview and insert project resources" {
+    for width in [600.0f32, 1120.0f32] {
+        let s = mention_demo()
+        s.conversation.viewport = width
+        let scene = ui.Scene.open<Msg>(8192, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let body = ui.key("root").child("body")
+        act(mut s, .Typed { value: "/发布" })
+        let .Some(query) = chat_request(s, 0) else { assert false; return }
+        chat_received(mut s, query, s.revision, project_catalog(), 1)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let option = body.child("slash").child("option:/prompt:release")
+        assert scene.rect_of(option).is_some() && s.slash.rows.len() == 1
+        let ax = scene.a11y.curr.name_bytes()
+        assert std.bytes.find(ax, 0, ax.len(), std.bytes.of_str(".amazme/prompts · 生成发布说明")) < ax.len()
+        hover_control(mut scene, mut s, option.child("description"))
+        assert s.hint.text.contains(".amazme/prompts · 生成发布说明")
+        click(mut scene, mut s, option.child("description"))
+        assert !blocked(s) && s.note.doc.text() == "/prompt:release "
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true, shift: true } })
+        let .Some(list) = chat_request(s, 2) else { assert false; return }
+        assert list.op == "resources" && list.session.is_empty() && list.after == 0
+        chat_received(mut s, list, s.revision, project_catalog(), 3)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == body.child("catalog-search").child("query")
+        scene.input(mut s, .Commit { text: "ＲＥＶＩＥＷ ＣＯＤＥ", composed: true })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.inspector.resources.filtered == [0u64] && scene.rect_of(body.child("file-tabs").child("list")).is_none()
+        assert scene.rect_of(body.child("catalog").child("resource:0").child("preview")).is_some()
+        click(mut scene, mut s, body.child("catalog").child("resource:0").child("preview"))
+        let .Some(preview) = chat_request(s, 4) else { assert false; return }
+        chat_received(mut s, preview, s.revision, agent.Reply { status: "ok", message: "# 示例" }, 5)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(body.child("resource-use").child("insert")).is_some()
+        scene.input(mut s, .Key { key: .Escape })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Key { key: .Escape })
+        assert !inspecting(s) && s.note.doc.text() == "/prompt:release " && !blocked(s)
+    }
+}
+
+test "resource names without descriptions and completion descriptions retain a shared alignment" {
+    for width in [600.0f32, 824.0f32, 1120.0f32] {
+        let s = mention_demo()
+        s.conversation.viewport = width
+        s.conversation.viewport_h = 520.0
+        let scene = ui.Scene.open<Msg>(8192, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let shell = ui.FakeShell {}
+        let body = ui.key("root").child("body")
+        act(mut s, .Typed { value: "/" })
+        let .Some(query) = completion_request(s) else { assert false; return }
+        let catalog = project_catalog()
+        catalog.entries[1].text = ""
+        chat_received(mut s, query, s.revision, catalog.clone(), 1)
+        let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+        let slash = body.child("slash")
+        let first = box(scene, slash.child("option:/skills").child("description"))
+        let command = box(scene, slash.child("option:/history").child("description"))
+        assert aligned(first.x, command.x)
+        act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+        let .Some(list) = chat_request(s, 2) else { assert false; return }
+        chat_received(mut s, list, s.revision, catalog, 3)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+        let row = body.child("catalog").child("resource:1")
+        let meta = row.child("preview").child("meta")
+        let name = box(scene, meta.child("name"))
+        let add = box(scene, row.child("insert"))
+        assert scene.rect_of(meta.child("hint")).is_none()
+        assert aligned(name.y + name.h / 2.0, add.y + add.h / 2.0)
+    }
+}

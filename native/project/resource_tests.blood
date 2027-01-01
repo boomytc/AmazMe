@@ -23,6 +23,12 @@ test "explicit skills and templates use the project, reject escapes and never ex
             let items = resources(root, identity, home, agent.Request { op: "resources" })
             assert items.entries.len() == 3
             assert items.entries[2].text == "核对任务"
+            let draft = resources(root, identity, home, agent.Request { op: "resources" }, true)
+            assert draft.entries.len() == 2 && draft.entries[0].path == "/prompt:show"
+            assert draft.entries[0].text.is_empty() && draft.entries[1].text == "核对任务"
+            assert !std.json.encode(draft).contains("ARGUMENTS")
+            let preview = resources(root, identity, home, agent.Request { op: "expand", text: "/prompt:show" }, true)
+            assert preview.message == items.entries[1].text && preview.message.contains("ARGUMENTS")
             let read = resources(root, identity, home, agent.Request { op: "expand", text: "/skill:review 源码" })
             assert read.message == "逐行检查\n\n源码" && read.run.len() == 64
             let value = resources(root, identity, home, agent.Request { op: "expand", text: "/prompt:show \"例 子\"" })

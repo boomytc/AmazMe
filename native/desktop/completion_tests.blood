@@ -102,8 +102,8 @@ test "slash navigation opens only the chosen surface and uses separate intent dr
     act(mut fresh, .Typed { value: "/skills" })
     assert completing(fresh) && !blocked(fresh) && completion_request(fresh).is_none()
     act(mut fresh, .Edit { key: .Tab, mods: ui.Mods {} })
-    assert fresh.conversation.plan is .Some(q) && q.op == "create" && q.text == "resources"
-    assert fresh.book.outgoing.is_none() && fresh.note.doc.len() == 0
+    assert !blocked(fresh) && !inspecting(fresh) && !fresh.notice.is_empty()
+    assert fresh.book.outgoing.is_none() && fresh.note.doc.text() == "/skills"
     assert word_before("https://a/b", 11).is_none() && word_before("/src/main", 9).is_none()
 }
 

@@ -93,6 +93,36 @@ def check(bindir):
                 assert reject["status"] == "error" and "DO-NOT-COPY" not in str(reject), path
             for outside in (lab.home, lab.root, root / "nested/instance", root / ".git"):
                 assert ask(**dict(sidebar, folder=str(outside), seal=identity(outside)))["status"] == "error"
+            # First-draft commands expose project metadata only. A deliberate
+            # preview receives the source with placeholders still untouched.
+            skill = root / ".agents/skills/review/SKILL.md"
+            template = root / ".amazme/prompts/release.md"
+            personal = lab.home / "prompts/private.md"
+            for path in (skill, template, personal):
+                path.parent.mkdir(parents=True, exist_ok=True)
+            skill.write_text("---\ndescription: 复核改动\n---\nSKILL-BODY")
+            template.write_text("---\ndescription: 发布说明\n---\nPROMPT-BODY $ARGUMENTS")
+            personal.write_text("LOCAL-ONLY")
+            (template.parent / "escape.md").symlink_to(personal)
+            catalog = dict(op="resources", folder=folder, expected="draft-resources", seal=identity(root), after=9)
+            preview = dict(catalog, op="expand", text="/prompt:release", after=0)
+            items = ask(**catalog)
+            assert items["status"] == "ok" and "BODY" not in str(items) and "LOCAL-ONLY" not in str(items)
+            assert [(row["path"], row["status"]) for row in items["entries"]] == [
+                ("/prompt:release", ".amazme/prompts"), ("/skill:review", ".agents/skills")]
+            assert ask(**dict(catalog, after=0))["entries"] == items["entries"]
+            source = ask(**preview)
+            assert source["message"] == "PROMPT-BODY $ARGUMENTS" and not source["run"] and not source["content"]
+            assert ask(**dict(preview, text="/skill:review"))["message"] == "SKILL-BODY"
+            for change in (dict(after=1), dict(seal="1:1"), dict(id="other"), dict(call="read"),
+                           dict(text="/prompt:private"), dict(text="/prompt:escape"), dict(text="/skill:../review"),
+                           dict(text="/prompt:release arguments"), dict(op="resources"), dict(expected="side")):
+                rejected = ask(**dict(preview, **change))
+                assert rejected["status"] == "error" and "BODY" not in str(rejected) and "LOCAL-ONLY" not in str(rejected)
+            for scope in ("readonly", "approve", "approve_and_send"):
+                for draft_query in (catalog, preview):
+                    remote = raw_rpc(lab, dict(op="agent", flow=draft_query), principal="web:viewer", scope=scope)
+                    assert remote["status"] == "denied" and "BODY" not in str(remote)
             assert not ask(op="list")["sessions"]
             root.chmod(0)
             try:
@@ -128,6 +158,7 @@ def check(bindir):
         (root / "replacement").touch()
         assert lookup()["status"] == ask(**bound)["status"] == ask(**side)["status"] == "error"
         assert ask(**read)["status"] == ask(**sidebar)["status"] == "error"
+        assert ask(**catalog)["status"] == ask(**preview)["status"] == "error"
         assert not lookup()["entries"] and ask(op="show", session=sid) == before
         # A replay still acknowledges the original creation. A fresh request
         # may never bind a stale suggestion to a replacement directory.

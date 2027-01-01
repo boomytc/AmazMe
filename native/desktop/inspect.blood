@@ -1,7 +1,7 @@
 namespace desktop
 
 /// The workspace is scoped to a session. Before creation, the selected
-/// directory supports @ names and a bounded read-only sidebar preview.
+/// directory supports @ names, file previews and project resource discovery.
 @derive(std.Json)
 priv struct SearchArgs {
     path: str = "."
@@ -100,6 +100,7 @@ priv fn load_listing(mut s: State) {
 }
 
 priv fn pick_tab(mut s: State, tab: str) {
+    if s.book.session.is_empty() && tab != "resources" { return }
     s.inspector.terminal = .None
     if !(tab == "list" || tab == "find" || tab == "grep" || tab == "git_status" || tab == "changes" || tab == "resources" || tab == "artifacts") { return }
     s.inspector.preview = Preview {}
@@ -120,14 +121,19 @@ priv fn pick_tab(mut s: State, tab: str) {
 
 priv fn open_inspector(mut s: State, tab: str) {
     if !s.book.chat || s.book.folder.is_empty() || composing(s.note) || blocked(s) { return }
+    if s.book.session.is_empty() && tab == "resources" && !draft_project_bound(s.book) {
+        s.notice = "请重新选择项目文件夹，再浏览技能与模板。"
+        return
+    }
     finish_navigation(mut s)
     s.nav = false
-    if s.book.session.is_empty() {
+    if s.book.session.is_empty() && tab != "resources" {
         s.conversation.plan = .Some(agent.Request { op: "create", text: tab.clone() })
         return
     }
     if !inspecting(s) { s.inspector.prior_panel = s.conversation.panel.clone() }
     s.conversation.panel = "files"
+    s.slash = Slash {}
     s.conversation.search_focused = false
     s.focus_on_open = false
     s.note.focused = false
@@ -140,6 +146,7 @@ priv fn close_inspector(mut s: State) {
         c.pending is .Some(p) && current_review(s, c, p)
     s.conversation.panel = if review { "review" } else { "" }
     s.inspector.pending = .None
+    if s.book.session.is_empty() { s.inspector.resources = Catalog {} }
     s.focus_on_open = !review
     s.conversation.search_focused = false
 }
@@ -305,6 +312,10 @@ priv fn inspect_action(mut s: State, action: Browse, mut cmds: ui.Cmds<Msg>) {
     }
     if inspecting(s) && searching(s.inspector.tab) && (action is .Open { .. } | .Select { .. }) {
         cmds.focus(ui.key("root").child("body").child("workspace-search").child("query"))
+    }
+    if inspecting(s) && s.inspector.tab == "resources" && s.inspector.resources.selected.is_empty() &&
+        (action is .Open { .. } | .Select { .. } | .Back) {
+        cmds.focus(ui.key("root").child("body").child("catalog-search").child("query"))
     }
     if !inspecting(s) && s.conversation.panel.is_empty() && s.focus_on_open {
         cmds.focus(ui.key("root").child("body").child("composer").child("note"))

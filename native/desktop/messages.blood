@@ -413,6 +413,9 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     if side && (revision != s.revision || !side_target(s.book, req) || !(s.side_search.pending is .Some(p) && req == p)) { return }
     let names = !side && req.op == "inspect" && req.call == "find" && req.after != 0
     let catalog = req.op == "resources" && req.after != 0
+    if req.session.is_empty() && (req.op == "resources" || req.op == "expand") &&
+        (!side_target(s.book, req) || (!catalog && (revision != s.revision ||
+            !inspecting(s) || !(s.inspector.pending is .Some(p) && req == p)))) { return }
     if (names || catalog) && (revision != s.revision || !(completion_request(s) is .Some(q) && q == req)) { return }
     if req.op == "queue" && !current_inbox(s, req, revision) { return }
     let finding = text_retrieval(req.op)

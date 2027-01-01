@@ -1,0 +1,17 @@
+namespace agent
+
+// The service, project catalog and desktop all accept one resource leaf.
+pub fn resource_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 96 || name.starts_with(".") || private_name(name) { return false }
+    for b in std.bytes.of_str(name) {
+        if b >= 128 || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { continue }
+        if b != '-' && b != '_' && b != '.' { return false }
+    }
+    true
+}
+
+pub fn resource_command(tag: str) -> bool {
+    if tag.starts_with("/skill:") { return resource_name(tag[7..tag.len()]) }
+    if tag.starts_with("/prompt:") { return resource_name(tag[8..tag.len()]) }
+    false
+}

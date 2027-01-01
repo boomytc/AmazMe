@@ -58,6 +58,7 @@ priv fn search_key(text: str) -> str {
     let folded = ""
     for c in std.text.chars(text) {
         let ch = if c >= 0xff01 && c <= 0xff5e { c - 0xfee0 } else { c + 0 }
+        if ch <= 32 || ch == 0x3000 || (ch >= 0x200b && ch <= 0x200d) || ch == 0xfeff { continue }
         if ch != '-' && ch != '_' && ch != '.' { folded.push(std.text.from_scalar(ch)) }
     }
     std.text.lower(folded)
@@ -87,7 +88,7 @@ priv fn relevance(query: str, row: Completion) -> u64 {
     if name == query || path == query { return 6 }
     if name.starts_with(query) || path.starts_with(query) { return 5 }
     if name.contains(query) { return 4 }
-    if std.text.lower(row.label).contains(query) || row.kind.contains(query) { return 3 }
+    if search_key(row.label).contains(query) || row.kind.contains(query) { return 3 }
     let i = 0u64
     let q: [u8] = query
     if !std.text.is_ascii(query) || query.len() < 2 { return 0 }
@@ -101,7 +102,7 @@ priv fn relevance(query: str, row: Completion) -> u64 {
 priv fn candidates(mut menu: Slash, bound: bool) {
     let list = Vec.new<Completion>()
     if menu.start == 0 && !menu.extensions {
-        list.push(Completion { name: "/skills", label: if bound { "浏览技能与模板" } else { "建立空会话并浏览技能与模板" } })
+        list.push(Completion { name: "/skills", label: if bound { "浏览技能与模板" } else { "浏览项目技能与模板" } })
         list.push(Completion { name: "/history", label: "搜索会话原文", shortcut: "⌘⌥F" })
         list.push(Completion { name: "/plan", label: "编写只读任务计划" })
         list.push(Completion { name: "/model", label: "切换模型与服务商" })
@@ -169,11 +170,13 @@ priv fn refresh_slash(mut s: State, edit_at: u64) {
     let caret = s.note.selected.caret
     let .Some((start, query)) = word_before(s.note.doc.text(), caret) else { refresh_mention(mut s, edit_at); return }
     let bound = !s.book.session.is_empty()
-    if start > 0 && !bound { s.slash = Slash {}; return }
+    let discover = bound || draft_project_bound(s.book)
+    if start > 0 && !discover { s.slash = Slash {}; return }
     if s.slash.mention || !same_composer(s) || s.slash.start != start {
+        let ready = s.online || (!s.conversation.config_known && s.connection.is_empty())
         s.slash = Slash {
             ticket: s.book.generation, key: draft_key(s.book), folder: s.book.folder.clone(), revision: s.revision
-            start, loading: bound && s.online, failure: bound && !s.online
+            start, loading: discover && ready, failure: discover && !ready
             commands: if bound && start == 0 { s.plugin_ui.commands.clone() } else { [] }
         }
     }
@@ -188,12 +191,12 @@ priv fn refresh_slash(mut s: State, edit_at: u64) {
 priv fn completion_request(s: State, now: u64 = std.u64.MAX) -> Option<agent.Request> {
     if !completing(s) || !s.slash.loading || now < s.slash.due { return .None }
     if s.slash.mention { return mention_request(s) }
-    if s.book.session.is_empty() || s.slash.extensions { return .None }
-    .Some(agent.Request { op: "resources", session: s.book.session.clone(), after: s.slash.ticket })
+    if s.slash.extensions { return .None }
+    resource_request(s.book, "", s.slash.ticket)
 }
 
 priv fn completion_reply(mut s: State, req: agent.Request, revision: u64, reply: agent.Reply) {
-    if s.slash.mention || !same_composer(s) || revision != s.revision || req.session != s.book.session ||
+    if s.slash.mention || s.slash.extensions || !same_composer(s) || revision != s.revision || !side_target(s.book, req) ||
         req.after != s.slash.ticket || !s.slash.loading { return }
     s.slash.loading = false
     s.slash.failure = reply.status != "ok"
@@ -201,7 +204,7 @@ priv fn completion_reply(mut s: State, req: agent.Request, revision: u64, reply:
     let current = if s.slash.moved && s.slash.index < s.slash.rows.len() { s.slash.rows[s.slash.index].name.clone() } else { "" }
     s.slash.catalog = catalog_entries(reply)
     s.slash.partial = reply.more
-    candidates(mut s.slash, true)
+    candidates(mut s.slash, !s.book.session.is_empty())
     if !current.is_empty() {
         for i in 0..s.slash.rows.len() {
             if s.slash.rows[i].name == current {

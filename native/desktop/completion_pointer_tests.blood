@@ -1,0 +1,64 @@
+namespace desktop
+
+priv fn check_completion_pointer(width: f32, key: str, child: str, typed: str) {
+    let s = mention_demo()
+    s.conversation.viewport = width
+    s.conversation.viewport_h = 520.0
+    let file = key == "应用/代码 示例.blood"
+    let session = key == "session:other"
+    if file || session {
+        s.conversation.sessions = [agent.Session {
+            id: "other", folder: "/demo", title: std.text.repeat("很长的会话标题", 24)
+        }]
+        act(mut s, .Typed { value: "@" })
+        deliver_names(mut s)
+    } else {
+        act(mut s, .Typed { value: "/" })
+        let .Some(list) = completion_request(s) else { assert false; return }
+        chat_received(mut s, list, s.revision, project_catalog(), 1)
+    }
+    let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let option = ui.key("root").child("body").child("slash").child("option:$key")
+    let target = option.child(child)
+    let initial = s.slash.index
+    let draft = s.note.doc.to_str()
+    hover_control(mut scene, mut s, target)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.hovered() == option && s.slash.index == initial
+    if file { assert s.hint.text == key }
+    if session { assert s.hint.text.contains("很长的会话标题") && s.hint.text.contains("@session:other") }
+    if key == "/history" { assert s.hint.text.is_empty() }
+    if key == "/skill:review-code" { assert s.hint.text.contains(".agents/skills") }
+    let r = box(scene, target)
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    scene.input(mut s, .Wheel { x, y, dy: 48.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.slash.index == initial + 1 && s.note.doc.text() == draft && !blocked(s)
+    assert s.hint.text.is_empty()
+    scene.input(mut s, .Wheel { x, y, dy: -48.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.slash.index == initial && s.note.doc.text() == draft
+    click(mut scene, mut s, target)
+    assert s.note.doc.text() == typed && !completing(s) && !blocked(s)
+    assert finding_text(s) == (key == "/history")
+}
+
+test "file and resource hints leave the full row available for wheel and click" {
+    for width in [600.0f32, 1120.0f32] {
+        check_completion_pointer(width, "应用/代码 示例.blood", "description", "应用/代码 示例.blood ")
+        check_completion_pointer(width, "/skill:review-code", "description", "/skill:review-code ")
+        check_completion_pointer(width, "/prompt:release", "name", "/prompt:release ")
+    }
+}
+
+test "command descriptions and session mentions stay selectable without committing on hover or wheel" {
+    for width in [600.0f32, 1120.0f32] {
+        check_completion_pointer(width, "/history", "description", "")
+        check_completion_pointer(width, "session:other", "name", "@session:other ")
+    }
+}

@@ -23,19 +23,39 @@ priv fn catalog_query(mut s: State, value: str) {
     s.inspector.resources.query = value.clone()
     s.inspector.resources.filtered.clear()
     s.inspector.offset = 0.0
-    let query = std.text.lower(std.text.trim(value))
+    let query = search_key(value)
     for n in 0..s.inspector.resources.all.len() {
         let item = s.inspector.resources.all[n]
         let kind = if item.kind == "skill" { "技能" } else { "模板" }
-        if query.is_empty() || kind.contains(query) || item.status.contains(query) ||
-            std.text.lower(item.path).contains(query) || std.text.lower(item.text).contains(query) {
+        if query.is_empty() || kind.contains(query) || search_key(item.status).contains(query) ||
+            search_key(item.path).contains(query) || search_key(item.text).contains(query) {
             s.inspector.resources.filtered.push(n)
         }
     }
 }
 
+priv fn resource_request(book: Book, name: str, ticket: u64 = 0) -> Option<agent.Request> {
+    if !name.is_empty() && !agent.resource_command(name) { return .None }
+    let req = agent.Request {
+        op: if name.is_empty() { "resources" } else { "expand" }
+        session: book.session.clone(), text: name.clone(), after: ticket
+    }
+    if book.session.is_empty() {
+        if !draft_project_bound(book) { return .None }
+        req.folder = book.folder.clone()
+        req.seal = book.selection.root.clone()
+        req.expected = "draft-resources"
+    }
+    .Some(move req)
+}
+
+priv fn can_use_resource(s: State) -> bool {
+    can_reference(s) || (draft_project_bound(s.book) && s.conversation.view.is_none() &&
+        s.book.intent == "send" && !blocked(s) && attached(s) == 0)
+}
+
 priv fn list_resources(mut s: State) {
-    s.inspector.pending = .Some(agent.Request { op: "resources", session: s.book.session.clone() })
+    s.inspector.pending = resource_request(s.book, "")
     s.inspector.failure = ""
     s.revision += 1
 }
@@ -46,7 +66,7 @@ priv fn show_resource(mut s: State, name: str) {
     s.inspector.resources.position = 0.0
     s.inspector.resources.feed = Transcript {}
     s.inspector.resources.doc = Document {}
-    s.inspector.pending = .Some(agent.Request { op: "expand", session: s.book.session.clone(), text: name.clone() })
+    s.inspector.pending = resource_request(s.book, name)
     s.inspector.failure = ""
     s.revision += 1
 }
@@ -61,9 +81,7 @@ priv fn format_resource(mut catalog: Catalog, column_width: f32) {
 priv fn catalog_entries(reply: agent.Reply) -> Vec<agent.Inspection> {
     let all: Vec<agent.Inspection> = []
     for item in reply.entries {
-        if !((item.kind == "skill" && item.path.starts_with("/skill:") && item.path.len() > 7) ||
-            (item.kind == "prompt" && item.path.starts_with("/prompt:") && item.path.len() > 8)) { continue }
-        if item.path.contains("\n") || item.path.contains("\r") || item.path.contains("\t") || item.path.contains(" ") { continue }
+        if !agent.resource_command(item.path) || !item.path.starts_with("/${item.kind}:") { continue }
         all.push(item.clone())
     }
     move all
@@ -84,7 +102,8 @@ priv fn resource_response(mut s: State, req: agent.Request, move reply: agent.Re
 }
 
 priv fn insert_resource(mut s: State, name: str) {
-    if s.inspector.tab != "resources" || !can_reference(s) || composing(s.note) || !catalog_lookup(s.inspector.resources, name) { return }
+    if s.inspector.tab != "resources" || !can_use_resource(s) || composing(s.note) ||
+        s.inspector.pending.is_some() || !s.inspector.failure.is_empty() || !catalog_lookup(s.inspector.resources, name) { return }
     let current = s.note.doc.text()
     let prefix = "$name "
     if current != name && !current.starts_with(prefix) {
@@ -109,13 +128,13 @@ priv fn resource_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, item:
         v.row("preview", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), align: .Center, style }) { mut v =>
             v.col("meta", ui.Box { gap: 5.0 }) { mut v =>
                 line(mut v, "name", item.path, t.text, 14.0, true)
-                line(mut v, "hint", if item.text.is_empty() { "" } else { short(item.text, 256) }, t.muted, 13.0, false)
+                if !item.text.is_empty() { line(mut v, "hint", short(item.text, 256), t.muted, 13.0, false) }
             }
             bloodlineui.text(mut v, "scope", scope, t, bloodlineui.Text { size: 13.0, ink: .Some(if skill { t.accent } else { t.muted }) })
         }
         v.on_click(browse(.Resource { name: item.path.clone() }))
         v.describe(ui.SELECTABLE, "查看 $scope   ${item.path}")
-        if can_reference(s) {
+        if can_use_resource(s) {
             icon_button(mut v, "insert", .Plus, "插入", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.UseResource { name: item.path.clone() }))
         }
     }
@@ -187,8 +206,12 @@ priv fn resource_preview(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         v.key(.PageDown, ui.Mods {}, browse(.ResourceOffset { offset: std.f32.min(limit, offset + room - 24.0) }))
     }
     v.row("resource-use", ui.Box { align: .Center, gap: 8.0, h: .Fixed { pt: 30.0 } }) { mut v =>
-        v.spacer("hint", .Fill, .Hug)
-        if can_reference(s) {
+        let source = for item in catalog.all {
+            if item.path == catalog.selected { break item.status.clone() }
+        } else { "" }
+        if source.is_empty() { v.spacer("hint", .Fill, .Hug) }
+        else { line(mut v, "hint", source, t.muted, 12.0, false) }
+        if can_use_resource(s) {
             icon_button(mut v, "insert", .Plus, "插入草稿", t, bloodlineui.Action { kind: .Primary, height: 30.0, disabled: !ready },
                 browse(.UseResource { name: catalog.selected.clone() }), "发送时展开")
         }

@@ -19,15 +19,6 @@ priv fn sources() -> Vec<Source> {
     ]
 }
 
-priv fn usable(name: str) -> bool {
-    if name.is_empty() || name.len() > 96 || name.starts_with(".") || agent.private_name(name) { return false }
-    for b in std.bytes.of_str(name) {
-        if b >= 128 || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { continue }
-        if b != '-' && b != '_' && b != '.' { return false }
-    }
-    true
-}
-
 priv fn guide(dir: std.os.DirFd, source: Source, leaf: str) -> Option<Snapshot>
     needs { std.os.Libc } fails { std.os.Errno } {
     if source.kind == "prompt" {
@@ -42,7 +33,7 @@ priv fn guide(dir: std.os.DirFd, source: Source, leaf: str) -> Option<Snapshot>
     load(folder, "SKILL.md")?
 }
 
-priv fn document(content: str) -> (str, str) {
+priv fn document(content: str, summarize_body: bool = false) -> (str, str) {
     let body = content.replace("\r\n", "\n")
     let summary = ""
     let start = 0u64
@@ -56,7 +47,7 @@ priv fn document(content: str) -> (str, str) {
         }
     }
     let text = body[start..body.len()].trim()
-    if summary.is_empty() {
+    if summarize_body && summary.is_empty() {
         for row in text.lines() {
             if !row.trim().is_empty() { summary = short(row.trim(), 160); break }
         }
@@ -154,7 +145,7 @@ priv fn render(body: str, raw: str) -> str {
 
 pub fn directive(text: str) -> bool { text.starts_with("/skill:") || text.starts_with("/prompt:") }
 
-priv fn read_catalog(dir: std.os.DirFd, source: Source, mut reply: agent.Reply, mut seen: Set<str>)
+priv fn read_catalog(dir: std.os.DirFd, source: Source, project_only: bool, mut reply: agent.Reply, mut seen: Set<str>)
     needs { std.os.Libc } fails { std.os.Errno } {
     let entries = std.os.DirCursor.new()
     let data = std.bytes.Bytes.new()
@@ -169,15 +160,17 @@ priv fn read_catalog(dir: std.os.DirFd, source: Source, mut reply: agent.Reply, 
             if !filename.ends_with(".md") { continue }
             filename[0..filename.len()-3].clone()
         } else { filename.clone() }
-        if !usable(name) { continue }
+        if !agent.resource_name(name) { continue }
         let path = "/${source.kind}:$name"
         if seen.contains(path) { continue }
         let .Some(file) = (guide(dir, source, name) catch { std.os.Errno { .. } => continue }) else { continue }
-        let (summary, body) = document(file.content)
+        // A first-draft search may surface a description, never an excerpt of the template itself.
+        let (summary, body) = document(file.content, !project_only)
         if body.is_empty() { continue }
         let _ = seen.insert(path.clone())
         reply.entries.push(agent.Inspection {
-            path: move path, kind: source.kind.clone(), text: move summary, status: source.label.clone()
+            path: move path, kind: source.kind.clone(), text: move summary
+            status: if project_only { source.path.clone() } else { source.label.clone() }
         })
     }
 }
@@ -197,7 +190,7 @@ priv fn source_dir(folder: str, root: str, home: str, source: Source) -> std.os.
     move dir
 }
 
-pub fn resources(folder: str, root: str, home: str, req: agent.Request) -> agent.Reply needs { std.os.Libc } {
+pub fn resources(folder: str, root: str, home: str, req: agent.Request, project_only: bool = false) -> agent.Reply needs { std.os.Libc } {
     // Check the project even for a personal fallback. A stale binding
     // must not silently select a different skill with the same name.
     let w = agent.Work { folder: folder.clone(), root: root.clone() }
@@ -209,6 +202,9 @@ pub fn resources(folder: str, root: str, home: str, req: agent.Request) -> agent
     if (!list && req.op != "expand") || req.text.len() > 32_768 || req.text.contains("\0") {
         return agent.Reply { status: "invalid", message: "无效的技能或模板请求。" }
     }
+    if project_only && (if list { !req.text.is_empty() } else { !agent.resource_command(req.text) }) {
+        return agent.Reply { status: "invalid" }
+    }
     let reply = agent.Reply { status: "ok" }
     let seen = Set.new<str>()
     let input = req.text.trim()
@@ -216,21 +212,24 @@ pub fn resources(folder: str, root: str, home: str, req: agent.Request) -> agent
     let tag = input[0..cut]
     let args = input[cut..input.len()].trim()
     for source in sources() {
+        if project_only && source.personal { continue }
         let prefix = "/${source.kind}:"
         if !list && !tag.starts_with(prefix) { continue }
         let dir = source_dir(folder, root, home, source) catch { std.os.Errno { .. } => continue }
         defer std.os.DirFd.close_quiet(move dir)
         if list {
-            read_catalog(dir, source, mut reply, mut seen) catch { std.os.Errno { .. } => reply.more = true }
+            read_catalog(dir, source, project_only, mut reply, mut seen) catch { std.os.Errno { .. } => reply.more = true }
             continue
         }
         let name = tag[prefix.len()..tag.len()]
-        if !usable(name) { break }
+        if !agent.resource_name(name) { break }
         let .Some(file) = (guide(dir, source, name) catch { std.os.Errno { .. } => continue }) else { continue }
         let (_, body) = document(file.content)
+        if body.is_empty() { break }
+        if project_only { return agent.Reply { status: "ok", message: move body } }
         let text = if source.kind == "prompt" { render(body, args) }
             else if args.is_empty() { body.clone() } else { "$body\n\n$args" }
-        if body.is_empty() || text.trim().is_empty() || text.len() > 32_768 { break }
+        if text.trim().is_empty() || text.len() > 32_768 { break }
         return agent.Reply { status: "ok", run: file.version.clone(), message: move text }
     }
     if !list { return agent.Reply { status: "invalid", message: "技能或模板不存在、不可读或展开后超出 32 KiB。" } }

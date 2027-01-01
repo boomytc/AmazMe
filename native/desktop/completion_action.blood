@@ -15,6 +15,11 @@ priv fn slash_pick(mut s: State, generation: u64, name: str, mut cmds: ui.Cmds<M
         load_command_menu(mut s, mut cmds)
         return
     }
+    if name == "/skills" && s.book.session.is_empty() && !draft_project_bound(s.book) {
+        s.slash = Slash {}
+        open_inspector(mut s, "resources")
+        return
+    }
     let resource = !source.is_empty() || name.starts_with("/skill:") || name.starts_with("/prompt:")
     let end = s.slash.caret
     let text = s.note.doc.text()
@@ -44,7 +49,7 @@ priv fn slash_pick(mut s: State, generation: u64, name: str, mut cmds: ui.Cmds<M
         return
     }
     match name {
-        "/skills" => open_inspector(mut s, "resources")
+        "/skills" => inspect_action(mut s, .Open { tab: "resources" }, mut cmds)
         "/files" => if right_pane_available(s, s.conversation.viewport) && !s.book.session.is_empty() {
             set_right_pane(mut s, "list")
         } else { open_inspector(mut s, "list") }

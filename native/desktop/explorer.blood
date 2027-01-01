@@ -70,13 +70,17 @@ priv fn mode(mut v: ui.View<Msg>, i: Inspector, t: bloodlineui.Theme, tab: str, 
 priv fn explorer_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let i = s.inspector
     v.row("file-tabs", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-        mode(mut v, i, t, "list", "目录")
-        mode(mut v, i, t, "find", "文件名")
-        mode(mut v, i, t, "grep", "代码")
-        mode(mut v, i, t, "git_status", "Git 变更")
-        mode(mut v, i, t, "changes", "历史")
-        mode(mut v, i, t, "artifacts", "成果")
-        mode(mut v, i, t, "resources", "技能")
+        if s.book.session.is_empty() {
+            line(mut v, "resources", "项目技能与模板", t.text, 14.0, true)
+        } else {
+            mode(mut v, i, t, "list", "目录")
+            mode(mut v, i, t, "find", "文件名")
+            mode(mut v, i, t, "grep", "代码")
+            mode(mut v, i, t, "git_status", "Git 变更")
+            mode(mut v, i, t, "changes", "历史")
+            mode(mut v, i, t, "artifacts", "成果")
+            mode(mut v, i, t, "resources", "技能")
+        }
         v.spacer("gutter", .Fill, .Hug)
         if s.conversation.view is .Some(c) {
             if c.pending is .Some(p) && (c.phase == "approval" || c.phase == "unknown") {
