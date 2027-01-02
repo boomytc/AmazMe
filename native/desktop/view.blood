@@ -368,9 +368,9 @@ priv const COMPOSER_INSETS: ui.Insets = ui.Insets {
     left: MESSAGE_INSET - bloodlineui.CONTROL_INSET, right: 10.0, top: COMPOSER_PAD, bottom: COMPOSER_PAD
 }
 
-priv fn composer(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn composer(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, layout: Option<CommandLayout>) {
     if s.book.chat && s.conversation.view is .Some(c) && c.readonly {
-        v.row("readonly", ui.Box { align: .Center, gap: 10.0, h: .Fixed { pt: 36.0 } }) { mut v => chat_controls(s, mut v, t, 10.0) }
+        v.row("readonly", ui.Box { align: .Center, gap: 10.0, h: .Fixed { pt: 36.0 } }) { mut v => chat_controls(s, mut v, t, layout) }
         return
     }
     let active = running(s)
@@ -382,7 +382,7 @@ priv fn composer(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             if image_drop_hover(s) { IMAGE_DROP_HINT } else if s.book.chat { prompt_hint(s.book) } else { "添加检查备注（可选）" }, completing(s), reference_links(s), s.book.generation)
         let gap = commands_gap(s, v.width())
         v.row("commands", ui.Box { gap, align: .Center }) { mut v =>
-            if s.book.chat { chat_controls(s, mut v, t, gap) }
+            if s.book.chat { chat_controls(s, mut v, t, layout) }
             else {
                 let hint = if busy {
                     if s.book.pending is .Some(p) && p.command.op == "stop" { "正在确认停止请求" } else { "正在确认检查请求" }
@@ -442,10 +442,11 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                 }
             }
         }
-        popover_overlay(s, mut v, t)
+        let turn_shift = turn_glide(s, mut v)
+        let layout: Option<CommandLayout> = if s.controls.policy_open || s.context_monitor.open { Option.Some(command_layout(s, mut v, false)) } else { .None }
+        popover_overlay(s, mut v, t, layout, turn_shift)
         context_menu_overlay(s, mut v, t)
         plugin_notifications_overlay(s, mut v, t)
-        let turn_shift = turn_glide(s, mut v)
         let switching = s.switcher.open && switch_allowed(s)
         let terminal = showing_plugin_terminal(s)
         let entrance = panel_entrance(s, mut v, switching || terminal || s.excerpts.open)
@@ -507,7 +508,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                 if chat_welcome(s) { project_strip(s, mut v, t) }
                 if (s.book.chat || !s.book.folder.is_empty()) && !inspecting(s) && !showing_graph(s) &&
                     s.conversation.panel != "authors" && !in_settings(s) && !showing_evidence(s) {
-                    composer(s, mut v, t)
+                    composer(s, mut v, t, layout)
                     if s.book.chat { extensions_below(s, mut v, t) }
                 }
             }

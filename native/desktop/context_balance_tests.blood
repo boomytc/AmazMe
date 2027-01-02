@@ -29,7 +29,9 @@ test "a new chat displays its known balance entirely inside the anchored panel w
         let amount = box(scene, panel.child("quota-section").child("quota:deepseek").child("head").child("bal"))
         assert amount.y >= rect.y && amount.y + amount.h <= rect.y + rect.h
         assert window == s.context_monitor.metrics.context_window && window == active_model_spec(s.model_picker).context_window
-        assert box(scene, composer.child("note")) == note && rect.y + rect.h <= note.y
+        let trigger = box(scene, ring)
+        assert box(scene, composer.child("note")) == note && aligned(rect.y + rect.h + 5.0, trigger.y)
+        assert aligned(rect.x + rect.w, trigger.x + trigger.w)
         assert scene.rect_of(panel.child("breakdown")).is_none() && scene.rect_of(panel.child("scopes")).is_none()
         assert scene.rect_of(panel.child("ring-bar").child("compact")).is_none()
         assert s.controls.pending_rpc.is_empty()

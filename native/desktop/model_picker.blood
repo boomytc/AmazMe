@@ -402,7 +402,7 @@ priv fn picker_unconfigured(s: State) -> bool {
 }
 
 priv fn picker_id() -> ui.Id {
-    ui.key("root").child("popover-host").child("backdrop").child("anchor").child("model-picker")
+    popover_anchor().child("model-picker")
 }
 
 // The query field keeps its insertion point as the highlighted result changes.
@@ -451,9 +451,23 @@ priv fn picker_tab(mut v: ui.View<Msg>, key: str, name: str, count: u64, active:
     v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "")
 }
 
+// Search (8 + 36), tabs (4 + 32 + 4), footer, two dividers and two borders.
+priv const CATALOG_FOOT: f32 = 36.0
+priv const CATALOG_CHROME: f32 = 44.0 + 40.0 + CATALOG_FOOT + 4.0
+priv const MODEL_ROW: f32 = 32.0
+
+priv fn catalog_height(catalog: Vec<providers.ModelSpec>) -> f32 {
+    let groups = 0u64
+    let previous = ""
+    for model in catalog {
+        if model.provider != previous { groups += 1; previous = model.provider.clone() }
+    }
+    catalog.len().to_f32() * MODEL_ROW + groups.to_f32() * 24.0 + 8.0
+}
+
 priv fn catalog_header(picker: ModelPickerState, mut v: ui.View<Msg>, t: bloodlineui.Theme, favorites: u64, total: u64, can_go_back: bool) {
     v.row("search-row", ui.Box {
-        align: .Center, gap: 4.0, pad: ui.Insets { top: 10.0, left: 7.0, right: 10.0 }
+        align: .Center, gap: 4.0, pad: ui.Insets { top: 8.0, left: 7.0, right: 10.0 }
     }) { mut v =>
         let icon = bloodlineui.Action { kind: .Ghost, height: 32.0 }
         if can_go_back {
@@ -477,6 +491,7 @@ priv fn catalog_header(picker: ModelPickerState, mut v: ui.View<Msg>, t: bloodli
                 match ev.kind {
                     .Key { key: .Up, .. } => .Send(control(.StepModelCursor { delta: -1 }))
                     .Key { key: .Down, .. } => .Send(control(.StepModelCursor { delta: 1 }))
+                    .Key { key: .Enter, repeat: true } => .Take
                     .Key { key: .Enter, .. } => .Send(control(.ConfirmModelCursor))
                     .Key { key: .Escape, .. } => .Send(control(.RewindEscape))
                     _ => .Pass
@@ -487,7 +502,7 @@ priv fn catalog_header(picker: ModelPickerState, mut v: ui.View<Msg>, t: bloodli
                 if clear { control(.SearchModels { query: "" }) } else { control(.ClosePopovers) })
         }
     }
-    v.row("scope-tabs", ui.Box { gap: 3.0, align: .Center, pad: ui.Insets.xy(10.0, 5.0) }) { mut v =>
+    v.row("scope-tabs", ui.Box { gap: 3.0, align: .Center, pad: ui.Insets.xy(10.0, 4.0) }) { mut v =>
         let fav = picker.view_tab == "favorites" && picker.query.trim().is_empty()
         picker_tab(mut v, "favorites", "常用", favorites, fav && !picker.edit_favorites, t)
         picker_tab(mut v, "all", "全部", total, !fav && !picker.edit_favorites, t)
@@ -508,25 +523,25 @@ priv fn model_option(picker: ModelPickerState, mut v: ui.View<Msg>, t: bloodline
     let key = "item:${m.provider}:${m.id}"
     let provider = live_provider_display_name(picker, m.provider)
     let st = v.style(ui.Style {
-        overlay: true, radius: 9.0, focus_for: v.scope_id().child(key)
+        radius: 9.0, focus_for: v.scope_id().child(key)
         bg: .Some(if highlighted { glass_accent_fill(t) } else { ui.Color.clear() })
         hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t))
     })
     v.row(key, ui.Box {
-        h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st
+        h: .Fixed { pt: MODEL_ROW }, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: st
     }) { mut v =>
         if editing {
             icons.icon(mut v, "star", if selected { .StarFilled } else { .Star }, 16.0, if selected { t.warning } else { t.muted })
         } else if selected { icons.icon(mut v, "check", .Check, 16.0, t.accent) }
         else { v.spacer("indent", .Fixed { pt: 16.0 }, .Hug) }
         v.text_box("name", m.name, .Fill, .Hug, v.style(ui.Style {
-            overlay: true, font: ui.Font { size_pt: 13.5, face: if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
+            font: ui.Font { size_pt: 13.5, face: if selected { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
             color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
         }))
         if searching {
             let font = ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR }
             v.text_box("prov", nav_label(mut v, provider, width * 0.32, font), .Hug, .Hug, v.style(ui.Style {
-                overlay: true, font, color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                font, color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
             }))
         }
     }
@@ -541,7 +556,7 @@ priv fn model_option(picker: ModelPickerState, mut v: ui.View<Msg>, t: bloodline
     if highlighted { v.describe_live_polite() }
 }
 
-priv fn model_catalog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, catalog: Vec<providers.ModelSpec>, scope: str, width: f32) {
+priv fn model_catalog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, catalog: Vec<providers.ModelSpec>, scope: str, width: f32, room: f32) {
     let picker = s.model_picker
     if catalog.is_empty() {
         v.row("empty-header", ui.Box { align: .Center, pad: ui.Insets { left: 16.0, right: 8.0, top: 8.0 } }) { mut v =>
@@ -562,21 +577,18 @@ priv fn model_catalog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, catal
     }
     v.key(.Up, ui.Mods {}, control(.StepModelCursor { delta: -1 }))
     v.key(.Down, ui.Mods {}, control(.StepModelCursor { delta: 1 }))
-    v.key(.Enter, ui.Mods {}, control(.ConfirmModelCursor))
     let fav_n = picker_favorite_count(s)
     catalog_header(picker, mut v, t, fav_n, catalog.len(), !needs_model_choice(s))
     let items = filter_models_from(picker, catalog)
     let searching = !picker.query.trim().is_empty()
-    let max_h = std.f32.min(v.height() * 0.78, command_popover_room(s, v.width(), v.height()))
+    let max_h = std.f32.min(v.height() * 0.78, room)
     // Size to the unfiltered catalog so typing keeps the search field in place.
-    let providers = 0u64
-    let previous = ""
-    for model in catalog {
-        if model.provider != previous { providers += 1; previous = model.provider.clone() }
-    }
-    let content = catalog.len().to_f32() * 32.0 + providers.to_f32() * 24.0 + 8.0
-    let list_h = std.f32.max(72.0, std.f32.min(content, std.f32.min(max_h, 468.0) - 89.0 - 43.0))
-    v.scroll("results", ui.Box { h: .Fixed { pt: list_h }, pad: ui.Insets { left: 7.0, right: 7.0, top: 3.0, bottom: 5.0 } }) { mut v =>
+    let limit = std.f32.min(max_h, 468.0) - CATALOG_CHROME
+    let list_h = std.f32.max(72.0, std.f32.min(catalog_height(catalog), (limit / MODEL_ROW).floor() * MODEL_ROW))
+    v.scroll("results", ui.Box {
+        h: .Fixed { pt: list_h }, pad: ui.Insets { left: 7.0, right: 7.0, top: 3.0, bottom: 5.0 }
+        style: v.style(ui.Style { clip_children: true })
+    }) { mut v =>
         if items.is_empty() {
             let msg = if !searching && picker.view_tab == "favorites" && fav_n == 0 { "点击「编辑」添加常用模型" }
                 else { "没有匹配的模型" }
@@ -604,7 +616,7 @@ priv fn model_catalog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, catal
     }
     bloodlineui.divider(mut v, "foot-edge", t, false)
     v.row("foot", ui.Box {
-        h: .Fixed { pt: 42.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 14.0, right: 8.0 }
+        h: .Fixed { pt: CATALOG_FOOT }, align: .Center, gap: 6.0, pad: ui.Insets { left: 14.0, right: 8.0 }
     }) { mut v =>
         if picker.edit_favorites {
             line(mut v, "tip", "点击模型或按回车切换收藏", t.muted, 12.0, false)
@@ -625,20 +637,19 @@ priv fn model_catalog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, catal
     }
 }
 
-priv fn model_picker_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, scope_label: str = "主对话") {
+priv fn model_picker_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, scope_label: str, room: f32, catalog: Vec<providers.ModelSpec>) {
     let picker = s.model_picker
-    let catalog = picker_visible_catalog(s)
     let card_w = model_picker_card_width(v.width())
     let in_catalog = needs_model_choice(s) ||
         picker.layer == "catalog" || !picker.query.is_empty() || picker.edit_favorites
     let style = solid_popover_style(s, t, if in_catalog { 0.0 } else { 0.025 })
     v.scroll("model-picker", ui.Box {
-        max_h: command_popover_room(s, v.width(), v.height())
+        max_h: room
         w: .Fixed { pt: card_w }, pad: if in_catalog { ui.Insets {} } else { ui.Insets { top: 11.0, bottom: 13.0 } }
         style: v.style(style)
     }) { mut v =>
         v.key(.Escape, ui.Mods {}, control(.RewindEscape))
-        if in_catalog { model_catalog(s, mut v, t, catalog, scope_label, card_w) }
+        if in_catalog { model_catalog(s, mut v, t, catalog, scope_label, card_w, room) }
         else { model_effort_view(s, mut v, t, active_model_spec(picker), card_w, scope_label) }
         if has_slot_views(s, "popover.model") {
             bloodlineui.divider(mut v, "plugin-model-edge", t, false)

@@ -42,7 +42,7 @@ priv enum ContextTarget { Selected, Global, Compact, Refresh, Close }
 priv fn focus_context(s: State, target: ContextTarget, mut cmds: ui.Cmds<Msg>) {
     let mon = s.context_monitor
     if !mon.open { return }
-    let panel = ui.key("root").child("popover-host").child("backdrop").child("anchor").child("context-monitor")
+    let panel = popover_anchor().child("context-monitor")
     let head = panel.child("ring-bar")
     let item = match target {
         .Selected => if s.book.session.is_empty() { head.child("global") } else { panel.child("scopes").child("sc:${mon.scope}") }
@@ -183,6 +183,7 @@ priv fn context_ring_trigger(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
     let ring_color = bloodlineui.color(context_ring_ink(mon, t))
     let track_color = ui.Color.from_rgb(t.muted, if t.dark { 0.72 } else { 0.64 })
     let btn_st = v.style(ui.Style {
+        overlay: command_menu_open(s)
         radius: bloodlineui.CONTROL_RADIUS, squircle: true, corners: .Squircle
         bg: .Some(glass_pill_bg(t, mon.open))
         hover_bg: .Some(glass_hover_bg(t))
@@ -207,8 +208,9 @@ priv fn context_ring_trigger(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
     }
     v.on_click(control(.ToggleContextMonitor))
     v.describe_label("上下文用量 ${context_ring_label(mon)}")
-    v.describe(ui.SELECTABLE | (if mon.open { ui.SELECTED } else { 0u8 }), context_ring_hint(s))
-    hint_for(mut v, context_tooltip(mon), t, "ctx-ring")
+    v.describe(menu_flags(mon.open), context_ring_hint(s))
+    if command_menu_open(s) { v.on_right_click(control(.ClosePopovers)); ignore_activation_repeat(mut v) }
+    else { guarded_hint(mut v, context_ring_id(), context_tooltip(mon)) }
 }
 
 priv fn breakdown_row_3col(mut v: ui.View<Msg>, key: str, dot_ink: u32, label: str, amount: u64,
@@ -315,7 +317,7 @@ priv fn context_rate_label(mon: ContextMonitorState) -> str {
     "近期均值 ${speed_label(sum / recent.len())}"
 }
 
-priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, room: f32) {
     let mon = s.context_monitor
     let provider = s.model_picker.selected_provider
     let fresh = s.book.session.is_empty()
@@ -325,7 +327,6 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
     let left = context_shares(mon).1
     let hit_pct = m.cache_hit_bps / 100
     let card_w = context_monitor_card_width(v.width())
-    let room = command_popover_room(s, v.width(), v.height())
     let surface = popover_surface(t)
     let bar_w = card_w - 28.0
     let fill_w = if m.fill_bps == 0 && m.context_tokens == 0 { 0.0f32 }
@@ -387,7 +388,7 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                 "全部会话累计 ${token_number(mon.global_tokens)} Token"
             } else { "查看全部会话累计 Token" }
             v.describe_label(summary)
-            hint_for(mut v, summary, t, "global")
+            hint_target(mut v, v.scope_id().child("global"), summary, "", !fresh)
             context_tabs(mut v, if fresh { .Close } else { .Selected },
                 if !fresh { .Compact } else if refresh { .Refresh } else { .Close })
             if !fresh {

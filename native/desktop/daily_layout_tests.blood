@@ -402,6 +402,19 @@ test "composer keeps follow-up controls and the stop button in bounds for wide m
                 assert model.x + model.w <= policy.x && policy.x + policy.w <= steer.x
                 assert steer.x + steer.w <= queue.x && queue.x + queue.w <= stop.x
                 assert stop.x + stop.w <= bar.x + bar.w - 9.0 && stop.w >= 35.0
+                let ring = box(scene, context_ring_id())
+                click(mut scene, mut s, controls.child("policy-pill"))
+                let _ = scene.step_host(s, mut win)
+                let popup = box(scene, popover_anchor().child("policy-panel"))
+                assert aligned(popup.x + popup.w / 2.0, policy.x + policy.w / 2.0) && aligned(popup.y + popup.h + 5.0, policy.y)
+                click(mut scene, mut s, context_ring_id())
+                let _ = scene.step_host(s, mut win)
+                let context = box(scene, popover_anchor().child("context-monitor"))
+                assert aligned(context.x, std.f32.max(12.0, ring.x + ring.w - context.w))
+                assert aligned(context.y + context.h + 5.0, ring.y) && box(scene, input) == bar
+                click(mut scene, mut s, controls.child(run_control(s, "stop")))
+                let _ = scene.step_host(s, mut win)
+                assert !has_open_popover(s) && !blocked(s) && s.note.doc.text() == "继续核对文档"
             }
             s.conversation.plan = .Some(agent.Request { op: "followup", session: "controls", expected: "r" })
             scene.invalidate()

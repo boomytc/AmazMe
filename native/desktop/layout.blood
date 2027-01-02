@@ -594,6 +594,9 @@ priv fn custom_variant(base: bloodlineui.Theme, custom: CustomPalette) -> bloodl
 // Dense menus and logs need an opaque surface over the conversation.
 priv fn solid_popover_style(s: State, t: bloodlineui.Theme, tint: f32 = 0.0) -> ui.Style {
     let style = display_surface(true, glass_popover_style(s, t, 17.0))
+    // A nested overlay can escape an implicit scroll clip. Keep the same
+    // explicit boundary for painting and pointer targets.
+    style.clip_children = true
     // The anchor owns the entrance. A second layout spring would move the
     // search field and result rows as filtering changes the card's height.
     style.transition = .Snap

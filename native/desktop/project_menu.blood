@@ -41,7 +41,7 @@ priv enum ProjectAction {
 priv fn project_action(move action: ProjectAction) -> Msg { .Projects { action: move action } }
 
 priv fn project_menu_id() -> ui.Id {
-    ui.key("root").child("popover-host").child("backdrop").child("anchor").child("project-menu")
+    popover_anchor().child("project-menu")
 }
 
 priv fn same_project(a: str, b: str) -> bool {
@@ -147,7 +147,8 @@ priv fn project_option(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, glyp
 }
 
 priv fn project_menu_bottom(s: State, width: f32, height: f32) -> f32 {
-    composer_popover_bottom(s, width, height) + PROJECT_H
+    composer_bottom(s, width, height) + composer_height(s, width) + body_gap(height) +
+        (PROJECT_H + PROJECT_BUTTON_H) / 2.0 + POPOVER_GAP
 }
 
 priv fn project_list_height(s: State, width: f32, height: f32, count: u64) -> f32 {

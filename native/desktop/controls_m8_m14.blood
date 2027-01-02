@@ -1449,6 +1449,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             }
         }
         .OpenModelSettings => {
+            close_composer_popovers(mut s)
             s.controls.settings_tab = "providers"
             s.controls.status_line = ""
             s.conversation.panel = "settings"
@@ -2140,7 +2141,6 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 s.focus_on_open = true
                 return
             }
-            if cancel_voice_on_escape(mut s.voice) { return }
             if s.model_picker.open {
                 if s.model_picker.preview.is_some() { s.model_picker.preview = .None; return }
                 if s.model_picker.edit_favorites { s.model_picker.edit_favorites = false; return }
@@ -2158,6 +2158,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             if s.context_monitor.open { toggle_context_monitor(mut s.context_monitor); s.focus_on_open = true; return }
             if s.controls.policy_open { s.controls.policy_open = false; s.focus_on_open = true; return }
             if s.controls.running_tasks_open { s.controls.running_tasks_open = false; s.focus_on_open = true; return }
+            if cancel_voice_on_escape(mut s.voice) { return }
             if !s.child_preview.swarm.is_empty() { s.child_preview = ChildPreview {}; return }
             if reviewing_file(s.rewind) { back_to_checkpoints(mut s); return }
             if showing_task(s) { close_composer_popovers(mut s); s.focus_on_open = true; return }
@@ -2372,10 +2373,11 @@ priv fn gateway_op_received(mut s: State, op: GatewayOp, ok: bool, pid: u32, por
     }
 }
 
-priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, floating: bool = false) {
+priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, room: f32 = 0.0) {
+    let floating = room > 0.0
     let g = s.controls.policy_grant
     let rev = if g.revoked { " · 已撤销" } else { "" }
-    let card_w = std.f32.min(340.0, std.f32.max(280.0, v.width() - 24.0))
+    let card_w = policy_card_width(v.width())
     let st = if floating {
         v.style(solid_popover_style(s, t))
     } else {
@@ -2387,7 +2389,7 @@ priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, f
         pad: ui.Insets.all(if floating { 10.0 } else { 14.0 }), style: st
     }
     let panel = if floating {
-        card.max_h = command_popover_room(s, v.width(), v.height())
+        card.max_h = room
         v.open_scroll("policy-panel", card)
     } else { v.open_col("policy-panel", card) }
     defer v.end(move panel)
@@ -2401,8 +2403,7 @@ priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, f
             color: .Some(bloodlineui.color(if g.revoked { t.warning } else { t.muted })), text_trim: .Cap
         }))
         if floating {
-            icon_button(mut v, "close", .Close, "关闭", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
+            menu_close_button(mut v, t, 26.0)
         }
     }
     v.col("modes", ui.Box { gap: 4.0 }) { mut v =>
@@ -2430,6 +2431,7 @@ priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, f
             }
             v.on_click(control(.SetPolicyMode { mode: m.clone() }))
             v.describe_label(policy_mode_label(m))
+            v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), policy_mode_desc(m))
             hint_for(mut v, policy_mode_desc(m), t, m_key)
         }
         bloodlineui.divider(mut v, "ops-edge", t, false)
@@ -2546,7 +2548,7 @@ priv fn running_tasks_trigger_view(s: State, mut v: ui.View<Msg>, t: bloodlineui
         }
         v.on_click(control(.ToggleRunningTasks))
         v.describe_label(label)
-        v.describe(ui.SELECTABLE | (if open { ui.SELECTED } else { 0u8 }), "查看协作任务和后台进程")
+        v.describe(menu_flags(open), "查看协作任务和后台进程")
         v.spacer("space", .Fill, .Fixed { pt: 1.0 })
     }
 }
@@ -2571,19 +2573,6 @@ priv fn inline_strip_height(s: State, width: f32, height: f32) -> f32 {
     let r = plugin_regions(s, width, height)
     let gap = body_gap(height)
     native_strip_height(s, width, height) + with_gap(r.above, gap) + with_gap(r.below, gap)
-}
-
-priv fn command_popover_bottom(s: State, width: f32, height: f32) -> f32 {
-    if chat_welcome(s) { return project_menu_bottom(s, width, height) }
-    BODY_BOTTOM + with_gap(plugin_regions(s, width, height).below, body_gap(height)) + COMPOSER_PAD + bloodlineui.CONTROL_HEIGHT + 5.0
-}
-
-priv fn command_popover_room(s: State, width: f32, height: f32) -> f32 {
-    std.f32.max(80.0, height - NAV_BAR_HEIGHT - command_popover_bottom(s, width, height) - 10.0)
-}
-
-priv fn composer_popover_bottom(s: State, width: f32, height: f32) -> f32 {
-    composer_margin(s, width, height) + composer_height(s, width) + inline_strip_height(s, width, height) + 8.0
 }
 
 priv fn child_task_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, source: agent.Session, width: f32) {
@@ -2621,17 +2610,16 @@ priv fn child_task_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, sour
     }
 }
 
-priv fn running_tasks_popover_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn running_tasks_popover_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, list_h: f32) {
     let total = running_tasks_count(s)
     if total == 0 { return }
-    let card_w = std.f32.min(356.0, std.f32.max(296.0, v.width() - 24.0))
-    let list_h = task_layout(s, v.width(), v.height()).list
+    let card_w = tasks_card_width(v.width())
     v.col("running-tasks-popover", ui.Box {
-        w: .Fixed { pt: card_w }, pad: ui.Insets.all(7.0)
+        w: .Fixed { pt: card_w }, pad: ui.Insets.all(TASK_POPOVER_PAD)
         style: v.style(solid_popover_style(s, t))
     }) { mut v =>
         v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
-        v.scroll("tasks", ui.Box { h: .Fixed { pt: list_h } }) { mut v =>
+        v.scroll("tasks", ui.Box { h: .Fixed { pt: list_h }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             let sub = running_subagents_count(s)
             let chooser = s.swarm_panel.chooser
             let title = if chooser == "cancel" { "选择要停止的协作组" } else if chooser == "status" { "选择协作组查看进度" } else { "子智能体" }
@@ -2660,78 +2648,4 @@ priv fn composer_inline_strips(s: State, mut v: ui.View<Msg>, t: bloodlineui.The
     if !compact_replies(s, v.width()) { reply_dock_view(s, mut v, t) }
     media_preview_strip(s, mut v, t)
     voice_bar_view(s, s.voice, mut v, t)
-}
-
-priv fn has_open_popover(s: State) -> bool {
-    if !s.book.chat || in_settings(s) || inspecting(s) || completing(s) || finding_text(s) ||
-        s.buffer.is_some() || s.confirm.is_some() || connection_alert(s) || s.safety.closing { return false }
-    (s.projects.open && chat_welcome(s)) || s.model_picker.open || s.context_monitor.open || s.controls.policy_open ||
-        (s.controls.running_tasks_open && running_tasks_count(s) > 0) ||
-        showing_task(s) || compact_panels_shown(s, s.conversation.viewport)
-}
-
-/// Root zero-width floating overlay host for all composer popovers.
-/// Opening any popover NEVER displaces or shrinks `dialogue` or `welcome`.
-priv fn popover_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let vw = v.width()
-    let detail = showing_task(s)
-    let open = has_open_popover(s) && !(detail && right_pane_shown(s, vw))
-    // The outer anchor and its contents mount together. Animate just the
-    // anchor and keep the click shield fixed, including on frame zero.
-    let reveal = if reduced_motion(s) { 1.0f32 } else {
-        v.spring("popover-opening", if open { 1.0 } else { 0.0 },
-            motion.Token { enter: motion.INSTANT.enter, exit: motion.Spring { duration: 0.01, bounce: 0.0 } })
-    }
-    if !open { return }
-    let vh = v.height()
-    let panels = compact_panels_shown(s, vw)
-    let col_left = body_origin_for(s, vw)
-    let col_right = col_left + content_width_for(s, vw)
-    let right_aligned = s.context_monitor.open
-    let card_w = if s.projects.open { PROJECT_W } else if detail || panels { RIGHT_SIDEBAR_WIDTH } else if s.model_picker.open { model_picker_card_width(vw) }
-        else if s.context_monitor.open { context_monitor_card_width(vw) }
-        else if s.controls.policy_open { std.f32.min(340.0, std.f32.max(280.0, vw - 24.0)) }
-        else if s.controls.running_tasks_open { std.f32.min(356.0, std.f32.max(296.0, vw - 24.0)) }
-        else { std.f32.min(440.0, std.f32.max(300.0, vw - 24.0)) }
-    let raw_x = if s.projects.open { col_left + PROJECT_X } else if detail || panels { vw - card_w - 12.0 } else if s.model_picker.open { col_left + model_trigger_inset(s, vw) }
-        else if s.controls.running_tasks_open && s.conversation.feed.task_y.is_some() { col_left + MESSAGE_INSET }
-        else if right_aligned { col_right - card_w }
-        else if s.controls.policy_open { col_left + 120.0 }
-        else { col_left }
-    let anchor_x = std.f32.max(12.0, std.f32.min(vw - card_w - 12.0, raw_x))
-    let bottom_y = if s.projects.open { project_menu_bottom(s, vw, vh) } else if detail || panels { 12.0f32 } else if s.model_picker.open || s.context_monitor.open || s.controls.policy_open { command_popover_bottom(s, vw, vh) }
-        else if s.controls.running_tasks_open { task_layout(s, vw, vh).bottom }
-        else { composer_popover_bottom(s, vw, vh) }
-    let host_st = v.style(ui.Style { overlay: true, transition: .Snap })
-    let scrim_st = v.style(ui.Style {
-        overlay: true, blocks_input: true, transition: .Snap, bg: .Some(ui.Color.clear())
-    })
-    let scope_label = if s.book.session.is_empty() { "新建会话" }
-        else if s.conversation.view is .Some(c) && !c.parent.is_empty() { "子任务会话" }
-        else { "主对话" }
-    let offset = if panels { 0.0f32 } else { (1.0 - reveal) * 3.0 }
-    v.col("popover-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host_st }) { mut v =>
-        v.stack("backdrop", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: host_st }) { mut v =>
-            v.row("scrim", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: scrim_st }) { mut v =>
-                v.key(.Escape, ui.Mods {}, control(.RewindEscape))
-            }
-            v.on_click(control(.ClosePopovers))
-            v.on_right_click(control(.ClosePopovers))
-            v.col("anchor", ui.Box {
-                w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, justify: if panels { .Start } else { .End }
-                pad: ui.Insets { left: anchor_x, bottom: bottom_y - offset, top: NAV_BAR_HEIGHT + 8.0 + offset }
-                style: v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap,
-                    opacity: if s.host_reduced_transparency { 1.0 } else { 0.84 + reveal * 0.16 }
-                })
-            }) { mut v =>
-                if s.projects.open { project_menu(s, mut v, t) }
-                else if panels { compact_panels(s, mut v, t) }
-                else if s.model_picker.open { model_picker_view(s, mut v, t, scope_label) }
-                else if s.context_monitor.open { context_monitor_view(s, mut v, t) }
-                else if s.controls.policy_open { policy_panel_view(s, mut v, t, true) }
-                else if s.controls.running_tasks_open && running_tasks_count(s) > 0 { running_tasks_popover_view(s, mut v, t) }
-                else if detail { task_detail(s, mut v, t) }
-            }
-        }
-    }
 }

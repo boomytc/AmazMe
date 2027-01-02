@@ -522,6 +522,43 @@ priv fn editing(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
     }
 }
 
+// Completion keys can finish handle_input early. Follow the actual menu
+// transition so a click, Tab and Return all place focus on the same control.
+priv fn sync_menu_focus(mut s: State, previous: ComposerMenu, was_catalog: bool, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let menu = composer_menu(s)
+    let catalog = menu == .Model && s.model_picker.layer == "catalog"
+    if was_catalog && !catalog && s.pending_reveal is .Some(request) && request.viewport == picker_id().child("results") {
+        s.pending_reveal = .None
+    }
+    if menu == .Closed {
+        if previous != .Closed && msg is .Control { action: .RewindEscape | .ClosePopovers | .ToggleModelPicker |
+            .ToggleContextMonitor | .TogglePolicyPopover | .ToggleRunningTasks | .CompactContext } {
+            cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+        }
+        return
+    }
+    if menu == .Model {
+        if catalog && (!was_catalog || msg is .Control { action: .StepModelCursor { .. } | .OpenModelCatalog |
+            .SearchModels { .. } | .SetModelTab { .. } | .FilterProvider { .. } | .ToggleModelEditFavorites | .RewindEscape }) {
+            request_model_reveal(mut s)
+        }
+        if previous != menu || catalog != was_catalog || msg is .Control { action: .SearchModels { query: "" } } {
+            s.focus_on_open = false
+            focus_picker(s, mut cmds)
+        }
+    } else if menu == .Context && (previous != menu || msg is .Control { action: .SelectContextScope { .. } }) {
+        s.focus_on_open = false
+        focus_context(s, .Selected, mut cmds)
+    } else if menu == .Policy && previous != menu {
+        s.focus_on_open = false
+        cmds.focus(popover_anchor().child("policy-panel").child("head").child("close"))
+    } else if menu == .Tasks && previous != menu && s.swarm_panel.chooser.is_empty() {
+        let section = if running_subagents_count(s) > 0 { "agents" } else { "background" }
+        s.focus_on_open = false
+        cmds.focus(popover_anchor().child("running-tasks-popover").child("tasks").child(section).child("close"))
+    }
+}
+
 priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     // End recall on the gesture, even if focus moves through a modal or
     // an IME composition is cancelled without changing the text.
@@ -543,7 +580,10 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if msg is .Compose { text: "", .. } && composing(s.note) { s.plugin_ui.terminal.awaiting_commit = true }
             if msg is .Typed { .. } | .Tick | .CancelMark | .Blur { s.plugin_ui.terminal.awaiting_commit = false }
         }
+        let menu = composer_menu(s)
+        let catalog = menu == .Model && s.model_picker.layer == "catalog"
         handle_input(mut s, msg, mut cmds)
+        sync_menu_focus(mut s, menu, catalog, msg, mut cmds)
         if s.plugin_ui.dialog.waiting_for_commit { finish_dialog_preedit(mut s, msg, mut cmds) }
         if showing_plugin_terminal(s) { terminal_tick(mut s, mut cmds) }
     }
@@ -653,9 +693,6 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let rev = s.note.doc.rev()
     let edit_at = s.note.selected.start()
     let planned = s.conversation.plan.is_some()
-    let picker_open = s.model_picker.open
-    let context_open = s.context_monitor.open
-    let catalog_open = s.model_picker.layer == "catalog"
     let at_turns = showing_turns(s)
     let reviewing = s.conversation.panel == "review"
     let returning_panel = reviewing || in_settings(s) || inline_turns(s)
@@ -718,7 +755,8 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.conversation.focus_search && s.book.chat && s.conversation.searching {
                 cmds.focus(ui.key("root").child("nav").child("search").child("query"))
                 s.conversation.focus_search = false
-            } else if s.focus_on_open && !inline_turns(s) && s.creation.is_none() && !s.projects.open && !finding_text(s) && (s.book.chat || !s.book.folder.is_empty()) && !s.nav && !inspecting(s) && !showing_graph(s) {
+            } else if s.focus_on_open && !inline_turns(s) && s.creation.is_none() && composer_menu(s) == .Closed &&
+                !finding_text(s) && (s.book.chat || !s.book.folder.is_empty()) && !s.nav && !inspecting(s) && !showing_graph(s) {
                 s.focus_on_open = false
                 s.note.focused = true
                 cmds.focus(ui.key("root").child("body").child("composer").child("note"))
@@ -808,7 +846,7 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else { start_input(mut s) }
         }
         .Edit { key, mods, repeat } => {
-            if key is .Escape && s.voice.phase != .Idle {
+            if key is .Escape && s.voice.phase != .Idle && composer_menu(s) == .Closed {
                 let _ = cancel_voice_on_escape(mut s.voice)
                 return
             }
@@ -851,32 +889,8 @@ priv fn handle_input(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         cmds.focus(ui.key("root").child("confirm-host").child("confirm").child("card").child("actions").child("cancel"))
     }
     if msg is .Tick | .Control { action: .RewindEscape } { checkpoint_focus(mut s, mut cmds) }
-    if s.context_monitor.open && (!context_open || msg is .Control { action: .SelectContextScope { .. } }) {
-        s.focus_on_open = false
-        focus_context(s, .Selected, mut cmds)
-    }
     if in_settings(s) && msg is .Control { action: .OpenGlobalUsage } {
         cmds.focus(ui.key("root").child("body").child("settings").child("usage-ledger-card").child("periods").child("all"))
-    }
-    if context_open && !s.context_monitor.open && msg is .Control { action } &&
-        action is .RewindEscape | .ClosePopovers | .ToggleContextMonitor {
-        cmds.focus(ui.key("root").child("body").child("composer").child("note"))
-    }
-    if picker_open && !s.model_picker.open && msg is .Control { action } &&
-        action is .RewindEscape | .ClosePopovers | .ToggleModelPicker {
-        s.pending_reveal = .None
-        cmds.focus(ui.key("root").child("body").child("composer").child("note"))
-    }
-    if s.model_picker.open && s.model_picker.layer == "catalog" && msg is .Control { action } {
-        if action is .StepModelCursor { .. } | .OpenModelCatalog | .SearchModels { .. } |
-            .SetModelTab { .. } | .FilterProvider { .. } | .ToggleModelEditFavorites | .ToggleModelPicker | .RewindEscape {
-            request_model_reveal(mut s)
-        }
-    }
-    if s.model_picker.open && (!picker_open || catalog_open != (s.model_picker.layer == "catalog") ||
-        msg is .Control { action: .SearchModels { query: "" } }) {
-        s.focus_on_open = false
-        focus_picker(s, mut cmds)
     }
     if !planned && s.conversation.plan is .Some(req) && (req.op == "send" || req.op == "steer" || req.op == "followup") {
         if req.side_chat.is_some() && s.peer.draft is .Some(d) {

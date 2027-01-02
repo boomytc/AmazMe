@@ -35,11 +35,6 @@ priv fn greeting_size(height: f32) -> GreetingSize {
 }
 
 priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    if s.model_picker.open || s.projects.open || s.context_monitor.open || s.controls.policy_open ||
-        compact_panels_shown(s, v.width()) {
-        v.spacer("welcome", .Fill, .Fill)
-        return
-    }
     let size = greeting_size(v.height())
     let setup = needs_model_setup(s)
     v.col("welcome", ui.Box {
@@ -64,6 +59,7 @@ priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 
 priv const PROJECT_X: f32 = 6.0
 priv const PROJECT_H: f32 = 36.0
+priv const PROJECT_BUTTON_H: f32 = 30.0
 priv const PROJECT_W: f32 = 272.0
 
 priv fn project_strip(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
@@ -74,7 +70,7 @@ priv fn project_strip(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let label = nav_label(mut v, name, content_width_for(s, v.width()) - PROJECT_X - 76.0, font)
     v.row("location", ui.Box { h: .Fixed { pt: PROJECT_H }, align: .Center, pad: ui.Insets.xy(PROJECT_X, 0.0) }) { mut v =>
         v.row("workspace-pill", ui.Box {
-            w: .Hug, h: .Fixed { pt: 30.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
+            w: .Hug, h: .Fixed { pt: PROJECT_BUTTON_H }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
             style: v.style(ui.Style {
                 radius: 14.0, bg: .Some(if s.projects.open { glass_hover_bg(t) } else { ui.Color.clear() })
                 hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t))
@@ -85,7 +81,7 @@ priv fn project_strip(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             v.text_box("proj", label, .Hug, .Hug, v.style(ui.Style {
                 font, color: .Some(bloodlineui.color(if disabled { t.muted } else { t.text })), text_trim: .Cap
             }))
-            icons.icon(mut v, "caret", .ChevronDown, 12.0, t.muted)
+            icons.icon(mut v, "caret", if s.projects.open { .ChevronUp } else { .ChevronDown }, 12.0, t.muted)
             v.decorative()
         }
         if !disabled { v.on_click(project_action(.Open)) }

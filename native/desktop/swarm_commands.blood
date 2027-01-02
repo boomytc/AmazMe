@@ -109,7 +109,7 @@ priv fn focus_swarm_prompt(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
     if s.confirm is .Some(target) && target.kind == "swarm_cancel" {
         cmds.focus(ui.key("root").child("confirm-host").child("confirm").child("card").child("actions").child("cancel"))
     } else if !s.swarm_panel.chooser.is_empty() && s.controls.running_tasks_open && has_open_popover(s) {
-        let list = ui.key("root").child("popover-host").child("backdrop").child("anchor").child("running-tasks-popover").child("tasks")
+        let list = popover_anchor().child("running-tasks-popover").child("tasks")
         for run in s.swarm_panel.runs {
             if run.status == "running" { cmds.focus(list.child("sw:${run.swarm_id}")); break }
         }

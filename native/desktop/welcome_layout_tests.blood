@@ -42,11 +42,14 @@ test "the empty editor, project and mark form one centered group and keep the fi
         let pop = box(scene, popover_anchor().child("model-picker"))
         let trigger = box(scene, commands.child("model"))
         assert pop.y >= NAV_BAR_HEIGHT && pop.x+pop.w <= width
-        assert aligned(pop.x, trigger.x) && pop.y + pop.h <= project.y && box(scene, input) == full
+        assert aligned(pop.x, trigger.x)
+        if height > 1000.0 { assert aligned(pop.y, trigger.y + trigger.h + 5.0) }
+        else { assert aligned(pop.y + pop.h + 5.0, trigger.y) }
+        assert box(scene, input) == full && box(scene, body.child("welcome").child("title")) == title
     }
 }
 
-test "short welcome windows keep menus above the draft and expose the last permission controls" {
+test "short welcome windows anchor each popup to its button and keep completion above the draft" {
     let body = ui.key("root").child("body")
     let input = body.child("composer")
     for menu in ["policy-panel", "context-monitor", "model-picker", "slash"] {
@@ -62,6 +65,9 @@ test "short welcome windows keep menus above the draft and expose the last permi
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         let field = box(scene, input.child("note"))
         let location = box(scene, body.child("location").child("workspace-pill"))
+        let title = box(scene, body.child("welcome").child("title"))
+        let key = if menu == "policy-panel" { "policy-pill" } else if menu == "context-monitor" { "ctx-ring" } else { "model" }
+        let trigger = box(scene, input.child("commands").child(key))
         if menu == "policy-panel" { act(mut s, control(.TogglePolicyPopover)) }
         else if menu == "context-monitor" { s.context_monitor.open = true }
         else if menu == "model-picker" { act(mut s, control(.OpenModelCatalog)) }
@@ -71,13 +77,16 @@ test "short welcome windows keep menus above the draft and expose the last permi
         let id = if menu == "slash" { body.child("slash") } else { popover_anchor().child(menu) }
         let rect = box(scene, id)
         let bottom = rect.y + rect.h
-        assert rect.y >= NAV_BAR_HEIGHT && bottom <= field.y
+        assert rect.y >= NAV_BAR_HEIGHT
         assert rect.x >= 8.0 && rect.x + rect.w <= 592.0
         assert box(scene, input.child("note")) == field
         if menu != "slash" {
-            assert bottom <= location.y && box(scene, body.child("location").child("workspace-pill")) == location
-            assert scene.rect_of(body.child("welcome").child("title")).is_none()
-        }
+            assert aligned(bottom + 5.0, trigger.y) && box(scene, body.child("location").child("workspace-pill")) == location
+            assert box(scene, body.child("welcome").child("title")) == title
+            if menu == "model-picker" { assert aligned(rect.x, trigger.x) }
+            if menu == "context-monitor" { assert aligned(rect.x + rect.w, trigger.x + trigger.w) }
+            if menu == "policy-panel" { assert aligned(rect.x + rect.w / 2.0, trigger.x + trigger.w / 2.0) }
+        } else { assert bottom <= field.y }
         if menu == "policy-panel" {
             let last = box(scene, id.child("modes").child("ops").child("refresh"))
             assert last.y + last.h <= bottom
@@ -87,4 +96,72 @@ test "short welcome windows keep menus above the draft and expose the last permi
             assert footer.y + footer.h <= bottom + 1.0
         }
     }
+}
+
+test "a roomy new chat keeps the picker below its button when searching and switching menus" {
+    let s = chat_demo()
+    s.conversation.viewport = 1120.0
+    s.conversation.viewport_h = 960.0
+    s.controls.providers_status_loaded = true
+    s.controls.provider_configured.insert("deepseek", true)
+    s.book.goal_mode = true
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 960.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let commands = body.child("composer").child("commands")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let model = box(scene, commands.child("model"))
+    let input = box(scene, body.child("composer"))
+    let picker = picker_id()
+    click(mut scene, mut s, commands.child("model"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let effort = box(scene, picker)
+    assert aligned(effort.x, model.x) && aligned(effort.y, model.y + model.h + 5.0)
+    click(mut scene, mut s, picker.child("header").child("open-catalog"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let catalog = box(scene, picker)
+    assert catalog.x == effort.x && catalog.y == effort.y && catalog.y + catalog.h <= 948.0
+    scene.input(mut s, .Commit { text: "flash", composed: false })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert box(scene, picker) == catalog
+    for pair in [("policy-pill", "policy-panel"), ("ctx-ring", "context-monitor")] {
+        let button = commands.child(pair.0)
+        let trigger = box(scene, button)
+        click(mut scene, mut s, button)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let panel = box(scene, popover_anchor().child(pair.1))
+        assert aligned(panel.y, trigger.y + trigger.h + 5.0) && panel.y + panel.h <= 948.0
+        assert box(scene, body.child("composer")) == input && box(scene, button) == trigger
+        assert scene.a11y.node(button) is .Some(node) && node.flags & ui.EXPANDED != 0u8
+        assert s.hint.text.is_empty()
+    }
+    click(mut scene, mut s, context_ring_id())
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert !has_open_popover(s) && !s.context_monitor.quota.visible && s.conversation.plan.is_none()
+}
+
+test "the project switcher stays with its pill between extension strips" {
+    let s = chat_demo()
+    s.conversation.viewport = 600.0
+    s.conversation.viewport_h = 640.0
+    s.plugin_ui.views = [
+        slot_entry("composer.controls", "note", "", plugins.ViewNode { kind: "badge", text: "提示" })
+        slot_entry("composer.below", "info", "", plugins.ViewNode { kind: "badge", text: "状态" })
+    ]
+    for entry in mut s.plugin_ui.views { entry.session_id = "" }
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 640.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let button = body.child("location").child("workspace-pill")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let trigger = box(scene, button)
+    assert scene.rect_of(body.child("extensions-above")).is_some() && scene.rect_of(body.child("extensions-below")).is_some()
+    click(mut scene, mut s, button)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let card = box(scene, project_menu_id())
+    assert box(scene, button) == trigger && aligned(card.x, trigger.x) && aligned(card.y + card.h + 5.0, trigger.y)
 }

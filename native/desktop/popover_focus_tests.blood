@@ -1,0 +1,182 @@
+namespace desktop
+
+test "slash commands hand focus to the model picker for Tab, Return and row clicks" {
+    for name in ["/model", "/thinking"] {
+        for method in ["tab", "return", "click"] {
+            let s = chat_demo()
+            s.conversation.viewport = 600.0
+            s.conversation.viewport_h = 520.0
+            s.controls.providers_status_loaded = true
+            s.controls.provider_configured.insert("deepseek", true)
+            for i in 0..24 {
+                s.model_picker.catalog.push(providers.ModelSpec {
+                    provider: "deepseek", id: "studio-$i", name: "Studio $i", thinking_levels: ["off", "high"]
+                })
+            }
+            assert pick_model(mut s.model_picker, "deepseek", "studio-23")
+            let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let sh = ui.FakeShell {}
+            let body = ui.key("root").child("body")
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            click(mut scene, mut s, body.child("composer").child("note"))
+            scene.input(mut s, .Commit { text: name.clone(), composed: false })
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            assert completing(s) && s.slash.rows[0].name == name
+            if method == "click" { click(mut scene, mut s, body.child("slash").child("option:$name")) }
+            else { scene.input(mut s, .Key { key: if method == "tab" { .Tab } else { .Enter } }) }
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            assert !completing(s) && composer_menu(s) == .Model && !s.focus_on_open
+            let card = picker_id()
+            if name == "/model" {
+                let field = card.child("search-row").child("box").child("search")
+                assert scene.focused() == field
+                let .Some(request) = s.pending_reveal.take() else { assert false; return }
+                assert request.target == card.child("results").child("item:deepseek:studio-23")
+                assert reveal_scroll_target(mut scene, request)
+                scene.invalidate()
+                let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+                let list = box(scene, request.viewport)
+                let item = box(scene, request.target)
+                assert item.y >= list.y && item.y + item.h <= list.y + list.h + 0.1
+                scene.input(mut s, .Commit { text: "Studio", composed: false })
+                assert scene.focused() == field && s.model_picker.query == "Studio"
+            } else {
+                assert scene.focused() == card.child("thinking-section").child("thinking-bar").child("slider")
+                scene.input(mut s, .Key { key: .Right })
+                assert s.model_picker.preview.is_some()
+            }
+            assert s.note.doc.text().is_empty() && s.conversation.plan.is_none()
+        }
+    }
+}
+
+test "switching composer menus transfers focus and dismissal restores the caret before a tick" {
+    let s = chat_demo()
+    s.controls.providers_status_loaded = true
+    s.controls.provider_configured.insert("deepseek", true)
+    s.conversation.viewport = 1120.0
+    s.conversation.viewport_h = 760.0
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let editor = body.child("composer").child("note")
+    let commands = body.child("composer").child("commands")
+    let policy = commands.child("policy-pill")
+    let close = popover_anchor().child("policy-panel").child("head").child("close")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, editor)
+    scene.input(mut s, .Commit { text: "草稿", composed: false })
+    scene.input(mut s, .Key { key: .Left })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("location").child("workspace-pill"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == project_menu_id().child("filter").child("query")
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == editor
+    click(mut scene, mut s, commands.child("model"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, picker_id().child("header").child("open-catalog"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.pending_reveal.is_some()
+    click(mut scene, mut s, policy)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert composer_menu(s) == .Policy && s.pending_reveal.is_none() && scene.focused() == close
+    click(mut scene, mut s, commands.child("ctx-ring"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == popover_anchor().child("context-monitor").child("ring-bar").child("global")
+    click(mut scene, mut s, policy)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == close && !s.context_monitor.quota.visible
+    assert can_post(s)
+    scene.input(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
+    assert composer_menu(s) == .Policy && s.conversation.plan.is_none() && !s.start
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == editor && composer_menu(s) == .Closed
+    scene.input(mut s, .Commit { text: "原", composed: false })
+    assert s.note.doc.text() == "草原稿" && s.conversation.plan.is_none()
+}
+
+test "managing providers from the picker retires the floating menu and its pending scroll" {
+    let s = chat_demo()
+    s.controls.providers_status_loaded = true
+    s.controls.provider_configured.insert("deepseek", true)
+    act(mut s, control(.OpenModelCatalog))
+    assert s.pending_reveal.is_some()
+    act(mut s, control(.OpenModelSettings))
+    assert in_settings(s) && s.pending_reveal.is_none()
+    act(mut s, chat(.Panel { name: "" }))
+    assert !in_settings(s) && !has_open_popover(s)
+}
+
+test "background tasks open on a safe control and return focus without stopping work" {
+    let s = seeded_dialogue_chat(agent.Session { id: "tasks", folder: "/demo", phase: "done", seq: 2 })
+    s.conversation.viewport = 600.0
+    s.conversation.viewport_h = 520.0
+    s.bg_terminals.jobs = [agent.BgJob { job_id: "bg", sid: "tasks", cmd: "build", status: "running" }]
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("running-tasks-bar").child("running-tasks-trigger"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let tasks = popover_anchor().child("running-tasks-popover").child("tasks")
+    assert scene.focused() == tasks.child("background").child("close")
+    scene.input(mut s, .Key { key: .Enter })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == body.child("composer").child("note") && composer_menu(s) == .Closed
+    assert !control_request_pending(s, "bg_stop", "bg")
+}
+
+test "Return activates the focused menu button without confirming a different model" {
+    let s = chat_demo()
+    s.controls.providers_status_loaded = true
+    s.controls.provider_configured.insert("deepseek", true)
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let bar = ui.key("root").child("body").child("composer").child("commands")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, bar.child("model"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, picker_id().child("header").child("open-catalog"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let original = s.model_picker.selected_model.clone()
+    scene.input(mut s, .Key { key: .Down })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let _ = drain_rpc(mut s)
+    scene.input(mut s, .Key { key: .Tab })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == picker_id().child("search-row").child("box").child("clear")
+    scene.input(mut s, .Key { key: .Enter })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert composer_menu(s) == .Closed && s.model_picker.selected_model == original && s.controls.pending_rpc.is_empty()
+}
+
+test "Escape unwinds the visible menu before it cancels dictation" {
+    let s = chat_demo()
+    s.controls.providers_status_loaded = true
+    s.controls.provider_configured.insert("deepseek", true)
+    begin_dictation(mut s)
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, ui.key("root").child("body").child("composer").child("commands").child("model"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.model_picker.open && s.voice.phase == .Recording
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert !s.model_picker.open && s.voice.phase == .Recording && s.voice.pending_cmd.is_none()
+    scene.input(mut s, .Key { key: .Escape })
+    assert s.voice.phase == .Idle
+}

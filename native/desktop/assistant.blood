@@ -107,7 +107,7 @@ priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }
     if compact_panels_available(s, v.width()) && !completing(s) {
         icon_button(mut v, "panels", .Layers, "扩展面板", t,
-            bloodlineui.Action { disabled: composing(s.note), ..icon }, side_msg(.CompactPanels {}))
+            bloodlineui.Action { disabled: composing(s.note), selected: compact_panels_shown(s, v.width()), ..icon }, side_msg(.CompactPanels {}))
     }
     if right_pane_available(s, v.width()) && !right_pane_shown(s, v.width()) {
         let reserve = NAV_CONTROL + NAV_PAD - body_padding_for(s, v.width())
@@ -151,53 +151,40 @@ priv const POLICY_ICON: f32 = 13.0
 priv const TRIGGER_PAD: f32 = 8.0
 priv const FAST_ICON: f32 = 12.5
 
-priv fn composer_dropdown_trigger(s: State, mut v: ui.View<Msg>, key: str, label: str, open: bool,
-    ink: u32, left_pad: f32, right_pad: f32, t: bloodlineui.Theme, move msg: Msg,
-    leading: Option<icons.Symbol> = .None, fast_bolt: bool = false, detail: str = "", available: f32 = 0.0) -> f32
+priv fn composer_dropdown_trigger(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str,
+    button: MenuButton, open: bool, ink: u32, move msg: Msg)
 {
     let owner = v.scope_id().child(key)
     let st = v.style(ui.Style {
+        overlay: command_menu_open(s)
         radius: row_radius(s), squircle: true, corners: .Squircle
         bg: .Some(if open { glass_hover_bg(t) } else { ui.Color.clear() })
         hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t))
         focus_for: owner
     })
-    let font = TRIGGER_FONT
-    let secondary = ui.Font { size_pt: 13.0, face: ui.FACE_REGULAR }
-    let chrome = left_pad + right_pad + TRIGGER_CARET + TRIGGER_GAP + (if fast_bolt { FAST_ICON + TRIGGER_GAP } else { 0.0 })
-    let room = std.f32.min(available - chrome, 320.0)
-    let suffix = if detail.is_empty() { "" } else { "· $detail" }
-    if !suffix.is_empty() && room - v.measure_text(suffix, secondary) < 56.0 {
-        let effort = thinking_label(s.model_picker.selected_thinking)
-        suffix = if detail == "ZDR" { "ZDR" } else if s.model_picker.zdr_required { "$effort · ZDR" } else { "· $effort" }
-        if room - v.measure_text(suffix, secondary) < 41.0 && s.model_picker.zdr_required { suffix = "ZDR" }
-    }
-    let reserve = if suffix.is_empty() { 0.0f32 } else { v.measure_text(suffix, secondary).ceil() + TRIGGER_GAP }
-    let name = if key == "model" { nav_label(mut v, label, room - reserve, font) } else { label.clone() }
+    let left = if key == "model" { bloodlineui.CONTROL_INSET } else { TRIGGER_PAD }
     v.row(key, ui.Box {
-        w: .Hug, h: .Fixed { pt: bloodlineui.CONTROL_HEIGHT }, gap: TRIGGER_GAP, align: .Center
-        pad: ui.Insets { left: left_pad, right: right_pad }, style: st
+        w: .Fixed { pt: button.width }, h: .Fixed { pt: bloodlineui.CONTROL_HEIGHT }, gap: TRIGGER_GAP, align: .Center
+        pad: ui.Insets { left, right: TRIGGER_PAD }, style: st
     }) { mut v =>
-        if leading is .Some(sym) { icons.icon(mut v, "lead", sym, POLICY_ICON, ink) }
-        if fast_bolt { icons.icon(mut v, "bolt", .Bolt, FAST_ICON, t.accent) }
-        v.text_box("lbl", name, .Hug, .Hug, v.style(ui.Style {
-            font, color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+        if key == "policy-pill" { icons.icon(mut v, "lead", .Shield, POLICY_ICON, ink) }
+        if button.bolt { icons.icon(mut v, "bolt", .Bolt, FAST_ICON, t.accent) }
+        v.text_box("lbl", button.name, .Hug, .Hug, v.style(ui.Style {
+            font: TRIGGER_FONT, color: .Some(bloodlineui.color(ink)), text_trim: .Cap
         }))
-        if !suffix.is_empty() {
-            v.text_box("detail", suffix, .Hug, .Hug, v.style(ui.Style {
-                font: secondary, color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+        if !button.suffix.is_empty() {
+            v.text_box("detail", button.suffix, .Hug, .Hug, v.style(ui.Style {
+                font: DETAIL_FONT, color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
             }))
         }
         icons.icon(mut v, "caret", if open { .ChevronUp } else { .ChevronDown }, TRIGGER_CARET, t.muted)
         v.decorative()
     }
     v.on_click(move msg)
-    v.describe_label(label)
-    v.describe(ui.SELECTABLE | (if open { ui.SELECTED } else { 0u8 }), detail)
-    // Only use spare room for a drop hint. Never shorten or shift controls
-    // to make space after the drag has already entered the composer.
-    if available <= 0.0 || !s.image_drop.hovering { return 0.0 }
-    available - chrome - reserve - v.measure_text(name, font).ceil()
+    v.describe_label(button.label)
+    v.describe(menu_flags(open), button.detail)
+    if command_menu_open(s) { v.on_right_click(control(.ClosePopovers)); ignore_activation_repeat(mut v) }
+    else { guarded_hint(mut v, owner, button.hint) }
 }
 
 // A release belongs to a role and its destination, not a position in the
@@ -216,7 +203,7 @@ priv fn run_control(s: State, role: str, draft: bool = false) -> str {
     "$role:${owner.hash()}"
 }
 
-priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: f32) {
+priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, layout: Option<CommandLayout>) {
     if showing_inbox(s) { inbox_controls(s, mut v, t); return }
     if completing(s) {
         completion_controls(s, mut v, t)
@@ -239,20 +226,16 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
     let active = running(s)
     let pending = blocked(s)
     let in_ime = composing(s.note)
-    let width = content_width_for(s, v.width())
-    let compact_bar = width < 480.0
     let swarm = swarm_command(s)
     let swarm_error = if swarm.is_empty() { "" } else { swarm_command_error(s) }
     if swarm.is_empty() && ordinary && s.conversation.view is .Some(c) && agent.is_paused(c) {
         pause_controls(s, mut v, t, c)
         return
     }
-    let voice = (!compact_bar || (ordinary && !active)) && voice_available(s)
     let choice = draft_command(s)
     let local_command = (!swarm.is_empty() || choice.is_some()) && !(s.conversation.view is .Some(c) && c.archived)
     let hovering = image_drop_hover(s)
     let drop_note = false
-    let context = ordinary && !local_command && !in_ime && ext_enabled(s, "amazme.context-monitor")
     if ordinary && !in_ime && !active && !pending && s.voice.phase == .Idle && paused_reference_draft(s) &&
         !(s.conversation.view is .Some(c) && c.archived) {
         paused_reference_controls(s, mut v, t)
@@ -265,12 +248,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         paused_skill_controls(s, mut v, t, skill_error)
         return
     }
-    let refs = ordinary && !in_ime && !s.note.references.is_empty() && references_enabled(s)
-    let detach = ordinary && !in_ime && !active && attached(s) > 0
-    let followup = ordinary && !in_ime && !pending && active && !voice_holds_draft(s.voice) && !has_draft_images(s.media_preview) &&
-        s.note.references.is_empty() && !s.note.doc.text().trim().is_empty() &&
-        !local_command && s.conversation.view is .Some(c) && c.pause_id.is_empty() && c.run != c.plan && c.budget > 0
-    let hint = if pending { "等待确认" } else if in_ime { "正在输入" } else { "" }
+    let bar = layout ?? command_layout(s, mut v, local_command)
     if !ordinary {
         icon_button(mut v, "cancel-intent", .Back, "返回对话", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
             chat(.Intent { name: "send" }))
@@ -288,25 +266,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         v.describe_live_polite()
     } else {
         let pol = s.controls.policy_grant
-        let pol_label = if pol.revoked { "已撤销" } else { policy_mode_short(pol.mode) }
-        let archived = s.conversation.view is .Some(c) && c.archived
-        let send_options = show_composer_insert(s)
-        // Count the same controls we draw. Reserve the trailing action and the flexible status slot first.
-        let last = if archived {
-            if s.conversation.panel == "details" { 0.0f32 } else { bloodlineui.action_width(mut v, "恢复会话") }
-        } else { bloodlineui.CONTROL_HEIGHT }
-        let room = width - COMPOSER_INSETS.left - COMPOSER_INSETS.right - last - gap * 2.0
-        if !in_ime && !s.book.folder.is_empty() {
-            room -= 2.0 * TRIGGER_PAD + POLICY_ICON + TRIGGER_CARET + 2.0 * TRIGGER_GAP + v.measure_text(pol_label, TRIGGER_FONT).ceil() + gap
-        }
-        if send_options { room -= bloodlineui.CONTROL_HEIGHT + gap }
-        if send_options && s.book.goal_mode { room -= bloodlineui.CONTROL_HEIGHT + gap }
-        for show in [voice, context, in_ime, detach, refs] {
-            if show { room -= bloodlineui.CONTROL_HEIGHT + gap }
-        }
-        if followup { room -= bloodlineui.action_width(mut v, "插话") + bloodlineui.action_width(mut v, "排队") + gap * 2.0 }
-        if !hint.is_empty() { room -= v.measure_text(hint, ui.Font { size_pt: 12.5 }).ceil() }
-        if send_options {
+        if show_composer_insert(s) {
             icon_button(mut v, "attach-image", if hovering { .PlusCircle } else { .Plus }, "附带图片", t,
                 bloodlineui.Action { kind: .Ghost, selected: hovering, disabled: pending || importing_images(s.media_preview) },
                 control(.PickImage))
@@ -316,56 +276,44 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
                     "关闭目标复核")
             }
         }
-        let model_ready = !needs_model_choice(s)
-        let spec = active_model_spec(s.model_picker)
-        let model_lbl = if model_ready { spec.name.clone() } else { "选择模型" }
-        let effort = if model_ready && spec.thinking_levels.len() > 1 { s.model_picker.selected_thinking.clone() } else { "" }
-        let detail = if model_ready && s.model_picker.zdr_required {
-            if effort.is_empty() || effort == "off" { "ZDR" } else { "${thinking_label(effort)} · ZDR" }
-        } else if effort == "off" { "" } else { thinking_label(effort) }
-        let spare = composer_dropdown_trigger(s, mut v, "model", model_lbl, s.model_picker.open,
-            if model_ready { t.text } else { t.warning }, bloodlineui.CONTROL_INSET, TRIGGER_PAD, t, control(.ToggleModelPicker),
-            .None, model_ready && s.model_picker.fast_mode && spec.fast_eligible, detail, room)
-        if hovering && s.note.doc.len() > 0 && hint.is_empty() {
-            drop_note = spare >= v.measure_text(IMAGE_DROP_HINT, ui.Font { size_pt: 12.5 }).ceil() + 6.0
+        composer_dropdown_trigger(s, mut v, t, "model", bar.model, s.model_picker.open,
+            if bar.model.ready { t.text } else { t.warning }, control(.ToggleModelPicker))
+        if hovering && s.note.doc.len() > 0 && bar.hint.is_empty() {
+            drop_note = bar.spare >= v.measure_text(IMAGE_DROP_HINT, ui.Font { size_pt: 12.5 }).ceil() + 6.0
         }
-        let info = if effort.is_empty() { model_lbl.clone() } else { "$model_lbl · 思考强度 ${thinking_label(effort)}" }
-        hint_for(mut v, if model_ready && s.model_picker.zdr_required { "$info · ZDR" } else { info.clone() }, t, "model")
         if !in_ime && !s.book.folder.is_empty() {
             let pol_ink = if pol.revoked { t.warning }
                 else if pol.mode == "workspace_auto" { t.success }
                 else if pol.mode == "isolated_auto" { t.accent }
                 else { t.text }
-            let _ = composer_dropdown_trigger(s, mut v, "policy-pill", pol_label, s.controls.policy_open, pol_ink,
-                TRIGGER_PAD, TRIGGER_PAD, t, control(.TogglePolicyPopover), .Some(.Shield), false)
-            hint_for(mut v, "权限模式：${policy_mode_label(pol.mode)} — 点击切换", t, "policy-pill")
+            composer_dropdown_trigger(s, mut v, t, "policy-pill", bar.policy, s.controls.policy_open, pol_ink, control(.TogglePolicyPopover))
         }
     }
     if drop_note {
         line(mut v, "drop-note", IMAGE_DROP_HINT, t.accent, 12.5, false)
         v.describe_live_polite()
-    } else if hint.is_empty() { v.spacer("help", .Fill, .Hug) }
+    } else if bar.hint.is_empty() { v.spacer("help", .Fill, .Hug) }
     else {
-        line(mut v, "help", hint, t.muted, 12.5, false)
+        line(mut v, "help", bar.hint, t.muted, 12.5, false)
         v.describe_live_polite()
     }
-    if refs {
+    if bar.refs {
         icon_button(mut v, "references", .Link, "查看会话引用与摘录", t,
             bloodlineui.Action { kind: .Ghost, selected: true, disabled: pending || s.voice.phase != .Idle },
             excerpt_msg(reference_visit(s), .Open { item: s.note.references[0].clone(), generation: s.book.generation }), reference_disclosure(s))
     }
-    if voice {
+    if bar.voice {
         icon_button(mut v, "voice-btn", .Mic, "离线语音输入", t,
             bloodlineui.Action { kind: .Ghost }, control(.ToggleVoice), "⌥⇧V")
     }
-    if context {
+    if bar.context {
         context_ring_trigger(s, mut v, t)
     }
     if in_ime {
         icon_button(mut v, "cancel", .Close, "取消拼写", t, bloodlineui.Action { kind: .Ghost }, Msg.CancelMark)
-    } else if detach {
+    } else if bar.detach {
         detach_action(s, mut v, t)
-    } else if followup && s.conversation.view is .Some(c) {
+    } else if bar.followup && s.conversation.view is .Some(c) {
         bloodlineui.action(mut v, run_control(s, "steer", true), "插话", t, bloodlineui.Action { kind: .Ghost },
             chat(.Queue { run: c.run.clone(), steer: true }))
         ignore_activation_repeat(mut v)
@@ -393,7 +341,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
             let shortcut = if active { "⌘." }
                 else if s.voice.phase != .Idle { "请等待语音识别完成或取消录音" }
                 else if s.voice.manual_edit_conflict { "请先插入或丢弃语音稿" }
-                else if refs && !reference_send_error(s).is_empty() { reference_send_error(s) }
+                else if bar.refs && !reference_send_error(s).is_empty() { reference_send_error(s) }
                 else if !skill_error.is_empty() { skill_error.clone() }
                 else if s.book.command_enter { "⌘回车" } else { "回车发送，⇧回车换行" }
             let key = if active { run_control(s, "stop") } else { run_control(s, "send", true) }

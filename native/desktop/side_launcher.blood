@@ -187,7 +187,7 @@ priv fn compact_panels(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             v.describe_heading()
             icon_button(mut v, "close", .Close, "关闭扩展面板", t, icon, control(.ClosePopovers), "Esc")
         }
-        v.scroll("body:$key", ui.Box { max_h: room, gap: 2.0 }) { mut v =>
+        v.scroll("body:$key", ui.Box { max_h: room, gap: 2.0, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             if current is .Some(entry) {
                 render_plugin_node(s, entry, entry.node, "panel", 0, mut v, t, RIGHT_SIDEBAR_WIDTH - 20.0)
             } else {

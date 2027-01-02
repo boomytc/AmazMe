@@ -32,7 +32,7 @@ priv fn checkpoint_msg(visit: str, move action: CheckpointAction) -> Msg {
 
 priv fn checkpoint_panel_id(s: State) -> ui.Id {
     if right_pane_shown(s, s.conversation.viewport) { return ui.key("root").child("right-pane").child("rewind-panel") }
-    ui.key("root").child("popover-host").child("backdrop").child("anchor").child("rewind-panel")
+    popover_anchor().child("rewind-panel")
 }
 
 priv fn checkpoint_room(s: State, width: f32, height: f32, diff: bool) -> f32 {

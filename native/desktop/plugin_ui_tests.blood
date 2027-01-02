@@ -272,7 +272,10 @@ test "all 14 fine-grained UI slots render cleanly at 1120px and narrow 600px wit
             click(mut scene, mut s, body.child("header").child("panels"))
             let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
             let popup = popover_anchor().child("panels")
-            assert box(scene, popup).h < 160.0
+            let button = box(scene, body.child("header").child("panels"))
+            let card = box(scene, popup)
+            assert card.h < 160.0 && aligned(card.x + card.w, button.x + button.w)
+            assert card.y >= button.y + button.h && card.y - button.y - button.h <= 10.0
             click(mut scene, mut s, popup.child("body:new").child("open:plugin:amazme.ref:v-panel.right_tab"))
             let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
             let r = box(scene, popup.child("body:plugin:amazme.ref:v-panel.right_tab").child("panel"))

@@ -75,10 +75,6 @@ priv fn drain_rpc(mut s: State) -> Vec<agent.Request> {
     move out
 }
 
-priv fn popover_anchor() -> ui.Id {
-    ui.key("root").child("popover-host").child("backdrop").child("anchor")
-}
-
 priv fn seeded_dialogue_chat(c: agent.Session) -> State {
     let s = seeded_chat(c.clone())
     install_chat(mut s, agent.Reply {
@@ -518,11 +514,7 @@ test "floating policy popover, 2-layer model picker keyboard nav, context overvi
     click(mut scene, mut s, popover_anchor().child("policy-panel").child("modes").child("mode:workspace_auto"))
     assert s.controls.policy_grant.mode == "workspace_auto"
 
-    // 3. Clicking outside Policy scrim dismisses it; then clicking Model opens Layer 1; layered Esc exits edit -> query -> catalog -> close!
-    click(mut scene, mut s, cmds.child("model"))
-    assert !s.controls.policy_open && !s.model_picker.open
-    scene.invalidate()
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    // Switch directly from policy to model, then step back through catalog layers.
     s.controls.provider_configured.insert("deepseek", true)
     s.controls.provider_configured.insert("gemini", true)
     s.controls.providers_status_loaded = true

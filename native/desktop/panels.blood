@@ -1453,7 +1453,7 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
 
 priv fn settings_agent_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     // 4-tier InsetGrouped policy selector (direct child `policy-panel` of `settings`)
-    policy_panel_view(s, mut v, t, false)
+    policy_panel_view(s, mut v, t)
 
     settings_group_label(mut v, "grp-limits", "下次运行上限", t)
     v.col("limits-card", ui.Box {

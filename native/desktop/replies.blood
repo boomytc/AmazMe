@@ -100,9 +100,13 @@ priv fn work_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segme
     }
 }
 
+priv const INLINE_TASK_ROW: f32 = 32.0
+priv const INLINE_TASK_TRIGGER: f32 = 28.0
+priv const TASK_POPOVER_PAD: f32 = 7.0
+
 priv fn task_segment(mut feed: Transcript) {
     feed.task_y = .Some(feed.total)
-    segment(mut feed, Segment { kind: "tasks", height: 32.0 })
+    segment(mut feed, Segment { kind: "tasks", height: INLINE_TASK_ROW })
 }
 
 priv fn reply_tasks_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, i: u64) {
@@ -113,7 +117,7 @@ priv fn reply_tasks_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row
         pad: ui.Insets.xy(MESSAGE_INSET - 6.0, 0.0) }) { mut v =>
         let id = v.scope_id().child("running-tasks-trigger")
         let hot = open || v.hover_within(id)
-        v.row("running-tasks-trigger", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 5.0,
+        v.row("running-tasks-trigger", ui.Box { w: .Hug, h: .Fixed { pt: INLINE_TASK_TRIGGER }, align: .Center, gap: 5.0,
             pad: ui.Insets.xy(6.0, 0.0), style: v.style(ui.Style {
                 radius: 7.0, hover_bg: .Some(glass_hover_bg(t)), focus_for: id
             }) }) { mut v =>
@@ -122,11 +126,11 @@ priv fn reply_tasks_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row
                 color: .Some(bloodlineui.color(if hot { t.text } else { t.muted }))
             }))
             v.decorative()
-            icons.icon(mut v, "arrow", if open { .ChevronDown } else { .ChevronUp }, 12.0, t.muted)
+            icons.icon(mut v, "arrow", if open { .ChevronUp } else { .ChevronDown }, 12.0, t.muted)
         }
         v.on_click(control(.ToggleRunningTasks))
         v.describe_label(label)
-        v.describe(if open { ui.EXPANDED } else { 0u8 }, "查看运行中的任务")
+        v.describe(menu_flags(open), "查看运行中的任务")
     }
 }
 
@@ -179,8 +183,7 @@ priv fn task_section(mut v: ui.View<Msg>, key: str, label: str, t: bloodlineui.T
             font: ui.Font { face: ui.FACE_SEMIBOLD, size_pt: 11.5 }, color: .Some(bloodlineui.color(t.muted))
         }))
         if close {
-            icon_button(mut v, "close", .Close, "关闭", t,
-                bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.ClosePopovers))
+            menu_close_button(mut v, t, 24.0)
         }
     }
 }
@@ -189,9 +192,10 @@ priv fn task_section(mut v: ui.View<Msg>, key: str, label: str, t: bloodlineui.T
 priv struct TaskLayout {
     list: f32
     bottom: f32
+    below: bool = false
 }
 
-priv fn task_layout(s: State, width: f32, height: f32) -> TaskLayout {
+priv fn task_layout(s: State, width: f32, height: f32, turn_shift: f32 = 0.0) -> TaskLayout {
     let groups = running_groups(s)
     let children = if s.swarm_panel.chooser.is_empty() { running_children(s) } else { 0 }
     let bg = if s.swarm_panel.chooser.is_empty() { running_bg_jobs_count(s) } else { 0 }
@@ -199,23 +203,34 @@ priv fn task_layout(s: State, width: f32, height: f32) -> TaskLayout {
     let content = (groups + bg).to_f32() * 34.0 + children.to_f32() * CHILD_TASK_HEIGHT +
         (if both { 53.0f32 } else { 26.0f32 })
     let limit = std.f32.min(360.0, content)
-    let base = composer_popover_bottom(s, width, height)
-    let bottom = base
+    let gap = body_gap(height)
+    let chrome = 2.0 * TASK_POPOVER_PAD
+    let ceiling = NAV_BAR_HEIGHT + POPOVER_EDGE
+    // The task bar follows the upper plugin slot. Only the strips below
+    // the bar, including a docked request, separate it from the composer.
+    let anchor = height - composer_bottom(s, width, height) - composer_height(s, width) - native_strip_height(s, width, height)
+    if s.conversation.view is .Some(c) && dock_request(s, c) { anchor -= status_height(c) + gap }
+    if chat_welcome(s) { anchor -= PROJECT_H + gap }
     if s.conversation.feed.task_y is .Some(y) {
         let h = transcript_height(s, height, width)
         let last = std.f32.max(0.0, s.conversation.feed.total - h)
-        let scroll = if s.conversation.tail { last } else { std.f32.min(s.conversation.scroll, last) }
-        bottom = base + h - (y - scroll) + body_gap(height)
-        let below = bottom - 46.0 - base
-        let above = height - bottom - NAV_BAR_HEIGHT - 24.0
-        if above < limit && below > above {
-            let list = std.f32.min(limit, below)
-            return TaskLayout { list, bottom: bottom - 46.0 - list - 14.0 }
+        let scroll = if s.conversation.tail { last } else { std.f32.clamp(s.conversation.scroll + turn_shift, 0.0, last) }
+        let inset = y - scroll + (INLINE_TASK_ROW - INLINE_TASK_TRIGGER) / 2.0
+        // Commands can open this chooser even when its reply is off screen.
+        if inset < h && inset + INLINE_TASK_TRIGGER > 0.0 {
+            let end = anchor - gap - with_gap(plugin_regions(s, width, height).above, gap)
+            anchor = end - h + inset
+            let above = anchor - POPOVER_GAP - ceiling - chrome
+            let start = anchor + INLINE_TASK_TRIGGER + POPOVER_GAP
+            let below = end - start - chrome
+            if above < limit && below > std.f32.max(0.0, above) {
+                let list = std.f32.min(limit, below)
+                return TaskLayout { list, bottom: height - start - list - chrome, below: true }
+            }
         }
     }
-    let room = height - bottom - NAV_BAR_HEIGHT - 24.0
-    let minimum = if children > 0 { CHILD_TASK_HEIGHT } else { 34.0f32 }
-    TaskLayout { list: std.f32.max(minimum, std.f32.min(limit, room)), bottom }
+    let end = anchor - POPOVER_GAP
+    TaskLayout { list: std.f32.min(limit, std.f32.max(1.0, end - ceiling - chrome)), bottom: height - end }
 }
 
 // A delayed sidebar list must not resurrect a delegate whose report has
@@ -228,7 +243,7 @@ priv fn sidebar_child(s: State, row: agent.Session) -> bool {
 }
 
 priv fn task_children(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, popover_width: f32 = 0.0) {
-    let width = if popover_width > 0.0 { popover_width - 14.0 } else { RIGHT_SIDEBAR_WIDTH - 36.0 }
+    let width = if popover_width > 0.0 { popover_width - 2.0 * TASK_POPOVER_PAD } else { RIGHT_SIDEBAR_WIDTH - 36.0 }
     for row in s.conversation.waiting_on {
         if standalone_child(s, row) { child_task_row(s, mut v, t, row, width) }
     }

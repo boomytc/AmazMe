@@ -1,0 +1,249 @@
+namespace desktop
+
+priv const POPOVER_GAP: f32 = 5.0
+priv const POPOVER_EDGE: f32 = 12.0
+priv const POPOVER_TOP: f32 = NAV_BAR_HEIGHT + 8.0
+
+@derive(Copy, Eq)
+priv enum ComposerMenu { Closed, Project, Model, Context, Policy, Tasks }
+
+priv fn composer_menu(s: State) -> ComposerMenu {
+    if s.projects.open { .Project }
+    else if s.model_picker.open { .Model }
+    else if s.context_monitor.open { .Context }
+    else if s.controls.policy_open { .Policy }
+    else if s.controls.running_tasks_open && running_tasks_count(s) > 0 { .Tasks }
+    else { .Closed }
+}
+
+priv fn popover_anchor() -> ui.Id {
+    ui.key("root").child("popover-host").child("backdrop").child("anchor")
+}
+
+priv fn composer_bottom(s: State, width: f32, height: f32) -> f32 {
+    composer_margin(s, width, height) + with_gap(plugin_regions(s, width, height).below, body_gap(height))
+}
+
+@derive(Copy)
+priv struct MenuSpace {
+    top: f32 = POPOVER_TOP
+    bottom: f32 = POPOVER_EDGE
+    below: bool = false
+}
+
+// Prefer the free space below a centered draft. Reserve room for the
+// unfiltered catalog on both layers so drilling in or typing never flips it.
+priv fn command_space(s: State, width: f32, height: f32, menu: ComposerMenu, catalog: Vec<providers.ModelSpec>) -> MenuSpace {
+    let edge = composer_bottom(s, width, height) + COMPOSER_INSETS.bottom
+    let required = if menu == .Model {
+        CATALOG_CHROME + std.f32.clamp(catalog_height(catalog), 3.0 * MODEL_ROW, 6.0 * MODEL_ROW)
+    } else { 220.0f32 }
+    if chat_welcome(s) && edge - POPOVER_GAP - POPOVER_EDGE >= required &&
+        (menu != .Context || s.book.session.is_empty()) && (menu != .Model || !has_slot_views(s, "popover.model")) {
+        return MenuSpace { top: height - edge + POPOVER_GAP, below: true }
+    }
+    MenuSpace { bottom: edge + bloodlineui.CONTROL_HEIGHT + POPOVER_GAP }
+}
+
+// Only the actual menu buttons sit above the click shield. Send, microphone
+// and the editor remain protected when switching menus with one click.
+priv fn command_menu_open(s: State) -> bool {
+    (s.model_picker.open || s.context_monitor.open || s.controls.policy_open || s.projects.open) &&
+        has_open_popover(s) && !has_plugin_dialog(s) && !s.excerpts.open && !s.bg_terminals.reader.open &&
+        !showing_gallery(s) && s.creation.is_none()
+}
+
+priv fn menu_flags(open: bool) -> u8 {
+    ui.SELECTABLE | (if open { ui.SELECTED | ui.EXPANDED } else { 0u8 })
+}
+
+// Opening the panel focuses this safe action. Show its hint on hover
+// without floating a second bubble over the newly opened menu.
+priv fn menu_close_button(mut v: ui.View<Msg>, t: bloodlineui.Theme, height: f32) {
+    draw_icon_button(mut v, "close", .Close, "关闭", t, bloodlineui.Action { kind: .Ghost, height },
+        control(.ClosePopovers), "", true, false, false)
+}
+
+priv struct MenuButton {
+    label: str
+    name: str
+    detail: str = ""
+    suffix: str = ""
+    hint: str
+    width: f32
+    bolt: bool = false
+    ready: bool = true
+}
+
+priv const DETAIL_FONT: ui.Font = ui.Font { size_pt: 13.0, face: ui.FACE_REGULAR }
+
+priv fn model_button(s: State, mut v: ui.View<Msg>, available: f32) -> MenuButton {
+    let ready = !needs_model_choice(s)
+    let spec = active_model_spec(s.model_picker)
+    let label = if ready { spec.name.clone() } else { "选择模型" }
+    let bolt = ready && s.model_picker.fast_mode && spec.fast_eligible
+    let effort = if ready && spec.thinking_levels.len() > 1 { s.model_picker.selected_thinking.clone() } else { "" }
+    let zdr = ready && s.model_picker.zdr_required
+    let detail = if zdr {
+        if effort.is_empty() || effort == "off" { "ZDR" } else { "${thinking_label(effort)} · ZDR" }
+    } else if effort == "off" { "" } else { thinking_label(effort) }
+    let info = if effort.is_empty() { label.clone() } else { "$label · 思考强度 ${thinking_label(effort)}" }
+    let chrome = bloodlineui.CONTROL_INSET + TRIGGER_PAD + TRIGGER_CARET + TRIGGER_GAP + (if bolt { FAST_ICON + TRIGGER_GAP } else { 0.0 })
+    let room = std.f32.min(available - chrome, 320.0)
+    let suffix = if detail.is_empty() { "" } else { "· $detail" }
+    if !suffix.is_empty() && room - v.measure_text(suffix, DETAIL_FONT) < 56.0 {
+        let short = thinking_label(s.model_picker.selected_thinking)
+        suffix = if detail == "ZDR" { "ZDR" } else if zdr { "$short · ZDR" } else { "· $short" }
+        if room - v.measure_text(suffix, DETAIL_FONT) < 41.0 && zdr { suffix = "ZDR" }
+    }
+    let reserve = if suffix.is_empty() { 0.0f32 } else { v.measure_text(suffix, DETAIL_FONT).ceil() + TRIGGER_GAP }
+    let name = nav_label(mut v, label, room - reserve, TRIGGER_FONT)
+    let width = chrome + reserve + v.measure_text(name, TRIGGER_FONT).ceil()
+    MenuButton { label, name, detail, suffix, hint: if zdr { "$info · ZDR" } else { info }, width, bolt, ready }
+}
+
+// The command row and its popovers use the same measured widths. Resolve
+// again at the current viewport, including when a picker is opened by /model.
+priv struct CommandLayout {
+    model: MenuButton
+    policy: MenuButton
+    spare: f32
+    ring_right: f32
+    voice: bool
+    context: bool
+    refs: bool
+    detach: bool
+    followup: bool
+    hint: str
+}
+
+priv fn command_layout(s: State, mut v: ui.View<Msg>, local_command: bool) -> CommandLayout {
+    let width = content_width_for(s, v.width())
+    let gap = commands_gap(s, v.width())
+    let ordinary = s.book.intent == "send"
+    let active = running(s)
+    let pending = blocked(s)
+    let in_ime = composing(s.note)
+    let voice = (width >= 480.0 || (ordinary && !active)) && voice_available(s)
+    let context = ordinary && !local_command && !in_ime && ext_enabled(s, "amazme.context-monitor")
+    let refs = ordinary && !in_ime && !s.note.references.is_empty() && references_enabled(s)
+    let detach = ordinary && !in_ime && !active && attached(s) > 0
+    let followup = ordinary && !in_ime && !pending && active && !voice_holds_draft(s.voice) && !has_draft_images(s.media_preview) &&
+        s.note.references.is_empty() && !s.note.doc.text().trim().is_empty() &&
+        !local_command && s.conversation.view is .Some(c) && c.pause_id.is_empty() && c.run != c.plan && c.budget > 0
+    let hint = if pending { "等待确认" } else if in_ime { "正在输入" } else { "" }
+    let archived = s.conversation.view is .Some(c) && c.archived
+    let pol = s.controls.policy_grant
+    let label = if pol.revoked { "已撤销" } else { policy_mode_short(pol.mode) }
+    let policy_w = 2.0 * TRIGGER_PAD + POLICY_ICON + TRIGGER_CARET + 2.0 * TRIGGER_GAP + v.measure_text(label, TRIGGER_FONT).ceil()
+    let policy = MenuButton { label: label.clone(), name: label, width: policy_w, hint: "权限模式：${policy_mode_label(pol.mode)} — 点击切换" }
+    let ring_right = width - COMPOSER_INSETS.right
+    if !archived { ring_right -= bloodlineui.CONTROL_HEIGHT + gap }
+    else if s.conversation.panel != "details" { ring_right -= bloodlineui.action_width(mut v, "恢复会话") + gap }
+    if in_ime || detach { ring_right -= bloodlineui.CONTROL_HEIGHT + gap }
+    if followup { ring_right -= bloodlineui.action_width(mut v, "插话") + bloodlineui.action_width(mut v, "排队") + gap * 2.0 }
+    let room = ring_right - model_trigger_inset(s, v.width()) - gap
+    if !in_ime && !s.book.folder.is_empty() { room -= policy_w + gap }
+    for show in [voice, context, refs] {
+        if show { room -= bloodlineui.CONTROL_HEIGHT + gap }
+    }
+    if !hint.is_empty() { room -= v.measure_text(hint, ui.Font { size_pt: 12.5 }).ceil() }
+    let model = if ordinary && !local_command { model_button(s, mut v, room) }
+        else { MenuButton { label: "", name: "", hint: "", width: 0.0 } }
+    CommandLayout { spare: room - model.width, model, policy, ring_right, voice, context, refs, detach, followup, hint }
+}
+
+priv fn policy_card_width(width: f32) -> f32 {
+    std.f32.min(340.0, std.f32.max(280.0, width - 2.0 * POPOVER_EDGE))
+}
+
+priv fn tasks_card_width(width: f32) -> f32 {
+    std.f32.min(356.0, std.f32.max(296.0, width - 2.0 * POPOVER_EDGE))
+}
+
+priv fn has_open_popover(s: State) -> bool {
+    if !s.book.chat || in_settings(s) || inspecting(s) || completing(s) || finding_text(s) ||
+        s.buffer.is_some() || s.confirm.is_some() || connection_alert(s) || s.safety.closing { return false }
+    let menu = composer_menu(s)
+    (menu != .Closed && (menu != .Project || chat_welcome(s))) || showing_task(s) || compact_panels_shown(s, s.conversation.viewport)
+}
+
+// The host takes no horizontal space in the workbench.
+priv fn popover_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, layout: Option<CommandLayout>, turn_shift: f32) {
+    let vw = v.width()
+    let detail = showing_task(s)
+    let open = has_open_popover(s) && !(detail && right_pane_shown(s, vw))
+    // The outer anchor and its contents mount together. Animate just the
+    // anchor and keep the click shield fixed, including on frame zero.
+    let reveal = if reduced_motion(s) { 1.0f32 } else {
+        v.spring("popover-opening", if open { 1.0 } else { 0.0 },
+            motion.Token { enter: motion.INSTANT.enter, exit: motion.Spring { duration: 0.01, bounce: 0.0 } })
+    }
+    if !open { return }
+    let vh = v.height()
+    let panels = compact_panels_shown(s, vw)
+    let menu = composer_menu(s)
+    let col_left = body_origin_for(s, vw)
+    let tasks = if menu == .Tasks { task_layout(s, vw, vh, turn_shift) } else { TaskLayout { list: 0.0, bottom: 0.0 } }
+    let catalog = if menu == .Model { picker_visible_catalog(s) } else { Vec.new<providers.ModelSpec>() }
+    let space = match menu {
+        .Project => MenuSpace { bottom: project_menu_bottom(s, vw, vh) }
+        .Model | .Policy | .Context => command_space(s, vw, vh, menu, catalog)
+        .Tasks => MenuSpace { bottom: tasks.bottom }
+        .Closed => MenuSpace { below: panels }
+    }
+    let room = std.f32.max(1.0, vh - space.top - space.bottom)
+    let (x, card_w) = match menu {
+        .Project => (col_left + PROJECT_X, PROJECT_W)
+        .Model => (col_left + model_trigger_inset(s, vw), model_picker_card_width(vw))
+        .Policy => {
+            let .Some(bar) = layout else { return }
+            let center = col_left + model_trigger_inset(s, vw) + bar.model.width + commands_gap(s, vw) + bar.policy.width / 2.0
+            let width = policy_card_width(vw)
+            (center - width / 2.0, width)
+        }
+        .Context => {
+            let .Some(bar) = layout else { return }
+            let width = context_monitor_card_width(vw)
+            (col_left + bar.ring_right - width, width)
+        }
+        .Tasks => (col_left + (if s.conversation.feed.task_y.is_some() { MESSAGE_INSET } else { 0.0 }), tasks_card_width(vw))
+        .Closed => {
+            let right = if panels { col_left + content_width_for(s, vw) } else { vw - POPOVER_EDGE }
+            (right - RIGHT_SIDEBAR_WIDTH, RIGHT_SIDEBAR_WIDTH)
+        }
+    }
+    let anchor_x = std.f32.max(POPOVER_EDGE, std.f32.min(vw - card_w - POPOVER_EDGE, x))
+    let host_st = v.style(ui.Style { overlay: true, transition: .Snap })
+    let scrim_st = v.style(ui.Style {
+        overlay: true, blocks_input: true, transition: .Snap, bg: .Some(ui.Color.clear())
+    })
+    let scope_label = if s.book.session.is_empty() { "新建会话" }
+        else if s.conversation.view is .Some(c) && !c.parent.is_empty() { "子任务会话" }
+        else { "主对话" }
+    let offset = (1.0 - reveal) * (if space.below || tasks.below { -3.0f32 } else { 3.0f32 })
+    v.col("popover-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host_st }) { mut v =>
+        v.stack("backdrop", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: host_st }) { mut v =>
+            v.row("scrim", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: scrim_st }) { mut v =>
+                v.key(.Escape, ui.Mods {}, control(.RewindEscape))
+            }
+            v.on_click(control(.ClosePopovers))
+            v.on_right_click(control(.ClosePopovers))
+            v.col("anchor", ui.Box {
+                w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, justify: if space.below { .Start } else { .End }
+                pad: ui.Insets { left: anchor_x, bottom: space.bottom - offset, top: space.top + offset }
+                style: v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap,
+                    opacity: if s.host_reduced_transparency { 1.0 } else { 0.84 + reveal * 0.16 }
+                })
+            }) { mut v =>
+                if menu == .Project { project_menu(s, mut v, t) }
+                else if panels { compact_panels(s, mut v, t) }
+                else if menu == .Model { model_picker_view(s, mut v, t, scope_label, room, catalog) }
+                else if menu == .Context { context_monitor_view(s, mut v, t, room) }
+                else if menu == .Policy { policy_panel_view(s, mut v, t, room) }
+                else if menu == .Tasks { running_tasks_popover_view(s, mut v, t, tasks.list) }
+                else if detail { task_detail(s, mut v, t) }
+            }
+        }
+    }
+}

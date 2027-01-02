@@ -60,10 +60,11 @@ priv fn hint_reply(move ev: ui.InputEvent, owner: ui.Id, viewport: ui.Size, labe
 }
 
 // Listen only for crossing and focus changes. Down, keys and wheel still belong to the control.
-priv fn hint_target(mut v: ui.View<Msg>, owner: ui.Id, label: str, extra: str) {
+priv fn hint_target(mut v: ui.View<Msg>, owner: ui.Id, label: str, extra: str, on_focus: bool = true) {
     if label.is_empty() { return }
     let viewport = v.vp()
-    v.on_input_masked(hint_mask()) { move ev => hint_reply(move ev, owner, viewport, label, extra) }
+    let mask = if on_focus { hint_mask() } else { hint_mask().without(.Focus) }
+    v.on_input_masked(mask) { move ev => hint_reply(move ev, owner, viewport, label, extra) }
 }
 
 // A populated container’s last emitted id belongs to its last leaf, so pass its key explicitly.
@@ -198,7 +199,7 @@ priv fn guarded_icon_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol,
 }
 
 priv fn draw_icon_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: str,
-    t: bloodlineui.Theme, style: bloodlineui.Action, move action: Msg, hint: str, reveal: bool, guarded: bool) {
+    t: bloodlineui.Theme, style: bloodlineui.Action, move action: Msg, hint: str, reveal: bool, guarded: bool, focus_hint: bool = true) {
     let owner = v.scope_id().child(key)
     let filled = style.kind == .Primary || style.kind == .Danger
     let quiet = style.kind == .Ghost && !style.selected
@@ -255,7 +256,7 @@ priv fn draw_icon_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, la
     v.describe_label(label)
     match move wrap { .Some(g) => v.end(move g), .None => {} }
     if guarded { guarded_hint(mut v, owner, label, hint) }
-    else { hint_target(mut v, owner, label, hint) }
+    else { hint_target(mut v, owner, label, hint, focus_hint) }
 }
 
 /// Native macOS capsule toggle switch expressing boolean state visually without redundant "已开启/已关闭" text.

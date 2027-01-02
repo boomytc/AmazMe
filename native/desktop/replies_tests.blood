@@ -84,7 +84,7 @@ test "inline jobs anchor near the reply, group by type, reveal a stable stop tar
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         let pop = popover_anchor().child("running-tasks-popover")
         let card = box(scene, pop)
-        assert aligned(card.x, rect.x + 6.0) && card.y > NAV_BAR_HEIGHT && card.y + card.h <= rect.y
+        assert aligned(card.x, rect.x + 6.0) && card.y > NAV_BAR_HEIGHT && aligned(card.y + card.h, rect.y - POPOVER_GAP)
         let rows = pop.child("tasks")
         assert scene.rect_of(rows.child("agents")).is_some() && scene.rect_of(rows.child("background")).is_some()
         let row = rows.child("bg:timer")
@@ -102,6 +102,67 @@ test "inline jobs anchor near the reply, group by type, reveal a stable stop tar
         s.bg_terminals.jobs.clear()
         let _ = tick_replies(mut s, 30, 200_200)
         assert s.conversation.feed.task_y.is_none() && !has_open_popover(s)
+    }
+}
+
+test "task lists follow the scrolled reply or task bar around docked requests and composer extensions" {
+    for place in ["bar", "top", "bottom"] {
+        let width = 600.0f32
+        let height = 520.0f32
+        let c = agent.Session { id: "plug-s1", folder: "/demo", phase: "approval", run: "run", seq: 3,
+            pending: .Some(agent.Call { id: "edit", name: "write", preview: "更新说明", seal: "test" }) }
+        let s = seeded_chat(c.clone())
+        s.conversation.viewport = width
+        s.conversation.viewport_h = height
+        assert dock_request(s, c)
+        s.plugin_ui.views = [
+            slot_entry("composer.controls", "controls", "", plugins.ViewNode { kind: "badge", text: "扩展操作" })
+            slot_entry("composer.below", "footer", "", plugins.ViewNode { kind: "badge", text: "附加信息" })
+        ]
+        s.note = editor("保留\n多行草稿")
+        for i in 0..12 {
+            s.bg_terminals.jobs.push(agent.BgJob { job_id: "job-$i", sid: "plug-s1", cmd: "preview $i", start_ns: i + 1 })
+        }
+        let body = ui.key("root").child("body")
+        let trigger = body.child("running-tasks-bar").child("running-tasks-trigger")
+        if place != "bar" {
+            let feed = Transcript {}
+            gap(mut feed, 520.0)
+            task_segment(mut feed)
+            gap(mut feed, 520.0)
+            s.conversation.feed = move feed
+            s.conversation.tail = false
+            let h = transcript_height(s, height, width)
+            s.conversation.scroll = if place == "top" { 512.0 } else { 520.0 - h + INLINE_TASK_ROW + 8.0 }
+            trigger = body.child("dialogue").child("row:1").child("running-tasks-trigger")
+        }
+        let scene = ui.Scene.open<Msg>(4096, width, height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let origin = box(scene, trigger)
+        let composer = box(scene, body.child("composer"))
+        let status = box(scene, body.child("status"))
+        assert scene.rect_of(body.child("extensions-above")).is_some() && scene.rect_of(body.child("extensions-below")).is_some()
+        click(mut scene, mut s, trigger)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let pop = popover_anchor().child("running-tasks-popover")
+        let card = box(scene, pop)
+        assert aligned(card.x, origin.x + (if place == "bar" { 0.0 } else { 6.0 }))
+        assert card.y >= NAV_BAR_HEIGHT && card.y + card.h <= status.y
+        if place == "top" {
+            assert aligned(card.y, origin.y + origin.h + POPOVER_GAP)
+            assert card.y + card.h <= box(scene, body.child("extensions-above")).y
+        } else { assert aligned(card.y + card.h, origin.y - POPOVER_GAP) }
+        let list = pop.child("tasks")
+        let area = box(scene, list)
+        scene.input(mut s, .Wheel { x: area.x + 24.0, y: area.y + 12.0, dy: 1200.0 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let last = box(scene, list.child("bg:job-11"))
+        assert scene.scroll_of(list) > 0.0 && last.y + last.h <= area.y + area.h + 0.5
+        assert box(scene, trigger) == origin && box(scene, body.child("composer")) == composer && box(scene, pop) == card
+        assert s.note.doc.text() == "保留\n多行草稿" && s.conversation.plan.is_none()
     }
 }
 
